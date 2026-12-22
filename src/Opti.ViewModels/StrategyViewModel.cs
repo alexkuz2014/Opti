@@ -245,6 +245,14 @@ public sealed partial class StrategyViewModel : PageViewModel
         !Main.History.IsBusy && BlockReason() is null &&
         CaptureManualApproval(approval.Session) is { } current && approval.SameAs(current);
 
+    private string ManualApprovalChangeNotice(TuneSession s)
+    {
+        if (ReferenceEquals(_session, s) && ReferenceEquals(Main.Session, s) &&
+            (_manualPlanInput is null || ManualPlanInput(s) != _manualPlanInput))
+            return "План изменился: исходные данные устарели или не подтверждены. Запустите новый анализ, затем заново выберите исправления.";
+        return "План изменился. Проверьте выбор и подтвердите его заново.";
+    }
+
     private async Task<bool> ConfirmAsync(string title, string message)
     {
         _confirming = true;
@@ -258,18 +266,17 @@ public sealed partial class StrategyViewModel : PageViewModel
     {
         if (!CanApply()) return;
         var s = _session!;
-        const string changed = "План изменился. Проверьте выбор и подтвердите его заново.";
         try
         {
             if (CaptureManualApproval(s) is not { } approval)
             {
-                Main.ShowMessage(changed);
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
             if (!await ConfirmAsync("Применить выбранное?", approval.ConfirmationText())) return;
             if (!CanApply() || !StillOwnsManualApproval(approval))
             {
-                Main.ShowMessage(changed);
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
             using var hold = Main.HoldForApply();
@@ -278,7 +285,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             // Даже синхронные обновления привязок от IsApplying не меняют уже одобренный набор.
             if (!StillOwnsManualApproval(approval))
             {
-                Main.ShowMessage(changed);
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
             approval.InstallOptions();

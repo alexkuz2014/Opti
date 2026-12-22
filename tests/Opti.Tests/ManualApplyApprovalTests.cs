@@ -55,6 +55,8 @@ public sealed class ManualApplyApprovalTests
             await pending;
         }
         Assert.Contains("План изменился", fixture.Main.Toast);
+        if (change == "profile") Assert.Contains("Запустите новый анализ", fixture.Main.Toast);
+        else Assert.DoesNotContain("Запустите новый анализ", fixture.Main.Toast);
         Assert.Empty(fixture.Display.Writes);
         Assert.Empty(fixture.Fake.Journal.GetAll());
         Assert.False(fixture.Page.IsApplying);
@@ -101,18 +103,21 @@ public sealed class ManualApplyApprovalTests
         Assert.Empty(fixture.Fake.Journal.GetAll());
     }
 
-    [Fact]
-    public async Task LoadedProfileThatChangesBeforeThePromptRequiresReview()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LoadedEvidenceThatChangesBeforeThePromptRequiresNewAnalysis(bool profile)
     {
         using var fixture = new Fixture();
         int prompts = 0;
         fixture.Fake.Confirm = (_, _) => { prompts++; return Task.FromResult(true); };
-        fixture.Session.Profile!.Device.Model = "Refreshed synthetic profile";
+        if (profile) fixture.Session.Profile!.Device.Model = "Refreshed synthetic profile";
+        else Assert.Single(fixture.Session.Findings).Evidence.Add("Updated synthetic finding");
 
         await fixture.Page.ApplyCommand.ExecuteAsync(null);
 
         Assert.Equal(0, prompts);
-        Assert.Contains("План изменился", fixture.Main.Toast);
+        Assert.Contains("Запустите новый анализ, затем заново выберите", fixture.Main.Toast);
         Assert.Empty(fixture.Display.Writes);
         Assert.Empty(fixture.Fake.Journal.GetAll());
     }
