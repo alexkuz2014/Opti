@@ -2,6 +2,7 @@ using System.Net;
 using Opti.Core.Findings;
 using Opti.Measure.Stats;
 using Opti.ViewModels;
+using Opti.Workflow.Reports;
 using Opti.Workflow.Sessions;
 
 namespace Opti.Tests;
@@ -49,7 +50,105 @@ public sealed class CompareReportShareTests : IDisposable
     }
 
     [Fact]
-    public void CompareCopiesAreShortenedAndLocalWhileDetailedReportKeepsContext()
+    public async Task DecliningPreviewDoesNotCreateAnything()
+    {
+        var (_, services, page) = OpenComparison();
+        int asked = 0;
+        services.Confirm = (_, _) => { asked++; return Task.FromResult(false); };
+
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+
+        Assert.Equal(1, asked);
+        Assert.False(Directory.Exists(services.ReportsDir));
+        Assert.Empty(services.Opened);
+        Assert.Null(page.RevealCopyText);
+    }
+
+    [Fact]
+    public async Task PreviewListsOnlyIncludedFields_SavesFrozenShortVersionAfterOneConsent()
+    {
+        var (main, services, page) = OpenComparison();
+        const string firstModel = "Fixture Model Alpha";
+        const string changedModel = "Fixture Model Beta";
+        services.Profile.Device.Model = firstModel;
+        var expected = HtmlReport.Build(new ReportData { Session = main.Session!, Comparison = page.Result, RedactPersonalData = true });
+
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? preview = null;
+        int asked = 0;
+        services.Confirm = (_, message) => { asked++; preview = message; return decision.Task; };
+
+        var pending = page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+
+        Assert.Equal(1, asked);
+        Assert.False(Directory.Exists(services.ReportsDir));
+        Assert.Empty(services.Opened);
+        Assert.Null(page.RevealCopyText);
+        Assert.Contains("Профиль ПК: Устройство", preview);
+        Assert.Contains("Показатели «до / после»:", preview);
+        Assert.Contains("Графики фреймтайма", preview);
+        Assert.Contains("копия не анонимна", preview, StringComparison.OrdinalIgnoreCase);
+        foreach (var hidden in new[] { firstModel, PrivateSession, PrivateTitle, PrivateContext, PrivateLink, "50 → 100" })
+            Assert.DoesNotContain(hidden, preview, StringComparison.OrdinalIgnoreCase);
+
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+        Assert.Equal(1, asked);
+        services.Profile.Device.Model = changedModel;
+        decision.SetResult(true);
+        await pending;
+
+        var copy = Assert.Single(Directory.GetFiles(services.ReportsDir, "*.html", SearchOption.AllDirectories));
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(expected), File.ReadAllBytes(copy));
+        Assert.Contains(firstModel, File.ReadAllText(copy));
+        Assert.DoesNotContain(changedModel, File.ReadAllText(copy));
+        Assert.Empty(services.Opened);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangedSessionOrPageInvalidatesConsentEvenIfRestored(bool sessionChange)
+    {
+        var (main, services, page) = OpenComparison();
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        services.Confirm = (_, _) => decision.Task;
+        var pending = page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+
+        if (sessionChange)
+        {
+            var previous = main.Session;
+            main.Session = new TuneSession { Profile = services.Profile };
+            main.Session = previous;
+        }
+        else
+        {
+            main.Navigate(main.Home);
+            main.Navigate(page);
+        }
+        decision.SetResult(true);
+        await pending;
+
+        Assert.False(Directory.Exists(services.ReportsDir));
+        Assert.Empty(services.Opened);
+        Assert.Null(page.RevealCopyText);
+    }
+
+    [Fact]
+    public async Task FailedConfirmationCannotCreateOrRevealAnything()
+    {
+        var (_, services, page) = OpenComparison();
+        services.Confirm = (_, _) => Task.FromException<bool>(new InvalidOperationException("fixture confirm failure"));
+
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+        page.RevealRedactedCopyCommand.Execute(null);
+
+        Assert.False(Directory.Exists(services.ReportsDir));
+        Assert.Empty(services.Opened);
+        Assert.Null(page.RevealCopyText);
+    }
+
+    [Fact]
+    public async Task CompareCopiesAreShortenedAndLocalWhileDetailedReportKeepsContext()
     {
         var (main, services, page) = OpenComparison();
         page.ExportHtmlCommand.Execute(null);
@@ -60,8 +159,8 @@ public sealed class CompareReportShareTests : IDisposable
         Assert.Contains(PrivateContext, WebUtility.HtmlDecode(detailedHtml));
         Assert.Contains(PrivateTitle, WebUtility.HtmlDecode(detailedHtml));
 
-        page.ExportRedactedHtmlCommand.Execute(null);
-        page.ExportRedactedHtmlCommand.Execute(null);
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
 
         Assert.Single(services.Opened);
         Assert.Equal(detailedHtml, File.ReadAllText(detailed));
@@ -87,10 +186,10 @@ public sealed class CompareReportShareTests : IDisposable
     }
 
     [Fact]
-    public void RemovedCopyDoesNotFallBackToOpeningDetailedReport()
+    public async Task RemovedCopyDoesNotFallBackToOpeningDetailedReport()
     {
         var (main, services, page) = OpenComparison();
-        page.ExportRedactedHtmlCommand.Execute(null);
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
         var shareFolder = Path.Combine(services.ReportsDir, "share");
         File.Delete(Assert.Single(Directory.GetFiles(shareFolder)));
 
@@ -103,7 +202,7 @@ public sealed class CompareReportShareTests : IDisposable
     }
 
     [Fact]
-    public void UnwritableShareDestinationPreservesDetailedReportAndDoesNotProduceARevealPath()
+    public async Task UnwritableShareDestinationPreservesDetailedReportAndDoesNotProduceARevealPath()
     {
         var (main, services, page) = OpenComparison();
         page.ExportHtmlCommand.Execute(null);
@@ -112,7 +211,7 @@ public sealed class CompareReportShareTests : IDisposable
         var blockedFolder = Path.Combine(services.ReportsDir, "share");
         File.WriteAllText(blockedFolder, "fixture blocker");
 
-        page.ExportRedactedHtmlCommand.Execute(null);
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
         page.RevealRedactedCopyCommand.Execute(null);
 
         Assert.Equal(original, File.ReadAllText(detailed));
