@@ -40,6 +40,9 @@
                 </Border>
                 <TextBlock Text="{Binding RestorePoint}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
                            Visibility="{Binding RestorePoint, Converter={StaticResource StrToVis}}"/>
+                <TextBlock Text="{Binding ReadbackEvidenceNotice}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
+                           Visibility="{Binding ReadbackEvidenceNotice, Converter={StaticResource StrToVis}}"
+                           AutomationProperties.LiveSetting="Polite"/>
 
                 <TextBlock Text="Самопроверка касается записанных настроек, а не скорости ПК. Если проверка недоступна, результат неизвестен."
                            Style="{StaticResource Secondary}" Margin="0,6,0,0"

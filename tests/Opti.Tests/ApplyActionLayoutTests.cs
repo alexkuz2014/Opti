@@ -36,7 +36,7 @@ public sealed class ApplyActionLayoutTests
         Assert.DoesNotContain(scroll, bar.Ancestors());
         Assert.Equal("Polite", next.Attribute("AutomationProperties.LiveSetting")?.Value);
         var rows = new[] { Bound("Text", "Headline"), Bound("Text", "RestorePoint"),
-                           Bound("ItemsSource", "PostRebootItems"), overview, Bound("ItemsSource", "Log") };
+                           Bound("Text", "ReadbackEvidenceNotice"), Bound("ItemsSource", "PostRebootItems"), overview, Bound("ItemsSource", "Log") };
         foreach (var row in rows)
         {
             Assert.Contains(scroll, row.Ancestors());
@@ -44,6 +44,9 @@ public sealed class ApplyActionLayoutTests
             Assert.DoesNotContain(row.Ancestors(), e => e.Name.LocalName == "Expander");
         }
         Assert.Equal("{Binding RestorePoint, Converter={StaticResource StrToVis}}", rows[1].Attribute("Visibility")?.Value);
+        Assert.Equal("{Binding ReadbackEvidenceNotice, Converter={StaticResource StrToVis}}", rows[2].Attribute("Visibility")?.Value);
+        Assert.Equal("Polite", rows[2].Attribute("AutomationProperties.LiveSetting")?.Value);
+        Assert.Equal("{StaticResource ApplyReading}", rows[2].Attribute("Style")?.Value);
     }
 
     [Fact]
