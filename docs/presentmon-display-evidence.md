@@ -34,9 +34,38 @@ FrameTime, CPUFrameTime и время между показанными кадр
 показатели PresentMon разными строками, не рассчитывает изменения задержки и
 не показывает старое неоднозначное число. Сокращённый HTML их не включает.
 
+## Просмотр внешнего CSV --v2_metrics
+
+Для уже записанного локального файла: `opti-cli presentmon-evidence "capture.csv"`.
+Команда не запускает сборщик и не создаёт сессию. Она печатает отдельный
+JSON `kind: opti-presentmon-v2-evidence`, `schemaVersion: 1`. Ни этот JSON,
+ни его строки не являются замером Opti и не подходят для `opti-cli compare`.
+Классический или смешанный CSV на этом входе отклоняется.
+
+Каждой строке соответствуют CPU-длительности `cpuFrameTimeMs`, `cpuBusyMs` и
+`cpuWaitMs` в миллисекундах. FrameTime берётся напрямую из CSV: Opti не
+пересчитывает его из двух других округлённых столбцов, не делает из него
+интервалы между вызовами Present() и не считает FPS. Для отсчёта часов
+экспортируется только распознанный заголовок; например, CPUStartTime у
+PresentMon 2.3.1 бывает в секундах или в миллисекундах под одним именем.
+
+`cpuStartToDisplayMs` и `displayedTimeMs` появляются, только когда обе
+длительности в строке положительны. Статус показывает причину отсутствия пары:
+`NotTracked` (нет обоих столбцов), `Missing` (две отметки NA),
+`Incomplete` (известно только одно значение), `Zero` (одно или оба равны нулю).
+Вывод сообщает число строк, включая нулевые значения FrameTime и строки без
+подтверждённой пары показа. Средних, дельты и вердикта этот режим не выдаёт.
+
+`stream` — порядковый номер сочетания имени процесса, PID и адреса цепочки
+внутри одного файла. Сами идентификаторы, время, путь к файлу и прочие
+столбцы в JSON не входят. Порядок строк сохраняется; при ошибке формата или
+превышении 32 МиБ либо 100 000 строк команда возвращает код 2 без частичного JSON.
+
 Источники: [определения полей CSV](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/README-ConsoleApplication.md),
 [формат вывода PresentMon 2.3.1](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp#L287-L338),
 [значения Dropped в старом формате](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp#L61-L68),
 [параметры запуска по умолчанию](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CommandLine.cpp#L394-L408),
 [отсчёт от Present()](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/OutputThread.cpp#L289-L297)
 и [от начала кадра на ЦП](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/OutputThread.cpp#L461-L469).
+
+Структура этого внешнего формата сверена с [эталонным CSV PresentMon 2.3.1](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/Tests/Gold/test_case_0_v2.csv) и [записью значений](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp#L482-L531).

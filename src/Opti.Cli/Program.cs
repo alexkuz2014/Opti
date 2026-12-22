@@ -5,6 +5,9 @@ using Opti.Cli;
 if (Opti.Bench.BenchProgram.IsBenchInvocation(args)) return Opti.Bench.BenchProgram.Run(args);
 
 Console.OutputEncoding = Encoding.UTF8;
+// Внешние наблюдения читаются до любой миграции или создания сервисов Opti.
+if (args.Length != 0 && args[0].Equals("presentmon-evidence", StringComparison.OrdinalIgnoreCase))
+    return Commands.PresentMonEvidence(args);
 var a = new Args(args);
 
 try
