@@ -56,8 +56,10 @@ public partial class App : Application
         var window = new MainWindow { DataContext = vm };
         MainWindow = window;
 #if DEV
-        window.Title = "Opti DEV";
-        Services.DevExport.Start(_services, text => Dispatcher.BeginInvoke(() => window.Title = "Opti DEV — " + text));
+        var devNetworkProbes = Opti.Workflow.Dev.DevBundle.NetworkProbesRequested(e.Args);
+        var devTitle = devNetworkProbes ? "Opti DEV · активные сетевые пробы разрешены" : "Opti DEV";
+        window.Title = devTitle;
+        Services.DevExport.Start(_services, devNetworkProbes, text => Dispatcher.BeginInvoke(() => window.Title = devTitle + " — " + text));
 #endif
         window.Show();
         try { await vm.InitializeAsync(); }

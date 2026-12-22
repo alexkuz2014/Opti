@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using Opti.Analysis;
@@ -15,7 +17,7 @@ namespace Opti.Workflow.Dev;
 /// <summary>
 /// Диагностический архив dev.zip для разработчика: полный профиль ПК, находки, план исправлений, журнал изменений,
 /// сессии, настройки, журналы ошибок и вывод системных утилит (только чтение).
-/// Имя пользователя и компьютера, а также MAC-адреса заменяются заглушками. Пароли, куки и содержимое документов не собираются.
+/// Ограниченное скрытие имени пользователя, ПК и MAC не делает архив обезличенным: в исходных данных могут остаться чувствительные сведения.
 /// </summary>
 public static partial class DevBundle
 {
@@ -80,9 +82,16 @@ public static partial class DevBundle
 
     // ---------- Сбор вывода утилит ----------
 
-    private sealed record Probe(string Name, string Kind, string Command, int TimeoutSec = 25);
+    private const string ActiveNetworkProbesArgument = "--dev-network-probes";
 
-    private static IEnumerable<Probe> ProbeList(string? gateway)
+    /// <summary>Явное разрешение только из аргументов текущего запуска DEV (см. docs/dev-diagnostics.md).</summary>
+    public static bool NetworkProbesRequested(IEnumerable<string> args) =>
+        args.Contains(ActiveNetworkProbesArgument, StringComparer.Ordinal);
+
+    internal sealed record Probe(string Name, string Kind, string Command, int TimeoutSec = 25);
+
+    // Enumerating this plan never starts a process, opens a socket or resolves a name.
+    internal static IEnumerable<Probe> BuildProbePlan(string? gateway = null, bool allowActiveNetwork = false)
     {
         yield return new("powercfg-list", "cmd", "powercfg /list & powercfg /getactivescheme");
         yield return new("powercfg-processor", "cmd", "powercfg /query scheme_current sub_processor");
@@ -117,22 +126,40 @@ public static partial class DevBundle
         yield return new("physical-disk", "ps", "Get-PhysicalDisk | Select-Object FriendlyName,MediaType,BusType,HealthStatus,@{n='SizeGB';e={[int]($_.Size/1GB)}} | Format-Table -AutoSize | Out-String -Width 200");
         yield return new("nvidia-smi", "cmd", "nvidia-smi & nvidia-smi -q -d PERFORMANCE,TEMPERATURE,CLOCK,POWER");
         yield return new("systeminfo", "cmd", "systeminfo", 60);
+        if (!allowActiveNetwork) yield break;
+
         yield return new("test-netconnection", "ps", "foreach ($h in 'discord.com','store.steampowered.com','www.epicgames.com') { Test-NetConnection $h -Port 443 -WarningAction SilentlyContinue | Format-List ComputerName,RemoteAddress,RemotePort,TcpTestSucceeded,PingSucceeded | Out-String -Width 200 }");
-        yield return new("resolve-dns", "ps", "foreach ($s in $null,'1.1.1.1','8.8.8.8') { \"== DNS: $(if ($s) { $s } else { 'системный' })\"; foreach ($h in 'discord.com','store.steampowered.com') { $sw=[Diagnostics.Stopwatch]::StartNew(); try { $r = if ($s) { Resolve-DnsName $h -DnsOnly -Server $s -ErrorAction Stop } else { Resolve-DnsName $h -DnsOnly -ErrorAction Stop }; \"$h: $($sw.ElapsedMilliseconds) мс, $((($r | Where-Object IPAddress).IPAddress) -join ', ')\" } catch { \"$h: ошибка $($_.Exception.Message)\" } } }", 60);
+        yield return new("resolve-dns", "ps", "foreach ($s in $null,'1.1.1.1','8.8.8.8') { \"== DNS: $(if ($s) { $s } else { 'системный' })\"; foreach ($h in 'discord.com','store.steampowered.com') { $sw=[Diagnostics.Stopwatch]::StartNew(); try { $r = if ($s) { Resolve-DnsName $h -DnsOnly -Server $s -ErrorAction Stop } else { Resolve-DnsName $h -DnsOnly -ErrorAction Stop }; \"$($h): $($sw.ElapsedMilliseconds) мс, $((($r | Where-Object IPAddress).IPAddress) -join ', ')\" } catch { \"$($h): ошибка $($_.Exception.Message)\" } } }", 60);
         yield return new("ping-internet", "cmd", "ping -n 12 1.1.1.1", 30);
-        if (gateway is not null) yield return new("ping-router", "cmd", $"ping -n 12 {gateway}", 30);
+        if (LiteralGateway(gateway) is { } address) yield return new("ping-router", "cmd", $"ping -n 12 {address}", 30);
         yield return new("tracert", "cmd", "tracert -d -h 10 -w 800 1.1.1.1", 60);
     }
 
+    private static string? LiteralGateway(string? gateway)
+    {
+        if (string.IsNullOrEmpty(gateway) || gateway.Any(c => !char.IsAsciiHexDigit(c) && c is not ('.' or ':'))
+            || !IPAddress.TryParse(gateway, out var address) || IPAddress.IsLoopback(address))
+            return null;
+
+        var literal = address.ToString();
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+            return gateway == literal && address.GetAddressBytes()[0] is > 0 and < 224 ? literal : null;
+
+        // A link-local gateway needs a scope ID. Do not feed scopes or ambiguous addresses to the shell.
+        return address.AddressFamily == AddressFamily.InterNetworkV6 && !address.IsIPv6LinkLocal
+            && !address.IsIPv6Multicast && !address.IsIPv4MappedToIPv6 && !address.Equals(IPAddress.IPv6Any)
+            ? literal : null;
+    }
+
     /// <summary>
-    /// Запускает безопасные утилиты только для чтения параллельно (около минуты). Вызывать после анализа, не во время замеров:
-    /// пинги и трассировка нагружают сеть.
+    /// После анализа собирает вывод локальных утилит только для чтения. Активные сетевые пробы
+    /// добавляются только по явно разрешённому плану DEV и не должны выполняться во время замеров.
     /// </summary>
-    public static IReadOnlyDictionary<string, string> CollectProbes(string? gateway = null)
+    public static IReadOnlyDictionary<string, string> CollectProbes(string? gateway = null, bool allowActiveNetwork = false)
     {
         var result = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
         if (!OperatingSystem.IsWindows()) return result;
-        Parallel.ForEach(ProbeList(gateway), new ParallelOptions { MaxDegreeOfParallelism = 6 }, probe =>
+        Parallel.ForEach(BuildProbePlan(gateway, allowActiveNetwork), new ParallelOptions { MaxDegreeOfParallelism = 6 }, probe =>
         {
             try
             {
@@ -168,8 +195,8 @@ public static partial class DevBundle
         sb.AppendLine("  state/     журнал изменений, сессии, настройки");
         sb.AppendLine("  logs/      журналы ошибок Opti");
         sb.AppendLine("  reports/   последние HTML-отчёты");
-        sb.AppendLine("  system/    вывод утилит Windows (только чтение): питание, сеть, драйверы, службы, реестр, пинг и трассировка");
-        sb.AppendLine("Имя пользователя и компьютера заменены на <user> и <pc>, MAC-адреса скрыты.");
+        sb.AppendLine("  system/    локальные сведения об устройствах и настройках; вывод активных сетевых проб добавляется только при явном разрешении в DEV.");
+        sb.AppendLine("Ограниченное скрытие имени пользователя, ПК и MAC не удаляет все личные сведения. Проверьте архив перед передачей.");
         return sb.ToString();
     }
 
