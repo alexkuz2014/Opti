@@ -108,7 +108,7 @@ public sealed class StrategyEngine
                 planned.Notes.Add("Выберите пункты вручную — программа изменит только отмеченные.");
             }
             if (fix.RequiresAbTest)
-                planned.Notes.Add("Спорная настройка: будет проверена A/B-замером, останется лучший вариант.");
+                planned.Notes.Add("A/B: сравните варианты в одинаковых условиях. Неубедительный результат не подтверждает улучшение.");
             if (fix.Risk == RiskLevel.Risky)
                 planned.Notes.Add("Рискованно: включайте только осознанно.");
             if (fix.TouchesBcd && profile.Security.BitLockerOnSystemDrive == true)
@@ -142,6 +142,18 @@ public sealed class StrategyEngine
     {
         switch (p.Fix.Id)
         {
+            // Привязка игры сохраняется в Windows и не ограничена режимом «от сети».
+            // Оставляем её доступной для явного выбора, но не включаем автоматически.
+            case FixIds.GpuPrefDgpu when goal == UserGoal.QuietCool:
+                p.Selected = false;
+                p.Notes.Add("Цель «Тихо и холодно»: дискретная видеокарта может увеличить нагрев и шум.");
+                break;
+            case FixIds.GpuPrefDgpu when profile.Device.IsLaptop && profile.Power.OnAcPower != true:
+                p.Selected = false;
+                p.Notes.Add(profile.Power.OnAcPower == false
+                    ? "Ноутбук работает от батареи. Игры на дискретной видеокарте могут быстрее разряжать её."
+                    : "Источник питания ноутбука неизвестен. Привязка к дискретной видеокарте действует и при работе от батареи.");
+                break;
             case FixIds.GameDvrOff when goal == UserGoal.Streaming:
                 p.Notes.Add("Фоновая запись Xbox Game Bar дублирует OBS; если вы пользуетесь именно Game Bar для записи — снимите галочку.");
                 break;
@@ -151,7 +163,7 @@ public sealed class StrategyEngine
                 break;
             case FixIds.MouseAccelOff when goal != UserGoal.LowLatency:
                 p.Selected = false;
-                p.Notes.Add("Меняет ощущение мыши и на рабочем столе — отмечено по умолчанию только для цели «Минимальная задержка».");
+                p.Notes.Add("Меняет ощущение мыши и на рабочем столе. Только по вашему выбору.");
                 break;
             case FixIds.NetNagleOff when goal != UserGoal.LowLatency:
                 p.Selected = false;

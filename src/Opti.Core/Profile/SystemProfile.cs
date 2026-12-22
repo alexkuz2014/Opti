@@ -57,6 +57,9 @@ public sealed class DeviceInfo
 {
     public bool IsLaptop { get; set; }
     public bool HasBattery { get; set; }
+    /// <summary>Сбор типа устройства начат, но не дал однозначного результата. В старых снимках признака нет.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FormFactorUnverified { get; set; }
     public string? Manufacturer { get; set; }
     public string? Model { get; set; }
     public string? BiosVersion { get; set; }
@@ -94,8 +97,13 @@ public sealed class CpuInfo
 {
     public string? Name { get; set; }
     public CpuVendor Vendor { get; set; }
+    /// <summary>Сумма по всем процессорам; 0, если число ядер известно не для каждого.</summary>
     public int Cores { get; set; }
+    /// <summary>Сумма логических процессоров; 0, если общий итог неизвестен.</summary>
     public int Threads { get; set; }
+    [JsonIgnore] public string TopologyText =>
+        (Cores > 0 ? $"{Cores} ядер" : "ядра: нет данных") + " / " +
+        (Threads > 0 ? $"{Threads} потоков" : "потоки: нет данных");
     public int MaxClockMhz { get; set; }
     public int? CurrentClockMhz { get; set; }
     /// <summary>% от номинальной частоты (счётчик Processor Information/% Processor Performance).</summary>
@@ -166,7 +174,10 @@ public sealed class MemoryModule
 public sealed class MemoryInfo
 {
     public long TotalMb { get; set; }
-    public long AvailableMb { get; set; }
+    /// <summary>Доступная физическая память: null — нет замера, 0 — меньше 1 МБ.</summary>
+    public long? AvailableMb { get; set; }
+    /// <summary>Точный системный замер; старые снимки и запасной источник его не содержат.</summary>
+    public MemoryPressureSnapshot? Pressure { get; set; }
     public List<MemoryModule> Modules { get; set; } = new();
     public int? TotalSlots { get; set; }
     /// <summary>Предполагаемое число активных каналов, если удалось определить.</summary>
@@ -175,7 +186,8 @@ public sealed class MemoryInfo
     /// <summary>Файл подкачки отключён полностью.</summary>
     public bool? PageFileDisabled { get; set; }
 
-    [JsonIgnore] public double AvailablePercent => TotalMb > 0 ? 100.0 * AvailableMb / TotalMb : 0;
+    [JsonIgnore] public double? AvailablePercent => Pressure?.PhysicalAvailablePercent ??
+        (TotalMb > 0 && AvailableMb is >= 0 && AvailableMb <= TotalMb ? 100.0 * AvailableMb / TotalMb : null);
 }
 
 public enum DiskMediaType { Unknown, Hdd, Ssd, Nvme, Usb }
@@ -188,17 +200,21 @@ public sealed class DiskInfo
     public string? DriveLetter { get; set; }
     public double SizeGb { get; set; }
     public double FreeGb { get; set; }
+    /// <summary>Изначальный замер DriveInfo для тома Windows; null в старых профилях.</summary>
+    public long? AvailableFreeBytes { get; set; }
     public string? HealthStatus { get; set; }   // Healthy / Warning / Unhealthy
     public int? WearPercent { get; set; }
     public bool? TrimEnabled { get; set; }
-    /// <summary>Температура накопителя сейчас и максимальная за время работы, °C (счётчики надёжности).</summary>
+    /// <summary>Температура накопителя в момент анализа, °C (MSFT_StorageReliabilityCounter.Temperature).</summary>
     public int? TemperatureC { get; set; }
+    /// <summary>Верхняя граница штатной рабочей температуры, °C (MSFT_StorageReliabilityCounter.TemperatureMax), не исторический пик.</summary>
     public int? TemperatureMaxC { get; set; }
     /// <summary>Буквы томов на этом диске («C:», «D:»).</summary>
     public List<string> DriveLetters { get; set; } = new();
     /// <summary>Тома этого диска с размером и свободным местом.</summary>
     public List<DiskVolume> Volumes { get; set; } = new();
 
+    // Для совместимости; неизвестный FreeGb здесь неотличим от нуля. Для диагностики — VolumeSpace.
     [JsonIgnore] public double UsedPercent => SizeGb > 0 ? 100.0 * (SizeGb - FreeGb) / SizeGb : 0;
 }
 
@@ -207,7 +223,65 @@ public sealed class DiskVolume
     public string Letter { get; set; } = "";
     public double SizeGb { get; set; }
     public double FreeGb { get; set; }
+    /// <summary>Изначальный замер DriveInfo для этого тома; ноль означает, что места нет.</summary>
+    public long? AvailableFreeBytes { get; set; }
+    // Для совместимости; при неизвестном размере это значение не является замером.
     [JsonIgnore] public double FreePercent => SizeGb > 0 ? 100.0 * FreeGb / SizeGb : 100;
+}
+
+/// <summary>Доступное пользователю место на конкретном томе. Единицы профиля: 1 ГБ = 10⁹ байт.</summary>
+public static class VolumeSpace
+{
+    private static (double? SizeGb, double? FreeGb) Read(double size, double free, long? bytes)
+    {
+        if (!double.IsFinite(size) || size <= 0) return default;
+        if (!double.IsFinite(free) || free < 0 || free > size) return (size, null);
+        // Старый сериализатор записывал 0 и при пропущенном замере. Надёжный ноль
+        // возможен только при явном числе байтов, согласованном с прежним полем.
+        bool confirmed = bytes is long raw ? raw >= 0 && raw / 1e9 == free : free > 0;
+        return (size, confirmed ? free : null);
+    }
+
+    internal static (double? SizeGb, double? FreeGb) ForLetter(SystemProfile p, DiskInfo d, string letter)
+    {
+        if (letter.Length != 2 || !char.IsAsciiLetter(letter[0]) || letter[1] != ':') return default;
+        bool SameLetter(string? value) => string.Equals(value?.Trim(), letter, StringComparison.OrdinalIgnoreCase);
+        if (d.DriveLetters.Count > 0 && d.DriveLetters.Count(SameLetter) != 1) return default;
+        if (p.Disks.Any(other => other != d && (SameLetter(other.DriveLetter) ||
+            other.DriveLetters.Any(SameLetter) || other.Volumes.Any(v => SameLetter(v.Letter))))) return default;
+
+        var peers = d.Volumes.Where(v => SameLetter(v.Letter)).Take(2).ToArray();
+        if (peers.Length > 1) return default;
+        var volume = peers.SingleOrDefault();
+        if (volume != null && !string.Equals(volume.Letter, letter, StringComparison.OrdinalIgnoreCase)) return default;
+        var partition = volume == null ? default : Read(volume.SizeGb, volume.FreeGb, volume.AvailableFreeBytes);
+        // Размер физического диска и буквы разделов не заменяют замер нужного тома.
+        if (!d.IsSystem || !string.Equals(d.DriveLetter, letter, StringComparison.OrdinalIgnoreCase)) return partition;
+        if (p.Disks.Count(x => x.IsSystem) != 1) return default;
+
+        var system = Read(d.SizeGb, d.FreeGb, d.AvailableFreeBytes);
+        if (volume == null) return system;
+        if (system.SizeGb != partition.SizeGb) return default;
+        // Опросы последовательны. Допускаем небольшую разницу места, но не
+        // противоречие о полном заполнении или пересечении порога в 10 %.
+        if (system.FreeGb is not double a || partition.FreeGb is not double b ||
+            (a == 0) != (b == 0) || (a / d.SizeGb < 0.1) != (b / d.SizeGb < 0.1)) return (system.SizeGb, null);
+        return system;
+    }
+
+    public static (string Letter, double SizeGb, double FreeGb)? SystemReading(SystemProfile p)
+    {
+        if (p.SystemDisk is not { DriveLetter: { } letter } disk) return null;
+        var (size, free) = ForLetter(p, disk, letter);
+        return size.HasValue && free.HasValue ? (letter.ToUpperInvariant(), size.Value, free.Value) : null;
+    }
+
+    public static string SystemText(SystemProfile p) => SystemReading(p) is { } v
+        ? $"доступно {Number(v.FreeGb)} ГБ" : "свободное место не определено";
+
+    public static string Number(double value) => !double.IsFinite(value) || value < 0 ? "нет данных" :
+        value == 0 ? "0" : value < 0.1 ? "менее 0,1" :
+        value == Math.Round(value, 2) ? $"{value:0.##}" : $"≈{value:0.##}";
 }
 
 public sealed class DiskWriter
@@ -281,11 +355,12 @@ public sealed class SecurityInfo
 
 public sealed class GraphicsSettingsInfo
 {
-    /// <summary>Размер окна BAR1 видеокарты NVIDIA, МБ: 256 — Resizable BAR выключен, равен видеопамяти — включён.</summary>
+    /// <summary>Размер окна BAR1 NVIDIA, МиБ. Не объём видеопамяти и не статус Resizable BAR.</summary>
     public int? Bar1TotalMb { get; set; }
     /// <summary>Ширина шины PCIe видеокарты NVIDIA (x16, x8…): текущая и максимальная.</summary>
     public int? PcieWidthCurrent { get; set; }
     public int? PcieWidthMax { get; set; }
+    /// <summary>Старые профили содержат оценку по BAR1, а не подтверждённый статус Resizable BAR.</summary>
     public bool? ResizableBarEnabled { get; set; }
     public bool? HagsSupported { get; set; }
     public bool? HagsEnabled { get; set; }
@@ -357,6 +432,7 @@ public sealed class NetAdapterInfo
     public string? Description { get; set; }
     public NetAdapterKind Kind { get; set; }
     public bool IsUp { get; set; }
+    /// <summary>Скорость приёма соединения, сообщённая Windows; не измерение пропускной способности интернета.</summary>
     public long? LinkSpeedMbps { get; set; }
     public string? DriverVersion { get; set; }
     public DateTime? DriverDate { get; set; }
@@ -397,8 +473,8 @@ public sealed class NetworkQuality
 
 /// <summary>Сетевые настройки Windows, влияющие на пинг и скорость.</summary>
 /// <summary>
-/// Проверка одного сервиса: имя разрешается системным DNS и публичным (1.1.1.1), порт открывается или нет.
-/// Так отличают «не работает DNS провайдера» от «порт закрыт файрволом, антивирусом, VPN или блокировкой».
+/// Запись отдельных проб сервиса: системное и публичное разрешение имени, TCP-подключение к указанной цели.
+/// Они не устанавливают состояние интернета в целом, источник ограничения или то, что порт закрыт.
 /// </summary>
 public sealed class ServiceCheck
 {
@@ -411,7 +487,7 @@ public sealed class ServiceCheck
     public int PublicDnsMs { get; set; }
     public bool TcpOk { get; set; }
     public int TcpMs { get; set; }
-    /// <summary>Контрольный сервис (Microsoft): если не открылся и он, интернета нет вообще, а не проблема конкретного сервиса.</summary>
+    /// <summary>Отдельная контрольная цель для сопоставления проб; её результат относится только к этой цели.</summary>
     public bool IsControl { get; set; }
 }
 

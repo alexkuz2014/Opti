@@ -22,13 +22,25 @@
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#155FD6"/>
             <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#FFFFFF"/>
             <SolidColorBrush x:Key="BrandGreenBrush" Color="{StaticResource BrandGreen}"/>
+            <!-- Fallback-палитра нужна и в скрытом smoke-режиме до определения темы. -->
+            <SolidColorBrush x:Key="OptiRailBrush" Color="#EAF0F8"/>
+            <SolidColorBrush x:Key="OptiWorkspaceBrush" Color="#F6F8FD"/>
+            <SolidColorBrush x:Key="OptiShellHeaderBrush" Color="#FDFEFF"/>
+            <SolidColorBrush x:Key="OptiRailSelectionBrush" Color="#DCEBFF"/>
+            <SolidColorBrush x:Key="OptiRailSelectionStrokeBrush" Color="#ACC9F4"/>
             <LinearGradientBrush x:Key="BrandGradientBrush" StartPoint="0,1" EndPoint="1,0">
                 <GradientStop Color="#1565FF" Offset="0"/>
                 <GradientStop Color="#16B4F6" Offset="1"/>
             </LinearGradientBrush>
-            <LinearGradientBrush x:Key="BrandGradientHoverBrush" StartPoint="0,1" EndPoint="1,0">
-                <GradientStop Color="#2B77FF" Offset="0"/>
-                <GradientStop Color="#2CC6FA" Offset="1"/>
+            <!-- На яркой бирюзе фирменного индикатора белый текст терялся.
+                 У кнопок более тёмные оттенки той же палитры, включая наведение. -->
+            <LinearGradientBrush x:Key="ActionGradientBrush" StartPoint="0,1" EndPoint="1,0">
+                <GradientStop Color="#1255E0" Offset="0"/>
+                <GradientStop Color="#026993" Offset="1"/>
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="ActionGradientHoverBrush" StartPoint="0,1" EndPoint="1,0">
+                <GradientStop Color="#1565FF" Offset="0"/>
+                <GradientStop Color="#00759A" Offset="1"/>
             </LinearGradientBrush>
             <BooleanToVisibilityConverter x:Key="BoolToVis"/>
             <c:InverseBoolToVisibilityConverter x:Key="InvBoolToVis"/>
@@ -41,7 +53,7 @@
             <Thickness x:Key="PageMargin">40,28,40,40</Thickness>
             <Thickness x:Key="BarPadding">40,12,40,12</Thickness>
             <sys:Double x:Key="ContentMaxWidth">960</sys:Double>
-            <CornerRadius x:Key="RadiusCard">8</CornerRadius>
+            <CornerRadius x:Key="RadiusCard">12</CornerRadius>
             <CornerRadius x:Key="RadiusPill">10</CornerRadius>
 
             <!-- Видимая рамка фокуса для клавиатуры (Tab) на своих кнопках -->
@@ -49,7 +61,23 @@
                 <Setter Property="Control.Template">
                     <Setter.Value>
                         <ControlTemplate>
-                            <Border Margin="-3" CornerRadius="8" BorderThickness="2" BorderBrush="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                            <Border Margin="-3" CornerRadius="8" BorderThickness="2" IsHitTestVisible="False"
+                                    SnapsToDevicePixels="True" BorderBrush="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}">
+                                <Border CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- В прокручиваемом меню рамка не выходит за границы кнопки и не пересекает индикатор раздела. -->
+            <Style x:Key="NavFocusRing">
+                <Setter Property="Control.Template">
+                    <Setter.Value>
+                        <ControlTemplate>
+                            <Border Margin="2,0" CornerRadius="8" BorderThickness="2" IsHitTestVisible="False"
+                                    SnapsToDevicePixels="True" BorderBrush="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}">
+                                <Border CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                            </Border>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
@@ -57,6 +85,7 @@
 
             <!-- Типографика -->
             <Style x:Key="PageTitle" TargetType="TextBlock">
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level1"/>
                 <Setter Property="FontFamily" Value="{StaticResource DisplayFont}"/>
                 <Setter Property="FontSize" Value="28"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
@@ -64,6 +93,8 @@
                 <Setter Property="TextWrapping" Value="Wrap"/>
             </Style>
             <Style x:Key="SectionTitle" TargetType="TextBlock">
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
                 <Setter Property="FontSize" Value="15"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
                 <Setter Property="Margin" Value="0,28,0,10"/>
@@ -100,8 +131,8 @@
                 <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
                 <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
                 <Setter Property="BorderThickness" Value="1"/>
-                <Setter Property="CornerRadius" Value="8"/>
-                <Setter Property="Padding" Value="16,14"/>
+                <Setter Property="CornerRadius" Value="{StaticResource RadiusCard}"/>
+                <Setter Property="Padding" Value="18,15"/>
                 <Setter Property="Margin" Value="0,0,0,6"/>
             </Style>
             <Style x:Key="Divider" TargetType="Border">
@@ -117,11 +148,11 @@
                 <Setter Property="Margin" Value="0,0,10,0"/>
             </Style>
 
-            <!-- Главная кнопка: системный акцентный цвет -->
+            <!-- Главное действие страницы -->
             <Style x:Key="AccentButton" TargetType="Button">
                 <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
                 <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
-                <Setter Property="Background" Value="{StaticResource BrandGradientBrush}"/>
+                <Setter Property="Background" Value="{StaticResource ActionGradientBrush}"/>
                 <Setter Property="Padding" Value="20,8"/>
                 <Setter Property="MinHeight" Value="34"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
@@ -130,12 +161,12 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource BrandGradientHoverBrush}"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource ActionGradientHoverBrush}"/>
                                 </Trigger>
                                 <Trigger Property="IsPressed" Value="True">
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
@@ -159,8 +190,23 @@
                         <ControlTemplate TargetType="Button">
                             <TextBlock x:Name="T" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" TextWrapping="Wrap"/>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsEnabled" Value="True"/>
+                                        <Condition Property="IsMouseOver" Value="True"/>
+                                    </MultiTrigger.Conditions>
                                     <Setter TargetName="T" Property="TextDecorations" Value="Underline"/>
+                                </MultiTrigger>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsEnabled" Value="True"/>
+                                        <Condition Property="IsKeyboardFocused" Value="True"/>
+                                    </MultiTrigger.Conditions>
+                                    <Setter TargetName="T" Property="TextDecorations" Value="Underline"/>
+                                </MultiTrigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Cursor" Value="Arrow"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -170,13 +216,13 @@
 
             <!-- Пункт навигации: подсветка и «пилюля» акцентного цвета у выбранного -->
             <Style x:Key="NavButton" TargetType="Button">
-                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource NavFocusRing}"/>
                 <Setter Property="Cursor" Value="Hand"/>
                 <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="12,8" Margin="6,1">
+                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Padding="13,8" Margin="6,1">
                                 <ContentPresenter/>
                             </Border>
                             <ControlTemplate.Triggers>
@@ -184,7 +230,8 @@
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
                                 </Trigger>
                                 <Trigger Property="IsEnabled" Value="False">
-                                    <Setter Property="Opacity" Value="0.4"/>
+                                    <Setter Property="Cursor" Value="Arrow"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -216,6 +263,27 @@
                 <Setter Property="ItemContainerStyle">
                     <Setter.Value>
                         <Style TargetType="ListBoxItem">
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/>
+                            <Setter Property="AutomationProperties.HelpText" Value="{Binding Description}"/>
+                            <!-- Обводка внутри карточки не обрезается у края прокрутки.
+                                 Между двойной рамкой фокуса и полосой выбора остаётся зазор. -->
+                            <Setter Property="Margin" Value="0,0,8,8"/>
+                            <Setter Property="FocusVisualStyle">
+                                <Setter.Value>
+                                    <Style>
+                                        <Setter Property="Control.Template">
+                                            <Setter.Value>
+                                                <ControlTemplate>
+                                                    <Border Margin="5" CornerRadius="4" BorderThickness="2" IsHitTestVisible="False"
+                                                            SnapsToDevicePixels="True" BorderBrush="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}">
+                                                        <Border CornerRadius="2" BorderThickness="2" BorderBrush="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </Setter.Value>
+                            </Setter>
                             <Setter Property="Cursor" Value="Hand"/>
                             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
                             <Setter Property="Template">
@@ -223,7 +291,7 @@
                                     <ControlTemplate TargetType="ListBoxItem">
                                         <Border x:Name="Bd" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                                                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                                CornerRadius="8" Padding="14,12" Margin="0,0,8,8">
+                                                CornerRadius="8" Padding="14,12">
                                             <ContentPresenter/>
                                         </Border>
                                         <ControlTemplate.Triggers>
@@ -232,12 +300,23 @@
                                             </Trigger>
                                             <Trigger Property="IsSelected" Value="True">
                                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-                                                <Setter TargetName="Bd" Property="BorderThickness" Value="2"/>
-                                                <Setter TargetName="Bd" Property="Padding" Value="13,11"/>
+                                                <Setter TargetName="Bd" Property="BorderThickness" Value="4,2,2,2"/>
+                                                <Setter TargetName="Bd" Property="Padding" Value="11,11,13,11"/>
+                                                <Setter Property="AutomationProperties.ItemStatus" Value="Выбрано"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">
-                                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                                                <Setter Property="Cursor" Value="Arrow"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource LayerFillColorAltBrush}"/>
+                                                <Setter Property="AutomationProperties.ItemStatus" Value="Выбор недоступен"/>
                                             </Trigger>
+                                            <MultiTrigger>
+                                                <MultiTrigger.Conditions>
+                                                    <Condition Property="IsSelected" Value="True"/>
+                                                    <Condition Property="IsEnabled" Value="False"/>
+                                                </MultiTrigger.Conditions>
+                                                <Setter Property="AutomationProperties.ItemStatus" Value="Выбрано. Изменить выбор сейчас нельзя."/>
+                                            </MultiTrigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
@@ -258,6 +337,7 @@
             <Style x:Key="TagText" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="11.5"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
             </Style>
 
             <!-- Подсказка/предупреждение внутри страницы -->
@@ -273,6 +353,7 @@
                 <Setter Property="FontFamily" Value="{StaticResource DisplayFont}"/>
                 <Setter Property="FontSize" Value="28"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
             </Style>
             <Style x:Key="StatTile" TargetType="ToggleButton">
                 <Setter Property="Cursor" Value="Hand"/>

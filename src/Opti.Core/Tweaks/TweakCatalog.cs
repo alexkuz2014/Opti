@@ -79,8 +79,8 @@ public static class TweakCatalog
         new()
         {
             Id = "FAST_MENUS", Category = TweakCategory.ContextMenu, Recommended = true,
-            Title = "Быстрое открытие подменю",
-            Description = "Подменю (например, «Отправить» или «Создать») открываются через 100 мс вместо 400 мс.",
+            Title = "Задержка открытия подменю: 100 мс",
+            Description = "Задаёт задержку в настройках Windows для текущего пользователя. Если у вас уже задано меньше 100 мс, Opti сохранит это значение.",
             Values = new[] { new TweakValue(@"HKCU\Control Panel\Desktop", "MenuShowDelay", "String", "100") },
             ApplyMode = TweakApplyMode.SignOut,
         },
@@ -146,8 +146,8 @@ public static class TweakCatalog
         new()
         {
             Id = "INSTANT_MINIMIZE", Category = TweakCategory.Responsiveness,
-            Title = "Мгновенное сворачивание окон",
-            Description = "Окна сворачиваются и разворачиваются без анимации — переключение между игрой и рабочим столом ощущается быстрее.",
+            Title = "Сворачивание окон без анимации",
+            Description = "Отключает анимацию сворачивания и разворачивания окон для текущего пользователя. Другие визуальные эффекты этот пункт не меняет.",
             Values = new[] { new TweakValue(@"HKCU\Control Panel\Desktop\WindowMetrics", "MinAnimate", "String", "0") },
             ApplyMode = TweakApplyMode.SignOut,
         },
@@ -180,9 +180,9 @@ public static class TweakCatalog
         new()
         {
             Id = "NO_UPDATE_SHARING", Category = TweakCategory.Gaming, Recommended = true,
-            Title = "Не раздавать обновления Windows в интернет",
-            Description = "Windows перестаёт отдавать скачанные обновления чужим компьютерам в интернете — исходящий канал остаётся игре, пинг не скачет. " +
-                          "Свои обновления качаются как обычно, обмен внутри домашней сети остаётся.",
+            Title = "Обмен обновлениями Windows только в локальной сети",
+            Description = "Меняет режим обмена с другими компьютерами с «Интернет» на «Локальная сеть». " +
+                          "Если режим «Интернет» не задан явно, Opti сохраняет текущую настройку. Загрузка обновлений не отключается.",
             Values = new[] { new TweakValue(@"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", "DWord", "1") },
             ApplyMode = TweakApplyMode.Reboot,
             Link = "https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference#download-mode",
@@ -190,9 +190,9 @@ public static class TweakCatalog
         new()
         {
             Id = "EDGE_NO_BACKGROUND", Category = TweakCategory.Gaming, Recommended = true,
-            Title = "Edge не работает в фоне",
-            Description = "Microsoft Edge перестаёт держать процессы в памяти после закрытия окна и не запускается заранее при входе в Windows. " +
-                          "Освобождает сотни мегабайт памяти. Сам браузер работает как раньше, первое открытие — на секунду дольше.",
+            Title = "Ограничить фоновый запуск Edge",
+            Description = "Отключает фоновый режим и ускоренный запуск Edge. Браузер остаётся доступен, когда вы его открываете. " +
+                          "Сколько памяти освободится и изменится ли время первого запуска, зависит от вашей системы.",
             Values = new[]
             {
                 new TweakValue(EdgePolicy, "StartupBoostEnabled", "DWord", "0"),
@@ -233,7 +233,7 @@ public static class TweakCatalog
             Id = "MMCSS_GAMES", Category = TweakCategory.Gaming, Evidence = Opti.Core.Fixes.EvidenceLevel.Hypothesis,
             Title = "Приоритет игр в планировщике мультимедиа (MMCSS)",
             Description = "Поднимает приоритет задачи «Games» в службе планирования мультимедиа: приоритет 6, планирование «Высокое», приоритет диска «Высокий». " +
-                          "Это значения, которые советуют в гайдах; измерений, что они дают FPS, нет — эффект, если есть, в стабильности кадров. Выключатель вернёт стандартные значения Windows.",
+                          "Влияние на FPS и стабильность кадров не подтверждено. Откат возвращает прежние значения из журнала Opti, а не стандартные значения Windows.",
             Values = new[]
             {
                 new TweakValue(@"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Priority", "DWord", "6"),

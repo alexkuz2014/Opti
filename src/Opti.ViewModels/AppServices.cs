@@ -13,6 +13,7 @@ public interface IAppServices
     OptiSettings Settings { get; }
     IChangeJournal Journal { get; }
     string AppVersion { get; }
+    bool HasUpdateChannel => !AppVersion.Contains("-dev.", StringComparison.OrdinalIgnoreCase);
     string ReportsDir { get; }
     string DataDir { get; }
 
@@ -36,23 +37,31 @@ public interface IAppServices
     /// <summary>Счётчики для проверки фризов; null — недоступно.</summary>
     Opti.Core.Stutter.IStutterSampler? StutterSampler => null;
     Opti.Core.Stutter.IStallProbe? StallProbe => null;
+    /// <summary>Один локальный замер памяти по явной команде. Ничего не освобождает и не настраивает.</summary>
+    Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => null;
+    Opti.Native.CpuSetTopology? ReadCpuSetTopology() => null;
     /// <summary>Запись DPC/ISR драйверов на время проверки; null — нет прав или недоступно.</summary>
     Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) => Task.FromResult<Opti.Core.Profile.DpcLatencyInfo?>(null);
     /// <summary>Автозагрузка сейчас (для раздела на странице «Игра»); пусто — недоступно.</summary>
     IReadOnlyList<Opti.Core.Profile.StartupItem> ReadStartupItems() => Array.Empty<Opti.Core.Profile.StartupItem>();
+    /// <summary>Пакеты Visual C++ по запросу на странице «Программы». Только чтение.</summary>
+    Opti.Analysis.Collectors.RuntimeInventory? ReadVisualCppRuntimes() => null;
+    /// <summary>Локальные записи программ за неделю по выбранную дату включительно. Только по запросу.</summary>
+    Opti.Analysis.Collectors.RecentSoftwareInventory? ReadRecentSoftware(DateOnly through) => null;
+    /// <summary>Локальная сводка Microsoft Defender по запросу. Не запускает сканирование.</summary>
+    Task<Opti.Analysis.Collectors.DefenderEvidence?> ReadDefenderAsync(DateOnly through) =>
+        Task.FromResult<Opti.Analysis.Collectors.DefenderEvidence?>(null);
     Opti.Fixes.Services.StartupService? Startup => null;
     /// <summary>Установка драйверов через Центр обновления для «Максимума оптимизации»; null — недоступно.</summary>
     Opti.Workflow.Maximum.IDriverUpdater? DriverUpdater => null;
     /// <summary>Не давать компьютеру засыпать, пока Opti работает без присмотра.</summary>
     void KeepAwake(bool on) { }
-    /// <summary>Положить текст в буфер обмена (в тестах — запоминается).</summary>
-    void CopyText(string text) { }
+    /// <summary>Возвращается без ошибки, только если буфер обмена принял текст.</summary>
+    void CopyText(string text) => throw new NotSupportedException();
     /// <summary>Доступ к процессам для страницы «Игра»; null — страница недоступна.</summary>
     Opti.Workflow.Game.IProcessControl? Processes => null;
     /// <summary>Сколько шагов в анализе (для полосы прогресса); 0 — неизвестно.</summary>
     int AnalysisStepCount => 0;
-    /// <summary>Перезапуск Проводника, чтобы твики вступили в силу без выхода из системы.</summary>
-    void RestartExplorer() { }
     /// <summary>Сообщение о переносе данных из GameTune (если был перенос).</summary>
     string? StartupNotice { get; }
 }

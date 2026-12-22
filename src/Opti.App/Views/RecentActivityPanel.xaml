@@ -1,0 +1,99 @@
+<UserControl x:Class="Opti.App.Views.RecentActivityPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="ActivityText" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+        </Style>
+    </UserControl.Resources>
+    <Border Style="{StaticResource Card}">
+        <StackPanel>
+            <TextBlock Text="Стало тормозить?" Style="{StaticResource SectionTitle}" Margin="0" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,10"
+                       Text="Сравните даты программ, изменений Opti и обнаружений Microsoft Defender. Проверка не открывает скачанные файлы, не запускает сканирование и ничего не меняет."/>
+            <Label Target="{Binding ElementName=SymptomDay}" Content="_Когда вы впервые заметили задержки?" Padding="0,0,0,4"/>
+            <WrapPanel>
+                <ComboBox x:Name="SymptomDay" ItemsSource="{Binding Days}" DisplayMemberPath="Label"
+                          SelectedItem="{Binding SelectedDay, Mode=TwoWay}" IsEnabled="{Binding IsIdle}"
+                          MinWidth="205" MinHeight="34" Margin="0,0,10,6"
+                          FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="Первый день замедления"
+                          AutomationProperties.HelpText="{Binding Period}"/>
+                <Button Command="{Binding CheckCommand}" Content="Проверить изменения"
+                        MinHeight="34" Margin="0,0,0,6" FocusVisualStyle="{StaticResource FocusRing}"
+                        AutomationProperties.AutomationId="CheckRecentActivity" AutomationProperties.ItemStatus="{Binding Period}"
+                        AutomationProperties.HelpText="Локально сверить даты в реестре и журнале Opti, прочитать сводку Defender. Без сканирования или удаления."/>
+            </WrapPanel>
+            <TextBlock Text="{Binding Period}" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+            <ProgressBar Height="4" Margin="0,10,0,0" IsIndeterminate="{Binding IsBusy}"
+                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Проверка данных"/>
+            <TextBlock Text="{Binding PlanReceipt}" Style="{StaticResource ActivityText}" FontWeight="SemiBold"
+                       Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                       Visibility="{Binding PlanReceipt, Converter={StaticResource StrToVis}}"/>
+            <StackPanel Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}" Margin="0,14,0,0">
+                <TextBlock Text="{Binding SoftwareSummary}" Style="{StaticResource ActivityText}" FontWeight="SemiBold"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="{Binding JournalSummary}" Style="{StaticResource ActivityText}" FontWeight="SemiBold"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Style="{StaticResource ActivityText}" Margin="0,6,0,8"
+                           Text="Совпадение дат не доказывает причину или заражение. Дата в реестре может означать обновление или восстановление программы. Запись Opti не доказывает, что настройка действует. Ручные изменения вне Opti здесь не видны."/>
+                <Border Style="{StaticResource Card}" Margin="0,4,0,12">
+                    <StackPanel>
+                        <DockPanel>
+                            <Path Data="M10,1 L18,4 V10 C18,15 15,18 10,21 C5,18 2,15 2,10 V4 Z"
+                                  Margin="0,0,10,0" StrokeThickness="1.6" StrokeLineJoin="Round"
+                                  Stroke="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"
+                                  Focusable="False" IsHitTestVisible="False"/>
+                            <TextBlock Text="Microsoft Defender" Style="{StaticResource SectionTitle}" Margin="0"
+                                       AutomationProperties.HeadingLevel="Level3"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding DefenderStatus}" Style="{StaticResource ActivityText}" Margin="0,8,0,2"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock Text="{Binding DefenderSummary}" Style="{StaticResource ActivityText}" FontWeight="SemiBold"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,10"
+                                   Text="Opti только читает сводку. Если запустить сканирование в Windows, Defender может поместить файлы в карантин или удалить их."/>
+                        <Button Command="{Binding OpenSecurityCommand}" Content="Открыть «Безопасность Windows»"
+                                FocusVisualStyle="{StaticResource FocusRing}" HorizontalAlignment="Left" MinHeight="34"
+                                AutomationProperties.AutomationId="OpenWindowsSecuritySettings"
+                                AutomationProperties.HelpText="Открыть раздел в параметрах Windows. Сканирование не запускается."/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10"
+                        Visibility="{Binding PlanSummary, Converter={StaticResource StrToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding PlanSummary}" Style="{StaticResource ActivityText}"/>
+                        <Button Command="{Binding ReviewPlanCommand}" Content="Проверить возврат схемы…"
+                                FocusVisualStyle="{StaticResource FocusRing}" HorizontalAlignment="Left"
+                                Margin="0,8,0,0" MinHeight="34" AutomationProperties.HelpText="{Binding PlanSummary}"/>
+                    </StackPanel>
+                </Border>
+                <ItemsControl ItemsSource="{Binding Events}" AutomationProperties.Name="Даты в выбранной неделе">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" Padding="0,8">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Source}" Style="{StaticResource Caption}"/>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource ActivityText}" FontWeight="SemiBold"
+                                               AutomationProperties.ItemStatus="{Binding Source}" AutomationProperties.HelpText="{Binding Detail}"/>
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Style="{StaticResource ActivityText}" Margin="0,6,0,8"
+                           Text="Что сравнить: если в это время появилась знакомая программа, сохраните работу, закройте её обычным способом и повторите тот же сценарий. Незнакомый файл для проверки не запускайте."/>
+                <WrapPanel>
+                    <Button Command="{Binding OpenHistoryCommand}" Content="Открыть историю Opti" MinHeight="34"
+                            Visibility="{Binding HasHistory, Converter={StaticResource BoolToVis}}"
+                            FocusVisualStyle="{StaticResource FocusRing}" Margin="0,0,10,6"
+                            AutomationProperties.HelpText="Переход ко всем сессиям. Откат не запускается. Перед откатом сверьте весь состав сессии."/>
+                    <Button Command="{Binding HideCommand}" Content="Скрыть результаты" MinHeight="34" Margin="0,0,0,6"
+                            FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.HelpText="Убрать список с экрана, не меняя журнал и программы."/>
+                </WrapPanel>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -77,7 +77,7 @@ public class StutterTests
     public async Task Check_CollectsSamplesAndDpc_AndCanBeCancelled()
     {
         var sampler = new FakeSampler { Make = i => i < 6 ? Calm() with { DiskBusyPercent = 99, TopDiskProcess = "TiWorker" } : Calm() };
-        var dpc = new DpcLatencyInfo { Drivers = { new DriverLatency { Driver = "ndis.sys", MaxDpcUs = 4000 } } };
+        var dpc = new DpcLatencyInfo { DurationSec = 0.01, Drivers = { new DriverLatency { Driver = "ndis.sys", MaxDpcUs = 4000, DpcCount = 1 } } };
         var r = await StutterCheck.RunAsync(sampler, (_, _) => Task.FromResult<DpcLatencyInfo?>(dpc), 10, _ => false, 16000, null, CancellationToken.None, TimeSpan.FromMilliseconds(1));
         Assert.Equal(10, r.Info.Seconds);
         Assert.Contains(r.Findings, f => f.Id == "STUTTER_DISK");
@@ -248,12 +248,16 @@ public class StutterTests
     }
 
     [Fact]
-    public void WifiCrowded_OnlyWithoutCableAndAtLeastThreeRivals()
+    public void WifiCrowded_OnlyWithoutCableAndRepeatedChannelNumber()
     {
         var p = new SystemProfile { Network = { new NetAdapterInfo { Name = "Wi-Fi", Kind = NetAdapterKind.WiFi, IsUp = true, WifiChannel = 6 } } };
         p.NetSettings.WifiNeighbors = Opti.Core.Network.WifiScan.Parse(Scan);
+        Assert.DoesNotContain(TestProfiles.Findings(p), x => x.Id == "NET_WIFI_CROWDED"); // 5 и 8 не считаем совпадениями с 6
+        p.NetSettings.WifiNeighbors.Add(new WifiNeighbor { Channel = 6, Signal = 55 });
+        p.NetSettings.WifiNeighbors.Add(new WifiNeighbor { Channel = 6, Signal = 60 });
         var f = TestProfiles.Findings(p).Single(x => x.Id == "NET_WIFI_CROWDED");
-        Assert.Contains(f.ManualSteps, s => s.Contains("1, 6 или 11"));
+        Assert.Contains(f.Evidence, s => s.Contains("от 40 %: 4"));
+        Assert.Contains(f.ManualSteps, s => s.StartsWith("Если") && s.Contains("Ethernet"));
         p.Network.Add(new NetAdapterInfo { Name = "Ethernet", Kind = NetAdapterKind.Ethernet, IsUp = true });
         Assert.DoesNotContain(TestProfiles.Findings(p), x => x.Id == "NET_WIFI_CROWDED");
     }

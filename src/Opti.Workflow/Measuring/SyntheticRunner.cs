@@ -60,6 +60,7 @@ public sealed class SyntheticRunner : IMeasureRunner, ILoadCalibrated
                 if (next <= load) break;
                 load = next;
             }
+            ct.ThrowIfCancellationRequested();
             CalibratedGpuLoad = load;
         }
         return await RunBenchAsync(req, CalibratedGpuLoad ?? GpuLoad, progress, ct);
@@ -67,35 +68,78 @@ public sealed class SyntheticRunner : IMeasureRunner, ILoadCalibrated
 
     private async Task<MeasurementRun> RunBenchAsync(MeasureRequest req, double gpuLoad, IProgress<MeasureProgress>? progress, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var outFile = Path.Combine(Path.GetTempPath(), $"opti-bench-{Guid.NewGuid():N}.json");
+        var errorFile = outFile + ".error.txt";
         var args = _prefixArgs + " " + string.Format(CultureInfo.InvariantCulture,
             "--out \"{0}\" --duration {1} --warmup {2} --instances {3} --gpu-load {4} --cpu-load {5} --label \"{6}\"",
             outFile, req.DurationSec, req.WarmupSec, Instances, gpuLoad, CpuLoadMs, req.Label.Replace("\"", "'"));
-        var probe = new ThrottleProbe();
+        var probe = OperatingSystem.IsWindows() ? new ThrottleProbe() : null;
         using var p = Process.Start(new ProcessStartInfo(_exe, args) { UseShellExecute = false })
                       ?? throw new InvalidOperationException("Не удалось запустить Opti.Bench");
-        var sw = Stopwatch.StartNew();
-        double total = req.DurationSec + req.WarmupSec;
-        int tick = 0;
-        while (!p.HasExited)
+        try
         {
-            if (ct.IsCancellationRequested) { try { p.Kill(true); } catch { } ct.ThrowIfCancellationRequested(); }
-            if (sw.Elapsed.TotalSeconds > total + 60) { try { p.Kill(true); } catch { } throw new TimeoutException("Синтетический тест завис."); }
-            await Task.Delay(500, CancellationToken.None);
-            if (++tick % 10 == 0) probe.SampleInBackground();
-            progress?.Report(new MeasureProgress(Math.Min(sw.Elapsed.TotalSeconds, total), total, Array.Empty<double>(), "Opti.Bench", sw.Elapsed.TotalSeconds < req.WarmupSec));
+            var sw = Stopwatch.StartNew();
+            double total = req.DurationSec + req.WarmupSec;
+            int tick = 0;
+            while (!p.HasExited)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (sw.Elapsed.TotalSeconds > total + 60) throw new TimeoutException("Синтетический тест завис.");
+                await Task.Delay(500, ct).ConfigureAwait(false);
+                if (p.HasExited) break;
+                if (++tick % 10 == 0 && OperatingSystem.IsWindows()) probe?.SampleInBackground();
+                progress?.Report(new MeasureProgress(Math.Min(sw.Elapsed.TotalSeconds, total), total, Array.Empty<double>(), "Opti.Bench", sw.Elapsed.TotalSeconds < req.WarmupSec));
+            }
+            ct.ThrowIfCancellationRequested();
+            if (p.ExitCode == 2) throw new OperationCanceledException("Синтетический тест прерван (Esc или закрытие окна).");
+            if (p.ExitCode != 0 || !File.Exists(outFile))
+            {
+                var err = File.Exists(errorFile) ? await File.ReadAllTextAsync(errorFile, ct).ConfigureAwait(false) : $"код {p.ExitCode}";
+                throw new InvalidOperationException("Синтетический тест завершился с ошибкой: " + err.Split('\n')[0]);
+            }
+            var run = OptiJson.Deserialize<MeasurementRun>(await File.ReadAllTextAsync(outFile, ct).ConfigureAwait(false));
+            ct.ThrowIfCancellationRequested();
+            if (OperatingSystem.IsWindows() && probe is not null)
+            {
+                run.ThermalThrottled |= probe.Throttled;
+                if (probe.Reason is not null) run.Warnings.Add(probe.Reason);
+            }
+            return run;
         }
-        if (p.ExitCode == 2) throw new OperationCanceledException("Синтетический тест прерван клавишей Esc.");
-        if (p.ExitCode != 0 || !File.Exists(outFile))
+        catch (Exception failure)
         {
-            var err = File.Exists(outFile + ".error.txt") ? File.ReadAllText(outFile + ".error.txt") : $"код {p.ExitCode}";
-            throw new InvalidOperationException("Синтетический тест завершился с ошибкой: " + err.Split('\n')[0]);
+            // Dispose освобождает дескриптор, но не останавливает запущенный нами тест.
+            // После отмены ждём завершения отдельно, не используя уже отменённый токен.
+            try
+            {
+                if (!p.HasExited)
+                {
+                    p.Kill(entireProcessTree: true);
+                    using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await p.WaitForExitAsync(grace.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception stopError)
+            {
+                if (!p.HasExited)
+                    throw new InvalidOperationException("Не удалось подтвердить остановку синтетического теста.",
+                        new AggregateException(failure, stopError));
+            }
+            throw;
         }
-        var run = OptiJson.Deserialize<MeasurementRun>(File.ReadAllText(outFile));
-        try { File.Delete(outFile); } catch { }
-        run.ThermalThrottled |= probe.Throttled;
-        if (probe.Reason is not null) run.Warnings.Add(probe.Reason);
-        return run;
+        finally
+        {
+            DeleteTemporaryFile(outFile);
+            DeleteTemporaryFile(errorFile);
+        }
+    }
+
+    private static void DeleteTemporaryFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { /* не скрываем исходную ошибку теста */ }
+        catch (UnauthorizedAccessException) { }
     }
 }
 

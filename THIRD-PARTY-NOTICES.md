@@ -1,10 +1,10 @@
 # Сторонние компоненты
 
-Opti использует следующие библиотеки. Их лицензии разрешают распространение в составе программы.
+Основные сторонние компоненты Opti. Контрольный архив содержит индекс зависимостей Windows x64 и найденные в их пакетах тексты уведомлений.
 
 | Компонент | Лицензия | Назначение |
 |---|---|---|
-| .NET 8 Runtime, WPF, System.Management, System.Diagnostics.EventLog | MIT | Платформа, интерфейс, WMI, журнал событий |
+| .NET 10 Runtime, WPF, System.Management, System.Diagnostics.EventLog | MIT | Платформа, интерфейс, WMI, журнал событий |
 | Microsoft.Diagnostics.Tracing.TraceEvent | MIT | ETW: кадры (DXGI/D3D9 Present), DPC/ISR |
 | Microsoft.Data.Sqlite | MIT | Журнал изменений |
 | SQLitePCLRaw | Apache-2.0 | Нативная обвязка SQLite |

@@ -39,12 +39,13 @@ public static class MeasureConditions
     }
 }
 
-/// <summary>Тепловой троттлинг во время замера. NVIDIA — через nvidia-smi; иначе — падение частоты CPU ниже 75 % от номинала.</summary>
+/// <summary>Тепловой флаг GPU и отдельное предупреждение о низком показателе производительности ЦП.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class ThrottleProbe
 {
-    private volatile bool _seen;
-    private int _cpuLowStreak;
+    private volatile bool _gpuThermal;
+    private volatile bool _cpuLowObserved;
+    private bool _previousCpuLow;
     private int _busy;
 
     /// <summary>Неблокирующий вызов: проверка идёт в фоне, чтобы не мешать замеру и интерфейсу.</summary>
@@ -53,34 +54,47 @@ public sealed class ThrottleProbe
         if (Interlocked.Exchange(ref _busy, 1) == 1) return;
         _ = Task.Run(() => { try { Sample(); } finally { Volatile.Write(ref _busy, 0); } });
     }
-    public bool Throttled => _seen;
-    public string? Reason { get; private set; }
 
-    public void Sample()
+    public bool Throttled => _gpuThermal;
+    public string? Reason => _gpuThermal ? "тепловой троттлинг GPU (nvidia-smi)"
+        : _cpuLowObserved ? "Windows: в двух замерах подряд производительность ЦП ниже 60 % от номинала при показателе нагрузки выше 70 %. Причина не установлена"
+        : null;
+
+    public void Sample() => Sample(GpuThermal, CpuReadings);
+
+    private static bool GpuThermal()
     {
+        var r = ProcessRunner.Instance.Run("nvidia-smi",
+            "--query-gpu=clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown --format=csv,noheader", TimeSpan.FromSeconds(5));
+        return r.Ok && ToolParsers.ParseNvidiaThrottleActive(r.StdOut);
+    }
+
+    private static IEnumerable<(object? Performance, object? Utility)> CpuReadings()
+    {
+        using var s = new System.Management.ManagementObjectSearcher(
+            "SELECT PercentProcessorPerformance, PercentProcessorUtility FROM Win32_PerfFormattedData_Counters_ProcessorInformation WHERE Name='_Total'");
+        using var rows = s.Get();
+        foreach (var o in rows)
+            using (o) yield return (o["PercentProcessorPerformance"], o["PercentProcessorUtility"]);
+    }
+
+    internal void Sample(Func<bool> gpu, Func<IEnumerable<(object? Performance, object? Utility)>> cpu)
+    {
+        try { if (gpu()) _gpuThermal = true; }
+        catch { /* nvidia-smi недоступен */ }
+
+        static double? Counter(object? raw) => raw is null or DBNull or bool ? null : Convert.ToDouble(raw);
+
+        // Один опрос должен вернуть одну строку _Total. Пропуск или неоднозначность
+        // прерывают серию; даже две низкие оценки ЦП не доказывают перегрев.
+        bool low = false;
         try
         {
-            var r = ProcessRunner.Instance.Run("nvidia-smi",
-                "--query-gpu=clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown --format=csv,noheader", TimeSpan.FromSeconds(5));
-            if (r.Ok && ToolParsers.ParseNvidiaThrottleActive(r.StdOut)) { _seen = true; Reason = "тепловой троттлинг GPU (nvidia-smi)"; }
+            var (perf, util) = cpu().SingleOrDefault();
+            low = Counter(perf) is > 0 and < 60 && Counter(util) is > 70 and < double.PositiveInfinity;
         }
-        catch { /* nvidia-smi нет */ }
-        try
-        {
-            using var s = new System.Management.ManagementObjectSearcher(
-                "SELECT PercentProcessorPerformance, PercentProcessorUtility FROM Win32_PerfFormattedData_Counters_ProcessorInformation WHERE Name='_Total'");
-            foreach (var o in s.Get())
-            {
-                var perf = Convert.ToDouble(o["PercentProcessorPerformance"]);
-                var util = Convert.ToDouble(o["PercentProcessorUtility"]);
-                // Падение частоты под нагрузкой должно повториться дважды подряд — одиночный замер счётчика шумный
-                if (util > 70 && perf > 0 && perf < 60)
-                {
-                    if (++_cpuLowStreak >= 2) { _seen = true; Reason = $"частота CPU {perf:0} % от номинала под нагрузкой"; }
-                }
-                else _cpuLowStreak = 0;
-            }
-        }
-        catch { /* счётчик недоступен */ }
+        catch { /* нет подтверждённой пары показаний */ }
+        if (low && _previousCpuLow) _cpuLowObserved = true;
+        _previousCpuLow = low;
     }
 }

@@ -5,6 +5,10 @@ public sealed record RunConditions
 {
     public string? ProcessName { get; init; }
     public string? Scenario { get; init; }
+    /// <summary>Заданная длительность без прогрева, не фактическая сумма интервалов. В старых записях неизвестна.</summary>
+    public double? RequestedDurationSec { get; init; }
+    /// <summary>Заданный прогрев в секундах. Ноль означает отсутствие прогрева, null — нет данных.</summary>
+    public double? WarmupSec { get; init; }
     public int? Width { get; init; }
     public int? Height { get; init; }
     public int? RefreshHz { get; init; }
@@ -33,15 +37,27 @@ public sealed class MeasurementRun
     public bool ThermalThrottled { get; set; }
     public List<string> Warnings { get; init; } = new();
 
-    public bool IsReliable => !ThermalThrottled && FrameTimesMs.Count >= 300;
+    public bool IsReliable => !ThermalThrottled && Warnings.Count == 0 && FrameTimesMs.Count >= 300
+        && FrameTimesMs.All(ms => double.IsFinite(ms) && ms > 0);
     public double DurationSec => FrameTimesMs.Sum() / 1000.0;
 
     /// <summary>Отбрасывает первые warmupSec секунд (компиляция шейдеров, подгрузка).</summary>
     public static List<double> TrimWarmup(IReadOnlyList<double> frameTimesMs, double warmupSec)
     {
-        double acc = 0;
+        // Обычная сумма 60 интервалов по 1000/60 мс чуть меньше 1000 мс.
+        // Из-за этого в прогрев попадал и первый кадр замера, даже если это длинная пауза.
+        // Суммируем с компенсацией ошибки. На округление самих интервалов оставляем
+        // один шаг double у границы, а кадр, реально пересекающий её, по-прежнему исключаем целиком.
+        double cutoff = Math.BitDecrement(warmupSec * 1000);
+        double elapsed = 0, correction = 0;
         int i = 0;
-        while (i < frameTimesMs.Count && acc < warmupSec * 1000) acc += frameTimesMs[i++];
+        while (i < frameTimesMs.Count && elapsed < cutoff)
+        {
+            double interval = frameTimesMs[i++] - correction;
+            double next = elapsed + interval;
+            correction = (next - elapsed) - interval;
+            elapsed = next;
+        }
         return frameTimesMs.Skip(i).ToList();
     }
 
@@ -51,7 +67,7 @@ public sealed class MeasurementRun
         for (int i = 1; i < presentTimestampsMs.Count; i++)
         {
             var dt = presentTimestampsMs[i] - presentTimestampsMs[i - 1];
-            if (dt > 0) list.Add(dt);
+            if (double.IsFinite(dt) && dt > 0) list.Add(dt);
         }
         return list;
     }

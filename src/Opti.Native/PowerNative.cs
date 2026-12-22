@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Opti.Tests")]
+
 namespace Opti.Native;
 
 [SupportedOSPlatform("windows")]
@@ -33,9 +35,22 @@ public static class PowerNative
     public static readonly Guid OverlayBestPerformance = new("ded574b5-45a0-4f42-8737-46345c09c238");
 
     /// <summary>(от сети?, есть батарея?, заряд %)</summary>
-    public static (bool? OnAc, bool HasBattery, int? Percent) GetStatus()
+    public static (bool? OnAc, bool HasBattery, int? Percent) GetStatus() => GetStatus(out _);
+
+    /// <summary>Отсутствие батареи — явный ответ Windows, не неизвестный флаг и не сбой чтения.</summary>
+    public static (bool? OnAc, bool HasBattery, int? Percent) GetStatus(out bool noBatteryConfirmed) =>
+        ReadStatus(static () =>
+        {
+            bool ok = GetSystemPowerStatus(out var s);
+            return (ok, s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent);
+        }, out noBatteryConfirmed);
+
+    internal static (bool? OnAc, bool HasBattery, int? Percent) ReadStatus(
+        Func<(bool Ok, byte ACLineStatus, byte BatteryFlag, byte BatteryLifePercent)> read, out bool noBatteryConfirmed)
     {
-        if (!GetSystemPowerStatus(out var s)) return (null, false, null);
+        var s = read();
+        noBatteryConfirmed = s.Ok && s.BatteryFlag == 128;
+        if (!s.Ok) return (null, false, null);
         bool? ac = s.ACLineStatus switch { 0 => false, 1 => true, _ => null };
         bool hasBattery = (s.BatteryFlag & 128) == 0 && s.BatteryFlag != 255;
         int? pct = s.BatteryLifePercent <= 100 ? s.BatteryLifePercent : null;

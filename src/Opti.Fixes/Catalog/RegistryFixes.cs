@@ -23,17 +23,64 @@ public abstract class RegistryDefaultsFixBase : FixBase
     protected override void Execute(ChangeContext ctx)
     {
         var rules = RegistryAuditCatalog.Violations(ctx.Profile.RegistryAudit, Group);
-        if (ctx.Options.TryGetValue(RulesOption, out var only) && !string.IsNullOrWhiteSpace(only))
+        // После загрузки JSON словарь теряет сравнение ключей CLI без учёта регистра.
+        // Только отсутствие фильтра означает весь набор. Сверяем выбор целиком до первой записи.
+        var filters = ctx.Options.Where(p => string.Equals(p.Key, RulesOption, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Value).Take(2).ToArray();
+        // Неизвестный ключ в сохранённом выборе твиков не означает согласие на весь набор или его часть.
+        if (Group == RegistryRuleGroup.Performance && ctx.Options.Count != filters.Length)
+            throw new ChangeAbortedException("Не удалось подтвердить параметры выбора правил реестра. Выберите правила заново.");
+        if (filters.Length != 0)
         {
-            var set = only.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            rules = rules.Where(r => set.Contains(r.Id));
+            if (filters is not [string only] || string.IsNullOrWhiteSpace(only))
+                throw new ChangeAbortedException("Выбор правил реестра пуст или неоднозначен. Выберите правила заново.");
+            var ids = only.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var selected = rules.Where(r => ids.Contains(r.Id)).ToArray();
+            if (ids.Count == 0 || selected.Length != ids.Count)
+                throw new ChangeAbortedException("Выбранные правила не совпадают с результатом проверки реестра. Проверьте выбор заново.");
+            rules = selected;
         }
+
+        // Проверяем все выбранные удаления до первой записи группы. Не перечитываем
+        // список нарушений между проверкой и применением: он не должен расшириться.
+        Dictionary<RegistryRule, StateValue>? removals = null;
+        if (Group == RegistryRuleGroup.Performance)
+        {
+            rules = rules.ToArray();
+            var selected = rules.Where(r => r.DefaultDword is null)
+                .Select(r => (Rule: r, Text: ctx.Profile.RegistryAudit[r.Id])).ToArray();
+            removals = selected.ToDictionary(x => x.Rule, x => CheckRemoval(ctx, x.Rule, x.Text));
+        }
+
         foreach (var r in rules)
         {
             var target = Targets.Reg(r.Key, r.ValueName);
             if (r.DefaultDword is { } d) ctx.Set(ChangeType.Registry, target, StateValue.DWord(d));
+            else if (removals is not null)
+            {
+                var expected = removals[r];
+                if (expected != StateValue.Missing)
+                    ctx.SetIfCurrent(ChangeType.Registry, target, expected, StateValue.Missing);
+            }
             else ctx.Delete(ChangeType.Registry, target);
         }
+    }
+
+    private static StateValue CheckRemoval(ChangeContext ctx, RegistryRule rule, string? text)
+    {
+        var target = Targets.Reg(rule.Key, rule.ValueName);
+        StateValue current;
+        try { current = ctx.Read(ChangeType.Registry, target); }
+        catch (Exception ex) { throw new ChangeAbortedException("Не удалось проверить значение реестра. Повторите анализ.", ex); }
+        if (current == StateValue.Missing) return current;
+
+        // В аудите хранится только текст. Для удаления нужны и точная десятичная
+        // запись, и подтверждённый сейчас DWORD, а не строка или QWORD с тем же числом.
+        if (!uint.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var original)
+            || current != StateValue.DWord(original) || current.Value != text)
+            throw new ChangeAbortedException("Значение реестра изменилось или не подтверждено. Повторите анализ.");
+        return current;
     }
 }
 

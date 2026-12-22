@@ -2,127 +2,399 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:c="clr-namespace:Opti.App.Controls">
-    <ScrollViewer>
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
-            <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}"/>
-            <DockPanel Margin="0,4,0,0">
-                <Ellipse Style="{StaticResource Dot}" Width="10" Height="10" Fill="{Binding MessageColor, Converter={StaticResource ToneToBrush}}"/>
-                <TextBlock Text="{Binding Message}" Style="{StaticResource Body}" FontSize="15"/>
-            </DockPanel>
-            <TextBlock Text="{Binding FixedSummary}" Style="{StaticResource Caption}" Margin="20,6,0,0" TextWrapping="Wrap"/>
-            <TextBlock Text="{Binding MeasuredSummary}" Style="{StaticResource Caption}" Margin="20,2,0,0" TextWrapping="Wrap"/>
-            <ItemsControl ItemsSource="{Binding Warnings}" Margin="20,6,0,0">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <TextBlock Text="{Binding}" Style="{StaticResource Caption}" Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+    <UserControl.Resources>
+        <!-- Не блокируем прокрутку и чтение, пока идёт откат. -->
+        <Style x:Key="ComparisonActions" TargetType="StackPanel">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding DataContext.RollbackFixCommand.IsRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                    <Setter Property="IsEnabled" Value="False"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding DataContext.RollbackSessionCommand.IsRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                    <Setter Property="IsEnabled" Value="False"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ComparisonHeading" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+            <Setter Property="Margin" Value="0,20,0,8"/>
+        </Style>
+        <Style x:Key="SeriesRowSurface" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource OptiWorkspaceBrush}"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+        </Style>
+        <!-- Tab даёт прочитать основания сравнения до перехода к экспорту и откату. -->
+        <Style x:Key="ComparisonReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </UserControl.Resources>
 
-            <!-- Что сделал «Максимум оптимизации» -->
-            <TextBlock Text="Что сделал «Максимум оптимизации»" Style="{StaticResource SectionTitle}" Visibility="{Binding MaxSteps.Count, Converter={StaticResource CountToVis}}"/>
-            <ItemsControl ItemsSource="{Binding MaxSteps}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch">
-                            <Expander.Header>
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="12,0,0,0"/>
-                                    <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
-                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                </DockPanel>
-                            </Expander.Header>
-                            <ItemsControl ItemsSource="{Binding Details}" Margin="18,4,0,4">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate><TextBlock Text="{Binding}" Style="{StaticResource Caption}" Margin="0,1" TextWrapping="Wrap"/></DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </Expander>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-
-            <ItemsControl ItemsSource="{Binding Cards}" Margin="0,20,0,0">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <WrapPanel/>
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Border Style="{StaticResource Card}" Width="232" Margin="0,0,8,8">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="{Binding Title}">
+            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+                <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+                <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="18,16"
+                        Background="{DynamicResource OptiShellHeaderBrush}"
+                        AutomationProperties.AutomationId="ComparisonVerdictSurface">
+                    <StackPanel>
+                        <TextBlock Text="Оценка по сопоставимым сериям" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
+                                   Visibility="{Binding ShowVerdict, Converter={StaticResource BoolToVis}}"/>
+                        <TextBlock Text="Только для справки · эффект не оценён" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
+                                   Visibility="{Binding ShowVerdict, Converter={StaticResource InvBoolToVis}}"/>
+                        <DockPanel Margin="0,6,0,0">
+                            <Ellipse Style="{StaticResource Dot}" Width="10" Height="10" Fill="{Binding MessageColor, Converter={StaticResource ToneToBrush}}"/>
+                            <TextBlock Text="{Binding Message}" Style="{StaticResource ComparisonReading}" FontWeight="SemiBold" FontSize="20" LineHeight="27"
+                                       AutomationProperties.HelpText="{Binding MeasuredSummary}" AutomationProperties.LiveSetting="Polite"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding MeasuredSummary}" Style="{StaticResource ComparisonReading}" Margin="0,8,0,0"
+                                   AutomationProperties.ItemStatus="Условия сравнения"/>
+                        <Border Style="{StaticResource Callout}" Margin="0,12,0,0" Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding NextStep, Converter={StaticResource StrToVis}}">
                             <StackPanel>
-                                <TextBlock Text="{Binding Name}" Style="{StaticResource Caption}"/>
-                                <TextBlock Margin="0,6,0,2">
-                                    <Run Text="{Binding Before, Mode=OneWay}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" FontSize="16"/>
-                                    <Run Text=" → " Foreground="{DynamicResource TextFillColorTertiaryBrush}" FontSize="16"/>
-                                    <Run Text="{Binding After, Mode=OneWay}" FontFamily="{StaticResource DisplayFont}" FontSize="24" FontWeight="SemiBold"/>
-                                    <Run Text="{Binding Unit, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12"/>
-                                </TextBlock>
-                                <TextBlock FontSize="12" Foreground="{Binding Color, Converter={StaticResource ToneToBrush}}">
-                                    <Run Text="{Binding Delta, Mode=OneWay}" FontWeight="SemiBold"/>
-                                    <Run Text="{Binding VerdictText, Mode=OneWay}"/>
-                                </TextBlock>
-                                <TextBlock Text="{Binding Ci}" Style="{StaticResource Caption}" FontSize="11" Margin="0,4,0,0"/>
+                                <TextBlock Text="Что проверить дальше" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock Text="{Binding NextStep}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"
+                                           AutomationProperties.AutomationId="ComparisonNextStep" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
                         </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <TextBlock Text="{Binding FlipText}" Style="{StaticResource Body}" Visibility="{Binding FlipText, Converter={StaticResource StrToVis}}"/>
-
-            <TextBlock Text="Фреймтайм" Style="{StaticResource SectionTitle}"/>
-            <Border Style="{StaticResource Card}">
-                <StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{DynamicResource TextFillColorTertiaryBrush}" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding BeforeLabel}" Style="{StaticResource Caption}" Margin="6,0,18,0"/>
-                        <Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{DynamicResource AccentFillColorDefaultBrush}" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding AfterLabel}" Style="{StaticResource Caption}" Margin="6,0,0,0"/>
+                        <TextBlock Text="Рекомендация по откату" Style="{StaticResource Strong}" Margin="0,12,0,0"
+                                   AutomationProperties.HeadingLevel="Level2"
+                                   Visibility="{Binding ShowRollbackHint, Converter={StaticResource BoolToVis}}"/>
+                        <TextBlock Text="{Binding RollbackHint}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0" Padding="12,8"
+                                   Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
+                                   AutomationProperties.ItemStatus="Рекомендация, не подтверждение отката"
+                                   Visibility="{Binding ShowRollbackHint, Converter={StaticResource BoolToVis}}"/>
+                        <Border Style="{StaticResource Divider}"/>
+                        <DockPanel>
+                            <Label DockPanel.Dock="Right" Content="_Показатели · Alt+П" Target="{Binding ElementName=ComparisonMetrics}" Padding="12,0,0,0"
+                                   Visibility="{Binding Cards.Count, Converter={StaticResource CountToVis}}"/>
+                            <TextBlock Text="Записи по сериям" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding BeforeDetails}" Style="{StaticResource ComparisonReading}" Margin="0,6,0,0"/>
+                        <TextBlock Text="{Binding AfterDetails}" Style="{StaticResource ComparisonReading}" Margin="0,6,0,0"/>
+                        <StackPanel Visibility="{Binding Warnings.Count, Converter={StaticResource CountToVis}}">
+                            <TextBlock Text="Ограничения записи" Style="{StaticResource Strong}" Margin="0,12,0,2"
+                                       AutomationProperties.HeadingLevel="Level3"/>
+                            <ItemsControl ItemsSource="{Binding Warnings}" KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Ограничения записи">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Margin="0,3,0,0">
+                                            <TextBlock Text="•" Margin="0,0,8,0"/>
+                                            <TextBlock Text="{Binding}" Style="{StaticResource ComparisonReading}"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                     </StackPanel>
-                    <c:FrameTimeChart Height="220" Primary="{Binding BeforeFrames}" Secondary="{Binding AfterFrames}"
-                                      PrimaryBrush="{DynamicResource TextFillColorTertiaryBrush}" SecondaryBrush="{DynamicResource AccentFillColorDefaultBrush}"/>
+                </Border>
+
+                <!-- Действия сессии отделены от оценки эффекта и от доступных команд отката. -->
+                <Border Style="{StaticResource Callout}" Margin="0,12,0,0"
+                        Background="{Binding Source=neutral, Converter={StaticResource ToneToSoft}}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        Visibility="{Binding HasUniversalSummary, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="Состояние ПК перед оптимизацией" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="{Binding UniversalSummary}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"
+                                   AutomationProperties.ItemStatus="Состояние ПК перед оптимизацией"/>
+                    </StackPanel>
+                </Border>
+                <StackPanel Visibility="{Binding MaxSteps.Count, Converter={StaticResource CountToVis}}">
+                    <TextBlock Text="Шаги автооптимизации" Style="{StaticResource ComparisonHeading}"/>
+                    <TextBlock Text="Это шаги всей сессии. По ним нельзя определить, какая настройка повлияла на результат."
+                               Style="{StaticResource ComparisonReading}" Margin="0,0,0,8"/>
+                    <ItemsControl ItemsSource="{Binding MaxSteps}" KeyboardNavigation.TabNavigation="Continue"
+                                  AutomationProperties.Name="Шаги автооптимизации">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Expander Margin="0,0,0,6" AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding Status}"
+                                          AutomationProperties.HelpText="Откройте шаг, чтобы прочитать сохранённые подробности.">
+                                    <Expander.Header>
+                                        <DockPanel>
+                                            <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"
+                                                     VerticalAlignment="Top" Margin="0,6,10,0"/>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding Status}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                           Background="{Binding Color, Converter={StaticResource ToneToSoft}}" HorizontalAlignment="Left" Padding="6,2"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Expander.Header>
+                                    <StackPanel Margin="18,4,0,4">
+                                        <ItemsControl x:Name="StepDetails" ItemsSource="{Binding Details}" KeyboardNavigation.TabNavigation="Continue"
+                                                      AutomationProperties.Name="Подробности шага">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" Style="{StaticResource ComparisonReading}" Margin="0,4" TextWrapping="Wrap"
+                                                               AutomationProperties.ItemStatus="{Binding DataContext.Title, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock x:Name="EmptyDetails" Text="В отчёте нет подробностей об этом шаге."
+                                                   Style="{StaticResource ComparisonReading}" AutomationProperties.ItemStatus="{Binding Title}"/>
+                                    </StackPanel>
+                                </Expander>
+                                <DataTemplate.Triggers>
+                                    <Trigger SourceName="StepDetails" Property="HasItems" Value="True">
+                                        <Setter TargetName="EmptyDetails" Property="Visibility" Value="Collapsed"/>
+                                    </Trigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
-            </Border>
-            <TextBlock Text="Распределение" Style="{StaticResource SectionTitle}"/>
-            <Border Style="{StaticResource Card}">
-                <c:HistogramChart Height="200" Primary="{Binding BeforeFrames}" Secondary="{Binding AfterFrames}"
-                                  PrimaryBrush="{DynamicResource TextFillColorTertiaryBrush}" SecondaryBrush="{DynamicResource AccentFillColorDefaultBrush}"/>
-            </Border>
 
-            <StackPanel Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}">
-                <TextBlock Text="Что изменено" Style="{StaticResource SectionTitle}"/>
-                <ItemsControl ItemsSource="{Binding AppliedFixes}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch">
-                                <Expander.Header>
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="Откатить" Margin="12,0,0,0" CommandParameter="{Binding}"
-                                                Command="{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                Visibility="{Binding RolledBack, Converter={StaticResource InvBoolToVis}}"/>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                            <TextBlock Text="{Binding StatusText}" Style="{StaticResource Caption}"/>
+                <StackPanel Visibility="{Binding Cards.Count, Converter={StaticResource CountToVis}}">
+                    <TextBlock x:Name="ComparisonMetrics" Text="{Binding MetricHeading}" Style="{StaticResource ComparisonHeading}"
+                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                               AutomationProperties.AccessKey="Alt+П"/>
+                    <TextBlock Text="Прочерк означает, что значения нет. Это не ноль." Style="{StaticResource Body}" Margin="0,0,0,8"
+                               Visibility="{Binding ShowVerdict, Converter={StaticResource InvBoolToVis}}"/>
+                    <ItemsControl ItemsSource="{Binding Cards}" Margin="-4,0,-4,0" KeyboardNavigation.TabNavigation="Continue"
+                                  AutomationProperties.Name="{Binding MetricHeading}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource Card}" Margin="4,0,4,8" Padding="14,12">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" Style="{StaticResource ComparisonReading}" FontWeight="SemiBold"
+                                                   AutomationProperties.HeadingLevel="Level3"
+                                                   AutomationProperties.ItemStatus="{Binding DataContext.MetricHeading, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                                            <AutomationProperties.HelpText>
+                                                <MultiBinding StringFormat="{}{0}: {1} {2}. {3}: {4} {2}.">
+                                                    <Binding Path="DataContext.BeforeCaption" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                    <Binding Path="Before"/>
+                                                    <Binding Path="Unit"/>
+                                                    <Binding Path="DataContext.AfterCaption" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                    <Binding Path="After"/>
+                                                </MultiBinding>
+                                            </AutomationProperties.HelpText>
+                                        </TextBlock>
+                                        <Grid Margin="0,8,0,2">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <Border Grid.ColumnSpan="2" Style="{StaticResource SeriesRowSurface}" Margin="0,0,0,3"/>
+                                            <Border Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource SeriesRowSurface}"/>
+
+                                            <TextBlock Text="{Binding DataContext.BeforeCaption, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       Style="{StaticResource Secondary}" VerticalAlignment="Center" Margin="10,4,10,4"/>
+                                            <TextBlock Grid.Column="1" Style="{StaticResource StatValue}" FontSize="20" Margin="0,4,8,4" TextWrapping="Wrap">
+                                                <Run Text="{Binding Before, Mode=OneWay}"/>
+                                                <Run Text="{Binding Unit, Mode=OneWay}" FontSize="12" FontWeight="Normal"/>
+                                            </TextBlock>
+                                            <TextBlock Grid.Row="1" Text="{Binding DataContext.AfterCaption, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       Style="{StaticResource Secondary}" VerticalAlignment="Center" Margin="10,4,10,4"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource StatValue}" FontSize="20" Margin="0,4,8,4" TextWrapping="Wrap">
+                                                <Run Text="{Binding After, Mode=OneWay}"/>
+                                                <Run Text="{Binding Unit, Mode=OneWay}" FontSize="12" FontWeight="Normal"/>
+                                            </TextBlock>
+                                        </Grid>
+                                        <StackPanel Margin="0,6,0,0" Visibility="{Binding DataContext.ShowVerdict, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVis}}">
+                                            <DockPanel>
+                                                <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
+                                                <TextBlock Style="{StaticResource ComparisonReading}" AutomationProperties.HelpText="{Binding Ci}">
+                                                    <Run Text="{Binding Delta, Mode=OneWay}" FontWeight="SemiBold"/>
+                                                    <Run Text="{Binding VerdictText, Mode=OneWay}"/>
+                                                </TextBlock>
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding Ci}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
                                         </StackPanel>
-                                    </DockPanel>
-                                </Expander.Header>
-                                <TextBlock Text="{Binding Changes}" Style="{StaticResource Mono}" Margin="18,4,0,4"/>
-                            </Expander>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="Чем выше FPS и короче интервалы в мс, тем лучше. 1 % low и 0,1 % low отражают самые медленные кадры. В отдельном прогоне примерно 95 % интервалов не превышают p95, а 99 % не превышают p99."
+                               Style="{StaticResource Caption}"/>
+                    <TextBlock Text="ДИ — доверительный интервал. До стрелки указан интервал первой серии, после неё — второй."
+                               Style="{StaticResource Caption}" Visibility="{Binding ShowVerdict, Converter={StaticResource BoolToVis}}"/>
+                </StackPanel>
+                <TextBlock Text="{Binding FlipText}" Style="{StaticResource Body}" Margin="0,8,0,0" Visibility="{Binding FlipText, Converter={StaticResource StrToVis}}"/>
 
-            <WrapPanel Margin="0,16,0,0">
-                <Button Style="{StaticResource AccentButton}" Content="Готово" Command="{Binding FinishCommand}" Margin="0,0,8,8"/>
-                <Button Content="Отчёт в HTML" Command="{Binding ExportHtmlCommand}" Margin="0,0,8,8"/>
-                <Button Content="Кадры в CSV" Command="{Binding ExportCsvCommand}" Margin="0,0,8,8"/>
-                <Button Content="Откатить всё" Command="{Binding RollbackSessionCommand}" Margin="0,0,8,8"
-                        Visibility="{Binding IsAb, Converter={StaticResource InvBoolToVis}}"/>
-            </WrapPanel>
-            <TextBlock Text="Результат хуже, чем было, — рекомендуется откатить." Style="{StaticResource Caption}" Foreground="{DynamicResource SystemFillColorCriticalBrush}"
-                       Visibility="{Binding SuggestRollback, Converter={StaticResource BoolToVis}}"/>
-        </StackPanel>
-    </ScrollViewer>
+                <StackPanel Visibility="{Binding HasCharts, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="Отдельные прогоны" Style="{StaticResource ComparisonHeading}"/>
+                    <TextBlock Style="{StaticResource ComparisonReading}" Margin="0,0,0,10"
+                               Text="Для каждой доступной серии показан один прогон, а не среднее по серии. Его номер совпадает с номером в CSV. По одному графику нельзя судить об эффекте настройки."/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="Время между кадрами" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                            <DockPanel Margin="0,8,0,0" Visibility="{Binding BeforeLabel, Converter={StaticResource StrToVis}}">
+                                <Rectangle Width="12" Height="12" RadiusX="2" RadiusY="2" Margin="0,4,8,0" VerticalAlignment="Top" Fill="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding BeforeLabel}" Style="{StaticResource Strong}"/>
+                                    <TextBlock Text="{Binding BeforePlotDetails}" Style="{StaticResource ComparisonReading}"
+                                               AutomationProperties.ItemStatus="{Binding BeforeLabel}"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Margin="0,8,0,0" Visibility="{Binding AfterLabel, Converter={StaticResource StrToVis}}">
+                                <Rectangle Width="12" Height="12" RadiusX="2" RadiusY="2" Margin="0,4,8,0" VerticalAlignment="Top" Fill="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding AfterLabel}" Style="{StaticResource Strong}"/>
+                                    <TextBlock Text="{Binding AfterPlotDetails}" Style="{StaticResource ComparisonReading}"
+                                               AutomationProperties.ItemStatus="{Binding AfterLabel}"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBlock Text="Если у верхней отметки стоит ≥, часть пиков выходит за шкалу. В подписях указаны реальные максимумы." Style="{StaticResource ComparisonReading}" Margin="0,8,0,4"/>
+                            <c:FrameTimeChart Height="210" Margin="8,10,18,0" Primary="{Binding BeforeFrames}" Secondary="{Binding AfterFrames}"
+                                              PrimaryBrush="{DynamicResource TextFillColorSecondaryBrush}" SecondaryBrush="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                              AutomationProperties.Name="Интервалы между кадрами в миллисекундах по времени прогона в секундах"/>
+                            <TextBlock Style="{StaticResource ComparisonReading}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                       Text="По горизонтали: время с начала прогона (с).&#x0A;По вертикали: интервал между кадрами (мс). Чем выше пик, тем длиннее пауза.">
+                                <AutomationProperties.ItemStatus>
+                                    <MultiBinding StringFormat="Время между кадрами. {0}&#x0A;{1}">
+                                        <Binding Path="BeforeLabel" Mode="OneWay" TargetNullValue="" FallbackValue=""/>
+                                        <Binding Path="AfterLabel" Mode="OneWay" TargetNullValue="" FallbackValue=""/>
+                                    </MultiBinding>
+                                </AutomationProperties.ItemStatus>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="Распределение интервалов" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                            <WrapPanel Margin="0,2,0,6">
+                                <DockPanel Margin="0,2,16,2" Visibility="{Binding BeforeLabel, Converter={StaticResource StrToVis}}">
+                                    <Rectangle Width="12" Height="12" RadiusX="2" RadiusY="2" Margin="0,0,8,0" Fill="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    <TextBlock Text="{Binding BeforeLabel}" Style="{StaticResource Body}"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,2,0,2" Visibility="{Binding AfterLabel, Converter={StaticResource StrToVis}}">
+                                    <Rectangle Width="12" Height="12" RadiusX="2" RadiusY="2" Margin="0,0,8,0" Fill="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    <TextBlock Text="{Binding AfterLabel}" Style="{StaticResource Body}"/>
+                                </DockPanel>
+                            </WrapPanel>
+                            <TextBlock Text="Интервалы вне шкалы не показаны столбцами, но учитываются в общем числе кадров. Поэтому сумма долей может быть меньше 100 %. Все интервалы доступны в CSV."
+                                       Style="{StaticResource ComparisonReading}" Margin="0,8,0,4"/>
+                            <c:HistogramChart Height="185" Margin="8,4,22,0" Primary="{Binding BeforeFrames}" Secondary="{Binding AfterFrames}"
+                                              PrimaryBrush="{DynamicResource TextFillColorSecondaryBrush}" SecondaryBrush="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                              AutomationProperties.Name="Доля интервалов в процентах по длительности в миллисекундах"/>
+                            <TextBlock Style="{StaticResource ComparisonReading}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                       Text="По горизонтали: длительность интервала (мс).&#x0A;По вертикали: доля интервалов этого диапазона среди всех интервалов прогона (%). Если в группе два столбца, они идут слева направо в порядке подписей.">
+                                <AutomationProperties.ItemStatus>
+                                    <MultiBinding StringFormat="Распределение интервалов. {0}&#x0A;{1}">
+                                        <Binding Path="BeforeLabel" Mode="OneWay" TargetNullValue="" FallbackValue=""/>
+                                        <Binding Path="AfterLabel" Mode="OneWay" TargetNullValue="" FallbackValue=""/>
+                                    </MultiBinding>
+                                </AutomationProperties.ItemStatus>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <TextBlock Text="Отчёты" Style="{StaticResource ComparisonHeading}"/>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="Копия для передачи" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                        <TextBlock x:Name="CopyScope" Style="{StaticResource ComparisonReading}" Margin="0,4,0,8"
+                                   Text="В копии нет путей, ссылок, заметок и текста журнала. Она не анонимна: модели устройств и замеры остаются. Файл сохраняется на компьютере без отправки."/>
+                        <StackPanel Style="{StaticResource ComparisonActions}">
+                            <Button HorizontalAlignment="Left" Content="Сохранить сокращённый HTML" Command="{Binding ExportRedactedHtmlCommand}"
+                                    AutomationProperties.HelpText="{Binding ElementName=CopyScope, Path=Text}" FocusVisualStyle="{StaticResource FocusRing}"/>
+                            <Button Style="{StaticResource LinkButton}" Content="{Binding RevealCopyText}" Command="{Binding RevealRedactedCopyCommand}"
+                                    Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="{Binding RevealCopyText, Converter={StaticResource StrToVis}}"/>
+                        </StackPanel>
+                        <Border Style="{StaticResource Divider}"/>
+                        <TextBlock Text="Файлы для себя" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                        <TextBlock x:Name="FullScope" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"
+                                   Text="Полный HTML может содержать имена, пути и записи журнала. Для передачи используйте сокращённую копию."/>
+                        <TextBlock Text="CSV содержит исходные интервалы в мс, включая прогоны, исключённые из расчёта."
+                                   Style="{StaticResource ComparisonReading}" Visibility="{Binding HasCsvFrames, Converter={StaticResource BoolToVis}}"/>
+                        <StackPanel Style="{StaticResource ComparisonActions}">
+                            <WrapPanel>
+                                <Button Content="Открыть полный HTML" Command="{Binding ExportHtmlCommand}" Margin="0,8,8,0"
+                                        AutomationProperties.HelpText="{Binding ElementName=FullScope, Path=Text}" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                <Button Content="Кадры в CSV" Command="{Binding ExportCsvCommand}" Margin="0,8,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                        Visibility="{Binding HasCsvFrames, Converter={StaticResource BoolToVis}}"
+                                        AutomationProperties.HelpText="Сохранить все записанные интервалы в миллисекундах, включая исключённые прогоны."/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}">
+                    <TextBlock Text="Журнал изменений сессии" Style="{StaticResource ComparisonHeading}"/>
+                    <TextBlock Text="Откройте строку, чтобы сверить значения. Запись не подтверждает, что настройка действует. «Снято с учёта» не всегда означает возврат старого значения."
+                               Style="{StaticResource ComparisonReading}" Margin="0,0,0,8"/>
+                    <TextBlock Text="Здесь показаны изменения всей сессии, а не только текущего теста A/B." Margin="0,0,0,8"
+                               Style="{StaticResource ComparisonReading}" Visibility="{Binding IsAb, Converter={StaticResource BoolToVis}}"/>
+                    <ItemsControl ItemsSource="{Binding AppliedFixes}" KeyboardNavigation.TabNavigation="Continue"
+                                  AutomationProperties.Name="Журнал изменений сессии">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,0,0,12">
+                                    <Expander AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding StatusText}">
+                                        <Expander.Header>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
+                                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Body}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Expander.Header>
+                                        <TextBlock Text="{Binding Changes}" Style="{StaticResource ComparisonReading}" FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap"/>
+                                    </Expander>
+                                    <StackPanel Margin="0,6,0,0" Style="{StaticResource ComparisonActions}"
+                                                Visibility="{Binding RolledBack, Converter={StaticResource InvBoolToVis}}">
+                                        <Button Content="Откатить эту настройку…" CommandParameter="{Binding}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                HorizontalAlignment="Left" MinHeight="34" AutomationProperties.HelpText="После подтверждения откат касается только этой настройки в данной сессии. Удалённые файлы не восстановятся."
+                                                AutomationProperties.Name="{Binding Title, StringFormat='Откатить изменение: {0}'}"
+                                                Command="{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="1" Style="{StaticResource ActionBar}">
+            <StackPanel MaxWidth="{StaticResource ContentMaxWidth}">
+                <!-- Клавиша доступа ведёт к сводке, но не запускает завершение или откат. -->
+                <DockPanel>
+                    <Label Content="_Действия" Target="{Binding ElementName=SessionJournalSummary}" Padding="0,0,12,0"
+                           VerticalAlignment="Top" FontWeight="SemiBold" ToolTip="Alt+Д: к сводке журнала. Tab: перейти к кнопкам."/>
+                    <TextBlock x:Name="SessionJournalSummary" Text="{Binding FixedSummary}" Style="{StaticResource ComparisonReading}"
+                               AutomationProperties.AccessKey="Alt+Д" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+                <TextBlock Text="Откат касается настроек. Он не вернёт удалённые файлы и кэш." Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                           Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}"/>
+                <TextBlock Text="Запрос на откат ещё не завершён. Остальные действия временно недоступны."
+                           AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Strong}">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding RollbackFixCommand.IsRunning}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding RollbackSessionCommand.IsRunning}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <StackPanel Style="{StaticResource ComparisonActions}">
+                    <WrapPanel>
+                        <Button Style="{StaticResource AccentButton}" Content="Готово · в историю" Command="{Binding FinishCommand}" Margin="0,8,12,0"
+                                AutomationProperties.HelpText="Перейти к истории без отката изменений."/>
+                        <Grid Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}">
+                            <Button Content="Откатить изменения сессии…" Command="{Binding RollbackSessionCommand}" Margin="0,8,0,0"
+                                    AutomationProperties.HelpText="После подтверждения Opti попробует вернуть настройки всей этой сессии. Удалённые файлы не восстановятся."
+                                    FocusVisualStyle="{StaticResource FocusRing}" Visibility="{Binding IsAb, Converter={StaticResource InvBoolToVis}}"/>
+                        </Grid>
+                    </WrapPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
 </UserControl>

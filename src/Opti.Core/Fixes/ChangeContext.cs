@@ -7,7 +7,7 @@ namespace Opti.Core.Fixes;
 /// Гарантии:
 ///  1) исходное значение читается и пишется в журнал ДО изменения;
 ///  2) если прочитать/записать исходное не удалось — изменение не выполняется;
-///  3) исходное фиксируется один раз: повторное применение не затирает оригинал.
+///  3) храним и исходное значение цепочки, и фактическое состояние перед каждым изменением.
 /// </summary>
 public sealed class ChangeContext
 {
@@ -40,33 +40,84 @@ public sealed class ChangeContext
     public StateValue Read(ChangeType type, string target) => _backends.Get(type).Read(target);
 
     /// <summary>Устанавливает значение с журналированием. Возвращает null, если значение уже такое.</summary>
-    public ChangeRecord? Set(ChangeType type, string target, StateValue value)
+    public ChangeRecord? Set(ChangeType type, string target, StateValue value, long? restoreDriftId = null) =>
+        SetCore(type, target, value, restoreDriftId, expected: null);
+
+    /// <summary>
+    /// Требует отсутствия настройки при чтении исходного состояния для журнала.
+    /// Это не атомарная операция: система может измениться между чтением и записью.
+    /// </summary>
+    public ChangeRecord? SetIfMissing(ChangeType type, string target, StateValue value) =>
+        SetIfCurrent(type, target, StateValue.Missing, value);
+
+    /// <summary>Точное совпадение типа и значения при чтении для журнала. Не атомарная операция.</summary>
+    public ChangeRecord? SetIfCurrent(ChangeType type, string target, StateValue expected, StateValue value) =>
+        SetCore(type, target, value, null, expected ?? throw new ArgumentNullException(nameof(expected)));
+
+    private ChangeRecord? SetCore(ChangeType type, string target, StateValue value, long? restoreDriftId, StateValue? expected)
     {
         var backend = _backends.Get(type);
         StateValue current;
         try { current = backend.Read(target); }
         catch (Exception ex) { throw new ChangeAbortedException($"Не удалось прочитать исходное значение {type} {target}: {ex.Message}", ex); }
 
-        if (current == value) return null;
+        // Даже совпадающее новое значение мог выбрать пользователь. Не присваиваем его себе.
+        // Два чтения файла создают разные пути копий: сверяем их байты, не декодированный текст.
+        if (expected is not null && current != expected &&
+            !(type == ChangeType.File && expected is { Exists: true, Kind: "BackupPath" } &&
+              current is { Exists: true, Kind: "BackupPath" } && backend.SameValue(current, expected)))
+            throw new ChangeAbortedException(expected == StateValue.Missing
+                ? "После проверки появилась настройка. Повторите анализ перед изменением."
+                : "Настройка изменилась после проверки. Повторите анализ перед изменением.");
 
-        var original = _journal.GetActiveOriginal(type, target) ?? current;
-        var record = new ChangeRecord
+        ChangeRecord record;
+        try
         {
-            FixId = FixId, Type = type, Target = target,
-            Before = original, After = value, SessionId = SessionId,
-        };
-        try { record.Id = _journal.Append(record); }
+            if (backend.SameValue(current, value)) return null;
+            var parent = _journal.GetActiveLatest(type, target);
+            // Между применениями значение могли поменять вручную. Такая правка — новое основание,
+            // а не часть старой цепочки. Исключение: явное восстановление того же исправления (DriftService).
+            if (restoreDriftId is not null && (parent?.Id != restoreDriftId || parent.After != value))
+                throw new InvalidOperationException("Список изменений устарел. Повторите проверку.");
+            if (parent is not null && restoreDriftId is null && !backend.SameValue(current, parent.After))
+                parent = null;
+            record = new ChangeRecord
+            {
+                FixId = FixId, Type = type, Target = target, SessionId = SessionId,
+                Before = parent?.Before ?? current, Previous = current, ParentId = parent?.Id, After = value,
+            };
+            record.Id = _journal.Append(record);
+        }
         catch (Exception ex) { throw new ChangeAbortedException($"Не удалось сохранить исходное значение в журнал: {ex.Message}", ex); }
 
         try { backend.Write(target, value); }
         catch (Exception ex)
         {
-            // изменение не произошло — запись в журнале не нужна
-            _journal.Remove(record.Id);
-            throw new ChangeAbortedException($"Не удалось изменить {type} {target}: {ex.Message}", ex);
+            // Сбой мог произойти и после изменения (например, на втором вызове powercfg).
+            // Удалить запись можно, только если удалось подтвердить, что исходное состояние сохранено.
+            var message = $"Не удалось изменить {type} {target}: {ex.Message}";
+            var removed = false;
+            try
+            {
+                if (backend.IsCurrent(target, current))
+                {
+                    _journal.Remove(record.Id);
+                    removed = true;
+                }
+            }
+            catch (Exception check)
+            {
+                message += $" | Не удалось проверить состояние или снять запись журнала: {check.Message}";
+            }
+            if (!removed)
+            {
+                _records.Add(record);
+                _unverified.Add(record);
+            }
+            throw new ChangeAbortedException(message, ex);
         }
         _records.Add(record);
-        try { if (backend.Read(target) != value) _unverified.Add(record); }
+        try { if (!backend.IsCurrent(target, value)) _unverified.Add(record); }
         catch { _unverified.Add(record); }
         return record;
     }

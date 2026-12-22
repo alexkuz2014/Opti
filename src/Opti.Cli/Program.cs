@@ -3,13 +3,18 @@ using Opti.Cli;
 
 // Синтетический тест встроен: opti-cli.exe --bench …
 if (Opti.Bench.BenchProgram.IsBenchInvocation(args)) return Opti.Bench.BenchProgram.Run(args);
-Opti.Fixes.Backends.OptiPaths.MigrateLegacyData();
 
 Console.OutputEncoding = Encoding.UTF8;
 var a = new Args(args);
 
 try
 {
+    // Importing historical files is a write and belongs only to stateful, explicit operations.
+    if (OperatingSystem.IsWindows() &&
+        (a.Command is "run" or "apply" or "measure" or "ab" or "resume" or "rollback"
+         || a.Command == "verify" && a.Enabled("restore")))
+        Opti.Fixes.Backends.OptiPaths.MigrateLegacyData();
+
     return a.Command switch
     {
         "run" => await Commands.Run(a),
@@ -32,7 +37,7 @@ try
     };
 }
 catch (Exception ex) when (ex is PlatformNotSupportedException or UnauthorizedAccessException or FileNotFoundException
-                               or ArgumentException or InvalidOperationException or OperationCanceledException or TimeoutException)
+                               or ArgumentException or InvalidOperationException or InvalidDataException or OperationCanceledException or TimeoutException)
 {
     Output.Color(ConsoleColor.Red, "Ошибка: " + ex.Message + "\n");
     return 2;

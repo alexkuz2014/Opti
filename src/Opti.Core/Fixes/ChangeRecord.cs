@@ -24,7 +24,12 @@ public sealed class ChangeRecord
     public required ChangeType Type { get; init; }
     /// <summary>Адрес настройки. Формат зависит от Type (см. бэкенды).</summary>
     public required string Target { get; init; }
+    /// <summary>Исходное значение всей цепочки. Не меняется при повторном применении.</summary>
     public required StateValue Before { get; init; }
+    /// <summary>Фактическое значение перед этой записью. null только в старом журнале; отсутствие настройки — Missing.</summary>
+    public StateValue? Previous { get; init; }
+    /// <summary>Слой, перекрытый этой записью; null в начале цепочки и у старых записей.</summary>
+    public long? ParentId { get; init; }
     public required StateValue After { get; init; }
     public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.Now;
     public required string SessionId { get; init; }

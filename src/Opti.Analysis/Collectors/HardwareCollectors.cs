@@ -14,18 +14,7 @@ public sealed class DeviceCollector : ICollector
 
     public void Collect(SystemProfile p)
     {
-        var cs = Wmi.Query("SELECT Manufacturer, Model, PCSystemType, HypervisorPresent FROM Win32_ComputerSystem").FirstOrDefault();
-        p.Device.Manufacturer = cs?.Str("Manufacturer");
-        p.Device.Model = cs?.Str("Model");
-        p.Security.HypervisorPresent = cs?.Bool("HypervisorPresent");
-
-        var chassis = Wmi.Query("SELECT ChassisTypes FROM Win32_SystemEnclosure").FirstOrDefault();
-        bool chassisLaptop = chassis?["ChassisTypes"] is ushort[] types && types.Any(t => LaptopChassis.Contains(t));
-        bool mobile = cs?.Long("PCSystemType") == 2;
-        var (lid, _) = PowerNative.GetCapabilities();
-        var (_, hasBattery, _) = PowerNative.GetStatus();
-        p.Device.HasBattery = hasBattery || Wmi.Query("SELECT Name FROM Win32_Battery").Count > 0;
-        p.Device.IsLaptop = chassisLaptop || mobile || (lid == true && p.Device.HasBattery);
+        Classify(p, () => ReadFormFactor(p));
 
         var bios = Wmi.Query("SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS").FirstOrDefault();
         p.Device.BiosVersion = bios?.Str("SMBIOSBIOSVersion");
@@ -33,6 +22,39 @@ public sealed class DeviceCollector : ICollector
 
         var id = $"{p.Device.Manufacturer} {p.Device.Model}".ToLowerInvariant();
         p.Device.IsVirtualMachine = id.Contains("virtual") || id.Contains("vmware") || id.Contains("qemu") || id.Contains("virtualbox") || id.Contains("kvm");
+    }
+
+    internal readonly record struct FormFactor(long? SystemType, ushort[]? Chassis, bool? Lid, bool HasBattery,
+        bool NoBatteryConfirmed, bool Unique);
+
+    private static FormFactor ReadFormFactor(SystemProfile p)
+    {
+        var systems = Wmi.Query("SELECT Manufacturer, Model, PCSystemType, HypervisorPresent FROM Win32_ComputerSystem");
+        var cs = systems.FirstOrDefault();
+        p.Device.Manufacturer = cs?.Str("Manufacturer");
+        p.Device.Model = cs?.Str("Model");
+        p.Security.HypervisorPresent = cs?.Bool("HypervisorPresent");
+
+        var enclosures = Wmi.Query("SELECT ChassisTypes FROM Win32_SystemEnclosure");
+        var chassis = enclosures.FirstOrDefault()?["ChassisTypes"] as ushort[];
+        var systemType = cs?.Long("PCSystemType");
+        var (lid, _) = PowerNative.GetCapabilities();
+        var (_, hasBattery, _) = PowerNative.GetStatus(out bool absent);
+        hasBattery = hasBattery || Wmi.Query("SELECT Name FROM Win32_Battery").Count > 0;
+        return new(systemType, chassis, lid, hasBattery, absent, systems.Count == 1 && enclosures.Count == 1);
+    }
+
+    internal static void Classify(SystemProfile p, Func<FormFactor> read)
+    {
+        // Если чтение прервётся, два false по умолчанию не разрешают настройки только для настольного ПК.
+        p.Device.FormFactorUnverified = true;
+        var data = read();
+        p.Device.HasBattery = data.HasBattery;
+        p.Device.IsLaptop = data.Chassis?.Any(t => LaptopChassis.Contains(t)) == true || data.SystemType == 2
+            || (data.Lid == true && data.HasBattery);
+        bool desktop = data.Unique && data.SystemType == 1 && data.Lid == false && data.NoBatteryConfirmed
+            && data.Chassis is [3 or 4 or 5 or 6 or 7 or 13 or 15 or 35 or 36];
+        p.Device.FormFactorUnverified = !p.Device.IsLaptop && !p.Device.HasBattery && !desktop;
     }
 }
 
@@ -93,19 +115,42 @@ public sealed class CpuCollector : ICollector
 
     public void Collect(SystemProfile p)
     {
-        var cpus = Wmi.Query("SELECT Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed FROM Win32_Processor");
+        p.Cpu.Cores = p.Cpu.Threads = 0;
+        var cpus = Wmi.Query("SELECT DeviceID, Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed FROM Win32_Processor");
+        MergeTopology(p, cpus.Select(c => (c.Str("DeviceID"), c.Long("NumberOfCores"), c.Long("NumberOfLogicalProcessors"))).ToArray());
         var first = cpus.FirstOrDefault();
         if (first is null) return;
         p.Cpu.Name = first.Str("Name");
         var man = first.Str("Manufacturer") ?? "";
         p.Cpu.Vendor = man.Contains("Intel", StringComparison.OrdinalIgnoreCase) ? CpuVendor.Intel
                      : man.Contains("AMD", StringComparison.OrdinalIgnoreCase) ? CpuVendor.Amd : CpuVendor.Other;
-        p.Cpu.Cores = (int)cpus.Sum(c => c.Long("NumberOfCores") ?? 0);
-        p.Cpu.Threads = (int)cpus.Sum(c => c.Long("NumberOfLogicalProcessors") ?? 0);
         p.Cpu.MaxClockMhz = (int)(first.Long("MaxClockSpeed") ?? 0);
         p.Cpu.CurrentClockMhz = (int?)first.Long("CurrentClockSpeed");
         var perf = Wmi.Query("SELECT PercentProcessorPerformance FROM Win32_PerfFormattedData_Counters_ProcessorInformation WHERE Name='_Total'").FirstOrDefault();
         p.Cpu.PerformancePercent = perf?.Long("PercentProcessorPerformance");
+    }
+
+    internal static void MergeTopology(SystemProfile p, IReadOnlyList<(string? DeviceId, long? Cores, long? Logical)> rows)
+    {
+        // Win32_Processor сообщает числа по экземпляру. При нескольких строках
+        // DeviceID нужен только для проверки уникальности, в профиль его не записываем.
+        bool distinct = rows.Count == 1 || (rows.Count > 1 && rows.All(r => !string.IsNullOrWhiteSpace(r.DeviceId))
+            && rows.Select(r => r.DeviceId!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() == rows.Count);
+        p.Cpu.Cores = distinct ? Total(rows.Select(r => r.Cores)) : 0;
+        p.Cpu.Threads = distinct ? Total(rows.Select(r => r.Logical)) : 0;
+        if (p.Cpu.Cores == 0 || p.Cpu.Threads == 0)
+            p.CollectorErrors.Add("Процессор: не удалось подтвердить общее число ядер или логических процессоров по данным Windows.");
+
+        static int Total(IEnumerable<long?> counts)
+        {
+            int sum = 0;
+            foreach (var count in counts)
+            {
+                if (count is not { } value || value <= 0 || value > int.MaxValue - sum) return 0;
+                sum += (int)value;
+            }
+            return sum;
+        }
     }
 }
 
@@ -216,9 +261,11 @@ public sealed partial class MemoryCollector : ICollector
 
     public void Collect(SystemProfile p)
     {
-        var os = Wmi.Query("SELECT TotalVisibleMemorySize, FreePhysicalMemory FROM Win32_OperatingSystem").FirstOrDefault();
-        p.Memory.TotalMb = (os?.Long("TotalVisibleMemorySize") ?? 0) / 1024;
-        p.Memory.AvailableMb = (os?.Long("FreePhysicalMemory") ?? 0) / 1024;
+        ReadPressure(p, ReadCurrentPressure, () =>
+        {
+            using var os = Wmi.Query("SELECT TotalVisibleMemorySize, FreePhysicalMemory FROM Win32_OperatingSystem").SingleOrDefault();
+            return (os?.Long("TotalVisibleMemorySize"), os?.Long("FreePhysicalMemory"));
+        });
 
         var channels = new HashSet<string>();
         foreach (var m in Wmi.Query("SELECT Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, BankLabel, PartNumber, Manufacturer FROM Win32_PhysicalMemory"))
@@ -244,6 +291,67 @@ public sealed partial class MemoryCollector : ICollector
             .GroupBy(x => x.ProcessName, StringComparer.OrdinalIgnoreCase)
             .Select(g => new ProcessUsage { Name = g.Key, WorkingSetMb = g.Sum(x => x.Item2) / (1024 * 1024) })
             .OrderByDescending(x => x.WorkingSetMb).Take(10).ToList();
+    }
+
+    /// <summary>Один локальный замер, без новых запросов WMI и без изменения настроек.</summary>
+    public static MemoryPressureSnapshot? ReadCurrentPressure() =>
+        ReadPressureSnapshot(MemoryNative.ReadPerformance, TimeProvider.System);
+
+    internal static MemoryPressureSnapshot? ReadPressureSnapshot(Func<MemoryPerformanceReading?> query, TimeProvider clock)
+    {
+        try
+        {
+            return query() is { } reading ? new MemoryPressureSnapshot(clock.GetUtcNow(),
+                reading.PhysicalTotalBytes, reading.PhysicalAvailableBytes, reading.CommitTotalBytes, reading.CommitLimitBytes)
+                : null;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException
+            or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
+    internal static void ReadPressure(SystemProfile p, Func<MemoryPressureSnapshot?> query,
+        Func<(long? TotalKb, long? FreeKb)> fallback)
+    {
+        const long mib = 1024 * 1024;
+        p.Memory.Pressure = query();
+        if (p.Memory.Pressure is { PhysicalAvailablePercent: not null } reading)
+        {
+            p.Memory.TotalMb = reading.PhysicalTotalBytes!.Value / mib;
+            p.Memory.AvailableMb = reading.PhysicalAvailableBytes!.Value / mib;
+            return;
+        }
+
+        ReadAvailability(p, fallback);
+        if (p.Memory.TotalMb <= 0 && p.Memory.Pressure?.PhysicalTotalBytes is > 0 and var physical)
+            p.Memory.TotalMb = physical / mib;
+    }
+
+    internal static void ReadAvailability(SystemProfile p, Func<(long? TotalKb, long? FreeKb)> query)
+    {
+        p.Memory.TotalMb = 0;
+        p.Memory.AvailableMb = null;
+        try
+        {
+            var (total, free) = query();
+            if (total is >= 1024)
+            {
+                p.Memory.TotalMb = total.Value / 1024;
+                // Сверяем исходные КБ до округления: -1 и объём сверх общего не становятся замерами.
+                if (free is >= 0 && free <= total)
+                {
+                    p.Memory.AvailableMb = free.Value / 1024;
+                    return;
+                }
+            }
+            p.CollectorErrors.Add("Память: недостаточно данных Windows для расчёта доли доступной ОЗУ.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            p.CollectorErrors.Add($"Память: не удалось проверить доступный объём ({ex.GetType().Name}).");
+        }
     }
 
     public static string? ChannelOf(string? label)

@@ -14,11 +14,22 @@ namespace Opti.Fixes.Backends;
 public sealed partial class WindowsPowerBackend : IStateBackend
 {
     private readonly ProcessRunner _runner;
-    public WindowsPowerBackend(ProcessRunner? runner = null) => _runner = runner ?? ProcessRunner.Instance;
+    private readonly Func<bool?> _observeAcLinePower;
+    public WindowsPowerBackend(ProcessRunner? runner = null)
+        : this(runner, static () => PowerNative.GetStatus().OnAc) { }
+
+    internal WindowsPowerBackend(ProcessRunner? runner, Func<bool?> observeAcLinePower)
+    {
+        _runner = runner ?? ProcessRunner.Instance;
+        _observeAcLinePower = observeAcLinePower;
+    }
+
     public ChangeType Type => ChangeType.PowerSetting;
 
     public StateValue Read(string target)
     {
+        if (target == Targets.AcLinePower)
+            return _observeAcLinePower() is { } online ? StateValue.DWord(online ? 1u : 0u) : StateValue.Missing;
         if (target == Targets.ActiveScheme)
             return StateValue.Str(GetActiveScheme());
         if (target == Targets.PowerOverlay)
@@ -33,6 +44,8 @@ public sealed partial class WindowsPowerBackend : IStateBackend
 
     public void Write(string target, StateValue value)
     {
+        if (target == Targets.AcLinePower)
+            throw new ArgumentException("Состояние питания доступно только для чтения.", nameof(target));
         if (target == Targets.ActiveScheme)
         {
             var guid = Guid.Parse(value.Value ?? throw new ArgumentException("Нужен GUID схемы")).ToString();
@@ -46,8 +59,8 @@ public sealed partial class WindowsPowerBackend : IStateBackend
         if (target == Targets.PowerOverlay)
         {
             if (!value.Exists) return;
-            if (PowerNative.GetStatus().OnAc == false)
-                throw new IOException("Компьютер работает от батареи — режим питания для сети сейчас изменить нельзя. Подключите зарядку и повторите.");
+            if (PowerNative.GetStatus().OnAc != true)
+                throw new IOException("Питание от сети не подтверждено. Проверьте подключение и повторите.");
             PowerNative.SetOverlay(Guid.Parse(value.Value!));
             return;
         }

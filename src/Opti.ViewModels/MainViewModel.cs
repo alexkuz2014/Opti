@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Opti.Core.Fixes;
 using Opti.Core.Strategy;
+using Opti.Workflow.Maximum;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -47,6 +49,7 @@ public sealed partial class MainViewModel : ObservableObject
         Tweaks = new TweaksViewModel(this);
         Game = new GameViewModel(this);
         Stutter = new StutterViewModel(this);
+        Resources = new ResourcesViewModel(this);
         Nav = new ObservableCollection<NavItem>
         {
             // Значки — глифы шрифта Segoe Fluent Icons / Segoe MDL2 Assets
@@ -60,6 +63,7 @@ public sealed partial class MainViewModel : ObservableObject
             new() { Title = "Фризы", Icon = "\uE916", Page = () => Stutter },
             new() { Title = "Очистка", Icon = "\uEA99", Page = () => Cleanup },
             new() { Title = "Программы", Icon = "\uE71D", Page = () => Software },
+            new() { Title = "Ресурсы", Icon = "\uE9D9", Page = () => Resources },
             new() { Title = "История", Icon = "\uE81C", Page = () => History, IsFooter = true },
             new() { Title = "Настройки", Icon = "\uE713", Page = () => SettingsPage, IsFooter = true },
         };
@@ -79,6 +83,7 @@ public sealed partial class MainViewModel : ObservableObject
     public TweaksViewModel Tweaks { get; }
     public GameViewModel Game { get; }
     public StutterViewModel Stutter { get; }
+    public ResourcesViewModel Resources { get; }
     public CompareViewModel? Compare { get; private set; }
     public ObservableCollection<NavItem> Nav { get; }
     public IEnumerable<NavItem> NavTop => Nav.Where(n => !n.IsFooter);
@@ -92,16 +97,30 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private string? _updateMessage;
     [ObservableProperty] private string? _updateUrl;
 
+    partial void OnCurrentPageChanged(PageViewModel? oldValue, PageViewModel newValue)
+    {
+        if (ReferenceEquals(oldValue, Resources) && !ReferenceEquals(newValue, Resources))
+            Resources.ClearFocusReview();
+    }
+
     partial void OnSessionChanged(TuneSession? value)
     {
+        // Результат и кнопки его отката привязаны к предыдущей сессии.
+        Compare = null;
         Nav[1].IsEnabled = value?.Profile is not null;
         Nav[2].IsEnabled = value?.Profile is not null;
-        Nav[3].IsEnabled = Compare is not null;
+        Nav[3].IsEnabled = false;
         Nav[4].IsEnabled = value?.Profile is not null;
         Home.Refresh();
     }
 
     public void Navigate(PageViewModel page)
+    {
+        PublishPage(page);
+        page.OnShown();
+    }
+
+    private void PublishPage(PageViewModel page)
     {
         CurrentPage = page;
         foreach (var n in Nav)
@@ -110,13 +129,19 @@ public sealed partial class MainViewModel : ObservableObject
             try { target = n.Page(); } catch { /* страница ещё не создана */ }
             n.IsActive = ReferenceEquals(target, page);
         }
-        page.OnShown();
     }
 
     [RelayCommand]
     private void NavigateTo(NavItem item)
     {
-        if (item.IsEnabled) Navigate(item.Page());
+        if (!item.IsEnabled) return;
+        // Только боковая панель. Внутренние переходы шага через Navigate остаются доступны.
+        if (Home.IsAnalyzing || IsOperationBusy || CurrentPage is MeasureViewModel { FinishCommand.IsRunning: true })
+        {
+            ShowMessage("Дождитесь окончания текущего шага или остановите его перед переходом.");
+            return;
+        }
+        Navigate(item.Page());
     }
 
     public void ShowMessage(string text, bool error = false)
@@ -137,6 +162,33 @@ public sealed partial class MainViewModel : ObservableObject
 
     [RelayCommand] private void CloseToast() => Toast = null;
 
+    // Окно остаётся доступным. Не ждём рабочий поток и не ставим закрытие в очередь.
+    private int _applyHolds;
+    internal IDisposable HoldForApply() => new ApplyHold(this);
+
+    private sealed class ApplyHold : IDisposable
+    {
+        private MainViewModel? _owner;
+        public ApplyHold(MainViewModel owner)
+        {
+            _owner = owner;
+            Interlocked.Increment(ref owner._applyHolds);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _owner, null) is { } owner)
+                Interlocked.Decrement(ref owner._applyHolds);
+        }
+    }
+
+    public bool TryDeferWindowClose()
+    {
+        if (Volatile.Read(ref _applyHolds) == 0) return false;
+        ShowMessage("Идёт применение настроек. Дождитесь завершения и закройте окно ещё раз. Закрытие не отменяет изменения.");
+        return true;
+    }
+
     [RelayCommand]
     private void OpenUpdate()
     {
@@ -155,11 +207,23 @@ public sealed partial class MainViewModel : ObservableObject
     public async Task InitializeAsync()
     {
         var wf = Services.Workflow;
-        var open = wf.Store.LatestOpen();
+        TuneSession? open;
+        try { open = wf.Store.LatestOpen(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Home.ReportHistoryIssue();
+            throw new InvalidOperationException("Историю не удалось безопасно проверить. Откройте раздел «История»; автоматическое продолжение приостановлено.", ex);
+        }
+        string? resumeWarning = null;
         if (open is not null)
         {
+            int notesBeforeResume = open.Notes.Count;
             Session = open;
-            if (open.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
+            if (open.ResumeSuppressedByRollback)
+            {
+                ShowMessage("Автоматическое продолжение приостановлено после запроса на откат. Проверьте сессию в «Истории».");
+            }
+            else if (open.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
             {
                 if (await Task.Run(() => wf.ResumeAbIfRebooted(open)))
                 {
@@ -175,29 +239,36 @@ public sealed partial class MainViewModel : ObservableObject
                 if (check is not null)
                 {
                     Session = open;
-                    if (open.AutoMode && check.Healthy && open.Before.Count > 0)
+                    if ((open.AutoMode && (!check.Healthy || open.FailedFixes.Count > 0)) || (check.Healthy && check.Verified == 0))
+                    {
+                        open.AutoMode = false;
+                        // Нет действующих записей: через «Продолжить» на главной сравнивать тоже нечего.
+                        if (check.Healthy && check.Verified == 0) open.SkipMeasure = true;
+                        wf.Store.Save(open);
+                    }
+                    if (open.AutoMode && !open.SkipMeasure && open.Before.Count > 0)
                     {
                         ShowMessage($"Перезагрузка выполнена, все изменения на месте ({check.Verified}). Продолжаю: замер после изменений.");
                         Navigate(MeasureViewModel.ForAfter(this, auto: true));
                     }
                     else
                     {
-                        var apply = new ApplyViewModel(this, report: null) { PostReboot = check };
+                        var apply = new ApplyViewModel(this, report: null);
                         apply.FillPostReboot(check);
                         Navigate(apply);
                     }
                 }
             }
-            else if (open.Stage >= SessionStage.Applied)
-            {
-                Home.Refresh();
-            }
+            // Session was published before recovery. The unchanged applied branch needs
+            // no extra Home.Refresh: that would reread every tracked system setting.
             Session = open;
+            resumeWarning = Opti.Workflow.TuneWorkflow.ResumeWarningSince(open, notesBeforeResume);
         }
 
-        if (Services.StartupNotice is { } notice) ShowMessage(notice);
+        if (resumeWarning is not null) ShowMessage(resumeWarning, error: true);
+        else if (Services.StartupNotice is { } notice) ShowMessage(notice);
 
-        if (Services.Settings.CheckForUpdates)
+        if (Services.HasUpdateChannel && Services.Settings.CheckForUpdates)
         {
             var u = await Services.CheckForUpdatesAsync();
             if (u is { IsNewer: true })
@@ -212,15 +283,42 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ---------------- Автоматический цикл ----------------
 
-    /// <summary>Рекомендованные исправления без спорных (A/B) — то, что применяет автоматический режим.</summary>
-    public IReadOnlyList<Opti.Core.Fixes.IFix> RecommendedFixes(TuneSession s) =>
-        Services.Workflow.BuildPlan(s).Fixes.Where(f => f.Selected && !f.ApplySeparately).Select(f => f.Fix).ToList();
+    private bool _applying;
+    private (TuneSession Session, HashSet<string> Ids)? _guidedSelection;
+    private bool IsOperationBusy => _applying || Strategy.IsApplying || History.IsBusy || Software.Recent.IsBusy
+        || Cleanup.CleanCommand.IsRunning || Game.PrepareCommand.IsRunning || Stutter.IsRunning
+        || CurrentPage is MeasureViewModel { IsRunning: true } or MaxRunViewModel { IsBusy: true }
+            or ApplyViewModel { RollbackCommand.IsRunning: true }
+            or CompareViewModel { RollbackSessionCommand.IsRunning: true }
+            or CompareViewModel { RollbackFixCommand.IsRunning: true };
+
+    private const string WaitingMessage = "Сначала перезагрузите компьютер или откатите изменения в «Истории».";
+    private const string AbMeasurementMessage = "Сначала завершите A/B-замер или откатите изменения в «Истории».";
+    private static string? SessionBlocker(TuneSession? s)
+    {
+        if (s is null || s.Outcome == SessionOutcome.RolledBack) return null;
+        if (s.Stage == SessionStage.AwaitingReboot || s.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
+            return WaitingMessage;
+        return s.AbTests.Any(a => a.Phase == AbPhase.MeasureB) ? AbMeasurementMessage : null;
+    }
+
+    // Загрузка, защита и обновления Windows, A/B и ручной выбор — только через «Исправления».
+    internal IEnumerable<PlannedFix> AutoCandidates(TuneSession s) =>
+        Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsCandidate);
+
+    public IReadOnlyList<IFix> RecommendedFixes(TuneSession s) =>
+        Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix).ToList();
 
     /// <summary>«Исправить автоматически»: сначала страница настройки (что исправлять, какой тест или без теста).</summary>
     public Task StartAutoFlowAsync()
     {
         var s = Session ?? throw new InvalidOperationException("Сначала анализ.");
-        if (RecommendedFixes(s).Count == 0 && AutoSetupViewModel.Candidates(this, s).Count == 0)
+        if (SessionBlocker(s) is { } blocker)
+        {
+            ShowMessage(blocker);
+            return Task.CompletedTask;
+        }
+        if (!AutoCandidates(s).Any())
         {
             ShowMessage("Автоматически исправлять нечего — посмотрите советы в отчёте.");
             return Task.CompletedTask;
@@ -229,60 +327,205 @@ public sealed partial class MainViewModel : ObservableObject
         return Task.CompletedTask;
     }
 
-    /// <summary>
-    /// Шаги «Максимума оптимизации» после исправлений: твики, очистка, драйверы. Идут на отдельной странице с живым списком;
-    /// если драйверам нужна перезагрузка, она планируется вместе с продолжением после входа.
-    /// </summary>
-    public async Task RunMaximumExtrasAsync(TuneSession s)
+    private MaxOptimizer OptimizerFor(TuneSession s) => new(Services.Tweaks, Services.OsBuild, s.Profile);
+
+    private PageViewModel NoAutomaticChanges(TuneSession s, int unverifiedTweaks = 0)
     {
+        s.AutoMode = false;
+        Services.KeepAwake(false);
+        if (s.Stage == SessionStage.Analyzed) Services.Workflow.Store.Save(s);
+        else Services.Workflow.Close(s);
+        if (unverifiedTweaks > 0)
+            ShowMessage($"Настройки не изменены. Не удалось подтвердить исходные значения автотвиков: {unverifiedTweaks}. " +
+                "Opti пропустил их и не запустил замер. Посмотрите советы в анализе.", error: true);
+        else
+            ShowMessage("Настройки не изменены. Автоматически исправлять нечего. Советы доступны в отчёте.");
+        return Analysis;
+    }
+
+    /// <summary>Только обратимые твики. Остановка прерывает автоцикл, но не теряет уже сделанные изменения.</summary>
+    public async Task<bool> RunMaximumExtrasAsync(TuneSession s)
+    {
+        if (History.IsBusy) throw new InvalidOperationException("Сначала дождитесь окончания отката.");
+        Services.Workflow.Store.AssertCanApply(s);
+        using var hold = HoldForApply();
         var page = new MaxRunViewModel(this);
         Navigate(page);
-        var st = Services.Settings;
-        var optimizer = new Opti.Workflow.Maximum.MaxOptimizer(Services.Tweaks, () => Services.CleanupTargets(), st.MaxIncludeDrivers ? Services.DriverUpdater : null, Services.OsBuild, s.Profile);
-        var result = await optimizer.RunAsync(s.Id, new Progress<Opti.Workflow.Maximum.MaxStep>(page.Add), new Progress<string>(t => page.Status = t), st.MaxIncludeDrivers, page.Token);
-        s.MaxSteps = result.Steps;
-        if (result.RebootRequired) Services.Workflow.RequireReboot(s, Services.ResumeExePath);
-        else Services.Workflow.Store.Save(s);
-        page.Finish();
+        bool saved = false;
+        try
+        {
+            var optimizer = OptimizerFor(s);
+            var status = new Progress<string>(text =>
+            {
+                if (page.IsBusy && !page.Token.IsCancellationRequested) page.Status = text;
+            });
+            var result = await optimizer.RunAsync(s.Id, null, status, page.Token);
+            s.MaxSteps = result.Steps;
+            foreach (var step in result.Steps) page.Add(step);
+            bool canceled = result.Canceled || page.Token.IsCancellationRequested;
+            if (canceled) s.AutoMode = false;
+            else if (result.Steps.Any(step => step.Tone is Palette.Bad or Palette.Warn))
+            {
+                s.AutoMode = false;
+                s.FailedFixes.Add("Не все игровые настройки удалось подтвердить.");
+            }
+            Services.Workflow.Store.Save(s);
+            saved = true;
+            return !canceled;
+        }
+        finally
+        {
+            page.Finish(saved);
+            if (!saved || !s.AutoMode) Services.KeepAwake(false);
+        }
     }
 
     /// <summary>Запуск автоцикла с выбранными параметрами.</summary>
-    public async Task RunAutoFlowAsync(TuneSession s)
+    public Task RunAutoFlowAsync(TuneSession s) => RunAutoFlowAsync(s, manuallySelected: null);
+
+    internal async Task RunAutoFlowAsync(TuneSession s, IReadOnlyList<string>? manuallySelected)
     {
+        if (IsOperationBusy) throw new InvalidOperationException("Дождитесь окончания текущей операции.");
+        if ((SessionBlocker(s) ?? SessionBlocker(Session)) is { } blocker)
+            throw new InvalidOperationException(blocker);
+        if (!s.SkipMeasure && s.Before.Count > 0 && !AutoBaseline.CanUse(s.Before))
+            throw new InvalidOperationException(AutoBaseline.RetryNotice);
+        Services.Workflow.Store.AssertCanApply(s);
+        _guidedSelection = null;
+        if (manuallySelected is not null)
+        {
+            s.Maximum = false;
+            s.AutoFixIds = manuallySelected.ToList();
+            _guidedSelection = (s, manuallySelected.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        }
+        Session = s;
+        if (s.Maximum && AutoFixes(s).Count == 0)
+        {
+            var readiness = OptimizerFor(s).CheckTweaks();
+            if (readiness.Pending == 0)
+            {
+                Navigate(NoAutomaticChanges(s, readiness.Unverified));
+                return;
+            }
+        }
         s.AutoMode = true;
         Services.Workflow.Store.Save(s);
-        Session = s;
-        if (s.SkipMeasure || s.Before.Count > 0) Navigate(await ApplyRecommendedNavigateAsync(s));
+        if (s.SkipMeasure || s.Before.Count > 0) await ApplyAndPublishAsync(s);
         else Navigate(MeasureViewModel.ForBefore(this, auto: true));
     }
 
-    /// <summary>Исправления автоцикла: выбранные на странице настройки или рекомендованные.</summary>
-    public IReadOnlyList<Opti.Core.Fixes.IFix> AutoFixes(TuneSession s) =>
-        s.AutoFixIds is { } ids
-            ? Services.Workflow.Catalog.Where(f => ids.Contains(f.Id, StringComparer.OrdinalIgnoreCase)).ToList()
-            : RecommendedFixes(s);
+    /// <summary>Сохранённые идентификаторы могут только сузить текущий план, но не расширить разрешения.</summary>
+    public IReadOnlyList<IFix> AutoFixes(TuneSession s)
+    {
+        var candidates = AutoCandidates(s);
+        if (!s.Maximum && _guidedSelection is { } choice && ReferenceEquals(choice.Session, s))
+            candidates = candidates.Where(p => choice.Ids.Contains(p.Fix.Id));
+        else
+            candidates = candidates.Where(AutoFixPolicy.IsUnattended);
+        return candidates.Where(p => s.AutoFixIds is null || s.AutoFixIds.Contains(p.Fix.Id, StringComparer.OrdinalIgnoreCase))
+            .Select(p => p.Fix).ToList();
+    }
 
     /// <summary>Шаг автоцикла после замера «до».</summary>
-    public async Task ApplyRecommendedAsync() => Navigate(await ApplyRecommendedNavigateAsync(Session!));
+    public Task ApplyRecommendedAsync() => ApplyAndPublishAsync(Session!);
 
-    /// <summary>Через сколько секунд «Максимум оптимизации» перезагружает компьютер сам (можно отменить).</summary>
-    public int AutoRebootDelaySeconds { get; set; } = 60;
+    private async Task ApplyAndPublishAsync(TuneSession s)
+    {
+        PageViewModel page;
+        using (HoldForApply())
+        {
+            page = await ApplyRecommendedNavigateAsync(s);
+            PublishPage(page);
+        }
+        // OnShown может сразу запустить замер «после». Он не удерживает окно.
+        page.OnShown();
+    }
 
     private async Task<PageViewModel> ApplyRecommendedNavigateAsync(TuneSession s)
     {
-        var fixes = AutoFixes(s);
-        var report = await Task.Run(() => Services.Workflow.Apply(s, fixes, Services.ResumeExePath));
-        Session = s;
-        if (s.Maximum) await RunMaximumExtrasAsync(s);
-        bool reboot = report.RebootRequired || s.RebootRequired;
-        if (!reboot && !s.SkipMeasure) return MeasureViewModel.ForAfter(this, auto: true);
-        var vm = new ApplyViewModel(this, report);
-        vm.RebootRequired = reboot;
-        if (reboot && s.Maximum) _ = vm.RunAutoRebootAsync(AutoRebootDelaySeconds);
-        if (s.SkipMeasure)
-            vm.NextText = report.RebootRequired
-                ? "Нужна перезагрузка. Замер пропущен — эффект не проверен; при желании сделайте замер позже."
-                : "Готово. Замер пропущен, поэтому эффект не доказан. Любое изменение можно откатить в «Истории».";
-        return vm;
+        if (IsOperationBusy) throw new InvalidOperationException("Дождитесь окончания текущей операции.");
+        if (SessionBlocker(s) is { } blocker) throw new InvalidOperationException(blocker);
+        if (s.AutoMode && !s.SkipMeasure && !AutoBaseline.CanUse(s.Before))
+        {
+            s.AutoMode = false;
+            _guidedSelection = null;
+            Services.KeepAwake(false);
+            Services.Workflow.Store.Save(s);
+            throw new InvalidOperationException(AutoBaseline.RetryNotice);
+        }
+        _applying = true;
+        try
+        {
+            var fixes = AutoFixes(s);
+            _guidedSelection = null;
+            var report = await Task.Run(() => Services.Workflow.Apply(s, fixes, Services.ResumeExePath));
+            Session = s;
+            // Не продолжаем запись и не приписываем эффект неподтверждённым изменениям.
+            if (report.Results.Any(ApplyViewModel.NeedsReview))
+            {
+                s.AutoMode = false;
+                Services.Workflow.Store.Save(s);
+            }
+            // Состояние могло измениться уже после анализа. Если сами исправления ничего
+            // не записали, сверяем журнал до и после твиков, а не текст или цвет шага.
+            int ActiveChanges() => Services.Journal.GetAll().Count(r => r.SessionId == s.Id && !r.RolledBack);
+            bool noWrites = report.Results.All(r => r.Changes.Count == 0);
+            int previous = noWrites && s.Maximum ? ActiveChanges() : 0;
+            bool canceled = s.AutoMode && s.Maximum && !await RunMaximumExtrasAsync(s);
+            bool reboot = report.RebootRequired || s.RebootRequired;
+            // При отмене AutoMode уже снят. Не предлагаем измерять эффект, если не было
+            // ни одной записи. Отказ или недоступный журнал не подтверждают отсутствие изменений.
+            bool canceledWithoutWrites = false;
+            if (canceled && !reboot && !s.SkipMeasure && s.Before.Count > 0 && noWrites && previous == 0
+                && s.MaxSteps is { Count: 0 } && s.AppliedFixIds.Count == 0 && s.FailedFixes.Count == 0
+                && report.Results.All(r => r.Outcome == Opti.Fixes.Services.FixOutcome.NothingToChange))
+            {
+                try { canceledWithoutWrites = !Services.Journal.GetAll().Any(r => Opti.Workflow.TuneWorkflow.OwnsChange(s, r)); }
+                catch { /* Оставляем обычную проверку записей и возможность отката. */ }
+            }
+            if (canceledWithoutWrites || s.AutoMode && !reboot && noWrites && (!s.Maximum || ActiveChanges() == previous))
+            {
+                if (!canceledWithoutWrites && s.FailedFixes.Count == 0) return NoAutomaticChanges(s);
+                // Причины остановки должны остаться видны и без замера «после».
+                s.AutoMode = false;
+                s.SkipMeasure = true;
+                Services.Workflow.Store.Save(s);
+                Services.KeepAwake(false);
+                return new ApplyViewModel(this, report)
+                {
+                    Headline = canceledWithoutWrites ? "Оптимизация остановлена. Настройки не изменены."
+                        : "Настройки не изменены. Проверьте причины ниже.",
+                    NextText = "Замера «после» не будет. Отчёт доступен в «Истории».",
+                };
+            }
+            if (s.AutoMode && !reboot && !s.SkipMeasure) return MeasureViewModel.ForAfter(this, auto: true);
+
+            Services.KeepAwake(false);
+            var vm = new ApplyViewModel(this, report) { RebootRequired = reboot };
+            if (canceled)
+            {
+                vm.Headline = "Оптимизация остановлена. Уже сделанные изменения сохранены в «Истории».";
+                if (!reboot) vm.NextText = "Замер «после» не запущен. Продолжите вручную или откатите изменения.";
+                vm.SuggestRollback = true;
+            }
+            else if (!s.AutoMode)
+            {
+                vm.SuggestRollback = true;
+                if (!reboot) vm.NextText = s.Before.Count > 0
+                    ? "Автоцикл приостановлен. Можно откатить изменения или вручную провести ориентировочный замер."
+                    : "Автоцикл приостановлен. Можно откатить изменения или перейти в «Историю».";
+            }
+            else if (s.SkipMeasure)
+                vm.NextText = reboot
+                    ? "Нужна перезагрузка. Сохраните работу и перезагрузите компьютер, когда удобно. Замер пропущен."
+                    : "Замер пропущен, поэтому эффект не доказан. Изменения можно откатить в «Истории».";
+            return vm;
+        }
+        catch
+        {
+            Services.KeepAwake(false);
+            throw;
+        }
+        finally { _applying = false; }
     }
 }

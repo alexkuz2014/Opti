@@ -3,104 +3,290 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:Opti.ViewModels;assembly=Opti.ViewModels"
         xmlns:v="clr-namespace:Opti.App.Views"
-        Title="Opti" Width="1180" Height="780" MinWidth="900" MinHeight="600"
-        WindowStartupLocation="CenterScreen"
+        Title="{Binding WindowTitle, FallbackValue=Opti}" Width="1180" Height="780" MinWidth="860" MinHeight="600"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" SnapsToDevicePixels="True"
         Icon="pack://application:,,,/Assets/opti.ico"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14">
     <Window.Resources>
-        <DataTemplate DataType="{x:Type vm:HomeViewModel}"><v:HomeView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:AnalysisViewModel}"><v:AnalysisView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:MeasureViewModel}"><v:MeasureView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:StrategyViewModel}"><v:StrategyView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:ApplyViewModel}"><v:ApplyView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:CompareViewModel}"><v:CompareView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:CleanupViewModel}"><v:CleanupView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:DriversViewModel}"><v:DriversView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:SoftwareViewModel}"><v:SoftwareView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:AutoSetupViewModel}"><v:AutoSetupView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:TweaksViewModel}"><v:TweaksView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:GameViewModel}"><v:GameView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:StutterViewModel}"><v:StutterView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:MaxRunViewModel}"><v:MaxRunView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:HistoryViewModel}"><v:HistoryView/></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><v:SettingsView/></DataTemplate>
-                    <DataTemplate x:Key="NavItemTemplate">
-                        <StackPanel>
-                        <TextBlock Text="{Binding Header}" Style="{StaticResource NavHeader}" Visibility="{Binding Header, Converter={StaticResource StrToVis}}"/>
-                        <Button x:Name="NavBtn" Style="{StaticResource NavButton}" ToolTipService.ShowOnDisabled="True" IsEnabled="{Binding IsEnabled}" CommandParameter="{Binding}"
-                                Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}">
-                            <Grid>
-                                <Border x:Name="Pill" Width="3" Height="18" CornerRadius="1.5" HorizontalAlignment="Left" Margin="-12,0,0,0"
-                                        Background="{StaticResource BrandGradientBrush}" Visibility="Hidden"/>
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock x:Name="NavIcon" Text="{Binding Icon}" Style="{StaticResource Icon}" Width="30"/>
-                                    <TextBlock x:Name="NavTitle" Text="{Binding Title}" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Grid>
-                        </Button>
-                        </StackPanel>
-                        <DataTemplate.Triggers>
-                            <DataTrigger Binding="{Binding IsEnabled}" Value="False">
-                                <Setter TargetName="NavBtn" Property="ToolTip" Value="{Binding DisabledHint}"/>
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                <Setter TargetName="Pill" Property="Visibility" Value="Visible"/>
-                                <Setter TargetName="NavTitle" Property="FontWeight" Value="SemiBold"/>
-                                <Setter TargetName="NavIcon" Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                            </DataTrigger>
-                        </DataTemplate.Triggers>
-                    </DataTemplate>
+        <Style x:Key="StepCaption" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="Text" Value=""/>
+            <Setter Property="TextAlignment" Value="Right"/>
+            <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
+        </Style>
+        <Style x:Key="MessageHeading" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
+            <Setter Property="Text" Value="Сообщение"/>
+            <Style.Triggers>
+                <!-- Ошибку можно отличить от обычного сообщения и без цветной метки. -->
+                <DataTrigger Binding="{Binding ToastColor}" Value="{x:Static vm:Palette.Bad}">
+                    <Setter Property="Text" Value="Ошибка"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="MessageScroll" TargetType="ScrollViewer">
+            <!-- Короткое сообщение не требует лишнего шага Tab. Для длинного нужен доступ к прокрутке. -->
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="False"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Style.Triggers>
+                <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible">
+                    <Setter Property="Focusable" Value="True"/>
+                    <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <DataTemplate x:Key="NavItemTemplate">
+            <StackPanel>
+                <TextBlock Text="{Binding Header}" Style="{StaticResource NavHeader}" AutomationProperties.HeadingLevel="Level2"
+                           Margin="20,14,9,4" TextWrapping="Wrap"
+                           Visibility="{Binding Header, Converter={StaticResource StrToVis}}"/>
+                <Grid>
+                    <Border x:Name="Selection" CornerRadius="9" Margin="6,1" Visibility="Collapsed"
+                            Background="{DynamicResource OptiRailSelectionBrush}"
+                            BorderBrush="{DynamicResource OptiRailSelectionStrokeBrush}" BorderThickness="1"/>
+                    <Button x:Name="NavBtn" Style="{StaticResource NavButton}" MinHeight="38"
+                            IsEnabled="{Binding IsEnabled}" AutomationProperties.Name="{Binding Title}"
+                            ToolTipService.ShowOnDisabled="True" CommandParameter="{Binding}"
+                            Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}">
+                        <Grid>
+                            <Border x:Name="Pill" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" Margin="-10,0,0,0"
+                                    Background="{StaticResource BrandGradientBrush}" Visibility="Hidden"/>
+                            <DockPanel>
+                                <TextBlock x:Name="NavIcon" Text="{Binding Icon}" Style="{StaticResource Icon}" Width="27"/>
+                                <TextBlock x:Name="NavTitle" Text="{Binding Title}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            </DockPanel>
+                        </Grid>
+                    </Button>
+                </Grid>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsEnabled}" Value="False">
+                    <Setter TargetName="NavIcon" Property="Text" Value="&#xE72E;"/>
+                    <Setter TargetName="NavBtn" Property="AutomationProperties.ItemStatus" Value="Недоступно"/>
+                    <Setter TargetName="NavBtn" Property="ToolTip" Value="{Binding DisabledHint}"/>
+                    <Setter TargetName="NavBtn" Property="AutomationProperties.HelpText" Value="{Binding DisabledHint}"/>
+                </DataTrigger>
+                <!-- Фокус перемещается до открытия раздела, а индикатор текущей страницы остаётся на месте. -->
+                <Trigger SourceName="NavBtn" Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="NavTitle" Property="TextDecorations" Value="Underline"/>
+                </Trigger>
+                <!-- Не выделяем недоступный «Результат», даже если он пока ведёт на главную. -->
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsEnabled}" Value="True"/>
+                        <Condition Binding="{Binding IsActive}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="NavBtn" Property="AutomationProperties.ItemStatus" Value="Текущий раздел"/>
+                    <Setter TargetName="Selection" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="Pill" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="NavTitle" Property="FontWeight" Value="SemiBold"/>
+                    <Setter TargetName="NavIcon" Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                </MultiDataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
     </Window.Resources>
-    <Grid>
+    <!-- Ctrl+Tab меняет область. Обычный Tab по-прежнему доступен для каждой кнопки, в том числе уведомлений. -->
+    <Grid KeyboardNavigation.ControlTabNavigation="Cycle" Background="{DynamicResource OptiRailBrush}">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="232"/>
-            <ColumnDefinition/>
+            <ColumnDefinition Width="*" MinWidth="178" MaxWidth="214"/>
+            <ColumnDefinition Width="4*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- Навигация -->
-        <DockPanel Margin="0,12,0,12">
-            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="20,4,0,24">
-                <Image Source="pack://application:,,,/Assets/opti.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
-                    <TextBlock Text="Opti" FontFamily="{StaticResource DisplayFont}" FontSize="19" FontWeight="Bold"/>
-                </StackPanel>
+        <!-- На небольшом экране прокручиваются разделы, но не «История» и «Настройки». -->
+        <Grid Margin="4,12,4,10" KeyboardNavigation.DirectionalNavigation="Contained"
+              KeyboardNavigation.ControlTabNavigation="Once" KeyboardNavigation.TabNavigation="Continue"
+              AutomationProperties.AcceleratorKey="Ctrl+Tab" AutomationProperties.HelpText="Ctrl+Tab: переключение между меню и страницей."
+              AutomationProperties.AutomationId="Navigation" AutomationProperties.Name="Разделы Opti">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border Margin="10,1,10,11" Padding="10,9" CornerRadius="12"
+                    Background="{DynamicResource OptiShellHeaderBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <DockPanel LastChildFill="True">
+                    <Border Width="38" Height="38" CornerRadius="10" Margin="0,0,10,0" VerticalAlignment="Center"
+                            Background="{DynamicResource OptiRailSelectionBrush}">
+                        <Image Source="pack://application:,,,/Assets/opti.png" Width="27" Height="27"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Opti" FontFamily="{StaticResource DisplayFont}" FontSize="21" FontWeight="Bold"/>
+                        <TextBlock Text="Оптимизация ПК" Style="{StaticResource Caption}"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Focusable="False" KeyboardNavigation.TabNavigation="Continue">
+                <ItemsControl ItemsSource="{Binding NavTop}" Focusable="False" Margin="4"
+                              ItemTemplate="{StaticResource NavItemTemplate}" AutomationProperties.Name="Основные разделы"/>
+            </ScrollViewer>
+            <StackPanel Grid.Row="2">
+                <DockPanel Margin="22,6,16,4">
+                    <TextBlock Text="УПРАВЛЕНИЕ" Style="{StaticResource NavHeader}" Margin="0,0,8,0"
+                               AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>
+                    <Border Style="{StaticResource Divider}" Margin="0" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ItemsControl ItemsSource="{Binding NavBottom}" Focusable="False" Margin="4,0"
+                              ItemTemplate="{StaticResource NavItemTemplate}" AutomationProperties.Name="История и настройки"/>
+                <Border Margin="10,5,10,0" CornerRadius="8" Padding="10,6"
+                        Background="{DynamicResource OptiShellHeaderBrush}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding WindowTitle}" Style="{StaticResource Mono}"/>
+                        <TextBlock Text="Ctrl+Tab: меню ↔ страница" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                        <TextBlock Text="Tab: кнопки и сообщения" Style="{StaticResource Caption}"/>
+                    </StackPanel>
+                </Border>
             </StackPanel>
-            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="22,0,0,4">
-                <Ellipse Width="7" Height="7" Fill="{StaticResource BrandGreenBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                <TextBlock Text="{Binding WindowTitle}" Style="{StaticResource Caption}"/>
-            </StackPanel>
-            <ItemsControl DockPanel.Dock="Bottom" ItemsSource="{Binding NavBottom}" Focusable="False" Margin="0,0,0,10" ItemTemplate="{StaticResource NavItemTemplate}"/>
-            <ItemsControl ItemsSource="{Binding NavTop}" Focusable="False" ItemTemplate="{StaticResource NavItemTemplate}"/>
-        </DockPanel>
+        </Grid>
 
         <!-- Содержимое -->
-        <Border Grid.Column="1" Background="{DynamicResource LayerFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1,1,0,0" CornerRadius="8,0,0,0">
+        <Border Grid.Column="1" Margin="0,7,7,7" Background="{DynamicResource OptiWorkspaceBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="13">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Border Margin="24,16,24,0" Padding="14,10" CornerRadius="6" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                <Border Padding="26,11" BorderThickness="0,0,0,1" CornerRadius="13,13,0,0"
+                        Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                        AutomationProperties.AutomationId="WorkspaceHeader">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <DockPanel LastChildFill="True" VerticalAlignment="Center">
+                            <TextBlock Text="РАЗДЕЛ" Style="{StaticResource Mono}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding CurrentPage.Title}" Style="{StaticResource Strong}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <ContentControl Grid.Column="1" Content="{Binding CurrentPage}" Focusable="False"
+                                        MaxWidth="230" Margin="16,0,0,0" VerticalAlignment="Center">
+                            <ContentControl.Resources>
+                                <DataTemplate DataType="{x:Type vm:PageViewModel}">
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}"/>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Main.Strategy.IsApplying}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Применяю настройки…"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Main.History.IsBusy}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Запрошен откат…"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                                <DataTemplate DataType="{x:Type vm:HomeViewModel}">
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}" Text="Проверка и оптимизация"/>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding WaitingForReboot}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Нужна перезагрузка"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsAnalyzing}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Проверяю ПК…"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding AnalyzeCommand.IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Проверка без изменений…"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                                <DataTemplate DataType="{x:Type vm:AutoSetupViewModel}">
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}" Text="{Binding SelectedCount, StringFormat='Выбрано: {0}'}"
+                                               ToolTip="{Binding PlanText}" AutomationProperties.HelpText="{Binding PlanText}"/>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding StartCommand.IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Запускаю план…"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                                <DataTemplate DataType="{x:Type vm:MeasureViewModel}">
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}"/>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="{Binding SelectedMode.Title, StringFormat='Идёт замер: {0}'}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding FinishCommand.IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Завершаю этап…"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                                <DataTemplate DataType="{x:Type vm:ApplyViewModel}">
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}" Text="Состояние настроек"/>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding RebootRequired}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Нужна перезагрузка"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding RollbackCommand.IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value="Запрошен откат…"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ContentControl.Resources>
+                        </ContentControl>
+                    </Grid>
+                </Border>
+                <Border Grid.Row="1" Margin="24,14,24,0" Padding="14,10" CornerRadius="6" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        KeyboardNavigation.ControlTabNavigation="None"
                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         Visibility="{Binding UpdateMessage, Converter={StaticResource StrToVis}}">
                     <DockPanel>
-                        <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Скачать" Command="{Binding OpenUpdateCommand}" VerticalAlignment="Center"/>
-                        <TextBlock Text="&#xE896;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,10,0"/>
-                        <TextBlock Text="{Binding UpdateMessage}" VerticalAlignment="Center"/>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Открыть на GitHub" Margin="12,0,0,0"
+                                Command="{Binding OpenUpdateCommand}" VerticalAlignment="Center"
+                                AutomationProperties.Name="Открыть страницу обновления Opti на GitHub"/>
+                        <TextBlock Text="&#xE896;" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                   Margin="0,0,10,0"/>
+                        <TextBlock Text="{Binding UpdateMessage}" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
                 </Border>
-                <ContentControl Grid.Row="1" Content="{Binding CurrentPage}" Focusable="False"/>
-                <Border Grid.Row="2" Margin="24,0,24,16" Padding="14,10" CornerRadius="6"
+                <ContentControl Grid.Row="2" Content="{Binding CurrentPage}" Focusable="False"
+                                KeyboardNavigation.ControlTabNavigation="Once" KeyboardNavigation.TabNavigation="Continue"
+                                AutomationProperties.AcceleratorKey="Ctrl+Tab"
+                                AutomationProperties.AutomationId="CurrentPage" AutomationProperties.Name="{Binding CurrentPage.Title}">
+                    <ContentControl.Resources>
+                        <DataTemplate DataType="{x:Type vm:HomeViewModel}"><v:HomeView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:WindowsSetupViewModel}"><v:WindowsSetupView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:AnalysisViewModel}"><v:AnalysisView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:MeasureViewModel}"><v:MeasureView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:StrategyViewModel}"><v:StrategyView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:ApplyViewModel}"><v:ApplyView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:CompareViewModel}"><v:CompareView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:CleanupViewModel}"><v:CleanupView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:DriversViewModel}"><v:DriversView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:SoftwareViewModel}"><v:SoftwareView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:AutoSetupViewModel}"><v:AutoSetupView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:TweaksViewModel}"><v:TweaksView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:GameViewModel}"><v:GameView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:StutterViewModel}"><v:StutterView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:ResourcesViewModel}"><v:ResourcesView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:MaxRunViewModel}"><v:MaxRunView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:HistoryViewModel}"><v:HistoryView/></DataTemplate>
+                        <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><v:SettingsView/></DataTemplate>
+                    </ContentControl.Resources>
+                </ContentControl>
+                <Border Grid.Row="3" Margin="24,0,24,16" Padding="14,10" CornerRadius="6"
+                        KeyboardNavigation.ControlTabNavigation="None"
                         Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         Visibility="{Binding Toast, Converter={StaticResource StrToVis}}">
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" Content="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="12" Padding="8,6"
-                                Command="{Binding CloseToastCommand}" VerticalAlignment="Center"/>
-                        <Ellipse Style="{StaticResource Dot}" Fill="{Binding ToastColor, Converter={StaticResource ToneToBrush}}"/>
-                        <TextBlock Text="{Binding Toast}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    </DockPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <DockPanel>
+                                <Ellipse Style="{StaticResource Dot}" Fill="{Binding ToastColor, Converter={StaticResource ToneToBrush}}"/>
+                                <TextBlock Style="{StaticResource MessageHeading}" AutomationProperties.HeadingLevel="Level2"/>
+                            </DockPanel>
+                            <ScrollViewer Style="{StaticResource MessageScroll}" MaxHeight="112" Margin="0,4,0,0"
+                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                          AutomationProperties.Name="Сообщение Opti" AutomationProperties.HelpText="Для прокрутки текста используйте стрелки вверх и вниз.">
+                                <TextBlock Text="{Binding Toast}" TextWrapping="Wrap" Style="{StaticResource Body}" AutomationProperties.LiveSetting="Polite"/>
+                            </ScrollViewer>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="12" Padding="8,6"
+                                Command="{Binding CloseToastCommand}" VerticalAlignment="Top" Margin="12,0,0,0" MinWidth="36" MinHeight="36"
+                                FocusVisualStyle="{StaticResource FocusRing}" ToolTip="Закрыть сообщение" AutomationProperties.Name="Закрыть сообщение"/>
+                    </Grid>
                 </Border>
             </Grid>
         </Border>

@@ -1,0 +1,133 @@
+using Opti.Measure.Stats;
+using Opti.ViewModels;
+using Opti.Workflow.Sessions;
+
+namespace Opti.Tests;
+
+public sealed class CompareExportTests : IDisposable
+{
+    private const string PrivateId = "FixtureZX";
+    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("opti-export-");
+    private readonly ViewModelTests.FakeServices _services;
+    private readonly MainViewModel _main;
+
+    public CompareExportTests()
+    {
+        _services = new ViewModelTests.FakeServices(_dir.FullName, "laptop-optimus", _ => 8);
+        _main = new MainViewModel(_services);
+    }
+
+    public void Dispose() => _dir.Delete(recursive: true);
+
+    private static MeasurementRun Run(double ms) => new()
+    {
+        Label = PrivateId + "-run",
+        Source = "ETW",
+        FrameTimesMs = Enumerable.Repeat(ms, 400).ToList(),
+        Conditions = new() { ProcessName = PrivateId, OnAcPower = true },
+    };
+
+    private static TuneSession Session() => new()
+    {
+        Id = PrivateId + "-session",
+        Profile = new() { Label = PrivateId + "-host", Device = new() { Model = "Nexus V15" } },
+        Notes = [@"C:\Users\FixtureZX\Documents\private.ini"],
+        Before = [Run(20)], After = [Run(10)],
+    };
+
+    [Fact]
+    public void SaveCreatesOnlyTheLimitedCopy_NoOpeningUntilExplicitReveal()
+    {
+        var vm = CompareViewModel.ForSession(_main, Session());
+        Assert.Null(vm.RevealCopyText);
+        Assert.False(Directory.Exists(_services.ReportsDir));
+        vm.ExportRedactedHtmlCommand.Execute(null);
+
+        var copy = Assert.Single(Directory.GetFiles(_services.ReportsDir, "*", SearchOption.AllDirectories));
+        Assert.Equal("Opti-summary.html", Path.GetFileName(copy));
+        Assert.DoesNotContain(PrivateId, Path.GetRelativePath(_services.ReportsDir, copy));
+        var html = File.ReadAllText(copy);
+        Assert.Contains("сокращённая версия", html);
+        Assert.Contains("Nexus V15", html);
+        Assert.Contains("50 → <b>100</b>", html);
+        Assert.DoesNotContain(PrivateId, html);
+        Assert.Contains(Path.GetFileName(copy), vm.RevealCopyText);
+        Assert.Empty(_services.Opened);
+
+        vm.RevealRedactedCopyCommand.Execute(null);
+        // В тестовой платформе RevealFile открывает папку, в Windows выделяет в ней файл.
+        Assert.Equal(Path.GetDirectoryName(copy), Assert.Single(_services.Opened));
+        File.Delete(copy);
+        vm.RevealRedactedCopyCommand.Execute(null);
+        Assert.Single(_services.Opened);
+        Assert.Null(vm.RevealCopyText);
+        Assert.Equal(Palette.Bad, _main.ToastColor);
+    }
+
+    [Fact]
+    public void RepeatedSavesKeepEarlierCopiesFullReportAndRawCsvSeparate()
+    {
+        var session = Session();
+        var vm = CompareViewModel.ForSession(_main, session);
+        vm.ExportHtmlCommand.Execute(null);
+        var fullPath = Assert.Single(_services.Opened);
+        Assert.Equal($"report-{session.Id}.html", Path.GetFileName(fullPath));
+        var full = File.ReadAllText(fullPath);
+        Assert.Contains(PrivateId, full);
+        vm.ExportCsvCommand.Execute(null);
+        var csvPath = Assert.Single(Directory.GetFiles(_services.ReportsDir, "*.csv"));
+        var csv = File.ReadAllText(csvPath);
+
+        vm.ExportRedactedHtmlCommand.Execute(null);
+        var folder = Path.Combine(_services.ReportsDir, "share");
+        var first = Assert.Single(Directory.GetFiles(folder));
+        File.WriteAllText(first, "earlier copy");
+        vm.ExportRedactedHtmlCommand.Execute(null);
+
+        Assert.Equal(2, Directory.GetFiles(folder).Length);
+        Assert.Equal("earlier copy", File.ReadAllText(first));
+        Assert.Contains("Opti-summary-2.html", vm.RevealCopyText);
+        Assert.DoesNotContain(PrivateId, File.ReadAllText(Path.Combine(folder, "Opti-summary-2.html")));
+        Assert.Equal(full, File.ReadAllText(fullPath));
+        Assert.Equal(csv, File.ReadAllText(csvPath));
+        Assert.Single(_services.Opened);
+    }
+
+    [Fact]
+    public void AbCopyKeepsReadingsWithoutLabelsOrInventedSessionComparison()
+    {
+        var ab = new AbTestRecord
+        {
+            FixId = PrivateId, Summary = PrivateId, RunsA = [Run(20)], RunsB = [Run(10)],
+            Phase = AbPhase.Decided, Verdict = Verdict.Insufficient,
+        };
+        var s = new TuneSession { Id = PrivateId, AbTests = [ab] };
+        var result = new Comparer { BootstrapIterations = 10 }.Compare(ab.RunsA, ab.RunsB);
+        var vm = CompareViewModel.ForAb(_main, s, ab, result);
+        vm.ExportRedactedHtmlCommand.Execute(null);
+
+        var html = File.ReadAllText(Assert.Single(Directory.GetFiles(_services.ReportsDir, "*", SearchOption.AllDirectories)));
+        Assert.Contains("Средний FPS A → B: 50 → 100", html);
+        Assert.DoesNotContain("Сравнение «до / после»", html);
+        Assert.DoesNotContain(PrivateId, html);
+        Assert.Empty(_services.Opened);
+    }
+
+    [Fact]
+    public void BlockedOutputNeverFallsBackToFullReportOrOffersAStaleLink()
+    {
+        var vm = CompareViewModel.ForSession(_main, Session());
+        vm.ExportRedactedHtmlCommand.Execute(null);
+        Assert.NotNull(vm.RevealCopyText);
+        Directory.Move(_services.ReportsDir, _services.ReportsDir + "-old");
+        File.WriteAllText(_services.ReportsDir, "occupied");
+
+        vm.ExportRedactedHtmlCommand.Execute(null);
+
+        Assert.Equal(Palette.Bad, _main.ToastColor);
+        Assert.Null(vm.RevealCopyText);
+        Assert.Empty(_services.Opened);
+        Assert.Equal("occupied", File.ReadAllText(_services.ReportsDir));
+        Assert.Single(Directory.GetFiles(_dir.FullName, "*.html", SearchOption.AllDirectories));
+    }
+}

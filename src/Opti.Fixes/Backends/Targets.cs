@@ -11,6 +11,8 @@ public static class Targets
     public static string Bcd(string element, string entry = "{current}") => entry + Sep + element;
     /// <summary>Активная схема питания.</summary>
     public const string ActiveScheme = "activescheme";
+    /// <summary>Питание от сети в момент чтения: DWord(1/0) или Missing. Только чтение, не запись журнала.</summary>
+    public const string AcLinePower = "aclinepower";
     /// <summary>Режим питания Windows (ползунок) для текущего источника питания; значение — GUID режима.</summary>
     public const string PowerOverlay = "overlay";
     /// <summary>Параметр схемы питания: «scheme|subgroup|setting|AC».</summary>

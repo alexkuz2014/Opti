@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Drivers;
@@ -7,15 +8,38 @@ using Opti.Core.Profile;
 
 namespace Opti.ViewModels;
 
+public enum DriverEvidence { Unknown, Dated, OldDate, Microsoft, Generic, BasicDisplay, Missing, DeviceError }
+
 public sealed class DriverRow
 {
     public required string Name { get; init; }
     public required string Details { get; init; }
-    public required string StatusText { get; init; }
-    public required string Tone { get; init; }
+    public required DriverEvidence Evidence { get; init; }
     public required string LinkTitle { get; init; }
     public required string Url { get; init; }
-    public bool NeedsAttention { get; init; }
+    public string StatusText => Evidence switch
+    {
+        DriverEvidence.Missing => "Драйвер не установлен",
+        DriverEvidence.DeviceError => "Ошибка устройства",
+        DriverEvidence.BasicDisplay => "Базовый видеодрайвер Windows",
+        DriverEvidence.Generic => "Стандартный драйвер Microsoft",
+        DriverEvidence.Microsoft => "Драйвер Microsoft",
+        DriverEvidence.OldDate => "Старая дата",
+        DriverEvidence.Dated => "По дате без замечаний",
+        _ => "Возраст неизвестен",
+    };
+    public bool NeedsAttention => Evidence is DriverEvidence.Missing or DriverEvidence.DeviceError
+        or DriverEvidence.BasicDisplay or DriverEvidence.Generic or DriverEvidence.OldDate;
+    public string Tone => Evidence is DriverEvidence.Missing or DriverEvidence.DeviceError or DriverEvidence.BasicDisplay
+        ? Palette.Bad : NeedsAttention ? Palette.Warn : Palette.Neutral;
+    public string? Hint => Evidence switch
+    {
+        DriverEvidence.DeviceError => "Код Windows не обязательно указывает на проблему с драйвером.",
+        DriverEvidence.BasicDisplay => "Вывод изображения работает через базовый драйвер. Проверьте поддержку модели видеокарты.",
+        DriverEvidence.Generic => "Если часть функций не работает, сверьтесь с поддержкой производителя.",
+        DriverEvidence.OldDate => "Проверьте доступные версии. Более нового совместимого драйвера может не быть.",
+        _ => null,
+    };
 }
 
 public sealed class DriverGroup
@@ -24,89 +48,198 @@ public sealed class DriverGroup
     public required List<DriverRow> Rows { get; init; }
 }
 
-/// <summary>Все важные драйверы: состояние и официальная ссылка на обновление. Opti драйверы не скачивает.</summary>
+/// <summary>Показывает данные анализа, не запрашивая версии в сети и не устанавливая драйверы.</summary>
 public sealed partial class DriversViewModel : PageViewModel
 {
-    private List<DriverGroup> _all = new();
-    public DriversViewModel(MainViewModel main) : base(main) { }
-    public override string Title => "Драйверы";
+    private static readonly DriverLink Windows = new("Необязательные обновления Windows", Sources.WindowsOptionalUpdates);
+    private readonly List<DriverGroup> _all = [];
+    private readonly HashSet<string> _visibleLinks = new(StringComparer.Ordinal);
+    private SystemProfile? _profile;
+    private DriverLink? _oem;
 
-    public ObservableCollection<DriverGroup> Groups { get; } = new();
-    [ObservableProperty] private string? _summary;
-    [ObservableProperty] private string? _oemTitle;
-    [ObservableProperty] private string? _oemUrl;
-    [ObservableProperty] private string? _boardText;
-    [ObservableProperty] private bool _onlyAttention;
-    public bool HasOem => OemUrl is not null;
-    partial void OnOemUrlChanged(string? value) => OnPropertyChanged(nameof(HasOem));
-    partial void OnOnlyAttentionChanged(bool value) => Filter();
-
-    public override void OnShown()
+    public DriversViewModel(MainViewModel main) : base(main)
     {
-        if (Main.Session?.Profile is { } p) Load(p, DateTimeOffset.Now);
+        main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.Session) && ReferenceEquals(main.CurrentPage, this)) OnShown();
+        };
     }
 
-    public void Load(SystemProfile p, DateTimeOffset now)
+    public override string Title => "Драйверы";
+    public ObservableCollection<DriverGroup> Groups { get; } = new();
+    public string OptionalUrl => Windows.Url;
+    public string? OemTitle => _oem?.Title;
+    public string? OemUrl => _oem?.Url;
+    public bool HasOem => _oem is not null;
+    [ObservableProperty] private string? _summary;
+    [ObservableProperty] private string? _snapshotText;
+    [ObservableProperty] private string? _coverageText;
+    [ObservableProperty] private string? _emptyText;
+    [ObservableProperty] private string? _boardText;
+    [ObservableProperty] private bool _onlyAttention;
+    partial void OnOnlyAttentionChanged(bool value) => Filter();
+
+    public override void OnShown() => Load(Main.Session?.Profile, DateTimeOffset.Now);
+
+    public void Load(SystemProfile? p, DateTimeOffset now)
     {
-        var groups = new List<DriverGroup>();
-        var problems = p.ProblemDevices.Where(d => d.ErrorCode != 22).Select(d => new DriverRow
+        _visibleLinks.Clear();
+        _profile = p;
+        _all.Clear();
+        _oem = p is not null && DriverAdvisor.OemSupport(p.Device) is { } site && IsSupportPage(site.Url) ? site : null;
+        OnPropertyChanged(nameof(OemTitle));
+        OnPropertyChanged(nameof(OemUrl));
+        OnPropertyChanged(nameof(HasOem));
+        if (p is null)
         {
-            Name = d.Name, Details = d.DeviceClass ?? "устройство", StatusText = d.ErrorText, Tone = Palette.Bad, NeedsAttention = true,
-            LinkTitle = "Необязательные обновления", Url = Sources.WindowsOptionalUpdates,
-        }).ToList();
-        if (problems.Count > 0) groups.Add(new DriverGroup { Title = "Устройства без драйвера или с ошибкой", Rows = problems });
-
-        foreach (var cat in DriverAdvisor.KeyCategories)
-        {
-            var rows = p.Drivers.Where(d => d.Category == cat).OrderBy(d => d.DeviceName).Select(d =>
-            {
-                var st = DriverAdvisor.Evaluate(d, now);
-                var link = DriverAdvisor.LinkFor(d, p.Device);
-                return new DriverRow
-                {
-                    Name = d.DeviceName,
-                    Details = string.Join(" · ", new[] { d.Provider, d.Version is null ? null : "версия " + d.Version, d.Date?.ToString("dd.MM.yyyy") }.Where(x => !string.IsNullOrEmpty(x))),
-                    StatusText = st switch
-                    {
-                        DriverStatus.Missing => "драйвер не установлен",
-                        DriverStatus.Old => "старый — обновите",
-                        DriverStatus.Generic => "стандартный Microsoft",
-                        _ => "в порядке",
-                    },
-                    Tone = st switch { DriverStatus.Missing => Palette.Bad, DriverStatus.Ok => Palette.Good, _ => Palette.Warn },
-                    NeedsAttention = st != DriverStatus.Ok,
-                    LinkTitle = link.Title, Url = link.Url,
-                };
-            }).ToList();
-            if (rows.Count > 0) groups.Add(new DriverGroup { Title = DriverAdvisor.CategoryName(cat), Rows = rows });
+            Summary = "Нет данных анализа.";
+            SnapshotText = BoardText = CoverageText = null;
+            Filter();
+            return;
         }
-        _all = groups;
 
-        var oem = DriverAdvisor.OemSupport(p.Device);
-        OemTitle = oem?.Title;
-        OemUrl = oem?.Url;
+        // Сохранённый снимок не превращается в новую проверку при открытии страницы.
+        var at = p.CollectedAt != default && p.CollectedAt < now ? p.CollectedAt : now;
+        SnapshotText = Join(p.CollectedAt == default ? "Время анализа неизвестно" : $"Анализ: {p.CollectedAt.LocalDateTime:dd.MM.yyyy HH:mm}",
+            p.Os.ProductName, p.Os.DisplayVersion, p.Os.Build > 0 ? $"сборка {p.Os.Build}" : null);
         var board = p.Device.IsLaptop ? $"{p.Device.Manufacturer} {p.Device.Model}" : $"{p.Device.BoardManufacturer} {p.Device.BoardProduct}";
         BoardText = string.IsNullOrWhiteSpace(board) ? null : (p.Device.IsLaptop ? "Ноутбук: " : "Материнская плата: ") + board.Trim();
 
-        int attention = groups.Sum(g => g.Rows.Count(r => r.NeedsAttention));
-        int total = groups.Sum(g => g.Rows.Count);
-        Summary = total == 0 ? "Список драйверов недоступен — повторите анализ с правами администратора."
-            : attention == 0 ? $"Проверено {total}: всё в порядке."
-            : $"Проверено {total}, требуют внимания {attention}.";
+        // 22 — отключено пользователем, 45 — сейчас не подключено. Только код 28 означает отсутствие драйвера.
+        var problems = p.ProblemDevices.Where(d => d.ErrorCode > 0 && d.ErrorCode is not (22 or 45)).Select(d => new DriverRow
+        {
+            Name = string.IsNullOrWhiteSpace(d.Name) || d.Name == d.PnpDeviceId ? "Устройство без названия" : d.Name,
+            Details = Join(d.DeviceClass, $"Код {d.ErrorCode}", d.ErrorText),
+            Evidence = d.ErrorCode == 28 ? DriverEvidence.Missing : DriverEvidence.DeviceError,
+            LinkTitle = Windows.Title, Url = Windows.Url,
+        }).ToList();
+        if (problems.Count > 0) _all.Add(new DriverGroup { Title = "Сообщения Windows об устройствах", Rows = problems });
+
+        var basic = p.Gpus.Where(g => g.UsingBasicDriver && !g.IsSoftware).ToArray();
+        foreach (var cat in DriverAdvisor.KeyCategories)
+        {
+            var drivers = p.Drivers.Where(d => d.Category == cat && !string.IsNullOrWhiteSpace(d.DeviceName))
+                .OrderBy(d => d.DeviceName).ToArray();
+            var rows = drivers.Select(d =>
+            {
+                var evidence = cat == DriverCategory.Display && basic.Any(g => SameName(g.Name, d.DeviceName))
+                    ? DriverEvidence.BasicDisplay : Assess(d, at);
+                var link = SupportFor(d, p.Device);
+                return new DriverRow
+                {
+                    Name = d.DeviceName, Evidence = evidence,
+                    Details = Join(d.Provider, VersionText(d.Version), DateText(d.Date, at)),
+                    LinkTitle = link.Title, Url = link.Url,
+                };
+            }).ToList();
+            // Win32_VideoController может увидеть базовый адаптер даже при неполном списке подписанных драйверов.
+            if (cat == DriverCategory.Display)
+                foreach (var gpu in basic.Where(g => !drivers.Any(d => SameName(g.Name, d.DeviceName))))
+                    rows.Add(new DriverRow
+                    {
+                        Name = string.IsNullOrWhiteSpace(gpu.Name) ? "Видеоадаптер" : gpu.Name,
+                        Details = Join(VersionText(gpu.DriverVersion), DateText(gpu.DriverDate, at)),
+                        Evidence = DriverEvidence.BasicDisplay,
+                        LinkTitle = (_oem ?? Windows).Title, Url = (_oem ?? Windows).Url,
+                    });
+            if (rows.Count > 0) _all.Add(new DriverGroup { Title = DriverAdvisor.CategoryName(cat), Rows = rows });
+        }
+
+        var records = _all.SelectMany(g => g.Rows).ToArray();
+        Summary = records.Length == 0 ? "Нет записей о драйверах для оценки."
+            : $"Записей: {records.Length} · требуют внимания {records.Count(r => r.NeedsAttention)} · без оценки: {records.Count(r => r.Evidence == DriverEvidence.Unknown)}";
+        CoverageText = Coverage(p);
         Filter();
     }
+
+    private static bool SameName(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    private static string Join(params string?[] parts) => string.Join(" · ", parts.Where(x => !string.IsNullOrWhiteSpace(x)));
+    private static string VersionText(string? version) => string.IsNullOrWhiteSpace(version) ? "версия неизвестна" : $"версия {version}";
+    private static string DateText(DateTime? date, DateTimeOffset at) => date switch
+    {
+        null => "дата неизвестна",
+        { Year: <= 2008 } => $"{date:dd.MM.yyyy} (дата не учитывается)",
+        { } d when d.Date > at.Date => $"{d:dd.MM.yyyy} (позже анализа)",
+        _ => $"{date:dd.MM.yyyy}",
+    };
+
+    private static DriverEvidence Assess(DriverInfo driver, DateTimeOffset at)
+    {
+        var status = DriverAdvisor.Evaluate(driver, at);
+        if (status == DriverStatus.Missing) return DriverEvidence.BasicDisplay;
+        if (status == DriverStatus.Generic) return DriverEvidence.Generic;
+        if (driver.Provider?.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) == true)
+            return DriverEvidence.Microsoft;
+        if (driver.Date is not { Year: > 2008 } date || date.Date > at.Date) return DriverEvidence.Unknown;
+        return status == DriverStatus.Old ? DriverEvidence.OldDate : DriverEvidence.Dated;
+    }
+
+    private static string? Coverage(SystemProfile p)
+    {
+        bool Failed(string part) => p.CollectorErrors.Any(e => e.StartsWith(part + ":", StringComparison.OrdinalIgnoreCase));
+        var gaps = new List<string>();
+        if (!p.Drivers.Any(d => DriverAdvisor.KeyCategories.Contains(d.Category) && !string.IsNullOrWhiteSpace(d.DeviceName))
+            || Failed("Драйверы") || Failed("Драйверы и реестр")) gaps.Add("список драйверов");
+        if (Failed("Устройства") || Failed("Драйверы и настройки ввода")) gaps.Add("ошибки устройств");
+        if (Failed("Материнская плата")) gaps.Add("материнская плата");
+        if (Failed("Видеокарты и экраны")) gaps.Add("видеоадаптеры");
+        return gaps.Count == 0 ? null : $"Данные неполные: {string.Join(", ", gaps)}. Повторите «Только проверить» на главной.";
+    }
+
+    private DriverLink SupportFor(DriverInfo driver, DeviceInfo device)
+    {
+        var fallback = _oem ?? Windows;
+        var link = DriverAdvisor.LinkFor(driver, device);
+        if (link.Url == Windows.Url) return Windows;
+        if (!IsSupportPage(link.Url)) return fallback;
+        // Не отправляем любой Qualcomm/Atheros в Intel только из-за возможного родства с Killer.
+        if (link.Url == Sources.IntelDsa && DriverAdvisor.VendorOf(driver) != DriverAdvisor.ChipVendor.Intel) return fallback;
+        if (driver.HardwareId is { } id && (id.Contains("VEN_", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VID_", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!Regex.IsMatch(id, @"(?:^|[\\&])(?:VEN|VID)_[0-9A-F]{4}(?:[\\&]|$)", RegexOptions.IgnoreCase)) return fallback;
+            var chip = DriverAdvisor.VendorOf(new DriverInfo { HardwareId = id });
+            var label = DriverAdvisor.VendorOf(new DriverInfo { DeviceName = driver.DeviceName, Manufacturer = driver.Manufacturer });
+            if (chip == DriverAdvisor.ChipVendor.Unknown || label != DriverAdvisor.ChipVendor.Unknown && chip != label) return fallback;
+        }
+        return link;
+    }
+
+    // Страницы из встроенного справочника, а не ссылки на файлы или команды из профиля.
+    private static bool IsSupportPage(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.Host.Length > 0 && uri.UserInfo.Length == 0
+        && uri.Query.Length == 0 && uri.Fragment.Length == 0
+        && Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() is "" or ".asp" or ".aspx" or ".htm" or ".html";
 
     private void Filter()
     {
         Groups.Clear();
+        _visibleLinks.Clear();
         foreach (var g in _all)
         {
-            var rows = OnlyAttention ? g.Rows.Where(r => r.NeedsAttention).ToList() : g.Rows;
-            if (rows.Count > 0) Groups.Add(new DriverGroup { Title = g.Title, Rows = rows });
+            var rows = g.Rows.Where(r => !OnlyAttention || r.NeedsAttention).ToList();
+            if (rows.Count == 0) continue;
+            foreach (var row in rows) _visibleLinks.Add(row.Url);
+            Groups.Add(new DriverGroup { Title = g.Title, Rows = rows });
         }
+        EmptyText = Groups.Count != 0 ? null : _all.Count != 0
+            ? "Нет записей с пометкой «требует внимания». Снимите фильтр, чтобы увидеть остальные."
+            : _profile is null ? "Нажмите «Только проверить» на главной." : null;
+        OpenLinkCommand.NotifyCanExecuteChanged();
+        OpenOptionalUpdatesCommand.NotifyCanExecuteChanged();
+        OpenOemCommand.NotifyCanExecuteChanged();
     }
 
-    [RelayCommand] private void OpenLink(string url) => Main.Services.OpenPath(url);
-    [RelayCommand] private void OpenOptionalUpdates() => Main.Services.OpenPath(Sources.WindowsOptionalUpdates);
-    [RelayCommand] private void OpenOem() { if (OemUrl is not null) Main.Services.OpenPath(OemUrl); }
+    private bool IsCurrent => _profile is not null && ReferenceEquals(_profile, Main.Session?.Profile) && ReferenceEquals(Main.CurrentPage, this);
+    private bool CanOpenLink(string? url) => IsCurrent && url is not null && _visibleLinks.Contains(url);
+    private bool CanOpenOem => IsCurrent && HasOem;
+
+    [RelayCommand(CanExecute = nameof(CanOpenLink))]
+    private void OpenLink(string? url) { if (url is not null && CanOpenLink(url)) Main.Services.OpenPath(url); }
+
+    [RelayCommand(CanExecute = nameof(IsCurrent))]
+    private void OpenOptionalUpdates() { if (IsCurrent) Main.Services.OpenPath(OptionalUrl); }
+
+    [RelayCommand(CanExecute = nameof(CanOpenOem))]
+    private void OpenOem() { if (CanOpenOem) Main.Services.OpenPath(_oem!.Url); }
 }

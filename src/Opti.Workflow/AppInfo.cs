@@ -9,6 +9,13 @@ public static class AppInfo
     public const string Repository = "alexkuz2014/Opti";
     public const string ReleasesUrl = "https://github.com/" + Repository + "/releases";
 
+    // Numbered private builds do not inherit an unrelated public upstream update feed.
+    public static bool HasUpdateChannel => AllowsPublicUpdates(Version);
+    public static bool AllowsPublicUpdates(string version) =>
+        !version.Contains("-dev.", StringComparison.OrdinalIgnoreCase) &&
+        typeof(AppInfo).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(a =>
+            a.Key == "OptiPublicUpdateChannel" && string.Equals(a.Value, "true", StringComparison.OrdinalIgnoreCase));
+
     public static string Version
     {
         get
@@ -28,6 +35,8 @@ public static class UpdateChecker
 {
     public static async Task<UpdateInfo?> CheckAsync(string currentVersion, CancellationToken ct = default)
     {
+        // Development snapshots have no update channel; the upstream numbers are unrelated.
+        if (!AppInfo.AllowsPublicUpdates(currentVersion)) return null;
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };

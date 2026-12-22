@@ -62,13 +62,13 @@ internal static class Output
         }
     }
 
-    public static void PrintPlan(StrategyPlan plan)
+    public static void PrintPlan(StrategyPlan plan, Func<PlannedFix, bool>? selected = null)
     {
         Header($"Стратегия — цель: {plan.Goal.Ru()}; устройство: {plan.Device.Describe()}");
         if (plan.Fixes.Count == 0) Console.WriteLine("Программе нечего исправлять автоматически.");
         foreach (var p in plan.Fixes)
         {
-            Console.Write($"{p.Order,2}. [{(p.Selected ? "x" : " ")}] ");
+            Console.Write($"{p.Order,2}. [{((selected?.Invoke(p) ?? p.Selected) ? "x" : " ")}] ");
             Console.Write(p.Fix.Title);
             Color(ConsoleColor.DarkGray, $"  ({p.Fix.Id}, {RiskRu(p.Fix.Risk)}{(p.Fix.RequiresReboot ? ", нужна перезагрузка" : "")}{(p.ApplySeparately ? ", отдельный замер" : "")})\n");
             Console.WriteLine("       " + p.Fix.Explanation);

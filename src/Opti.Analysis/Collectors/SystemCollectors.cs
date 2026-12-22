@@ -21,7 +21,8 @@ public sealed partial class DiskCollector : ICollector
             .Where(x => x["DriveLetter"] is { } dl && char.ToUpperInvariant(Convert.ToChar(dl)) == char.ToUpperInvariant(sysLetter[0]))
             .Select(x => x.Long("DiskNumber")).FirstOrDefault();
 
-        var wear = ReadWear();
+        var readings = ReadReliability(ProcessRunner.Instance.RunPowerShell);
+        var devices = new List<(string? Id, DiskInfo Disk)>();
         var letters = ReadDriveLetters();
         foreach (var d in Wmi.Query("SELECT DeviceId, FriendlyName, MediaType, BusType, HealthStatus, Size FROM MSFT_PhysicalDisk", StorageNs))
         {
@@ -36,40 +37,69 @@ public sealed partial class DiskCollector : ICollector
                 SizeGb = (d.Long("Size") ?? 0) / 1e9,
                 HealthStatus = d.Long("HealthStatus") switch { 0 => "Healthy", 1 => "Warning", 2 => "Unhealthy", _ => null },
                 IsSystem = sysDiskNumber is not null && id == sysDiskNumber.ToString(),
-                WearPercent = id is not null && wear.TryGetValue(id, out var w) ? w : null,
             };
-            if (id is not null && _temps.TryGetValue(id, out var tt))
-            {
-                disk.TemperatureC = tt.Temp > 0 ? tt.Temp : null;
-                disk.TemperatureMaxC = tt.TempMax > 0 ? tt.TempMax : null;
-            }
+            devices.Add((id, disk));
             if (id is not null && letters.TryGetValue(id, out var own)) disk.DriveLetters = own;
             foreach (var letter in disk.DriveLetters)
             {
                 try
                 {
                     var dv = new DriveInfo(letter);
-                    if (dv.IsReady) disk.Volumes.Add(new DiskVolume { Letter = letter, SizeGb = dv.TotalSize / 1e9, FreeGb = dv.AvailableFreeSpace / 1e9 });
+                    if (dv.IsReady) disk.Volumes.Add(VolumeReading(letter, dv.TotalSize, dv.AvailableFreeSpace));
                 }
                 catch { /* том недоступен — для него просто не будет данных о свободном месте */ }
             }
             if (disk.IsSystem)
             {
                 var drive = new DriveInfo(sysLetter);
-                disk.DriveLetter = sysLetter + ":";
-                disk.SizeGb = drive.TotalSize / 1e9;
-                disk.FreeGb = drive.AvailableFreeSpace / 1e9;
+                SetSystemVolume(disk, sysLetter + ":", drive.TotalSize, drive.AvailableFreeSpace);
             }
             p.Disks.Add(disk);
         }
+        ApplyReliability(devices, readings);
 
         var trim = ProcessRunner.Instance.RunConsoleUtf8("fsutil behavior query DisableDeleteNotify");
-        var m = TrimRegex().Match(trim.StdOut);
-        if (m.Success)
+        ApplyNtfsTrim(p.Disks, trim);
+    }
+
+    // Оба поля берутся из одного чтения, а не из двух последовательных запросов.
+    internal static DiskVolume VolumeReading(string letter, long sizeBytes, long availableBytes) => new()
+    {
+        Letter = letter, SizeGb = sizeBytes / 1e9, FreeGb = availableBytes / 1e9, AvailableFreeBytes = availableBytes,
+    };
+
+    internal static void SetSystemVolume(DiskInfo disk, string letter, long sizeBytes, long availableBytes)
+    {
+        var reading = VolumeReading(letter, sizeBytes, availableBytes);
+        disk.DriveLetter = reading.Letter;
+        disk.SizeGb = reading.SizeGb;
+        disk.FreeGb = reading.FreeGb;
+        disk.AvailableFreeBytes = reading.AvailableFreeBytes;
+    }
+
+    internal static void ApplyNtfsTrim(IEnumerable<DiskInfo> disks, ProcessResult trim)
+    {
+        // Флаг общий для NTFS: не подтверждает выполнение TRIM конкретным накопителем.
+        var enabled = ReadNtfsTrim(trim);
+        foreach (var disk in disks.Where(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme))
+            disk.TrimEnabled = enabled;
+    }
+
+    private static bool? ReadNtfsTrim(ProcessResult result)
+    {
+        if (!result.Ok || !string.IsNullOrWhiteSpace(result.StdErr) || string.IsNullOrWhiteSpace(result.StdOut))
+            return null;
+
+        bool? enabled = null;
+        using var lines = new StringReader(result.StdOut);
+        while (lines.ReadLine() is { } line)
         {
-            bool enabled = m.Groups[1].Value == "0";
-            foreach (var d in p.Disks.Where(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme)) d.TrimEnabled = enabled;
+            if (!line.Contains("NTFS", StringComparison.OrdinalIgnoreCase)) continue;
+            var match = TrimRegex().Match(line);
+            if (!match.Success || enabled.HasValue) return null; // Нужна ровно одна однозначная строка.
+            enabled = match.Groups[1].Value == "0";
         }
+        return enabled;
     }
 
     private static Dictionary<string, List<string>> ReadDriveLetters()
@@ -91,34 +121,64 @@ public sealed partial class DiskCollector : ICollector
         return map;
     }
 
-    private static Dictionary<string, (int Temp, int TempMax)> _temps = new();
+    internal sealed record Reliability(int? Wear, int? Temp, int? TempMax);
 
-    private static Dictionary<string, int> ReadWear()
+    internal static void ApplyReliability(IEnumerable<(string? Id, DiskInfo Disk)> devices,
+        IReadOnlyDictionary<string, Reliability?> readings)
     {
-        var map = new Dictionary<string, int>();
-        _temps = new();
+        // Нужна ровно одна строка с данным DeviceId с каждой стороны. Модель и порядок не идентифицируют диск.
+        foreach (var group in devices.GroupBy(d => d.Id?.Trim(), StringComparer.Ordinal))
+        {
+            Reliability? row = null;
+            if (!string.IsNullOrWhiteSpace(group.Key) && group.Count() == 1)
+                readings.TryGetValue(group.Key, out row);
+            foreach (var (_, disk) in group)
+            {
+                disk.WearPercent = row?.Wear;
+                disk.TemperatureC = row?.Temp;
+                disk.TemperatureMaxC = row?.TempMax;
+            }
+        }
+    }
+
+    internal static IReadOnlyDictionary<string, Reliability?> ReadReliability(Func<string, TimeSpan?, ProcessResult> run)
+    {
+        static int? Value(JsonElement row, string field, int min, int max) =>
+            row.TryGetProperty(field, out var item) && item.ValueKind == JsonValueKind.Number
+            && item.TryGetInt32(out int n) && n >= min && n <= max ? n : null;
+
+        // Все три значения относятся к одному опросу. Другой анализ не должен подменять температуру.
+        var map = new Dictionary<string, Reliability?>(StringComparer.Ordinal);
         try
         {
-            var r = ProcessRunner.Instance.RunPowerShell(
+            var r = run(
                 "Get-PhysicalDisk | ForEach-Object { $c = $_ | Get-StorageReliabilityCounter; [pscustomobject]@{Id=$_.DeviceId; Wear=$c.Wear; Temp=$c.Temperature; TempMax=$c.TemperatureMax} } | ConvertTo-Json -Compress",
                 TimeSpan.FromSeconds(30));
             if (!r.Ok || string.IsNullOrWhiteSpace(r.StdOut)) return map;
-            using var doc = JsonDocument.Parse(r.StdOut);
+            using var doc = JsonDocument.Parse(r.StdOut, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var items = doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.EnumerateArray().ToList() : new() { doc.RootElement };
             foreach (var e in items)
             {
-                if (!e.TryGetProperty("Id", out var id)) continue;
-                if (e.TryGetProperty("Wear", out var w) && w.ValueKind == JsonValueKind.Number) map[id.ToString()] = w.GetInt32();
-                int t = e.TryGetProperty("Temp", out var tv) && tv.ValueKind == JsonValueKind.Number ? tv.GetInt32() : 0;
-                int tm = e.TryGetProperty("TempMax", out var tmv) && tmv.ValueKind == JsonValueKind.Number ? tmv.GetInt32() : 0;
-                if (t > 0 || tm > 0) _temps[id.ToString()] = (t, tm);
+                if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("Id", out var key)) continue;
+                var id = key.ValueKind switch
+                {
+                    JsonValueKind.String => key.GetString()?.Trim(),
+                    JsonValueKind.Number when key.TryGetUInt64(out var number) => number.ToString(CultureInfo.InvariantCulture),
+                    _ => null,
+                };
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                // Как у детекторов: Wear — UInt8, в том числе значения свыше 100; температура 0 не подтверждает замер.
+                var row = new Reliability(Value(e, "Wear", 0, byte.MaxValue),
+                    Value(e, "Temp", 1, 119), Value(e, "TempMax", 1, 119));
+                if (!map.TryAdd(id, row)) map[id] = null;
             }
         }
-        catch { /* счётчики надёжности доступны не на всех дисках */ }
+        catch { map.Clear(); } // Счётчики надёжности доступны не на всех дисках.
         return map;
     }
 
-    [GeneratedRegex(@"NTFS\s+DisableDeleteNotify\s*=\s*(\d)")] private static partial Regex TrimRegex();
+    [GeneratedRegex(@"^\s*NTFS\s+DisableDeleteNotify\s*=\s*([01])(?:\s*\([^()=]+\))?\s*$")]
+    private static partial Regex TrimRegex();
 }
 
 [SupportedOSPlatform("windows")]
@@ -186,25 +246,63 @@ public sealed partial class PowerCollector : ICollector
             p.Power.AcMaxProcessorState = QueryAc(scheme, SubProcessor, "bc5038f7-23e0-4960-96da-33abaf5935ec");
             p.Power.AcCoreParkingMinCores = QueryAc(scheme, SubProcessor, "0cc5b647-c1df-4637-891a-dec35c318583");
         }
-        if (p.Device.IsLaptop || p.Device.HasBattery)
-        {
-            try
-            {
-                var r = ProcessRunner.Instance.RunPowerShell("$f=(Get-CimInstance -Namespace root\\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity; $d=(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity; \"$f,$d\"", TimeSpan.FromSeconds(15));
-                if (r.Ok) p.Power.BatteryHealthPercent = ParseBatteryHealth(r.StdOut);
-            }
-            catch { /* счётчики батареи есть не на всех ноутбуках */ }
-        }
+        ReadBatteryHealth(p, ProcessRunner.Instance.RunPowerShell);
         p.Power.PowerThrottlingDisabledGlobally = Reg.Int(@"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff") == 1;
     }
 
-    /// <summary>«полная ёмкость,проектная ёмкость» → процент износа; нереальные значения (больше 110 %) отбрасываем.</summary>
+    private sealed record FullCapacity(string? InstanceName, uint? Tag, bool? Active, uint? FullChargedCapacity);
+    private sealed record StaticCapacity(string? InstanceName, uint? Tag, bool? Active, uint? Capabilities, uint? DesignedCapacity);
+    private sealed record BatteryReadings(FullCapacity[]? Full, StaticCapacity[]? Design);
+
+    internal static void ReadBatteryHealth(SystemProfile p, Func<string, TimeSpan?, ProcessResult> run)
+    {
+        p.Power.BatteryHealthPercent = null;
+        if (!p.Device.IsLaptop && !p.Device.HasBattery) return;
+        const string script = """
+            $f = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object InstanceName,Tag,Active,FullChargedCapacity)
+            $d = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop | Select-Object InstanceName,Tag,Active,Capabilities,DesignedCapacity)
+            [pscustomobject]@{Full=$f; Design=$d} | ConvertTo-Json -Compress -Depth 4
+            """;
+        try
+        {
+            var result = run(script, TimeSpan.FromSeconds(15));
+            if (!result.Ok) return;
+            var rows = JsonSerializer.Deserialize<BatteryReadings>(result.StdOut);
+            // В профиле одно значение без идентификатора батареи. Не выбираем первую
+            // из нескольких и не соединяем разные устройства или поколения данных.
+            if (rows?.Full is not [{ Active: true, Tag: > 0 } full]
+                || rows.Design is not [{ Active: true, Tag: > 0 } design]
+                || full.Tag != design.Tag || string.IsNullOrWhiteSpace(full.InstanceName)
+                || !string.Equals(full.InstanceName, design.InstanceName, StringComparison.OrdinalIgnoreCase)) return;
+
+            // BATTERY_INFORMATION.Capabilities: только системная батарея с ёмкостью в мВт·ч,
+            // не ИБП и не относительные единицы неизвестного масштаба.
+            const uint systemBattery = 0x80000000, relative = 0x40000000, shortTerm = 0x20000000;
+            if (design.Capabilities is not uint flags || (flags & (systemBattery | relative | shortTerm)) != systemBattery) return;
+            p.Power.BatteryHealthPercent = CapacityPercent(full.FullChargedCapacity, design.DesignedCapacity);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Не все ноутбуки отдают эти счётчики. Текущий заряд и источник питания независимы.
+        }
+    }
+
+    /// <summary>«полная,проектная» для заранее сопоставленных ёмкостей в мВт·ч → доля исходной ёмкости, не текущий заряд.</summary>
     public static int? ParseBatteryHealth(string output)
     {
-        var parts = output.Trim().Split(',');
-        if (parts.Length != 2 || !double.TryParse(parts[0], out var full) || !double.TryParse(parts[1], out var design) || design <= 0 || full <= 0) return null;
-        var pct = (int)Math.Round(100 * full / design);
-        return pct is > 0 and <= 110 ? Math.Min(100, pct) : null;
+        var parts = output.Split(',', StringSplitOptions.TrimEntries);
+        return parts.Length == 2
+            && uint.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var full)
+            && uint.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var design)
+            ? CapacityPercent(full, design) : null;
+    }
+
+    private static int? CapacityPercent(uint? full, uint? design)
+    {
+        if (full is null or 0 or uint.MaxValue || design is null or 0 or uint.MaxValue
+            || full.Value * 10L > design.Value * 11L) return null;
+        var pct = (int)Math.Round(100.0 * full.Value / design.Value);
+        return pct > 0 ? Math.Min(100, pct) : null;
     }
 
     private static int? QueryAc(string scheme, string sub, string setting)
@@ -284,15 +382,35 @@ public sealed class GraphicsSettingsCollector : ICollector
             gpu.MsiSupported = Reg.Int(@"HKLM\SYSTEM\CurrentControlSet\Enum\" + gpu.PnpDeviceId + @"\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties", "MSISupported");
         g.OverlayTestMode = Reg.Int(@"HKLM\SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode");
 
-        var global = ParsePrefs(Reg.Str(UserGpuPrefs, "DirectXUserGlobalSettings"));
-        g.WindowedOptimizationsEnabled = global.TryGetValue("SwapEffectUpgradeEnable", out var swap) ? swap == "1" : null;
-        g.VrrOptimizationsEnabled = global.TryGetValue("VRROptimizeEnable", out var vrr) ? vrr == "1" : null;
+        (g.WindowedOptimizationsEnabled, g.VrrOptimizationsEnabled) =
+            ParseWindowedFlags(Reg.Str(UserGpuPrefs, "DirectXUserGlobalSettings"));
 
         g.GameModeEnabled = Reg.Int(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled") is { } gm ? gm != 0 : true; // по умолчанию включён
         int? dvr = Reg.Int(@"HKCU\System\GameConfigStore", "GameDVR_Enabled");
         int? appCapture = Reg.Int(@"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled");
         int? historical = Reg.Int(@"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled");
         g.GameDvrEnabled = dvr != 0 && appCapture != 0 && historical == 1;
+    }
+
+    // Для каждого глобального флага нужна одна однозначная запись 0 или 1.
+    internal static (bool? Windowed, bool? Vrr) ParseWindowedFlags(string? raw)
+    {
+        var parts = (raw ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool? Flag(string key)
+        {
+            bool? value = null;
+            foreach (var part in parts)
+            {
+                int i = part.IndexOf('=');
+                var name = i < 0 ? part : part[..i];
+                if (!name.TrimEnd().Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
+                if (value.HasValue || i != key.Length) return null;
+                value = part[(i + 1)..] switch { "0" => false, "1" => true, _ => null };
+                if (value is null) return null;
+            }
+            return value;
+        }
+        return (Flag("SwapEffectUpgradeEnable"), Flag("VRROptimizeEnable"));
     }
 
     public static Dictionary<string, string> ParsePrefs(string? s)

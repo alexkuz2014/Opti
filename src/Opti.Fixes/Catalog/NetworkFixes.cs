@@ -35,29 +35,77 @@ public sealed class NagleOffFix : FixBase
     }
 }
 
+// Бэкенд адресует адаптер по имени и не умеет восстановить отсутствующее свойство драйвера.
+internal static class AdapterSwitches
+{
+    internal static IEnumerable<NetAdapterInfo> Active(SystemProfile p)
+    {
+        // Имя должно однозначно указывать на один адаптер, а не задавать шаблон для PowerShell.
+        foreach (var group in p.Network.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            string name = group.Key;
+            if (group.Count() != 1 || string.IsNullOrWhiteSpace(name) || name != name.Trim()
+                || name.Any(c => char.IsControl(c) || c is Targets.Sep or '*' or '?' or '[' or ']' or '`')) continue;
+            var a = group.Single();
+            if (a.IsUp && a.Kind is NetAdapterKind.Ethernet or NetAdapterKind.WiFi) yield return a;
+        }
+    }
+
+    internal static void Apply(ChangeContext ctx, IEnumerable<string> targets, string before, string after)
+    {
+        var source = StateValue.Str(before);
+        var desired = StateValue.Str(after);
+        bool NeedsChange(string target)
+        {
+            var current = ctx.Read(ChangeType.NetAdapter, target);
+            if (current == desired) return false;
+            if (current != source)
+                throw new ChangeAbortedException($"Драйвер не подтвердил исходное значение «{target}». Повторите анализ.");
+            return true;
+        }
+
+        // Сначала проверяем весь набор, чтобы не прерывать связь ради заведомо неполного исправления.
+        var requested = targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (requested.Length == 0)
+            throw new ChangeAbortedException("Нет подтверждённых параметров активного сетевого адаптера. Повторите анализ.");
+        var pending = requested.Where(NeedsChange).ToArray();
+        foreach (var target in pending)
+        {
+            // После предыдущего изменения драйвер мог пересоздать или убрать свойство.
+            if (ctx.Records.Count > 0 && !NeedsChange(target)) continue;
+            ctx.Set(ChangeType.NetAdapter, target, desired);
+            if (ctx.Unverified.Count > 0) break;
+        }
+    }
+}
+
 /// <summary>Отключение Energy Efficient Ethernet и «зелёных» режимов сетевой карты.</summary>
 public sealed class NetEeeOffFix : FixBase
 {
     public override string Id => FixIds.NetEeeOff;
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
     public override string Title => "Отключить энергосбережение сетевой карты (EEE, Green Ethernet)";
-    public override string Explanation => "Выключает Energy Efficient Ethernet и «зелёный» режим в драйвере проводной сетевой карты: линия не засыпает между пакетами. " +
-                                          "Скорость соединения не меняется. Вступает в силу после перезагрузки.";
+    public override string Explanation => "Отключает распознанные переключатели энергосбережения активной проводной карты. " +
+                                          "Если драйвер не подтвердит исходный режим, исправление остановится. Изменения вступят в силу после перезагрузки.";
     public override bool RequiresReboot => true;
     public override FixCategory Category => FixCategory.Network;
 
-    private static IEnumerable<NetAdapterInfo> Candidates(SystemProfile p) =>
-        p.Network.Where(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet && n.EnergySavingKeywords.Count > 0);
+    // Только известные NetworkCollector.EnergyKeywords. Сохранённый профиль не расширяет список.
+    private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
+        { "*EEE", "EEE", "EEELinkAdvertisement", "AdvancedEEE", "EnableGreenEthernet", "PowerSavingMode", "AutoPowerSaveModeEnabled" };
 
-    public override bool IsApplicable(SystemProfile p) => p.Network.Any(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet);
-    public override bool IsAlreadyApplied(SystemProfile p) => !Candidates(p).Any();
+    private static IEnumerable<string> Candidates(SystemProfile p) =>
+        from a in AdapterSwitches.Active(p)
+        where a.Kind == NetAdapterKind.Ethernet
+        from keyword in a.EnergySavingKeywords ?? []
+        where Supported.Contains(keyword)
+        select Targets.NetAdapterAdvanced(a.Name, keyword);
 
-    protected override void Execute(ChangeContext ctx)
-    {
-        foreach (var a in Candidates(ctx.Profile))
-            foreach (var kw in a.EnergySavingKeywords)
-                ctx.Set(ChangeType.NetAdapter, Targets.NetAdapterAdvanced(a.Name, kw), StateValue.Str("0"));
-    }
+    public override bool IsApplicable(SystemProfile p) => Candidates(p).Any();
+    // Сборщик перечисляет только включённые опции. Пустой список не доказывает, что EEE выключен.
+    public override bool IsAlreadyApplied(SystemProfile p) => false;
+
+    protected override void Execute(ChangeContext ctx) => AdapterSwitches.Apply(ctx, Candidates(ctx.Profile), "1", "0");
 }
 
 /// <summary>
@@ -96,21 +144,25 @@ public sealed class NetRssOnFix : FixBase
 {
     public override string Id => FixIds.NetRssOn;
     public override string Title => "Включить масштабирование приёма пакетов (RSS)";
-    public override string Explanation => "RSS по умолчанию включён: он распределяет обработку входящих сетевых пакетов по ядрам процессора. Если его отключили, всё идёт через одно ядро, и в мультиплеере с большим числом игроков возможны сетевые статтеры. " +
-                                          "Сеть может пропасть на секунду при включении.";
+    public override string Explanation => "RSS распределяет обработку входящих сетевых пакетов по ядрам процессора. " +
+                                          "Opti включает RSS, только если драйвер подтверждает, что функция выключена. Связь может ненадолго прерваться.";
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
     public override FixCategory Category => FixCategory.Network;
 
-    private static IEnumerable<NetAdapterInfo> Candidates(SystemProfile p) =>
-        p.Network.Where(n => n.IsUp && n.RssEnabled == false && n.Kind is NetAdapterKind.Ethernet or NetAdapterKind.WiFi);
+    private static IEnumerable<string> Candidates(SystemProfile p) => p.Cpu.Threads < 4 ? [] :
+        AdapterSwitches.Active(p).Where(n => n.RssEnabled == false).Select(n => Targets.NetAdapter(n.Name, "Rss"));
 
-    public override bool IsApplicable(SystemProfile p) => p.Cpu.Threads >= 4 && Candidates(p).Any();
-    public override bool IsAlreadyApplied(SystemProfile p) => !Candidates(p).Any();
+    public override bool IsApplicable(SystemProfile p) => Candidates(p).Any();
+    public override bool IsAlreadyApplied(SystemProfile p)
+    {
+        var active = AdapterSwitches.Active(p).ToArray();
+        return active.Length > 0 && active.All(n => n.RssEnabled == true);
+    }
 
     protected override void Execute(ChangeContext ctx)
     {
-        foreach (var a in Candidates(ctx.Profile))
-            ctx.Set(ChangeType.NetAdapter, Targets.NetAdapter(a.Name, "Rss"), StateValue.Str("Enabled"));
+        if (!IsAlreadyApplied(ctx.Profile))
+            AdapterSwitches.Apply(ctx, Candidates(ctx.Profile), "Disabled", "Enabled");
     }
 }
 
@@ -121,12 +173,38 @@ public sealed class TrimOnFix : FixBase
     public const string ValueName = "DisableDeleteNotification";
 
     public override string Id => FixIds.TrimOn;
-    public override string Title => "Включить TRIM для SSD";
-    public override string Explanation => "Возвращает стандартную настройку Windows: система сообщает SSD об освободившихся блоках. Скорость записи перестаёт падать со временем. " +
-                                          "Вступает в силу после перезагрузки.";
+    public override string Title => "Разрешить уведомления TRIM в Windows";
+    public override string Explanation => "Меняет общую настройку Windows, а не отдельного SSD. После перезагрузки повторите анализ. " +
+                                          "Он проверяет настройку NTFS, но не показывает, выполнил ли накопитель команду TRIM.";
+    public override RiskLevel Risk => RiskLevel.Moderate;
     public override bool RequiresReboot => true;
     public override FixCategory Category => FixCategory.Background;
-    public override bool IsApplicable(SystemProfile p) => p.Disks.Any(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme);
-    public override bool IsAlreadyApplied(SystemProfile p) => !p.Disks.Any(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme && d.TrimEnabled == false);
-    protected override void Execute(ChangeContext ctx) => SetDword(ctx, Key, ValueName, 0);
+
+    private static bool? ReportedNtfsTrim(SystemProfile p)
+    {
+        // DiskCollector копирует один ответ NTFS во все SSD и NVMe. Смешанные показания
+        // нельзя использовать для системного изменения, даже если у одного диска указано «выкл».
+        var states = p.Disks.Where(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme)
+            .Select(d => d.TrimEnabled).Distinct().Take(2).ToArray();
+        return states is [var state] ? state : null;
+    }
+
+    public override bool IsApplicable(SystemProfile p) => ReportedNtfsTrim(p) == false;
+    public override bool IsAlreadyApplied(SystemProfile p) => ReportedNtfsTrim(p) == true;
+
+    protected override void Execute(ChangeContext ctx)
+    {
+        if (ReportedNtfsTrim(ctx.Profile) is not bool enabled)
+            throw new ChangeAbortedException("Не удалось подтвердить состояние TRIM для SSD. Повторите анализ.");
+        if (enabled) return;
+
+        string target = Targets.Reg(Key, ValueName);
+        var current = ctx.Read(ChangeType.Registry, target);
+        var allow = StateValue.DWord(0);
+        if (current == allow) return;
+        var blocked = StateValue.DWord(1);
+        if (current != blocked)
+            throw new ChangeAbortedException("Исходная настройка TRIM недоступна или имеет неизвестное значение. Повторите анализ.");
+        ctx.SetIfCurrent(ChangeType.Registry, target, blocked, allow);
+    }
 }

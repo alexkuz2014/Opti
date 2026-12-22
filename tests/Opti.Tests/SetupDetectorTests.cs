@@ -28,7 +28,7 @@ public class SetupDetectorTests
         var dev = f.Single(x => x.Id == "DEVICES_WITHOUT_DRIVERS");
         Assert.DoesNotContain(dev.Evidence, e => e.Contains("Bluetooth"));
         Assert.Contains(dev.Evidence, e => e.Contains("драйвер не установлен"));
-        Assert.Equal(Severity.Critical, f.Single(x => x.Id == "MONITOR_ON_IGPU").Severity);
+        Assert.Equal(Severity.Advice, f.Single(x => x.Id == "MONITOR_ON_IGPU").Severity);
     }
 
     [Fact]

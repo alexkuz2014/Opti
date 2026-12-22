@@ -21,6 +21,7 @@ public sealed class ViewModelTests : IDisposable
         private int _n;
         public FakeRunner(Func<int, double> baseMs) => _base = baseMs;
         public string Name => "fake";
+        public string? CaptureWarning { get; set; }
         public Task<MeasurementRun> RunAsync(MeasureRequest r, IProgress<MeasureProgress>? progress = null, CancellationToken ct = default)
         {
             int n = _n++;
@@ -28,20 +29,24 @@ public sealed class ViewModelTests : IDisposable
             double b = _base(n);
             var ft = Enumerable.Range(0, 5000).Select(_ => b + (rng.NextDouble() - 0.5) + (rng.NextDouble() < 0.02 ? b * 2 : 0)).ToList();
             progress?.Report(new MeasureProgress(1, 2, ft.Take(100).ToList(), "game", false));
-            return Task.FromResult(new MeasurementRun { Label = r.Label, FrameTimesMs = ft, Conditions = new RunConditions { ProcessName = "game", OnAcPower = true } });
+            return Task.FromResult(new MeasurementRun
+            {
+                Label = r.Label, FrameTimesMs = ft, Conditions = new RunConditions { ProcessName = "game", OnAcPower = true },
+                Warnings = CaptureWarning is { } warning ? [warning] : [],
+            });
         }
     }
 
     internal sealed class FakeServices : IAppServices
     {
-        public FakeServices(string dir, string profile, Func<int, double> frameMs)
+        public FakeServices(string dir, string profile, Func<int, double> frameMs, IBackendRegistry? workflowBackends = null)
         {
             Profile = TestProfiles.Load(profile);
             var reg = ProfileSeeder.CreateEmulation(Profile, out var map);
             Map = map;
             Journal = new InMemoryChangeJournal();
             Settings = new OptiSettings { MeasureRuns = 2, CheckForUpdates = false };
-            Workflow = new TuneWorkflow(Settings, new SessionStore(Path.Combine(dir, "sessions")), reg, Journal);
+            Workflow = new TuneWorkflow(Settings, new SessionStore(Path.Combine(dir, "sessions")), workflowBackends ?? reg, Journal);
             Runner = new FakeRunner(frameMs);
             DataDir = dir;
             Tweaks = new Opti.Fixes.Services.TweakService(reg, Journal);
@@ -52,19 +57,21 @@ public sealed class ViewModelTests : IDisposable
         public TuneWorkflow Workflow { get; }
         public OptiSettings Settings { get; }
         public IChangeJournal Journal { get; }
-        public string AppVersion => "test";
+        public string AppVersion { get; set; } = "test";
         public string ReportsDir => Path.Combine(DataDir, "reports");
         public string DataDir { get; }
         public List<string> Opened { get; } = new();
         public bool ConfirmAnswer { get; set; } = true;
         public bool Restarted { get; private set; }
         public Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct) { progress.Report("профиль"); return Task.FromResult(SystemAnalyzer.FromProfile(Profile)); }
-        public bool IsModeAvailable(MeasureMode mode) => true;
+        public Func<MeasureMode, bool>? ModeAvailable { get; set; }
+        public bool IsModeAvailable(MeasureMode mode) => ModeAvailable?.Invoke(mode) ?? true;
         public IMeasureRunner CreateRunner(MeasureMode mode) => Runner;
         public string ResumeExePath => "Opti.exe";
         public void RestartComputer() => Restarted = true;
         public void OpenPath(string pathOrUrl) => Opened.Add(pathOrUrl);
-        public Task<bool> ConfirmAsync(string title, string message) => Task.FromResult(ConfirmAnswer);
+        public Func<string, string, Task<bool>>? Confirm { get; set; }
+        public Task<bool> ConfirmAsync(string title, string message) => Confirm?.Invoke(title, message) ?? Task.FromResult(ConfirmAnswer);
         public Task<UpdateInfo?> CheckForUpdatesAsync() => Task.FromResult<UpdateInfo?>(new UpdateInfo("9.9.9", "https://example.org", true));
         public List<Opti.Workflow.Cleanup.ICleanupTarget> Cleanup { get; } = new();
         public IReadOnlyList<Opti.Workflow.Cleanup.ICleanupTarget> CleanupTargets() => Cleanup;
@@ -72,6 +79,10 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Fixes.Services.TweakService Tweaks { get; }
         public int OsBuild => 26100;
         public Opti.Workflow.Game.IProcessControl? Processes { get; set; }
+        public Func<Opti.Core.Profile.MemoryPressureSnapshot?>? ReadMemoryFixture { get; set; }
+        public Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => ReadMemoryFixture?.Invoke();
+        public Func<Opti.Native.CpuSetTopology?>? ReadCpuSetsFixture { get; set; }
+        public Opti.Native.CpuSetTopology? ReadCpuSetTopology() => ReadCpuSetsFixture?.Invoke();
         public Opti.Workflow.Maximum.IDriverUpdater? DriverUpdater { get; set; }
         public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; set; }
         public Opti.Core.Profile.DpcLatencyInfo? Dpc { get; set; }
@@ -79,8 +90,6 @@ public sealed class ViewModelTests : IDisposable
         public int KeepAwakeCalls { get; private set; }
         public bool Awake { get; private set; }
         public void KeepAwake(bool on) { KeepAwakeCalls++; Awake = on; }
-        public int ExplorerRestarts { get; private set; }
-        public void RestartExplorer() => ExplorerRestarts++;
     }
 
     [Fact]
@@ -155,7 +164,7 @@ public sealed class ViewModelTests : IDisposable
         Assert.Null(main.Home.LastAnalysisText);
         await main.Home.AnalyzeCommand.ExecuteAsync(null);
         main.Navigate(main.Home);
-        Assert.StartsWith("Последний анализ:", main.Home.LastAnalysisText);
+        Assert.StartsWith("Анализ этой сессии:", main.Home.LastAnalysisText);
         Assert.StartsWith("Главное:", main.Home.LastAnalysisHint);
         main.Home.OpenLastReportCommand.Execute(null);
         Assert.Same(main.Analysis, main.CurrentPage);
@@ -173,9 +182,10 @@ public sealed class ViewModelTests : IDisposable
         m1.SelectedMode = m1.Modes.First(m => m.Mode == MeasureMode.Synthetic);
         await m1.StartCommand.ExecuteAsync(null);
         await m1.FinishCommand.ExecuteAsync(null);
+        main.Strategy.OptionalFixes.Single(f => f.Id == FixIds.MpoReset).IsSelected = true;
         await main.Strategy.ApplyCommand.ExecuteAsync(null);
         var apply = (ApplyViewModel)main.CurrentPage;
-        Assert.True(apply.RebootRequired);           // MPO/BCD требуют перезагрузки
+        Assert.True(apply.RebootRequired);           // Явно выбранный сброс MPO требует перезагрузки
         apply.RebootNowCommand.Execute(null);
         Assert.True(svc.Restarted);
 
@@ -249,11 +259,11 @@ public sealed class ViewModelTests : IDisposable
         Assert.True(main.Strategy.ApplyCommand.CanExecute(null));
         await main.Strategy.ApplyCommand.ExecuteAsync(null);
         var apply = (ApplyViewModel)main.CurrentPage;
-        Assert.Contains(apply.Log, l => l.Status == "применено");
+        Assert.Contains(apply.Log, l => l.Status == "записано, проверка после перезагрузки" && l.Color == Palette.Accent);
         Assert.False(svc.Map[ChangeType.Bcd].Read(Targets.Bcd("useplatformclock")).Exists);
     }
 
-    internal static async Task<T> WaitForPage<T>(MainViewModel main, int timeoutMs = 10000) where T : PageViewModel
+    internal static async Task<T> WaitForPage<T>(MainViewModel main, int timeoutMs = 30000) where T : PageViewModel
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
@@ -261,7 +271,8 @@ public sealed class ViewModelTests : IDisposable
             if (main.CurrentPage is T t) return t;
             await Task.Delay(20);
         }
-        throw new TimeoutException($"Страница {typeof(T).Name} не открылась, сейчас {main.CurrentPage.GetType().Name}");
+        var measurement = main.CurrentPage is MeasureViewModel measure ? $" Этап: {measure.Phase}; статус: {measure.Status}." : "";
+        throw new TimeoutException($"Страница {typeof(T).Name} не открылась, сейчас {main.CurrentPage.GetType().Name}.{measurement} Подсказка: {main.Toast}");
     }
 
     [Fact]
@@ -279,7 +290,8 @@ public sealed class ViewModelTests : IDisposable
         Assert.Equal(TestLevel.Full, setup.SelectedLevel.Level);
         Assert.True(setup.SelectedCount > 0);
         await setup.StartCommand.ExecuteAsync(null);
-        var cmp = await WaitForPage<CompareViewModel>(main);
+        // This drives both multi-run fake series and MSBuild workers may share the test CPU.
+        var cmp = await WaitForPage<CompareViewModel>(main, timeoutMs: 30000);
         var s = main.Session!;
         Assert.True(s.AutoMode);
         Assert.Equal(MeasureMode.Synthetic, s.MeasureMode);
@@ -296,7 +308,9 @@ public sealed class ViewModelTests : IDisposable
         var main = new MainViewModel(svc);
         await main.Home.AnalyzeCommand.ExecuteAsync(null);
         await main.Analysis.AutoFixCommand.ExecuteAsync(null);
-        await ((AutoSetupViewModel)main.CurrentPage).StartCommand.ExecuteAsync(null);
+        var setup = Assert.IsType<AutoSetupViewModel>(main.CurrentPage);
+        setup.OptionalFixes.Single(f => f.Id == FixIds.MpoReset).IsSelected = true;
+        await setup.StartCommand.ExecuteAsync(null);
         var apply = await WaitForPage<ApplyViewModel>(main);
         Assert.True(apply.RebootRequired);
 
@@ -437,14 +451,15 @@ public sealed class ViewModelTests : IDisposable
         menu.IsOn = true;
         Assert.Null(menu.Error);
         Assert.True(page.NeedsExplorerRestart);
-        page.RestartExplorerCommand.Execute(null);
-        Assert.Equal(1, svc.ExplorerRestarts);
-        Assert.False(page.NeedsExplorerRestart);
+        Assert.Contains("Проводник вручную", page.PendingText);
+        Assert.Contains("копирования", page.PendingText);
+        Assert.Null(typeof(TweaksViewModel).GetProperty("RestartExplorerCommand"));
 
         var delay = items.First(i => i.Tweak.Id == "FAST_MENUS");
         delay.IsOn = true;
         Assert.Equal(StateValue.Str("100"), reg.Read(delayTarget));
         Assert.Contains("выхода", page.PendingText);
+        Assert.Contains("Проводник вручную", page.PendingText);
 
         // Выключение — точное исходное состояние
         delay.IsOn = false;
@@ -501,11 +516,13 @@ public sealed class ViewModelTests : IDisposable
         var main = new MainViewModel(svc);
         await main.Cleanup.EstimateCommand.ExecuteAsync(null);
         Assert.Equal(6144, main.Cleanup.Items[0].Bytes);
+        Assert.False(main.Cleanup.CleanCommand.CanExecute(null));
+        main.Cleanup.Items[0].IsChecked = true;
         Assert.Contains("6 КБ", main.Cleanup.TotalText);
         Assert.True(main.Cleanup.CleanCommand.CanExecute(null));
         await main.Cleanup.CleanCommand.ExecuteAsync(null);
         Assert.Empty(Directory.GetFiles(root));
-        Assert.Contains("Освобождено 6 КБ", main.Cleanup.ResultText);
+        Assert.Contains("Размер удалённых файлов: 6 КБ", main.Cleanup.ResultText);
     }
 
     [Fact]
@@ -534,7 +551,7 @@ public sealed class ViewModelTests : IDisposable
         svc.Tweaks.Enable(Opti.Core.Tweaks.TweakCatalog.Find("NO_TRANSPARENCY")!);
         svc.Tweaks.Enable(Opti.Core.Tweaks.TweakCatalog.Find("EDGE_NO_BACKGROUND")!);
         main.Home.OnShown();
-        Assert.Equal("Действуют 2 изменения Opti", main.Home.ActiveChangesText);
+        Assert.Equal("В журнале Opti: 2 исправления", main.Home.ActiveChangesText);
 
         main.Home.SelectedGoal = GoalOption.All.First(g => g.Goal == Opti.Core.Strategy.UserGoal.LowLatency);
         await main.Home.AnalyzeCommand.ExecuteAsync(null);

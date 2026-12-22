@@ -79,7 +79,7 @@ public class ReportTests
         var profile = TestProfiles.Load("weak-pc");
         var s = new TuneSession { Profile = profile, Findings = TestProfiles.Findings(profile) };
         var html = HtmlReport.Build(new ReportData { Session = s });
-        Assert.Contains("Перегрев", html);
+        Assert.Contains("Нагрев ограничивает частоту", html);
         Assert.DoesNotContain("<polyline", html);
     }
 

@@ -16,9 +16,9 @@ public static class BootLimits
     {
         var list = new List<BootLimit>();
         var t = p.Timers;
-        int logical = p.Cpu.Threads > 0 ? p.Cpu.Threads : p.Cpu.Cores;
-        if (t.BcdNumProc is { } n && (logical <= 0 ? n > 0 : n < logical))
-            list.Add(new("numproc", "Ограничено число процессоров", $"Windows разрешено использовать только {n} из {(logical > 0 ? logical.ToString() : "всех")} логических процессоров"));
+        int logical = p.Cpu.Threads;
+        if (t.BcdNumProc is int n && n > 0 && n < logical)
+            list.Add(new("numproc", "Ограничено число процессоров", $"Windows разрешено использовать только {n} из {logical} логических процессоров"));
         if (t.BcdOneCpu == true)
             list.Add(new("onecpu", "Включён режим одного процессора", "Windows запускается только на одном процессоре"));
         if (!string.IsNullOrWhiteSpace(t.BcdMaxMem))

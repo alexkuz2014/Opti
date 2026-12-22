@@ -7,7 +7,7 @@ namespace Opti.Bench;
 /// <summary>
 /// Синтетический тест Opti: фиксированная D3D11-сцена и фиксированная длительность — полная воспроизводимость.
 /// Opti.exe --bench --out run.json [--duration 30] [--warmup 5] [--instances 8192] [--gpu-load 24] [--cpu-load 1.0] [--window 1280x720] [--gpu high|default]
-/// Код выхода: 0 — успех, 2 — прервано (Esc), 1 — ошибка.
+/// Код выхода: 0 — успех, 2 — прервано (Esc или закрытие окна), 1 — ошибка.
 /// </summary>
 public static class BenchProgram
 {
@@ -47,6 +47,7 @@ public static class BenchProgram
             while (!window.Closed && sw.Elapsed.TotalSeconds < total)
             {
                 window.PumpMessages();
+                if (window.Closed) break;
                 // «Логика игры»: фиксированная работа CPU на кадр (детерминированная)
                 cpuSink += SimulateCpuWork(cpuLoadMs);
                 renderer.Render((float)sw.Elapsed.TotalSeconds, instances, load, gridX, gridY);
@@ -55,7 +56,7 @@ public static class BenchProgram
                 frames.Add((now - last) * 1000.0 / Stopwatch.Frequency);
                 last = now;
             }
-            if (window.Escaped) return 2;
+            if (window.Closed) return 2;
             GC.KeepAlive(cpuSink);
 
             var run = new MeasurementRun
@@ -67,11 +68,12 @@ public static class BenchProgram
                 {
                     ProcessName = "Opti.Bench",
                     Scenario = $"синтетика: {instances} объектов, GPU {load}, CPU {cpuLoadMs} мс, {renderer.AdapterName}",
+                    RequestedDurationSec = duration, WarmupSec = warmup,
                     Width = window.Width, Height = window.Height,
                     OnAcPower = OperatingSystem.IsWindows() ? Opti.Native.PowerNative.GetStatus().OnAc : null,
                 },
             };
-            if (!renderer.Tearing) run.Warnings.Add("Система не поддерживает вывод с разрывами — FPS ограничен частотой экрана.");
+            if (!renderer.Tearing) run.Warnings.Add("В этом прогоне тест не запрашивал вывод с разрывами (AllowTearing). По этому признаку нельзя определить, ограничивала ли частота экрана FPS.");
             if (outPath is not null) File.WriteAllText(outPath, OptiJson.Serialize(run));
             return 0;
         }

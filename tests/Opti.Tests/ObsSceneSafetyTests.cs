@@ -1,0 +1,204 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Opti.Core.Fixes;
+using Opti.Core.Profile;
+using Opti.Core.Strategy;
+using Opti.Fixes.Backends;
+using Opti.Fixes.Catalog;
+using Opti.Fixes.Journal;
+using Opti.Fixes.Services;
+
+namespace Opti.Tests;
+
+public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
+{
+    private const string DefaultScene = """
+        {"name":"Тест","sources":[
+          {"id":"monitor_capture","versioned_id":"monitor_capture","name":"Экран","settings":{},"filters":[{"id":"color_filter"}]},
+          {"id":"wasapi_input_capture","name":"Микрофон"}]}
+        """;
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("opti-obs-review-");
+    private readonly SystemProfile _profile = TestProfiles.Load("laptop-optimus");
+    private readonly ObsGameCaptureFix _fix;
+    private bool _running;
+    private readonly FileBackend _files;
+    private readonly BackendRegistry _backends;
+    private readonly InMemoryChangeJournal _journal = new();
+    private readonly string _scene;
+    private Action? _afterFirstRead;
+    private int _reads, _writes;
+
+    public ObsSceneSafetyTests()
+    {
+        _fix = new ObsGameCaptureFix(() => _running);
+        _scene = Path.Combine(_root.CreateSubdirectory(Path.Combine("basic", "scenes")).FullName, "Test.json");
+        File.WriteAllText(_scene, DefaultScene);
+        _profile.Obs!.ConfigDir = _root.FullName;
+        _profile.Obs.SceneFilesWithDisplayCapture = [_scene];
+        _files = new FileBackend(Path.Combine(_root.FullName, "snapshots"));
+        _backends = new BackendRegistry([this]);
+    }
+
+    public void Dispose() => _root.Delete(true);
+    public ChangeType Type => ChangeType.File;
+    public StateValue Read(string target)
+    {
+        var state = _files.Read(target);
+        if (++_reads == 1) _afterFirstRead?.Invoke();
+        return state;
+    }
+    void IStateBackend.Write(string target, StateValue value)
+    {
+        _writes++;
+        _files.Write(target, value);
+    }
+    public bool SameValue(StateValue snapshot, StateValue value) => _files.SameValue(snapshot, value);
+    public bool IsCurrent(string target, StateValue value) => _files.IsCurrent(target, value);
+
+    private ApplyReport Apply() => new ApplyService(_backends, _journal, null).Apply(_profile, [_fix], UserGoal.Streaming);
+    private void Refused()
+    {
+        var result = Assert.Single(Apply().Results);
+        Assert.Equal(0, _writes);
+        Assert.Empty(_journal.GetAll());
+        Assert.Equal(FixOutcome.Failed, result.Outcome);
+    }
+
+    private static JsonObject Scene() => JsonNode.Parse(DefaultScene)!.AsObject();
+
+    [Theory]
+    [InlineData("monitor")]
+    [InlineData("cursor")]
+    [InlineData("disabled")]
+    [InlineData("locked")]
+    [InlineData("unsupported-version")]
+    [InlineData("two-displays")]
+    [InlineData("source-removed")]
+    public void ExplicitOrAmbiguousSources_AreNotRewritten(string choice)
+    {
+        var scene = Scene();
+        var sources = scene["sources"]!.AsArray();
+        var screen = sources[0]!.AsObject();
+        switch (choice)
+        {
+            case "monitor": screen["settings"]!["monitor"] = 1; break;
+            case "cursor": screen["settings"]!["capture_cursor"] = false; break;
+            case "disabled": screen["enabled"] = false; break;
+            case "locked": screen["locked"] = true; break;
+            case "unsupported-version": screen["versioned_id"] = "monitor_capture_v2"; break;
+            case "two-displays":
+                var second = screen.DeepClone();
+                second["name"] = "Второй экран";
+                sources.Add(second);
+                break;
+            case "source-removed": sources.RemoveAt(0); break;
+        }
+
+        string json = scene.ToJsonString();
+        File.WriteAllText(_scene, json);
+        Refused();
+        Assert.Equal(json, File.ReadAllText(_scene));
+        Assert.Equal((json, 0), ObsGameCaptureFix.ReplaceDisplayCapture(json));
+    }
+
+    [Theory]
+    [InlineData("not-installed")]
+    [InlineData("not-hybrid")]
+    [InlineData("no-display-capture")]
+    [InlineData("obs-running")]
+    [InlineData("multiple-collections")]
+    [InlineData("unknown-folder")]
+    [InlineData("changed-folder")]
+    public void InconsistentProfile_CannotAuthorizeReadingOrWritingAScene(string change)
+    {
+        var obs = _profile.Obs!;
+        switch (change)
+        {
+            case "not-installed": obs.Installed = false; break;
+            case "not-hybrid": _profile.Hybrid.IsHybrid = false; break;
+            case "no-display-capture": obs.UsesDisplayCapture = false; break;
+            case "obs-running": obs.Running = true; break;
+            case "multiple-collections":
+                var other = Path.Combine(Path.GetDirectoryName(_scene)!, "Other.json");
+                File.WriteAllText(other, DefaultScene);
+                obs.SceneFilesWithDisplayCapture.Add(other);
+                break;
+            case "unknown-folder": obs.ConfigDir = null; break;
+            case "changed-folder": obs.ConfigDir = _root.CreateSubdirectory("Portable").FullName; break;
+        }
+        Refused();
+        Assert.Equal(0, _reads);
+    }
+
+    [Fact]
+    public void ObsStartsDuringReview_LeavesTheCollectionAlone()
+    {
+        _afterFirstRead = () => _running = true;
+        Refused();
+        Assert.Equal(DefaultScene, File.ReadAllText(_scene));
+    }
+
+    [Fact]
+    public void CollectionNoLongerPresent_IsNotReportedAsAlreadyApplied()
+    {
+        _profile.Obs!.SceneFilesWithDisplayCapture = [Path.Combine(Path.GetDirectoryName(_scene)!, "Retired.json")];
+        Refused();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SceneChangesBeforeJournalRead_PreserveEvenAByteOnlyEdit(bool onlyEncoding)
+    {
+        var revised = Scene();
+        revised["sources"]![0]!["settings"]!["monitor"] = 1;
+        var latest = onlyEncoding ? DefaultScene : revised.ToJsonString();
+        var encoding = new UTF8Encoding(onlyEncoding);
+        _afterFirstRead = () => File.WriteAllText(_scene, latest, encoding);
+        Refused();
+        Assert.Equal(encoding.GetPreamble().Concat(encoding.GetBytes(latest)), File.ReadAllBytes(_scene));
+    }
+
+    [Fact]
+    public void OneDefaultSource_ExplicitOptInByteExactUndoAndPreservedMetadata()
+    {
+        var plan = new StrategyEngine(FixCatalog.All()).Build(_profile, TestProfiles.Findings(_profile), UserGoal.Streaming);
+        var request = Assert.Single(plan.Fixes, p => p.Fix.Id == _fix.Id);
+        Assert.True(AutoFixPolicy.IsCandidate(request));
+        Assert.False(AutoFixPolicy.IsUnattended(request));
+        File.WriteAllText(_scene, DefaultScene, new UTF8Encoding(true));
+        var before = File.ReadAllBytes(_scene);
+        var report = Apply();
+        Assert.Equal(FixOutcome.Applied, Assert.Single(report.Results).Outcome);
+        Assert.Equal(1, _writes);
+        var row = Assert.Single(_journal.GetAll());
+        Assert.Equal("BackupPath", row.Before.Kind);
+        Assert.Equal(before, File.ReadAllBytes(row.Before.Value!));
+        var sources = JsonNode.Parse(File.ReadAllText(_scene))!["sources"]!;
+        Assert.Equal("game_capture", sources[0]!["id"]!.GetValue<string>());
+        Assert.Equal("Экран", sources[0]!["name"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(Scene()["sources"]![0]!["filters"], sources[0]!["filters"]));
+        Assert.True(JsonNode.DeepEquals(Scene()["sources"]![1], sources[1]));
+
+        var rollback = new RollbackService(_backends, _journal).RollbackSession(report.SessionId);
+        Assert.Empty(rollback.Errors);
+        Assert.Single(rollback.Restored);
+        Assert.Equal(before, File.ReadAllBytes(_scene));
+    }
+
+    [Fact]
+    public void UserEditAfterSuccessfulConversion_WinsOverUndo()
+    {
+        var report = Apply();
+        Assert.Equal(FixOutcome.Applied, Assert.Single(report.Results).Outcome);
+        var scene = JsonNode.Parse(File.ReadAllText(_scene))!;
+        scene["name"] = "Запись";
+        File.WriteAllText(_scene, scene.ToJsonString());
+        var updated = File.ReadAllBytes(_scene);
+        var rollback = new RollbackService(_backends, _journal).RollbackSession(report.SessionId);
+        Assert.Single(rollback.SkippedChangedExternally);
+        Assert.Equal(updated, File.ReadAllBytes(_scene));
+        Assert.Equal(1, _writes);
+    }
+}

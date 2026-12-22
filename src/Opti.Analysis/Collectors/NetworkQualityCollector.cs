@@ -4,8 +4,8 @@ using Opti.Core.Profile;
 namespace Opti.Analysis.Collectors;
 
 /// <summary>
-/// Быстрая проверка сети: пинг до роутера и до интернета одновременно (несколько секунд, без нагрузки на канал).
-/// Сравнение двух серий показывает, где теряются пакеты — дома (Wi-Fi, кабель) или у провайдера.
+/// Параллельные серии ICMP до роутера и выбранного адреса, без дополнительной нагрузки на канал.
+/// По одним этим ответам нельзя определить причину задержек или потерь.
 /// </summary>
 public sealed class NetworkQualityCollector : ICollector
 {
@@ -37,26 +37,38 @@ public sealed class NetworkQualityCollector : ICollector
         return Build(target, i, gateway, g);
     }
 
-    /// <summary>Нет ни одного ответа — интернета нет или ICMP закрыт: о качестве судить нельзя.</summary>
+    /// <summary>Джиттер до цели обязателен в профиле: по одному ответу его вычислить нельзя.</summary>
     public static NetworkQuality? Build(string target, PingProbe.Series internet, string? gateway, PingProbe.Series? local)
     {
-        if (internet.Ok.Count == 0) return null;
+        if (string.IsNullOrWhiteSpace(target) || Read(internet) is not { } remote || remote.Jitter is not { } jitter)
+            return null;
         var q = new NetworkQuality
         {
             Target = target,
-            IdlePingMs = internet.Average!.Value,
-            IdleJitterMs = internet.Jitter,
-            IdleMaxPingMs = internet.Max,
-            PacketLossPercent = internet.LossPercent,
+            IdlePingMs = remote.Mean,
+            IdleJitterMs = jitter,
+            IdleMaxPingMs = remote.Max,
+            PacketLossPercent = remote.Loss,
         };
-        // Часть роутеров не отвечает на пинг — тогда данных о домашнем участке просто нет
-        if (gateway is not null && local is { Ok.Count: > 0 })
+        // У роутера джиттер необязателен. Единственный ответ всё ещё даёт время и долю потерь.
+        if (!string.IsNullOrWhiteSpace(gateway) && Read(local) is { } router)
         {
             q.Gateway = gateway;
-            q.GatewayPingMs = local.Average;
-            q.GatewayJitterMs = local.Jitter;
-            q.GatewayLossPercent = local.LossPercent;
+            q.GatewayPingMs = router.Mean;
+            q.GatewayJitterMs = router.Jitter;
+            q.GatewayLossPercent = router.Loss;
         }
         return q;
+    }
+
+    private static (double Mean, double? Jitter, double Max, double Loss)? Read(PingProbe.Series? series)
+    {
+        if (series is not { Ok.Count: > 0, Lost: >= 0 } || series.Lost > int.MaxValue - series.Ok.Count ||
+            series.Ok.Any(ms => !double.IsFinite(ms) || ms < 0)) return null;
+
+        var mean = series.Ok.Average();
+        double? jitter = series.Ok.Count > 1 ? series.Jitter : null;
+        if (!double.IsFinite(mean) || jitter is { } j && !double.IsFinite(j)) return null;
+        return (mean, jitter, series.Ok.Max(), series.LossPercent);
     }
 }

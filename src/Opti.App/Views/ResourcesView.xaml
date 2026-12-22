@@ -1,0 +1,256 @@
+<UserControl x:Class="Opti.App.Views.ResourcesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:v="clr-namespace:Opti.App.Views">
+    <UserControl.Resources>
+        <!-- Один шаг Tab для показаний каждого раздела. Заголовки читаются при обзоре страницы. -->
+        <Style x:Key="ResourceReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="Margin" Value="0,4,0,0"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
+        </Style>
+        <Style x:Key="ResourceSection" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
+            <Setter Property="Margin" Value="0"/>
+        </Style>
+        <Style x:Key="ResourcePanel" TargetType="Border" BasedOn="{StaticResource Card}">
+            <Setter Property="Padding" Value="14,10"/>
+            <Setter Property="Margin" Value="0,8,0,0"/>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Показания ресурсов">
+        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+            <TextBlock Text="Ресурсы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+            <TextBlock Text="Показания из снимка ПК. Просмотр не запускает проверку и не меняет настройки."
+                       Style="{StaticResource Secondary}"/>
+            <v:ResourceSampleStatus Margin="0,14,0,0"/>
+
+            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceCpu">
+                <StackPanel>
+                    <TextBlock Text="Размещение по процессорам" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
+                    <TextBlock Text="{Binding CpuObservation, Mode=OneWay}" Style="{StaticResource Secondary}"
+                               Margin="0,6,0,0" TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
+                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.LiveSetting="Polite"
+                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <TextBlock Text="{Binding CpuSummary, Mode=OneWay, FallbackValue='Нет показаний процессора.', TargetNullValue='Нет показаний процессора.'}"
+                               Style="{StaticResource ResourceReading}"
+                               AutomationProperties.HelpText="{Binding ElementName=CpuScope, Path=Text}"/>
+                    <TextBlock x:Name="CpuScope" Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                               Text="Это группы и классы Windows, а не названия P- или E-ядер. Для подходящего фонового приложения можно временно изменить CPU Sets, не меняя жёсткую привязку."/>
+                    <Button Command="{Binding RefreshCpuTopologyCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ResourcesRefreshCpuTopology"
+                            AutomationProperties.Name="Проверить группы CPU"
+                            AutomationProperties.HelpText="Один местный запрос групп и классов Windows. Никаких изменений.">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Style.Triggers>
+                                    <Trigger Property="Command" Value="{x:Null}">
+                                        <Setter Property="IsEnabled" Value="False"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <TextBlock Text="Проверить группы CPU" TextWrapping="Wrap"/>
+                    </Button>
+                    <Separator Margin="0,12,0,8"/>
+                    <TextBlock Text="Временное размещение приложения" Style="{StaticResource ResourceSection}"/>
+                    <TextBlock Text="{Binding PlacementObservation}" Style="{StaticResource ResourceReading}"
+                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <Button Command="{Binding ListPlacementTargetsCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Только просмотр. Настройки не меняются.">
+                        <Button.Style><Style TargetType="Button"><Style.Triggers>
+                            <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                        </Style.Triggers></Style></Button.Style>
+                        <TextBlock Text="Проверить фоновые экземпляры" TextWrapping="Wrap"/>
+                    </Button>
+                    <ComboBox ItemsSource="{Binding PlacementTargets}" SelectedItem="{Binding SelectedPlacementTarget, Mode=TwoWay}"
+                              DisplayMemberPath="Display" Margin="0,8,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                              AutomationProperties.Name="Фоновое приложение для CPU Sets"/>
+                    <Button Command="{Binding ReviewCpuPlacementCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Проверка выбранного экземпляра не меняет настройки.">
+                        <Button.Style><Style TargetType="Button"><Style.Triggers>
+                            <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                        </Style.Triggers></Style></Button.Style>
+                        <TextBlock Text="Проверить доступные классы" TextWrapping="Wrap"/>
+                    </Button>
+                    <ComboBox ItemsSource="{Binding PlacementChoices}" SelectedItem="{Binding SelectedPlacementChoice, Mode=TwoWay}"
+                              Margin="0,8,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                              AutomationProperties.Name="Класс CPU Sets">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding EfficiencyClass, StringFormat='Класс {0}'}"/>
+                                    <TextBlock Margin="8,0,0,0" Text="{Binding LogicalProcessors, StringFormat='лог. процессоров: {0}'}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Command="{Binding ApplyCpuPlacementCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Opti спросит подтверждение перед изменением.">
+                        <Button.Style><Style TargetType="Button"><Style.Triggers>
+                            <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                        </Style.Triggers></Style></Button.Style>
+                        <TextBlock Text="Задать CPU Sets временно…" TextWrapping="Wrap"/>
+                    </Button>
+                    <Button Command="{Binding RestoreCpuPlacementCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Возврат только для точно того же экземпляра и сохранённой настройки.">
+                        <Button.Style><Style TargetType="Button"><Style.Triggers>
+                            <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                        </Style.Triggers></Style></Button.Style>
+                        <TextBlock Text="Вернуть прежние CPU Sets" TextWrapping="Wrap"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceMemory">
+                <StackPanel>
+                    <TextBlock Text="Нагрузка на память" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
+                    <TextBlock Text="{Binding MemoryObservation, Mode=OneWay}" Style="{StaticResource Secondary}"
+                               Margin="0,6,0,0" TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
+                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.LiveSetting="Polite"
+                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <TextBlock Text="{Binding MemorySummary, Mode=OneWay, FallbackValue='Нет показаний памяти.', TargetNullValue='Нет показаний памяти.'}"
+                               Style="{StaticResource ResourceReading}"
+                               AutomationProperties.HelpText="{Binding ElementName=MemoryScope, Path=Text}"/>
+                    <TextBlock x:Name="MemoryScope" Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                               Text="Доступная физическая память и объём памяти, который Windows обязалась предоставить, — разные показания."/>
+                    <Button Command="{Binding RefreshMemoryCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ResourcesRefreshMemory"
+                            AutomationProperties.Name="Измерить ОЗУ сейчас"
+                            AutomationProperties.HelpText="Один местный замер физической памяти и обязательств. Никаких изменений.">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Style.Triggers>
+                                    <Trigger Property="Command" Value="{x:Null}">
+                                        <Setter Property="IsEnabled" Value="False"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <TextBlock Text="Измерить ОЗУ сейчас" TextWrapping="Wrap"/>
+                    </Button>
+                    <Separator Margin="0,12,0,8"/>
+                    <TextBlock Text="Разовый запрос для одного приложения" Style="{StaticResource ResourceSection}"/>
+                    <TextBlock Text="Только для подходящего фонового экземпляра Paint или Фотографий Windows. Не очищает всю ОЗУ. Страницы могут быстро загрузиться обратно."
+                               Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding TrimObservation}" Style="{StaticResource ResourceReading}"
+                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <Button Command="{Binding ReviewTrimCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ResourcesReviewTrim"
+                            AutomationProperties.HelpText="Только просмотр. Рабочий набор не меняется.">
+                        <Button.Style><Style TargetType="Button"><Style.Triggers>
+                            <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                        </Style.Triggers></Style></Button.Style>
+                        <TextBlock Text="Проверить экземпляры" TextWrapping="Wrap"/>
+                    </Button>
+                    <ComboBox ItemsSource="{Binding TrimChoices}" SelectedItem="{Binding SelectedTrimChoice, Mode=TwoWay}"
+                              Margin="0,8,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                              AutomationProperties.AutomationId="ResourcesTrimSelection"
+                              AutomationProperties.Name="Экземпляр для разового уменьшения рабочего набора">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Name}"/><TextBlock Margin="8,0,0,0" Text="{Binding ProcessId, StringFormat='PID {0}'}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Command="{Binding TrimWorkingSetCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ResourcesTrimWorkingSet"
+                            AutomationProperties.HelpText="Покажет замер рабочего набора и спросит подтверждение.">
+                        <Button.Style><Style TargetType="Button"><Style.Triggers>
+                            <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                        </Style.Triggers></Style></Button.Style>
+                        <TextBlock Text="Уменьшить рабочий набор…" TextWrapping="Wrap"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceBackground">
+                <StackPanel>
+                    <TextBlock Text="Ограничение фона на время" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
+                    <TextBlock Text="{Binding BackgroundSummary, Mode=OneWay, FallbackValue='Нет подтверждённых сведений о фоновом режиме.', TargetNullValue='Нет подтверждённых сведений о фоновом режиме.'}"
+                               Style="{StaticResource ResourceReading}"
+                               AutomationProperties.HelpText="{Binding ElementName=BackgroundScope, Path=Text}"/>
+                    <TextBlock x:Name="BackgroundScope" Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                               Text="Временно можно включить EcoQoS у одного подходящего фонового экземпляра Paint или Фотографий Windows. Это не заморозка и не лимит загрузки. При аварийном завершении Opti возврат не гарантирован."/>
+                    <TextBlock Text="{Binding FocusObservation, Mode=OneWay}" Style="{StaticResource Secondary}"
+                               Margin="0,6,0,0" TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
+                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.LiveSetting="Polite"
+                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <Button Command="{Binding ReviewFocusCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ResourcesReviewFocus"
+                            AutomationProperties.Name="Проверить фоновые приложения"
+                            AutomationProperties.HelpText="Обновить список. Никаких изменений.">
+                        <Button.Style>
+                            <Style TargetType="Button"><Style.Triggers>
+                                <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                            </Style.Triggers></Style>
+                        </Button.Style>
+                        <TextBlock Text="Проверить фоновые приложения" TextWrapping="Wrap"/>
+                    </Button>
+                    <ComboBox ItemsSource="{Binding FocusChoices}" SelectedItem="{Binding SelectedFocusChoice, Mode=TwoWay}"
+                              Margin="0,8,0,0" AutomationProperties.AutomationId="ResourcesFocusSelection"
+                              AutomationProperties.Name="Выбранный фоновый экземпляр"
+                              AutomationProperties.HelpText="Выбор не включает режим. Имя и идентификатор относятся к одному экземпляру."
+                              FocusVisualStyle="{StaticResource FocusRing}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Name}"/><TextBlock Margin="8,0,0,0" Text="{Binding ProcessId, StringFormat='PID {0}'}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button Command="{Binding StartFocusCommand}" MinHeight="40" Margin="0,0,8,8"
+                                FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResourcesStartFocus"
+                                AutomationProperties.Name="Включить временный EcoQoS"
+                                AutomationProperties.HelpText="Перед изменением Opti спросит подтверждение.">
+                            <Button.Style><Style TargetType="Button"><Style.Triggers>
+                                <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                            </Style.Triggers></Style></Button.Style>
+                            <TextBlock Text="Включить временный EcoQoS" TextWrapping="Wrap"/>
+                        </Button>
+                        <Button Command="{Binding StopFocusCommand}" MinHeight="40" Margin="0,0,8,8"
+                                FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResourcesStopFocus"
+                                AutomationProperties.Name="{Binding FocusFollowUpText}"
+                                AutomationProperties.HelpText="Opti сообщит, удалось ли подтвердить возврат.">
+                            <Button.Style><Style TargetType="Button"><Style.Triggers>
+                                <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                            </Style.Triggers></Style></Button.Style>
+                            <TextBlock Text="{Binding FocusFollowUpText}" TextWrapping="Wrap"/>
+                        </Button>
+                    </WrapPanel>
+                    <Button Command="{Binding OpenGameSettingsCommand}" HorizontalAlignment="Left" Margin="0,10,0,0" MinHeight="40"
+                            FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResourcesOpenGame"
+                            AutomationProperties.Name="Открыть раздел «Игра»"
+                            AutomationProperties.HelpText="Открыть список приложений и настройки. Кнопка не запускает игру, не меняет настройки и не запрашивает закрытие программ.">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Style.Triggers>
+                                    <Trigger Property="Command" Value="{x:Null}">
+                                        <Setter Property="IsEnabled" Value="False"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <TextBlock Text="Открыть раздел «Игра»" TextWrapping="Wrap"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

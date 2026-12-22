@@ -17,7 +17,7 @@ public sealed record CompareOutcome(ComparisonResult Result, Recommendation Reco
 /// перезагрузка с продолжением → самопроверка → замер «после» → честное сравнение → решение.
 /// Общий для консольной программы и интерфейса.
 /// </summary>
-public sealed class TuneWorkflow
+public sealed partial class TuneWorkflow
 {
     private readonly IBackendRegistry _backends;
     private readonly IChangeJournal _journal;
@@ -78,11 +78,20 @@ public sealed class TuneWorkflow
     /// </summary>
     public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume")
     {
+        Store.AssertCanApply(s);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
         var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id);
         s.SelectedFixIds = fixes.Select(f => f.Id).ToList();
-        s.AppliedFixIds.AddRange(report.Results.Where(r => r.Outcome == FixOutcome.Applied).Select(r => r.FixId));
-        s.FailedFixes.AddRange(report.Results.Where(r => r.Outcome == FixOutcome.Failed).Select(r => $"{r.FixId}: {r.Error}"));
+        foreach (var r in report.Results)
+        {
+            if (r.Outcome == FixOutcome.Applied && r.Unverified.Count == 0) s.AppliedFixIds.Add(r.FixId);
+            else if (r.Outcome is FixOutcome.Failed or FixOutcome.Unverified || r.Unverified.Count > 0)
+            {
+                string problem = $"{r.FixId}: {r.Error ?? "применение не подтверждено"}";
+                s.FailedFixes.Add(problem);
+                s.Notes.Add(problem);
+            }
+        }
         s.AppliedAt = DateTimeOffset.Now;
         s.RestorePoint ??= report.RestorePoint;
         if (report.RestorePointWarning is not null) s.Notes.Add(report.RestorePointWarning);
@@ -93,7 +102,15 @@ public sealed class TuneWorkflow
             try { _scheduler.ScheduleOnLogon(resumeExe, resumeArgs); }
             catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message + ". После перезагрузки запустите Opti вручную."); }
         }
-        Store.Save(s);
+        try { Store.Save(s); }
+        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+            or InvalidOperationException or InvalidDataException or ArgumentException or NotSupportedException or System.Text.Json.JsonException)
+            && report.Results.Any(r => r.Changes.Any(c => !c.RolledBack)))
+        {
+            // Сбой публикации не отменяет записи этого запуска, даже если чтение их не подтвердило.
+            throw new InvalidOperationException("Не удалось сохранить результат сессии. Настройки могли измениться. " +
+                "Не повторяйте применение до проверки записей в «Истории».", ex);
+        }
         return report;
     }
 
@@ -111,12 +128,28 @@ public sealed class TuneWorkflow
         Store.Save(s);
     }
 
+    private const string ResumeCleanupWarning = "Не удалось подтвердить отмену задачи продолжения.";
+
+    public static string? ResumeWarningSince(TuneSession s, int priorNoteCount) =>
+        s.Notes.Skip(Math.Clamp(priorNoteCount, 0, s.Notes.Count))
+            .FirstOrDefault(note => note.StartsWith(ResumeCleanupWarning, StringComparison.Ordinal));
+
+    private void TryCancelResume(TuneSession s)
+    {
+        try { _scheduler?.Cancel(); }
+        catch (Exception ex)
+        {
+            // Ошибка планировщика не говорит о состоянии применённых настроек.
+            s.Notes.Add(ResumeCleanupWarning + " При следующем входе Opti может запуститься снова. " + ex.Message);
+        }
+    }
+
     /// <summary>Вызывается при запуске программы: если сессия ждала перезагрузку и она была — самопроверка.</summary>
     public PostRebootReport? ResumeIfRebooted(TuneSession s)
     {
         if (s.Stage != SessionStage.AwaitingReboot || s.AppliedAt is null) return null;
         if (!RebootHelper.RebootedSince(s.AppliedAt.Value)) return null;
-        try { _scheduler?.Cancel(); } catch { /* задачи могло не быть */ }
+        TryCancelResume(s);
         var report = new PostRebootCheck(_backends, _journal, _crashes).Run(s.Id, s.AppliedAt.Value);
         s.PostReboot = report;
         s.Stage = SessionStage.VerifiedAfterReboot;
@@ -132,42 +165,199 @@ public sealed class TuneWorkflow
         Store.Save(s);
     }
 
+    /// <summary>Тот же расчёт для истории и отчёта, но без перезаписи этапа и результата сессии.</summary>
+    public static ComparisonResult CompareMeasurements(TuneSession s)
+        => new Comparer().Compare(s.Before, s.After, ValidationWarning(s));
+
+    private static string? ValidationWarning(TuneSession s) => s.PostReboot switch
+    {
+        { SuggestRollback: true } => "После изменений были сбои системы. Рекомендуется откат.",
+        { NotApplied.Count: > 0 } or { ReadErrors.Count: > 0 } => "После перезагрузки не удалось подтвердить все изменения.",
+        _ when s.FailedFixes.Count > 0 => "Не все исправления применены и подтверждены. По этим замерам нельзя оценить эффект всего набора.",
+        // Ручной план мог целиком оказаться уже выполненным. Без сведений о выборе
+        // нельзя делать такой вывод, а у «Максимума» есть отдельные шаги вне AppliedFixIds.
+        _ when s is { AutoMode: false, Maximum: false, AppliedAt: { } applied,
+            SelectedFixIds.Count: > 0, AppliedFixIds.Count: 0 } && applied != default
+            => "Нет подтверждённых изменений выбранных настроек. Замеры показаны только для справки.",
+        _ => null,
+    };
+
     public CompareOutcome Compare(TuneSession s)
     {
-        var result = new Comparer().Compare(s.Before, s.After);
+        var result = CompareMeasurements(s);
         var (rec, outcome, msg) = result.Overall switch
         {
             Verdict.Better => (Recommendation.Keep, SessionOutcome.Improved, "Стало лучше: улучшение больше шума измерений. Изменения сохранены."),
             Verdict.Worse => (Recommendation.SuggestRollback, SessionOutcome.Worse, "Стало хуже. Рекомендуется откатить изменения этой сессии."),
             Verdict.NoChange => (Settings.RollbackWhenNoEffect ? Recommendation.SuggestRollback : Recommendation.MarkNoEffect, SessionOutcome.NoEffect,
                                  "Без изменений: разница в пределах шума. Изменения помечены как «не дали эффекта»" +
-                                 (Settings.RollbackWhenNoEffect ? " — по настройке будут откачены." : ".")),
-            _ => (Recommendation.NeedMoreData, SessionOutcome.Unknown, "Недостаточно данных: нужно хотя бы по одному надёжному прогону «до» и «после»."),
+                                 (Settings.RollbackWhenNoEffect ? ". Рекомендуется откат." : ".")),
+            _ => (Recommendation.NeedMoreData, SessionOutcome.Unknown, ValidationWarning(s) ??
+                 "Недостаточно надёжных данных. Повторите замер в одинаковых условиях: не менее двух надёжных прогонов «до» и «после»."),
         };
-        if (!result.Reliable && rec == Recommendation.Keep) msg += " Внимание: сравнение помечено как ненадёжное.";
         s.Outcome = outcome;
         s.Stage = SessionStage.Compared;
         Store.Save(s);
         return new CompareOutcome(result, rec, msg);
     }
 
-    public RollbackReport RollbackSession(TuneSession s)
+    /// <summary>Только сама сессия и её записанные A/B-проверки. Совпадения префикса недостаточно.</summary>
+    public static bool OwnsChange(TuneSession s, ChangeRecord change) =>
+        string.Equals(change.SessionId, s.Id, StringComparison.Ordinal) ||
+        s.AbTests.Any(ab => string.Equals(change.SessionId, AbSessionId(s, ab), StringComparison.Ordinal));
+
+    /// <summary>
+    /// После подтверждения отката и до первой записи сохраняет остановку автоцикла.
+    /// Проверка после перезагрузки остаётся доступна. При ошибке сохранения возвращает флаг
+    /// в исходное состояние и пробрасывает исключение: начинать откат в этом случае нельзя.
+    /// </summary>
+    public void PauseForRollback(TuneSession s)
     {
-        var r = new RollbackService(_backends, _journal).RollbackRecords(_journal.GetAll().Where(x => x.SessionId.StartsWith(s.Id, StringComparison.Ordinal)));
-        s.Outcome = SessionOutcome.RolledBack;
-        s.Notes.Add($"Откат {DateTimeOffset.Now:yyyy-MM-dd HH:mm}: восстановлено {r.Restored.Count}, ошибок {r.Errors.Count}.");
-        Store.Save(s);
-        return r;
+        if (!s.AutoMode || s.Stage is not (SessionStage.Applied or SessionStage.AwaitingReboot or SessionStage.VerifiedAfterReboot))
+            return;
+        s.AutoMode = false;
+        try { Store.Save(s); }
+        catch
+        {
+            s.AutoMode = true;
+            throw;
+        }
     }
+
+    /// <summary>
+    /// Откат точно выбранных действующих записей, в том числе вне одной сессии. Передать снимок
+    /// до подтверждения, не новый запрос по фильтру. Пустой набор не означает «откатить всё».
+    /// </summary>
+    public RollbackReport RollbackJournal(IReadOnlyList<ChangeRecord> approved) => RollbackJournal(approved, null);
+
+    private RollbackReport RollbackJournal(IReadOnlyList<ChangeRecord> approved, PlanProof? plan)
+    {
+        ArgumentNullException.ThrowIfNull(approved);
+        var selected = approved.ToArray();
+        if (selected.Length == 0) return new RollbackReport();
+        static RollbackReport Blocked(string reason) => new() { Errors = { "Откат не начат: " + reason } };
+        try
+        {
+            var owners = JournalOwners(selected);
+            var current = _journal.GetAll().ToDictionary(r => r.Id);
+            if (selected.DistinctBy(r => r.Id).Count() != selected.Length ||
+                selected.Any(r => !current.TryGetValue(r.Id, out var saved) || !SameActiveChange(r, saved)))
+                return Blocked("выбранные записи изменились. Проверьте журнал заново.");
+
+            // Точечный возврат схемы не может останавливать автоцикл или быть откатом без владельца.
+            if (plan is not null && !MatchesPlan(plan, owners, current.Values))
+                return Blocked("запись схемы питания или её владелец изменились.");
+
+            // Одна сессия может владеть и обычными строками, и несколькими подсессиями A/B.
+            var affected = owners.Values.OfType<TuneSession>().Distinct().Where(s => s.Stage != SessionStage.Closed)
+                .Select(s => (Session: s, Children: s.AbTests.Where(a => a.Phase != AbPhase.Decided &&
+                    owners.ContainsKey(AbSessionId(s, a))).ToList())).ToList();
+            if (affected.Any(x => x.Children.Any(a => a.Phase is not (AbPhase.AwaitRebootB or AbPhase.MeasureB)) ||
+                x.Children.GroupBy(a => a.FixId).Any(g => g.Count() > 1)))
+                return Blocked("не удалось установить этап затронутой A/B-проверки.");
+
+            foreach (var (s, children) in affected)
+            {
+                if (s.ResumeSuppressedByRollback && !s.AutoMode && children.Count == 0) continue;
+                s.ResumeSuppressedByRollback = true;
+                s.AutoMode = false;
+                foreach (var ab in children)
+                {
+                    ab.Phase = AbPhase.Decided;
+                    ab.Verdict = Verdict.Insufficient;
+                    ab.KeptB = false;
+                    ab.Summary = "Проверка остановлена по запросу отката. Результат отката смотрите в журнале.";
+                }
+                Store.Save(s);
+            }
+
+            // Перечитываем всех владельцев до первого обращения к настройкам. Уже выполненные
+            // остановки не отменяем при конфликте с другой копией программы.
+            var confirmed = JournalOwners(selected);
+            foreach (var (id, prior) in owners)
+            {
+                var saved = confirmed[id];
+                if (prior?.Id != saved?.Id || prior?.CreatedAt != saved?.CreatedAt || prior?.Stage != saved?.Stage ||
+                    saved is { Stage: not SessionStage.Closed } && (saved.AutoMode || !saved.ResumeSuppressedByRollback ||
+                        saved.AbTests.Any(a => a.Phase != AbPhase.Decided && AbSessionId(saved, a) == id)))
+                    return Blocked("состав сессий или состояние продолжения изменились. Проверьте историю.");
+            }
+            if (plan is not null && !MatchesPlan(plan, confirmed, _journal.GetAll()))
+                return Blocked("не удалось подтвердить прежнюю схему и закрытую сессию.");
+        }
+        catch
+        {
+            return Blocked("не удалось проверить журнал, историю или остановку автоцикла. Проверьте затронутые сессии.");
+        }
+        return new RollbackService(_backends, _journal).RollbackRecords(selected);
+    }
+
+    private Dictionary<string, TuneSession?> JournalOwners(ChangeRecord[] selected)
+    {
+        var sessions = Store.CompleteForRollback();
+        if (sessions.Any(s => s.Notes is null || s.Notes.Any(n => n is null) ||
+                s.AbTests is null || s.AbTests.Any(a => a is null ||
+                string.IsNullOrWhiteSpace(a.FixId) || !Enum.IsDefined(a.Phase))))
+            throw new InvalidDataException("Неполная история сессий.");
+        // Два разных владельца одного ID неоднозначны. Отсутствие владельца допустимо для отдельных твиков.
+        return selected.DistinctBy(r => r.SessionId).ToDictionary(r => r.SessionId,
+            r => sessions.SingleOrDefault(s => OwnsChange(s, r)), StringComparer.Ordinal);
+    }
+
+    private static bool SameActiveChange(ChangeRecord expected, ChangeRecord saved) =>
+        !expected.RolledBack && !saved.RolledBack && expected.RolledBackAt is null && saved.RolledBackAt is null &&
+        !string.IsNullOrWhiteSpace(saved.SessionId) && !string.IsNullOrWhiteSpace(saved.FixId) &&
+        !string.IsNullOrWhiteSpace(saved.Target) && saved.Before is not null && saved.After is not null &&
+        expected.Id > 0 && expected.Id == saved.Id && expected.Timestamp.EqualsExact(saved.Timestamp) &&
+        expected.SessionId == saved.SessionId && expected.FixId == saved.FixId && expected.Type == saved.Type &&
+        expected.Target == saved.Target && expected.ParentId == saved.ParentId && expected.Before == saved.Before &&
+        expected.Previous == saved.Previous && expected.After == saved.After;
+
+    public RollbackReport RollbackSession(TuneSession s) => RollbackSelected(s, null);
 
     public RollbackReport RollbackFix(TuneSession s, string fixId)
     {
-        var r = new RollbackService(_backends, _journal).RollbackRecords(
-            _journal.GetAll().Where(x => x.SessionId.StartsWith(s.Id, StringComparison.Ordinal) && string.Equals(x.FixId, fixId, StringComparison.OrdinalIgnoreCase)));
-        s.Notes.Add($"Откачено {fixId}.");
-        Store.Save(s);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fixId);
+        return RollbackSelected(s, fixId);
+    }
+
+    private RollbackReport RollbackSelected(TuneSession s, string? fixId)
+    {
+        var r = new RollbackReport();
+        try { PauseForRollback(s); }
+        catch (Exception ex)
+        {
+            r.Errors.Add($"Откат не начат: не удалось сохранить остановку автоцикла сессии {s.Id}. После перезагрузки возможен автозамер. {ex.Message}");
+            return r;
+        }
+
+        try
+        {
+            var selected = _journal.GetAll().Where(x => OwnsChange(s, x) &&
+                (fixId is null || string.Equals(x.FixId, fixId, StringComparison.OrdinalIgnoreCase)));
+            r = new RollbackService(_backends, _journal).RollbackRecords(selected);
+        }
+        catch (Exception ex) { r.Errors.Add("Не удалось подтвердить откат по журналу: " + ex.Message); }
+
+        if (fixId is null)
+        {
+            if (r.Errors.Count > 0 || r.SkippedChangedExternally.Count > 0)
+                s.Outcome = SessionOutcome.Unknown;
+            else if (r.Restored.Count > 0 || r.SkippedSupersededBy.Count > 0)
+                s.Outcome = SessionOutcome.RolledBack;
+        }
+        var label = fixId ?? DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm");
+        s.Notes.Add($"Откат {label}: {RollbackSummary(r)}");
+        try { Store.Save(s); }
+        catch (Exception ex) { r.Errors.Add($"Не удалось сохранить результат отката сессии {s.Id}: {ex.Message}"); }
         return r;
     }
+
+    private static string RollbackSummary(RollbackReport r) =>
+        $"восстановлено: {r.Restored.Count}." +
+        (r.SkippedChangedExternally.Count > 0 ? $" Текущее значение отличается, пропущено: {r.SkippedChangedExternally.Count}." : "") +
+        (r.SkippedSupersededBy.Count > 0 ? $" Действуют более поздние изменения: {r.SkippedSupersededBy.Count}." : "") +
+        (r.Errors.Count > 0 ? $" Ошибки отката: {string.Join("; ", r.Errors)}." : "");
 
     public void Close(TuneSession s)
     {
@@ -183,13 +373,15 @@ public sealed class TuneWorkflow
         var fix = FindFix(fixId);
         if (!fix.RequiresAbTest && fix.Risk == RiskLevel.Safe)
             throw new ArgumentException($"{fixId} не требует A/B-проверки.");
-        s.AbTests.RemoveAll(a => a.FixId.Equals(fixId, StringComparison.OrdinalIgnoreCase) && a.Phase != AbPhase.Decided);
         var ab = new AbTestRecord { FixId = fix.Id, VariantA = "как сейчас", VariantB = variantB ?? fix.Title };
+        EnsureAbIsolation(s, ab);
+        s.AbTests.RemoveAll(a => a.FixId.Equals(fixId, StringComparison.OrdinalIgnoreCase) && a.Phase != AbPhase.Decided);
         if (variantB is not null)
         {
             if (!s.FixOptions.TryGetValue(fix.Id, out var o)) s.FixOptions[fix.Id] = o = new();
             o["variant"] = variantB;
         }
+        else if (s.FixOptions.TryGetValue(fix.Id, out var options)) options.Remove("variant");
         s.AbTests.Add(ab);
         Store.Save(s);
         return ab;
@@ -198,10 +390,25 @@ public sealed class TuneWorkflow
     public AbTestRecord CurrentAb(TuneSession s) =>
         s.AbTests.LastOrDefault(a => a.Phase != AbPhase.Decided) ?? throw new InvalidOperationException("Нет незавершённой A/B-проверки.");
 
+    private void EnsureAbIsolation(TuneSession s, AbTestRecord ab)
+    {
+        // На сессию один момент применения и одна задача продолжения. Нельзя смешать две активные проверки
+        // или повторно использовать подсессию журнала, где ещё есть изменения этой же настройки.
+        var ids = s.AbTests.Where(a => a.Phase is AbPhase.AwaitRebootB or AbPhase.MeasureB)
+            .Select(a => AbSessionId(s, a)).Append(AbSessionId(s, ab)).ToHashSet(StringComparer.Ordinal);
+        if (_journal.GetAll().Any(r => !r.RolledBack && ids.Contains(r.SessionId)))
+            throw new InvalidOperationException("Сначала завершите предыдущую A/B-проверку или откатите её изменения.");
+    }
+
     public void RecordAbA(TuneSession s, IEnumerable<MeasurementRun> runs)
     {
         var ab = CurrentAb(s);
-        ab.RunsA.AddRange(runs);
+        if (ab.Phase != AbPhase.MeasureA) throw new InvalidOperationException("Замер варианта A уже завершён.");
+        var series = runs.ToList();
+        if (series.Any(r => !double.IsFinite(r.DurationSec)))
+            throw new InvalidOperationException("В замере A некорректные интервалы между кадрами. Повторите замер.");
+        ab.RunsA = series;
+        ab.Summary = null;
         ab.Phase = AbPhase.ApplyB;
         Store.Save(s);
     }
@@ -210,11 +417,44 @@ public sealed class TuneWorkflow
     public ApplyReport ApplyAbB(TuneSession s, string? resumeExe = null)
     {
         var ab = CurrentAb(s);
+        if (ab.Phase != AbPhase.ApplyB) throw new InvalidOperationException("Сейчас нельзя применять вариант B.");
+        Store.AssertCanApply(s);
+        EnsureAbIsolation(s, ab);
+        // Перепроверяем непосредственно перед записью, в том числе при продолжении старой сессии.
+        var issues = Comparer.CheckSeries(ab.RunsA, "A");
+        if (issues.Count > 0)
+        {
+            ab.Phase = AbPhase.MeasureA;
+            ab.Summary = "Вариант B не применяли. Повторите замер A: " + string.Join(" ", issues);
+            Store.Save(s);
+            throw new InvalidOperationException(ab.Summary);
+        }
         var fix = FindFix(ab.FixId);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
         var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, new[] { fix }, s.Goal, options, AbSessionId(s, ab));
+        s.RestorePoint ??= report.RestorePoint;
+        if (report.RestorePointWarning is not null) s.Notes.Add(report.RestorePointWarning);
         var res = report.Results.Single();
-        if (res.Outcome == FixOutcome.Failed) throw new InvalidOperationException($"Не удалось применить {ab.FixId}: {res.Error}");
+        if (res.Outcome != FixOutcome.Applied || res.Unverified.Count > 0)
+        {
+            ab.Verdict = Verdict.Insufficient;
+            ab.Phase = AbPhase.Decided;
+            if (res.Outcome == FixOutcome.NothingToChange)
+                ab.Summary = "Вариант B уже установлен. Сравнить разные настройки невозможно.";
+            else if (res.Outcome == FixOutcome.Skipped)
+                ab.Summary = $"Применение варианта B ({ab.FixId}) пропущено.";
+            else if (res.Outcome == FixOutcome.Failed)
+                ab.Summary = $"Ошибка применения варианта B ({ab.FixId}): {res.Error}" +
+                    (res.CompensationIncomplete ? " Откат не завершён. Проверьте журнал изменений." : "");
+            else
+            {
+                // Неподтверждённая запись могла сработать. Снять только B, не перезаписывая чужое значение.
+                var rb = RollbackAb(s, ab);
+                ab.Summary = $"Применение варианта B ({ab.FixId}) не подтверждено." + AbRollbackSummary(rb, fix.RequiresReboot);
+            }
+            Store.Save(s);
+            throw new InvalidOperationException(ab.Summary);
+        }
         s.AppliedAt = DateTimeOffset.Now;
         ab.Phase = report.RebootRequired ? AbPhase.AwaitRebootB : AbPhase.MeasureB;
         if (report.RebootRequired && _scheduler is not null && resumeExe is not null)
@@ -231,7 +471,7 @@ public sealed class TuneWorkflow
     {
         var ab = s.AbTests.LastOrDefault(a => a.Phase == AbPhase.AwaitRebootB);
         if (ab is null || s.AppliedAt is null || !RebootHelper.RebootedSince(s.AppliedAt.Value)) return false;
-        try { _scheduler?.Cancel(); } catch { }
+        TryCancelResume(s);
         ab.Phase = AbPhase.MeasureB;
         Store.Save(s);
         return true;
@@ -241,11 +481,17 @@ public sealed class TuneWorkflow
     public (AbTestRecord Ab, ComparisonResult Result, RollbackReport? Rollback) DecideAb(TuneSession s, IEnumerable<MeasurementRun> runsB)
     {
         var ab = CurrentAb(s);
-        ab.RunsB.AddRange(runsB);
-        var result = new Comparer().Compare(ab.RunsA, ab.RunsB);
+        if (ab.Phase is not (AbPhase.MeasureB or AbPhase.AwaitRebootB))
+            throw new InvalidOperationException("Вариант B ещё не применён.");
+        var series = runsB.ToList();
+        // JSON с NaN/Infinity записать нельзя. Не теряем решение об откате из-за повреждённого прогона.
+        ab.RunsB = series.Where(r => double.IsFinite(r.DurationSec)).ToList();
+        var warning = ValidateAbB(s, ab);
+        if (ab.RunsB.Count != series.Count) warning ??= "В замере B некорректные интервалы между кадрами.";
+        var result = new Comparer().Compare(ab.RunsA, ab.RunsB, warning);
         ab.Verdict = result.Overall;
         RollbackReport? rb = null;
-        if (result.Overall == Verdict.Better)
+        if (result.Reliable && result.Overall == Verdict.Better)
         {
             ab.KeptB = true;
             ab.Summary = $"«{ab.VariantB}» лучше — оставлено.";
@@ -254,15 +500,57 @@ public sealed class TuneWorkflow
         else
         {
             ab.KeptB = false;
-            rb = new RollbackService(_backends, _journal).RollbackSession(AbSessionId(s, ab));
-            ab.Summary = (result.Overall == Verdict.Worse
-                ? $"«{ab.VariantB}» хуже — возвращено исходное состояние."
-                : $"«{ab.VariantB}» не дал достоверного эффекта — возвращено исходное состояние.")
-                + (FindFix(ab.FixId).RequiresReboot ? " Перезагрузите компьютер, чтобы возврат вступил в силу." : "");
+            rb = RollbackAb(s, ab);
+            var reason = warning ?? result.Overall switch
+            {
+                Verdict.Worse => $"«{ab.VariantB}» хуже.",
+                Verdict.NoChange => $"«{ab.VariantB}»: разница в пределах шума.",
+                _ => "Недостаточно надёжных данных для выбора варианта B.",
+            };
+            ab.Summary = reason + AbRollbackSummary(rb, FindFix(ab.FixId).RequiresReboot);
+            if (ab.Phase == AbPhase.AwaitRebootB) TryCancelResume(s);
         }
         ab.Phase = AbPhase.Decided;
         Store.Save(s);
         return (ab, result, rb);
+    }
+
+    private RollbackReport RollbackAb(TuneSession s, AbTestRecord ab)
+    {
+        try { return new RollbackService(_backends, _journal).RollbackSession(AbSessionId(s, ab)); }
+        catch (Exception ex)
+        {
+            var report = new RollbackReport();
+            report.Errors.Add("Не удалось выполнить откат по журналу: " + ex.Message);
+            return report;
+        }
+    }
+
+    private static string AbRollbackSummary(RollbackReport rb, bool requiresReboot)
+    {
+        bool restored = rb.Restored.Count > 0 && rb.Errors.Count == 0 &&
+            rb.SkippedChangedExternally.Count == 0 && rb.SkippedSupersededBy.Count == 0;
+        return (restored
+            ? " После отката возвращено исходное состояние."
+            : $" Возврат к варианту A не подтверждён: {RollbackSummary(rb)}")
+            + (rb.Restored.Count > 0 && requiresReboot ? " Перезагрузите компьютер, чтобы возврат вступил в силу." : "");
+    }
+
+    private string? ValidateAbB(TuneSession s, AbTestRecord ab)
+    {
+        if (ab.Phase == AbPhase.AwaitRebootB) return "Вариант B измерен до обязательной перезагрузки.";
+        if (s.AppliedAt is null) return "Время применения варианта B неизвестно.";
+        PostRebootReport check;
+        try { check = new PostRebootCheck(_backends, _journal, _crashes).Run(AbSessionId(s, ab), s.AppliedAt.Value); }
+        catch (Exception ex) { return $"Не удалось проверить вариант B по журналу: {ex.Message}"; }
+        if (check.SuggestRollback) return "После применения варианта B были сбои системы.";
+        if (check.Verified == 0 || !check.Healthy || check.ReadErrors.Count != 0)
+            return "Не удалось подтвердить, что вариант B действует.";
+        // Сравниваем только известные моменты с учётом смещений часовых поясов.
+        // По длительности записи не восстанавливаем начало или конец прогона.
+        if (ab.RunsB.Any(r => r.StartedAt != default && r.StartedAt < s.AppliedAt.Value))
+            return "Хотя бы один прогон B отмечен раньше применения варианта. Эффект изменения не подтверждён.";
+        return null;
     }
 
     public static string AbSessionId(TuneSession s, AbTestRecord ab) => $"{s.Id}-ab-{ab.FixId}";

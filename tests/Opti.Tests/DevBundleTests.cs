@@ -49,7 +49,7 @@ public class DevBundleTests
             Assert.DoesNotContain("bundle-errors.txt", names);
 
             string Read(string n) { using var r = new StreamReader(zip.GetEntry(n)!.Open()); return r.ReadToEnd(); }
-            Assert.Contains("NET_ISP_UNSTABLE", Read("analysis/findings.txt"));
+            Assert.Contains("NET_TARGET_UNSTABLE", Read("analysis/findings.txt"));
             Assert.Contains("LowLatency", Read("analysis/plans.json"));
             Assert.DoesNotContain("00-1A-2B", Read("system/ipconfig.txt"));
             if (Environment.MachineName.Length >= 3)

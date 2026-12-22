@@ -1,113 +1,254 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Opti.Core.Fixes;
+using Opti.Core.Tweaks;
 using Opti.Fixes.Services;
+using Opti.Workflow;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
 
+public sealed record ApplyOverviewItem(string Label, string Summary)
+{
+    public string? MoreNames { get; init; }
+}
+
 public sealed partial class ApplyViewModel : PageViewModel
 {
     private readonly bool _abMode;
+    private readonly TuneSession? _session;
 
     public ApplyViewModel(MainViewModel main, ApplyReport? report, bool abMode = false) : base(main)
     {
         _abMode = abMode;
-        if (report is null) return;
+        _session = abMode || report is null || report.SessionId == main.Session?.Id ? main.Session : null;
+        if (report is null)
+        {
+            // После «Позже» и перезапуска исходного ApplyReport уже нет. Проверка
+            // записанных значений не охватывает исправления, которые не удалось записать.
+            if (!abMode && _session is { FailedFixes.Count: > 0 })
+                Log.Add(new LogItem { Title = "Замечания при применении", Status = "нужна проверка",
+                    Color = Palette.Warn, Details = _session.FailedFixes.Distinct().ToList() });
+            return;
+        }
         RestorePoint = report.RestorePoint is not null ? $"Точка восстановления создана: {report.RestorePoint}" : report.RestorePointWarning;
         RebootRequired = report.RebootRequired;
         foreach (var r in report.Results)
         {
-            var title = Main.Services.Workflow.Catalog.FirstOrDefault(f => f.Id == r.FixId)?.Title ?? r.FixId;
+            var fix = Main.Services.Workflow.Catalog.FirstOrDefault(f => f.Id == r.FixId);
+            var (status, color) = r.Outcome switch
+            {
+                FixOutcome.Failed when r.CompensationIncomplete => ("откат не завершён", Palette.Bad),
+                FixOutcome.Failed => ("не применилось", Palette.Bad),
+                FixOutcome.Unverified or FixOutcome.Applied when NeedsReview(r) => ("ожидает проверки", Palette.Warn),
+                FixOutcome.Applied when fix?.RequiresReboot == true =>
+                    ("записано, проверка после перезагрузки", Palette.Accent),
+                FixOutcome.Applied => ("применено", Palette.Good),
+                FixOutcome.NothingToChange => ("без записи новых значений", Palette.Neutral),
+                _ => ("пропущено", Palette.Neutral),
+            };
             Log.Add(new LogItem
             {
-                Title = title,
-                Status = r.Outcome == FixOutcome.Applied && r.Unverified.Count > 0 ? "записано, но не подтверждено" : r.Outcome switch { FixOutcome.Applied => "применено", FixOutcome.Failed => "не применилось", FixOutcome.NothingToChange => "уже в нужном состоянии", _ => "пропущено" },
-                Color = r.Outcome == FixOutcome.Applied && r.Unverified.Count > 0 ? Palette.Warn : r.Outcome switch { FixOutcome.Applied => Palette.Good, FixOutcome.Failed => Palette.Bad, _ => Palette.Neutral },
-                Details = (r.Outcome == FixOutcome.Failed && r.Error is not null ? new[] { "Причина: " + r.Error } : Array.Empty<string>())
-                    .Concat(r.Unverified.Select(c => $"Не подтверждено повторным чтением: {c.Type} {c.Target} (Windows приняла запись, но значение не изменилось)"))
-                    .Concat(r.Changes.Select(c => $"{c.Type} {c.Target}: {c.Before} → {c.After}")).ToList(),
+                Title = fix?.Title ?? r.FixId,
+                Status = status,
+                Color = color,
+                Details = (r.Error is not null ? new[] { "Причина: " + r.Error } : Array.Empty<string>())
+                    .Concat(r.Unverified.Select(c => $"Не удалось подтвердить повторным чтением: {c.Type} {c.Target}"))
+                    .Concat(r.Changes.Select(c => $"{c.Type} {c.Target}: {c.Previous ?? c.Before} → {c.After}")).ToList(),
             });
         }
-        if (Main.Session?.MaxSteps is { } extra)
+        if (!_abMode && _session?.MaxSteps is { } extra)
             foreach (var step in extra) Log.Add(MaxRunViewModel.ToItem(step));
-        Headline = report.Results.Any(r => r.Outcome == FixOutcome.Failed)
-            ? "Часть исправлений не применилась — они откачены, остальное действует."
-            : "Исправления применены.";
-        NextText = RebootRequired ? "Нужна перезагрузка. После входа в систему Opti откроется сам и продолжит."
-                                  : _abMode ? "Теперь замер варианта B в тех же условиях." : "Теперь замер «после» в тех же условиях.";
+        Headline = report.Results.Any(r => r.CompensationIncomplete) ? "Откат после ошибки не завершён. Проверьте записи в «Истории»."
+            : Log.Any(item => item.Color is Palette.Bad or Palette.Warn)
+            ? "Не все изменения подтверждены. Проверьте подробности ниже."
+            : Log.Any(item => item.Color is Palette.Good or Palette.Accent) ? "Изменения записаны." : "На этом этапе Opti не менял настройки.";
+        NextText = _session is null && Main.Session is not null
+            ? "Этот отчёт относится к другой сессии. Найдите её в «Истории» перед продолжением или откатом."
+            : RebootRequired ? "Для части изменений нужна перезагрузка. Сохраните работу. Перезагрузить компьютер можно сейчас или позже."
+            : HistoryOnly ? "Сравнения не будет. Эффект изменений не проверен. Отчёт доступен в «Истории»."
+            : _abMode ? "Теперь замер варианта B в тех же условиях." : "Теперь замер «после» в тех же условиях.";
     }
 
-    public override string Title => _abMode ? "A/B: вариант B применён" : "Применение";
+    internal static bool NeedsReview(FixApplyResult result) =>
+        result.Outcome == FixOutcome.Unverified || result.Unverified.Count > 0 || result.CompensationIncomplete;
+
+    public override string Title => _abMode ? "A/B: вариант B" : "Применение";
+    public ObservableCollection<ApplyOverviewItem> Overview { get; } = new();
     public ObservableCollection<LogItem> Log { get; } = new();
     public ObservableCollection<LogItem> PostRebootItems { get; } = new();
     [ObservableProperty] private string? _headline;
     [ObservableProperty] private string? _restorePoint;
-    [ObservableProperty] private bool _rebootRequired;
+    [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(RebootNowCommand))] private bool _rebootRequired;
     [ObservableProperty] private string? _nextText;
     [ObservableProperty] private bool _suggestRollback;
+    [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(RollbackCommand))] private int _pendingCount;
+    [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(RollbackCommand), nameof(RebootNowCommand))] private bool _isIdle = true;
     public PostRebootReport? PostReboot { get; set; }
+    private bool IsCurrent => Main.CurrentPage == this && _session is not null && ReferenceEquals(Main.Session, _session);
+    private bool HistoryOnly => !_abMode && (_session is { SkipMeasure: true } or { Before.Count: 0 }
+        || PostReboot is { Healthy: true, Verified: 0 });
+    public string ContinueText => HistoryOnly ? "Открыть историю" : "Продолжить";
+
+    // Рекомендация откатить и возможность отката — разные вещи. Даже без замера
+    // у сессии могут оставаться записи, в том числе после отложенной перезагрузки.
+    private ChangeRecord[] PendingRecords()
+    {
+        var records = Main.Services.Journal.GetAll().Where(r => !r.RolledBack && TuneWorkflow.OwnsChange(_session!, r)).ToArray();
+        PendingCount = records.Length;
+        return records;
+    }
+
+    private long[] PendingIds() => PendingRecords().Select(r => r.Id).Order().ToArray();
+
+    public override void OnShown()
+    {
+        PendingCount = 0;
+        Overview.Clear();
+        if (!IsCurrent || _abMode) return;
+        ChangeRecord[] pending = [];
+        try { pending = PendingRecords(); }
+        catch (Exception ex) { Main.ShowMessage("Не удалось проверить журнал для отката: " + ex.Message, error: true); }
+        if (_session is not { } s) return;
+        // Не считаем запрос на применение, пустую операцию или запись A/B подтверждённым изменением.
+        if (PostReboot is null && PendingCount > 0)
+        {
+            var ids = pending.Where(r => r.SessionId == s.Id).Select(r => r.FixId).ToHashSet();
+            var recorded = Main.Services.Workflow.Catalog.Where(f => ids.Contains(f.Id)).ToList();
+            var immediate = recorded.Where(f => !f.RequiresReboot && s.AppliedFixIds.Contains(f.Id)).Select(f => f.Title);
+            if (s is { Maximum: true, MaxSteps: [{ Tone: Palette.Good }] })
+                immediate = immediate.Concat(TweakCatalog.All.Where(t => ids.Contains(t.FixId) &&
+                    t.ApplyMode == TweakApplyMode.Immediate && t.Category == TweakCategory.Gaming).Select(t => t.Title));
+            AddOverview("Без перезагрузки", immediate, catalogTitles: true);
+            if (RebootRequired)
+                AddOverview("Проверим после перезагрузки", recorded.Where(f => f.RequiresReboot).Select(f => f.Title), catalogTitles: true);
+        }
+        AddOverview("Только вручную", s.Findings.Where(f => f.FixIds.Count == 0 && f.ManualSteps.Count > 0)
+            .OrderByDescending(f => f.Severity).Select(f => f.Title), " Шаги — в отчёте.");
+    }
+
+    private void AddOverview(string label, IEnumerable<string> items, string hint = "", bool catalogTitles = false)
+    {
+        var names = items.Distinct().ToArray();
+        if (names.Length == 0) return;
+        var summary = string.Join("; ", names.Take(2)) + (names.Length > 2 ? $"; ещё {names.Length - 2}" : "");
+        Overview.Add(new ApplyOverviewItem(label, summary.TrimEnd('.') + "." + hint)
+        {
+            // После «Позже» исходного отчёта может не быть. Раскрываем только названия из каталогов,
+            // не адреса и значения журнала, не свободный текст диагностических находок.
+            MoreNames = catalogTitles && names.Length > 2
+                ? string.Join(Environment.NewLine, names.Skip(2).Select(name => "• " + name)) : null,
+        });
+    }
 
     public void FillPostReboot(PostRebootReport check)
     {
+        PostReboot = check;
+        OnPropertyChanged(nameof(ContinueText));
+        PostRebootItems.Clear();
         Headline = "Перезагрузка выполнена. Самопроверка:";
         RebootRequired = false;
-        PostRebootItems.Add(new LogItem { Title = $"Подтверждено изменений: {check.Verified}", Status = check.Healthy ? "всё в порядке" : "есть замечания", Color = check.Healthy ? Palette.Good : Palette.Warn });
+        bool previousIssues = _session is { FailedFixes.Count: > 0 };
+        bool hasIssues = !check.Healthy || previousIssues;
+        PostRebootItems.Add(new LogItem
+        {
+            Title = $"Подтверждено изменений: {check.Verified}",
+            Status = hasIssues ? "есть замечания" : check.Verified == 0 ? "нет активных записей" : "всё в порядке",
+            Color = hasIssues ? Palette.Warn : check.Verified == 0 ? Palette.Neutral : Palette.Good,
+        });
         foreach (var n in check.NotApplied) PostRebootItems.Add(new LogItem { Title = "Не применилось", Status = n, Color = Palette.Warn });
+        foreach (var error in check.ReadErrors) PostRebootItems.Add(new LogItem { Title = "Проверка недоступна", Status = error, Color = Palette.Warn });
         foreach (var c in check.Crashes) PostRebootItems.Add(new LogItem { Title = $"Сбой системы {c.Time.LocalDateTime:dd.MM HH:mm}", Status = $"событие {c.EventId} ({c.Source})", Color = Palette.Bad });
         SuggestRollback = check.SuggestRollback;
-        NextText = check.SuggestRollback ? "После изменений были сбои системы. Рекомендуется откатить." : "Теперь замер «после» в тех же условиях, что и «до».";
+        NextText = check.SuggestRollback ? "После изменений были сбои системы. Рекомендуется откатить."
+            : !check.Healthy ? "Не все изменения удалось проверить. Автоматический замер приостановлен."
+            : HistoryOnly
+                ? "Замера «после» не будет. Отчёт доступен в «Истории»."
+                : previousIssues ? "При применении были замечания. Замер «после» будет только ориентировочным."
+                : "Теперь замер «после» в тех же условиях, что и «до».";
     }
 
-    [ObservableProperty] private string? _countdownText;
-    private CancellationTokenSource? _countdownCts;
+    private bool CanReboot() => IsIdle && RebootRequired && IsCurrent;
 
-    /// <summary>«Максимум оптимизации»: пользователь мог отойти, поэтому перезагрузка начинается сама после обратного отсчёта; отсчёт можно отменить.</summary>
-    public async Task RunAutoRebootAsync(int seconds)
+    [RelayCommand(CanExecute = nameof(CanReboot))]
+    private async Task RebootNowAsync()
     {
-        _countdownCts = new CancellationTokenSource();
+        if (!CanReboot()) return;
+        IsIdle = false;
         try
         {
-            for (int i = seconds; i > 0; i--)
-            {
-                CountdownText = $"Перезагрузка через {i} с. После входа в систему Opti продолжит сам.";
-                await Task.Delay(1000, _countdownCts.Token);
-            }
-            CountdownText = "Перезагружаю…";
-            Main.Services.RestartComputer();
+            if (!await Main.Services.ConfirmAsync("Перезагрузить компьютер сейчас?", "Открытые программы закроются. Убедитесь, что сохранили работу.")) return;
+            if (RebootRequired && IsCurrent) Main.Services.RestartComputer();
         }
-        catch (OperationCanceledException) { CountdownText = null; }
+        finally { IsIdle = true; }
     }
 
-    [RelayCommand] private void CancelReboot() => _countdownCts?.Cancel();
-
-    [RelayCommand] private void RebootNow() => Main.Services.RestartComputer();
+    [RelayCommand] private void RebootLater()
+    {
+        if (CanReboot()) Main.Navigate(Main.Home);
+    }
 
     [RelayCommand]
     private void Continue()
     {
-        var s = Main.Session!;
+        if (!IsCurrent || !IsIdle) return;
+        var s = _session!;
         if (_abMode) { Main.Navigate(MeasureViewModel.ForAbB(Main)); return; }
-        if (s.Before.Count == 0)
+        if (RebootRequired) return;
+        if (HistoryOnly)
         {
-            Main.Services.Workflow.Close(s);
-            Main.ShowMessage("Замера «до» не было — сравнивать не с чем. Отчёт можно открыть в «Истории».");
-            Main.History.Refresh();
+            // Close ставит Closed до сохранения. При конфликте не скрываем незавершённую проверку.
+            var stage = s.Stage;
+            try { Main.Services.Workflow.Close(s); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                or InvalidDataException or System.Text.Json.JsonException or ArgumentException or NotSupportedException
+                or System.Security.SecurityException)
+            {
+                if (!IsCurrent) return;
+                if (s.Stage == SessionStage.Closed) s.Stage = stage;
+                Main.ShowMessage("Не удалось подтвердить завершение сессии. Проверьте записи в разделе «История».", error: true);
+                return;
+            }
+            Main.ShowMessage("Сравнение не выполнялось. Отчёт можно открыть в «Истории».");
             Main.Navigate(Main.History);
             return;
         }
-        Main.Navigate(MeasureViewModel.ForAfter(Main, auto: s.AutoMode));
+        Main.Navigate(MeasureViewModel.ForAfter(Main, auto: s.AutoMode && s.FailedFixes.Count == 0 && PostReboot is not { Healthy: false }));
     }
 
-    [RelayCommand]
+    private bool CanRollback() => IsIdle && IsCurrent && !_abMode && !Main.History.IsBusy && PendingCount > 0;
+
+    [RelayCommand(CanExecute = nameof(CanRollback))]
     private async Task RollbackAsync()
     {
-        var s = Main.Session!;
-        if (!await Main.Services.ConfirmAsync("Откат", "Вернуть все изменения этой сессии?")) return;
-        var r = await Task.Run(() => Main.Services.Workflow.RollbackSession(s));
-        Main.Services.Workflow.Close(s);
-        Main.ShowMessage($"Откачено изменений: {r.Restored.Count}" + (r.Errors.Count > 0 ? $", ошибок: {r.Errors.Count}" : "") + ". Для части настроек нужна перезагрузка.");
-        Main.History.Refresh();
-        Main.Navigate(Main.History);
+        if (!CanRollback()) return;
+        IsIdle = false;
+        try
+        {
+            var s = _session!;
+            var selected = PendingIds();
+            if (selected.Length == 0) { Main.ShowMessage("Нет записей для отката."); return; }
+            if (!await Main.Services.ConfirmAsync("Откат сессии",
+                $"Откатить изменения этой сессии? Записей для проверки: {selected.Length}. Если значение изменилось вне Opti, программа его пропустит.")) return;
+            if (!IsCurrent || Main.History.IsBusy) return;
+            if (!selected.SequenceEqual(PendingIds()))
+            {
+                Main.ShowMessage("Состав записей изменился. Проверьте журнал перед повторной попыткой.", error: true);
+                return;
+            }
+            var wf = Main.Services.Workflow;
+            var r = await Task.Run(() => wf.RollbackSession(s));
+            bool incomplete = PendingIds().Length > 0 || r.Errors.Count > 0 || r.SkippedChangedExternally.Count > 0;
+            if (!incomplete && r.Restored.Count + r.SkippedSupersededBy.Count > 0) wf.Close(s);
+            Main.ShowMessage((incomplete ? $"Откат не завершён. Осталось записей: {PendingCount}. " : "") + $"Восстановлено настроек: {r.Restored.Count}."
+                + (r.SkippedSupersededBy.Count > 0 ? $" Снято старых записей: {r.SkippedSupersededBy.Count}. Более поздние изменения сохранены." : "")
+                + (r.SkippedChangedExternally.Count > 0 ? $" Значение отличается от записанного. Пропущено записей: {r.SkippedChangedExternally.Count}." : "")
+                + (r.Errors.Count > 0 ? $" Ошибок: {r.Errors.Count}. Проверьте записи в «Истории»." : "")
+                + (r.Restored.Count > 0 ? " Для части настроек может потребоваться перезагрузка." : ""), error: incomplete);
+            if (IsCurrent) Main.Navigate(Main.History);
+        }
+        catch (Exception ex) { Main.ShowMessage("Не удалось подтвердить откат: " + ex.Message, error: true); }
+        finally { IsIdle = true; }
     }
 }

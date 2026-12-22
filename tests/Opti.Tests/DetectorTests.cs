@@ -33,7 +33,7 @@ public class DetectorTests
     public void HybridGames_UserChoiceIsRespected()
     {
         var f = TestProfiles.Findings(TestProfiles.Load("laptop-optimus")).Single(x => x.Id == "HYBRID_GAME_ON_IGPU");
-        Assert.Equal(Severity.Critical, f.Severity);
+        Assert.Equal(Severity.Advice, f.Severity);
         Assert.Contains(f.Evidence, e => e.Contains("Counter-Strike 2"));
         Assert.Contains(f.Evidence, e => e.Contains("Cyberpunk") && e.Contains("не трогает"));
     }
@@ -73,7 +73,7 @@ public class DetectorTests
         var findings = TestProfiles.Findings(p);
         var ids = findings.Select(f => f.Id).ToHashSet();
         Assert.Contains("RAM_SINGLE_CHANNEL", ids);
-        Assert.Equal(Severity.Important, findings.Single(f => f.Id == "RAM_SINGLE_CHANNEL").Severity); // для iGPU — важно
+        Assert.Equal(Severity.Advice, findings.Single(f => f.Id == "RAM_SINGLE_CHANNEL").Severity);
         Assert.Contains("RAM_PRESSURE", ids);
         Assert.Contains("STARTUP_HEAVY", ids);
         Assert.DoesNotContain("POWER_BATTERY_PLAN", ids);  // работа от батареи — не трогаем
@@ -91,7 +91,7 @@ public class DetectorTests
         Assert.Contains("DISK_SYSTEM_HDD", hw);
         Assert.Contains("DISK_HEALTH", hw);
         Assert.Contains("HW_WEAK", hw);
-        Assert.Contains("RAM_SINGLE_CHANNEL", hw);
+        Assert.False(findings.Single(f => f.Id == "RAM_SINGLE_CHANNEL").IsHardwareLimitation);
         // аппаратные проблемы не предлагают программных «исправлений»
         Assert.All(findings.Where(f => f.Id is "THERMAL_THROTTLE" or "DISK_SYSTEM_HDD" or "HW_WEAK"), f => Assert.Empty(f.FixIds));
     }

@@ -8,7 +8,8 @@
     <Deterministic>true</Deterministic>
     <Company>Opti</Company>
     <Product>Opti</Product>
-    <Version>1.11.0-beta</Version>
+    <Version>2.1.0</Version>
+    <OptiPublicUpdateChannel Condition="'$(OptiPublicUpdateChannel)' == ''">false</OptiPublicUpdateChannel>
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
     <Authors>Opti</Authors>
     <RepositoryUrl>https://github.com/alexkuz2014/Opti</RepositoryUrl>

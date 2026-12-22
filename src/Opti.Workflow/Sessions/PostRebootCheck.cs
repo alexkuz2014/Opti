@@ -3,6 +3,7 @@ using Opti.Core.Fixes;
 
 namespace Opti.Workflow.Sessions;
 
+/// <summary>Time по умолчанию означает неизвестное время. Такое событие не доказывает сбой после применения.</summary>
 public sealed record CrashEvent(DateTimeOffset Time, int EventId, string Source, string Description);
 
 public interface ICrashEventSource
@@ -18,7 +19,7 @@ public sealed class PostRebootReport
     public List<string> NotApplied { get; set; } = new();
     public List<string> ReadErrors { get; set; } = new();
     public List<CrashEvent> Crashes { get; set; } = new();
-    public bool Healthy => NotApplied.Count == 0 && Crashes.Count == 0;
+    public bool Healthy => NotApplied.Count == 0 && ReadErrors.Count == 0 && Crashes.Count == 0;
     /// <summary>Рекомендуется предложить откат (были сбои системы).</summary>
     public bool SuggestRollback => Crashes.Count > 0;
 }
@@ -43,25 +44,61 @@ public sealed class PostRebootCheck
     public PostRebootReport Run(string sessionId, DateTimeOffset appliedAt)
     {
         var report = new PostRebootReport();
-        var active = _journal.GetAll().Where(r => r.SessionId == sessionId && !r.RolledBack).ToList();
+        IReadOnlyList<ChangeRecord> records;
+        try { records = _journal.GetAll(); }
+        catch (Exception ex)
+        {
+            // Недоступный журнал не равнозначен отсутствию изменений. Системные сбои проверяем независимо.
+            report.ReadErrors.Add("Журнал изменений: " + ex.Message);
+            records = [];
+        }
+        var active = records.Where(r => r.SessionId == sessionId && !r.RolledBack);
         // Для каждой настройки проверяем последнее значение, записанное сессией
         foreach (var rec in active.GroupBy(r => (r.Type, r.Target.ToLowerInvariant())).Select(g => g.OrderBy(r => r.Id).Last()))
         {
-            if (rec.Type == ChangeType.File) { report.Verified++; continue; } // файл восстанавливается из копии, сравнение по содержимому не нужно
             try
             {
-                var actual = _backends.Get(rec.Type).Read(rec.Target);
-                if (actual == rec.After) report.Verified++;
-                else report.NotApplied.Add($"{rec.FixId}: {rec.Type} {rec.Target} — ожидалось {rec.After}, сейчас {actual}");
+                var backend = _backends.Get(rec.Type);
+                if (backend.IsCurrent(rec.Target, rec.After)) report.Verified++;
+                else report.NotApplied.Add($"{rec.FixId}: {rec.Type} {rec.Target} — состояние отличается от записанного.");
             }
             catch (Exception ex) { report.ReadErrors.Add($"{rec.FixId}: {rec.Target}: {ex.Message}"); }
         }
         if (_crashes is not null)
         {
-            try { report.Crashes.AddRange(_crashes.Since(appliedAt)); }
+            try { ReadCrashWindow(_crashes, appliedAt, report); }
             catch (Exception ex) { report.ReadErrors.Add("Журнал событий: " + ex.Message); }
         }
         return report;
+    }
+
+    private static void ReadCrashWindow(ICrashEventSource source, DateTimeOffset appliedAt, PostRebootReport report)
+    {
+        // Не запрашиваем весь журнал от начала времён при повреждённой дате в файле сессии.
+        if (appliedAt == default || appliedAt > DateTimeOffset.Now)
+        {
+            report.ReadErrors.Add("Журнал событий: время применения неизвестно или находится в будущем.");
+            return;
+        }
+
+        var events = source.Since(appliedAt);
+        report.CheckedAt = DateTimeOffset.Now;
+        if (report.CheckedAt < appliedAt)
+        {
+            report.ReadErrors.Add("Журнал событий: время проверки оказалось раньше времени применения.");
+            return;
+        }
+
+        // Запрос Windows округляет нижнюю границу вниз до миллисекунды. Сверяем сами моменты,
+        // включая смещения часовых поясов. Не приписываем сессии старый сбой из той же миллисекунды.
+        int uncertain = 0;
+        foreach (var crash in events)
+        {
+            if (crash.Time == default || crash.Time == appliedAt || crash.Time > report.CheckedAt) uncertain++;
+            else if (crash.Time > appliedAt) report.Crashes.Add(crash);
+        }
+        if (uncertain > 0)
+            report.ReadErrors.Add($"Журнал событий: для части записей неясно, относятся ли они к периоду после применения. Неоднозначных записей: {uncertain}.");
     }
 }
 
@@ -71,7 +108,7 @@ public sealed class WindowsCrashEventSource : ICrashEventSource
 {
     public IReadOnlyList<CrashEvent> Since(DateTimeOffset time)
     {
-        var since = time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        var since = time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
         var query = new System.Diagnostics.Eventing.Reader.EventLogQuery("System", System.Diagnostics.Eventing.Reader.PathType.LogName,
             $"*[System[(EventID=41 or EventID=1001 or EventID=6008) and TimeCreated[@SystemTime>='{since}']]]");
         var list = new List<CrashEvent>();
@@ -85,7 +122,9 @@ public sealed class WindowsCrashEventSource : ICrashEventSource
                                  && !string.Equals(e.ProviderName, "BugCheck", StringComparison.OrdinalIgnoreCase)) continue;
                 string desc;
                 try { desc = e.FormatDescription() ?? ""; } catch { desc = ""; }
-                list.Add(new CrashEvent(e.TimeCreated ?? DateTime.Now, e.Id, e.ProviderName ?? "", desc.Length > 300 ? desc[..300] : desc));
+                // Не подменяем неизвестное время текущим: иначе это будет ложный повод для отката.
+                DateTimeOffset stamp = e.TimeCreated is { } timeCreated && timeCreated != default ? new DateTimeOffset(timeCreated) : default;
+                list.Add(new CrashEvent(stamp, e.Id, e.ProviderName ?? "", desc.Length > 300 ? desc[..300] : desc));
             }
         }
         return list;

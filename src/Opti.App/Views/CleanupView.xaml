@@ -1,76 +1,240 @@
 <UserControl x:Class="Opti.App.Views.CleanupView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <DockPanel>
-        <!-- Панель действий всегда видна внизу -->
-        <Border DockPanel.Dock="Bottom" Style="{StaticResource ActionBar}">
-            <DockPanel>
-                <ProgressBar DockPanel.Dock="Right" IsIndeterminate="True" Width="160" VerticalAlignment="Center"
-                             Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
-                <Button Style="{StaticResource AccentButton}" Content="Очистить" Command="{Binding CleanCommand}"/>
-                <Button Content="Пересчитать" Command="{Binding EstimateCommand}" Margin="0,0,8,0"/>
-                <Button Content="Выбрать всё" Command="{Binding SelectAllCommand}" Margin="0,0,16,0"/>
-                <TextBlock Text="{Binding TotalText}" Style="{StaticResource Strong}" VerticalAlignment="Center"/>
-            </DockPanel>
-        </Border>
-        <ScrollViewer>
-            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
+    <UserControl.Resources>
+        <Style x:Key="CleanupReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False" KeyboardNavigation.TabNavigation="Continue">
+            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Очистка" Style="{StaticResource PageTitle}"/>
-                <TextBlock Style="{StaticResource Secondary}" MaxWidth="660" HorizontalAlignment="Left"
-                           Text="Бережно: только временные файлы и кеши, только старые, занятые пропускаются. Документы, игры, пароли и реестр не трогаются."/>
+                <TextBlock Style="{StaticResource Secondary}"
+                           Text="Оценка ничего не удаляет. Подтвердите каждую категорию отдельно, включая кэш. Если откажетесь хотя бы от одной, Opti ничего не удалит. Вернуть файлы через «Историю» нельзя."/>
                 <Border Style="{StaticResource Card}" Margin="0,16,0,0" Visibility="{Binding ResultText, Converter={StaticResource StrToVis}}">
                     <DockPanel>
-                        <TextBlock Text="&#xE73E;" Style="{StaticResource Icon}" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Margin="0,0,12,0"/>
-                        <TextBlock Text="{Binding ResultText}" Style="{StaticResource Body}"/>
+                        <Ellipse Style="{StaticResource Dot}" Fill="{Binding ResultTone, Converter={StaticResource ToneToBrush}}" VerticalAlignment="Top" Margin="0,6,10,0"/>
+                        <StackPanel>
+                            <TextBlock Text="{Binding ResultTitle}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                            <TextBlock x:Name="CleanupReceipt" Text="{Binding ResultText}" Style="{StaticResource CleanupReading}" Margin="0,4,0,0"
+                                       AutomationProperties.ItemStatus="{Binding ResultTitle}" AutomationProperties.AccessKey="Alt+И"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                            <!-- Снимок свободного места не заменяет оценку размера удалённых объектов. -->
+                            <Border Style="{StaticResource Callout}" Margin="0,10,0,0"
+                                    Background="{Binding Source=neutral, Converter={StaticResource ToneToSoft}}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    Visibility="{Binding DiskSpaceObservation, Converter={StaticResource StrToVis}}">
+                                <StackPanel>
+                                    <TextBlock Text="Свободное место на диске Windows" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                                    <TextBlock Text="{Binding DiskSpaceObservation}" Style="{StaticResource CleanupReading}" Margin="0,4,0,0"
+                                               AutomationProperties.ItemStatus="Свободное место на диске Windows" AutomationProperties.LiveSetting="Polite"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
                     </DockPanel>
                 </Border>
 
-                <TextBlock Text="Можно очистить" Style="{StaticResource SectionTitle}"/>
-                <ItemsControl ItemsSource="{Binding AutoItems}">
+                <Border Style="{StaticResource Card}" Margin="0,16,0,0" AutomationProperties.Name="Проверка обслуживания">
+                    <StackPanel>
+                        <DockPanel>
+                            <Ellipse Style="{StaticResource Dot}" Fill="{Binding Maintenance.Tone, Converter={StaticResource ToneToBrush}}"
+                                     VerticalAlignment="Top" Margin="0,6,10,0"/>
+                            <TextBlock Text="{Binding Maintenance.Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                       AutomationProperties.HeadingLevel="Level2"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding Maintenance.NextStep}" Style="{StaticResource Body}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock Text="{Binding Maintenance.Source}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <Expander IsExpanded="False" Margin="0,8,0,0" Header="Диск, автозагрузка и размеры категорий"
+                                  AutomationProperties.Name="Показать данные проверки обслуживания">
+                            <StackPanel Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Maintenance.WindowsSpace}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                <TextBlock Text="{Binding Maintenance.Startup}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                <TextBlock Text="Число записей не показывает время входа. Для обновления снимка на главной нажмите «Только проверить»."
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <Button Command="{Binding ReviewStartupCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                        FocusVisualStyle="{StaticResource FocusRing}" MinHeight="36"
+                                        AutomationProperties.HelpText="Откроет страницу «Игра». Сам переход не меняет автозагрузку.">
+                                    <TextBlock Text="Автозагрузка в разделе «Игра»" TextWrapping="Wrap"/>
+                                </Button>
+                                <TextBlock Text="{Binding Maintenance.Categories}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,12,0,0"
+                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                <TextBlock Text="Категории могут пересекаться и находиться на разных дисках. Это оценки размеров, а не объём, который освободится на томе Windows."
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Border>
+
+                <Expander IsExpanded="True" Margin="0,18,0,0" AutomationProperties.Name="Что занимает место: только просмотр">
+                    <Expander.Header>
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Text="Только просмотр" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                            <TextBlock Text="Что занимает место" Style="{StaticResource Strong}"/>
+                        </DockPanel>
+                    </Expander.Header>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Caption}" Text="Укажите локальную папку. Поиск покажет до 15 крупнейших файлов в ней и подпапках. Этот список не используется для очистки."/>
+                        <!-- Сначала путь, затем отдельная команда. Длинный путь не конкурирует с кнопкой за ширину. -->
+                        <TextBox Text="{Binding SpacePath, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsScanning}"
+                                 Margin="0,10,0,0" TextWrapping="Wrap" MaxLines="3" VerticalScrollBarVisibility="Auto"
+                                 AutomationProperties.Name="Папка для поиска крупных файлов" ToolTip="Полный путь к локальной папке"
+                                 AutomationProperties.HelpText="Укажите полный путь к локальной папке. Поиск не меняет выбор категорий."/>
+                        <WrapPanel Margin="0,10,0,0">
+                            <Button Content="Найти крупные файлы" Style="{StaticResource AccentButton}" Command="{Binding ScanSpaceCommand}"
+                                    AutomationProperties.HelpText="Только просмотр. Файлы не удаляются."
+                                    Visibility="{Binding IsScanning, Converter={StaticResource InvBoolToVis}}"/>
+                            <Button Content="Остановить поиск" Command="{Binding ScanSpaceCancelCommand}"
+                                    FocusVisualStyle="{StaticResource FocusRing}" MinHeight="34"
+                                    Visibility="{Binding IsScanning, Converter={StaticResource BoolToVis}}"/>
+                        </WrapPanel>
+                        <ProgressBar Height="4" IsIndeterminate="True" Margin="0,10,0,0" AutomationProperties.Name="Поиск файлов"
+                                     Visibility="{Binding IsScanning, Converter={StaticResource BoolToVis}}"/>
+                        <StackPanel Visibility="{Binding SpaceSummary, Converter={StaticResource StrToVis}}">
+                            <DockPanel Margin="0,14,0,0">
+                                <Ellipse Style="{StaticResource Dot}" Fill="{Binding Space.Tone, Converter={StaticResource ToneToBrush}}"/>
+                                <TextBlock Text="{Binding Space.Title}" Style="{StaticResource Strong}"/>
+                            </DockPanel>
+                            <TextBlock Text="{Binding SpaceSummary}" Style="{StaticResource Body}" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+                            <TextBlock Text="Доли рассчитаны от размера всех проверенных файлов." Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                       Visibility="{Binding Space.HasSize, Converter={StaticResource BoolToVis}}"/>
+                            <!-- Один переход Tab на весь список. Для просмотра пути не нужны мышь, выбор или кнопка удаления. -->
+                            <ItemsControl ItemsSource="{Binding SpaceFiles}" AutomationProperties.Name="Крупнейшие из проверенных файлов"
+                                          KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,12,0,0" ToolTip="{Binding RelativePath}">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding ShareText}" Style="{StaticResource Caption}" MinWidth="54" TextAlignment="Right" VerticalAlignment="Center"/>
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding SizeText}" Style="{StaticResource Strong}" Margin="12,0,0,0"/>
+                                                <TextBlock Text="{Binding Name}" TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
+                                                           FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="{Binding RelativePath}"
+                                                           AutomationProperties.ItemStatus="{Binding SizeText}" AutomationProperties.HelpText="{Binding ShareText}"/>
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding Subfolder}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                                       Visibility="{Binding Subfolder, Converter={StaticResource StrToVis}}"/>
+                                            <ProgressBar Height="4" Maximum="100" Value="{Binding Share, Mode=OneWay}" Margin="0,5,0,0"
+                                                         AutomationProperties.Name="{Binding RelativePath}" AutomationProperties.ItemStatus="{Binding ShareText}"
+                                                         Visibility="{Binding HasTotal, Converter={StaticResource BoolToVis}}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="{Binding Space.Remainder}" Style="{StaticResource Secondary}" Margin="0,12,0,0"
+                                       Visibility="{Binding Space.Remainder, Converter={StaticResource StrToVis}}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Expander>
+
+                <TextBlock Text="Категории для очистки" Style="{StaticResource SectionTitle}"/>
+                <TextBlock x:Name="CategoryCoverage" Text="{Binding CoverageText}" Style="{StaticResource CleanupReading}" Margin="0,-4,0,4"
+                           AutomationProperties.ItemStatus="Категории для очистки" AutomationProperties.AccessKey="Alt+К" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="Можно выбрать только категории с доступным флажком и ненулевой оценкой размера. Поиск и раздел «Проверьте сами» не меняют выбор.&#x0A;Размеры приблизительные. К моменту удаления состав папок может измениться."
+                           Style="{StaticResource Caption}" Margin="0,0,0,10"/>
+                <WrapPanel Margin="0,0,0,4">
+                    <Button Content="Пересчитать" Command="{Binding EstimateCommand}" Margin="0,0,10,8"
+                            FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="Пересчитать размеры категорий"/>
+                    <Button Content="{Binding SelectAllText}" Command="{Binding SelectAllCommand}" Margin="0,0,0,8"
+                            FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Можно выбрать только категории с доступным флажком и ненулевой оценкой размера. Поиск и раздел «Проверьте сами» не меняют выбор."/>
+                </WrapPanel>
+                <ItemsControl ItemsSource="{Binding AutoItems}" IsEnabled="{Binding IsIdle}" AutomationProperties.Name="Выбор категорий для удаления">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border Style="{StaticResource Card}">
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding SizeText}" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="16,0,0,0"/>
-                                    <CheckBox DockPanel.Dock="Left" IsChecked="{Binding IsChecked}" VerticalAlignment="Top" Margin="0,0,6,0" MinWidth="0"/>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                        <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-                                        <TextBlock Text="{Binding Caution}" Style="{StaticResource Caption}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Margin="0,4,0,0"
-                                                   Visibility="{Binding Caution, Converter={StaticResource StrToVis}}"/>
-                                    </StackPanel>
-                                </DockPanel>
+                            <Border x:Name="CategoryCard" Style="{StaticResource Card}">
+                                <StackPanel KeyboardNavigation.TabNavigation="Continue">
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="{Binding Caution}" Style="{StaticResource Body}" FontWeight="SemiBold" Margin="0,6,0,0"
+                                               TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
+                                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.ItemStatus="{Binding Title}"
+                                               Visibility="{Binding Caution, Converter={StaticResource StrToVis}}"/>
+                                    <DockPanel Margin="0,8,0,0">
+                                        <CheckBox DockPanel.Dock="Left" IsChecked="{Binding IsChecked}" IsEnabled="{Binding CanSelect}"
+                                                  VerticalAlignment="Top" Margin="0,0,16,0" MinWidth="0" MinHeight="32" AutomationProperties.Name="{Binding Title}"
+                                                  FocusVisualStyle="{StaticResource FocusRing}"
+                                                  AutomationProperties.HelpText="{Binding Description}" AutomationProperties.ItemStatus="{Binding SizeText}">
+                                            <TextBlock x:Name="CategorySelection" Text="Недоступно" Style="{StaticResource Body}"/>
+                                        </CheckBox>
+                                        <WrapPanel VerticalAlignment="Center">
+                                            <TextBlock Text="Оценка:" Style="{StaticResource Secondary}" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                       Visibility="{Binding Measured, Converter={StaticResource BoolToVis}}"/>
+                                            <TextBlock Text="{Binding SizeText}" Style="{StaticResource Strong}" Margin="0,0,12,0"/>
+                                            <TextBlock Text="{Binding CountText}" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                                        </WrapPanel>
+                                    </DockPanel>
+                                    <!-- После пересчёта выбор может стать недоступен, но предыдущий результат по-прежнему важен. -->
+                                    <TextBlock Text="{Binding LastResult}" Style="{StaticResource Body}" Margin="0,6,0,0"
+                                               TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
+                                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.ItemStatus="{Binding Title}"
+                                               Visibility="{Binding LastResult, Converter={StaticResource StrToVis}}"/>
+                                </StackPanel>
                             </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding CanSelect}" Value="True">
+                                    <Setter TargetName="CategorySelection" Property="Text" Value="Выбрать"/>
+                                </DataTrigger>
+                                <!-- При пересчёте прежняя отметка не подтверждает доступность категории. -->
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding CanSelect}" Value="True"/>
+                                        <Condition Binding="{Binding IsChecked}" Value="True"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="CategorySelection" Property="Text" Value="Выбрано"/>
+                                    <Setter TargetName="CategorySelection" Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    <Setter TargetName="CategoryCard" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                </MultiDataTrigger>
+                            </DataTemplate.Triggers>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
                 <TextBlock Text="Проверьте сами" Style="{StaticResource SectionTitle}"/>
-                <TextBlock Style="{StaticResource Caption}" Margin="0,-4,0,10" Text="Здесь могут быть нужные файлы, поэтому Opti ничего не удаляет — только показывает, где много места."/>
-                <ItemsControl ItemsSource="{Binding ManualItems}">
+                <TextBlock Style="{StaticResource Caption}" Margin="0,-4,0,10" Text="Эти категории не входят в сумму выбранного. Opti ничего здесь не удаляет. Кнопки только открывают папку или настройки Windows."/>
+                <ItemsControl ItemsSource="{Binding ManualItems}" AutomationProperties.Name="Отдельный просмотр в Windows">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Border Style="{StaticResource Card}">
                                 <StackPanel>
                                     <DockPanel>
-                                        <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0">
-                                            <TextBlock Text="{Binding SizeText}" Style="{StaticResource Strong}" HorizontalAlignment="Right"/>
-                                            <Button Content="{Binding ManualActionText}" Margin="0,6,0,0" CommandParameter="{Binding}"
-                                                    Command="{Binding DataContext.OpenManualCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                        </StackPanel>
                                         <TextBlock DockPanel.Dock="Left" Text="&#xE946;" Style="{StaticResource Icon}" VerticalAlignment="Top" Margin="2,2,14,0"/>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-                                            <TextBlock Text="{Binding Warning}" Style="{StaticResource Caption}" Foreground="{DynamicResource SystemFillColorCautionBrush}" Margin="0,4,0,0"
-                                                       Visibility="{Binding Warning, Converter={StaticResource StrToVis}}"/>
-                                        </StackPanel>
+                                        <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3"/>
                                     </DockPanel>
+                                    <WrapPanel Margin="0,6,0,0">
+                                        <TextBlock Text="{Binding SizeText}" Style="{StaticResource Strong}" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                                        <TextBlock Text="{Binding CountText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Body}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                               AutomationProperties.ItemStatus="{Binding CountText, TargetNullValue=''}"
+                                               AutomationProperties.HelpText="{Binding Warning, TargetNullValue=''}">
+                                        <AutomationProperties.Name>
+                                            <MultiBinding StringFormat="{}{0}. {1}. {2}">
+                                                <Binding Path="Title"/>
+                                                <Binding Path="SizeText"/>
+                                                <Binding Path="Description"/>
+                                            </MultiBinding>
+                                        </AutomationProperties.Name>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding Warning}" Style="{StaticResource Body}" Margin="0,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold"
+                                               Visibility="{Binding Warning, Converter={StaticResource StrToVis}}"/>
+                                    <Button Content="{Binding ManualActionText}" Margin="0,10,0,0" CommandParameter="{Binding}"
+                                            HorizontalAlignment="Left" AutomationProperties.Name="{Binding ManualLabel}" FocusVisualStyle="{StaticResource FocusRing}"
+                                            Command="{Binding DataContext.OpenManualCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                                     <ItemsControl ItemsSource="{Binding Details}" Margin="30,8,0,0" Visibility="{Binding Details.Count, Converter={StaticResource CountToVis}}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Button Style="{StaticResource LinkButton}" Content="{Binding Text}" Margin="0,3" ToolTip="{Binding Path}" HorizontalAlignment="Left"
-                                                        CommandParameter="{Binding}"
+                                                        CommandParameter="{Binding}" AutomationProperties.HelpText="Показать файл в Проводнике"
                                                         Command="{Binding DataContext.RevealFileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
@@ -82,5 +246,37 @@
                 </ItemsControl>
             </StackPanel>
         </ScrollViewer>
-    </DockPanel>
+
+        <!-- Закреплённая панель идёт после просмотра и выбора в дереве Tab, а не перед ними. -->
+        <Border Grid.Row="1" Style="{StaticResource ActionBar}">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                    <!-- Клавиши доступа ведут к тексту, а не к флажкам или команде удаления. -->
+                    <Label DockPanel.Dock="Right" Content="_Итог · Alt+И" Target="{Binding ElementName=CleanupReceipt}" Padding="12,0,0,0"
+                           Visibility="{Binding ResultText, Converter={StaticResource StrToVis}}"/>
+                    <Label DockPanel.Dock="Right" Content="_Категории · Alt+К" Target="{Binding ElementName=CategoryCoverage}" Padding="12,0,0,0"/>
+                    <ProgressBar DockPanel.Dock="Right" IsIndeterminate="True" Width="80" Height="4" Margin="12,0,0,0"
+                                 AutomationProperties.Name="Обработка категорий" VerticalAlignment="Center"
+                                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
+                    <TextBlock Text="{Binding TotalText}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                        <TextBlock Text="Поиск не меняет выбор категорий." Style="{StaticResource Secondary}"/>
+                        <TextBlock Text="После подтверждения удаление необратимо." Style="{StaticResource Strong}"/>
+                        <TextBlock Text="Для очистки дождитесь окончания поиска или остановите его." Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                   Visibility="{Binding IsScanning, Converter={StaticResource BoolToVis}}"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="Проверить выбор…" Command="{Binding CleanCommand}"
+                            FocusVisualStyle="{StaticResource FocusRing}" Padding="14,8" MinHeight="40" VerticalAlignment="Center"
+                            AutomationProperties.ItemStatus="{Binding TotalText}"
+                            AutomationProperties.HelpText="Откроет подтверждение для каждой категории. Удаление начнётся только после согласия на все выбранные категории. Отменить удаление нельзя."/>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </Grid>
 </UserControl>

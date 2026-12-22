@@ -53,38 +53,59 @@ public static partial class DriverAdvisor
 
     public enum ChipVendor { Unknown, Nvidia, Amd, Intel, Realtek, Qualcomm, MediaTek, Broadcom, Samsung, Asmedia, Marvell }
 
-    [GeneratedRegex(@"(?:VEN|VID)_([0-9A-F]{4})", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|[\\&])(?:VEN|VID)_([^\\&]*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex VendorIdRx();
+
+    // Killer — торговое название, а не однозначный производитель чипа. «Intelligent» не означает Intel.
+    [GeneratedRegex(@"\b(?:nvidia|amd|radeon|advanced micro devices|intel|realtek|qualcomm|atheros|mediatek|broadcom|samsung)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex VendorLabelRx();
 
     public static ChipVendor VendorOf(DriverInfo d)
     {
-        var m = VendorIdRx().Match(d.HardwareId ?? "");
-        if (m.Success)
+        var vendor = ChipVendor.Unknown;
+        if (d.HardwareId is { } id && (id.Contains("VEN_", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VID_", StringComparison.OrdinalIgnoreCase)))
         {
-            switch (m.Groups[1].Value.ToUpperInvariant())
+            // Сверяем всё поле, не первые четыре символа. При повреждённом или неизвестном ID
+            // не подменяем производителя догадкой по имени устройства.
+            var match = VendorIdRx().Match(id);
+            if (!match.Success || match.NextMatch().Success) return ChipVendor.Unknown;
+            vendor = match.Groups[1].Value.ToUpperInvariant() switch
             {
-                case "10DE": return ChipVendor.Nvidia;
-                case "1002": case "1022": return ChipVendor.Amd;
-                case "8086": case "8087": return ChipVendor.Intel;
-                case "10EC": case "0BDA": return ChipVendor.Realtek;
-                case "168C": case "17CB": case "1969": case "0CF3": return ChipVendor.Qualcomm;
-                case "14C3": case "0E8D": return ChipVendor.MediaTek;
-                case "14E4": case "0A5C": return ChipVendor.Broadcom;
-                case "144D": return ChipVendor.Samsung;
-                case "1B21": return ChipVendor.Asmedia;
-                case "1B4B": case "11AB": return ChipVendor.Marvell;
-            }
+                "10DE" => ChipVendor.Nvidia,
+                "1002" or "1022" => ChipVendor.Amd,
+                "8086" or "8087" => ChipVendor.Intel,
+                "10EC" or "0BDA" => ChipVendor.Realtek,
+                "168C" or "17CB" or "1969" or "0CF3" => ChipVendor.Qualcomm,
+                "14C3" or "0E8D" => ChipVendor.MediaTek,
+                "14E4" or "0A5C" => ChipVendor.Broadcom,
+                "144D" => ChipVendor.Samsung,
+                "1B21" => ChipVendor.Asmedia,
+                "1B4B" or "11AB" => ChipVendor.Marvell,
+                _ => ChipVendor.Unknown,
+            };
+            if (vendor == ChipVendor.Unknown) return vendor;
         }
-        var text = (d.Manufacturer + " " + d.DeviceName).ToLowerInvariant();
-        if (text.Contains("nvidia")) return ChipVendor.Nvidia;
-        if (text.Contains("amd") || text.Contains("radeon") || text.Contains("advanced micro")) return ChipVendor.Amd;
-        if (text.Contains("intel")) return ChipVendor.Intel;
-        if (text.Contains("realtek")) return ChipVendor.Realtek;
-        if (text.Contains("qualcomm") || text.Contains("killer") || text.Contains("atheros")) return ChipVendor.Qualcomm;
-        if (text.Contains("mediatek")) return ChipVendor.MediaTek;
-        if (text.Contains("broadcom")) return ChipVendor.Broadcom;
-        if (text.Contains("samsung")) return ChipVendor.Samsung;
-        return ChipVendor.Unknown;
+
+        foreach (Match brand in VendorLabelRx().Matches(d.Manufacturer + " " + d.DeviceName))
+        {
+            var label = brand.Value.ToLowerInvariant() switch
+            {
+                "nvidia" => ChipVendor.Nvidia,
+                "amd" or "radeon" or "advanced micro devices" => ChipVendor.Amd,
+                "intel" => ChipVendor.Intel,
+                "realtek" => ChipVendor.Realtek,
+                "qualcomm" or "atheros" => ChipVendor.Qualcomm,
+                "mediatek" => ChipVendor.MediaTek,
+                "broadcom" => ChipVendor.Broadcom,
+                "samsung" => ChipVendor.Samsung,
+                _ => ChipVendor.Unknown,
+            };
+            if (vendor != ChipVendor.Unknown && vendor != label) return ChipVendor.Unknown;
+            vendor = label;
+        }
+        return vendor;
     }
 
     /// <summary>Официальная страница поддержки производителя ПК / ноутбука / материнской платы.</summary>
@@ -111,7 +132,7 @@ public static partial class DriverAdvisor
     {
         var vendor = VendorOf(d);
         var oem = OemSupport(dev);
-        // Видеокарты и Intel-устройства — с сайта производителя чипа: там свежее, чем у OEM.
+        // Ссылку на Intel показываем только при подтверждённом производителе чипа.
         // Звук, LAN/Wi-Fi Realtek/MediaTek/Broadcom и чипсет ноутбуков — у производителя ПК: драйвер адаптирован под плату.
         return (d.Category, vendor) switch
         {
@@ -121,7 +142,6 @@ public static partial class DriverAdvisor
             (DriverCategory.Chipset, ChipVendor.Amd) when !dev.IsLaptop => new("Драйвер чипсета AMD", Sources.AmdDrivers),
             (DriverCategory.Chipset, ChipVendor.Intel) when !dev.IsLaptop => new("Intel Driver & Support Assistant", Sources.IntelDsa),
             (_, ChipVendor.Intel) => new("Intel Driver & Support Assistant", Sources.IntelDsa),
-            (_, ChipVendor.Qualcomm) when oem is null => new("Intel Driver & Support Assistant (Killer)", Sources.IntelDsa),
             (DriverCategory.Storage, ChipVendor.Samsung) => new("Samsung Magician и NVMe-драйвер", "https://semiconductor.samsung.com/consumer-storage/support/tools/"),
             _ when oem is not null => oem,
             (_, ChipVendor.Amd) => new("Драйверы AMD", Sources.AmdDrivers),

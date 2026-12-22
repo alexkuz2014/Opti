@@ -5,6 +5,9 @@ on:
     branches: [main, opti-prototype]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest
@@ -19,3 +22,10 @@ jobs:
         run: |
           dotnet build src/Opti.App -c Release --nologo
           dotnet build src/Opti.Cli -c Release --nologo
+      - name: Проверка портативного Opti.exe на Windows
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'opti-native-smoke'
+          dotnet publish src/Opti.App -c Release -r win-x64 -o $smokeDir --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Opti publish failed.' }
+          ./build/windows-ui-smoke.ps1 -Executable (Join-Path $smokeDir 'Opti.exe')

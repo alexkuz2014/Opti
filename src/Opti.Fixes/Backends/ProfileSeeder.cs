@@ -22,6 +22,8 @@ public static class ProfileSeeder
         var r = map[ChangeType.Registry];
         var pw = map[ChangeType.PowerSetting];
 
+        // Эмуляция начинается со снимка. Тест может изменить источник отдельно от профиля.
+        pw.Seed(Targets.AcLinePower, p.Power.OnAcPower is { } ac ? StateValue.DWord(ac ? 1u : 0u) : StateValue.Missing);
         foreach (var d in p.Displays)
             map[ChangeType.Display].Seed(Targets.DisplayRefresh(d.DeviceName), StateValue.Str(d.CurrentHz.ToString()));
 

@@ -43,11 +43,9 @@ public sealed class Gta5ProfileDetector : DetectorBase
         var f = new Finding
         {
             Id = Id,
-            Title = "GTA V / Majestic RP: что даёт FPS на вашем ПК",
+            Title = "GTA V / Majestic RP: настройки для сравнения",
             Severity = Severity.Advice,
-            Explanation = "GTA V — старый движок, который сильно зависит от процессора и диска. Больше всего кадров дают настройки графики в самой игре; " +
-                          "системные настройки (питание, видеокарта, фон) Opti исправляет сам. Файлы игры Opti не трогает — ниже то, что вы меняете в игре вручную, " +
-                          "по убыванию эффекта. Точные проценты зависят от сцены и железа: проверяйте замером на своём ПК.",
+            Explanation = "Opti не считывает настройки графики в игре и не измеряет здесь расход видеопамяти или FPS. Меняйте по одному параметру и сравнивайте одну и ту же сцену. Opti не меняет файлы игры.",
             Evidence = games.Select(g => $"{g.Name}: {g.InstallDir ?? g.Executables.FirstOrDefault()}").ToList(),
             Links = { Sources.Gta5Guide },
         };
@@ -64,68 +62,68 @@ public sealed class GpuPanelTipsDetector : DetectorBase
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
         var gpu = p.DiscreteGpu;
-        if (gpu is null || p.Games.Count == 0 || gpu.Vendor is not (GpuVendor.Nvidia or GpuVendor.Amd)) yield break;
-        var hz = p.PrimaryDisplay?.CurrentHz is > 0 and var h ? $"{FpsCap.Recommend(h, p.PrimaryDisplay?.VrrSupported)} (монитор {h} Гц)" : "частота монитора";
+        if (gpu is null || gpu.UsingBasicDriver || p.Games.Count == 0 || gpu.Vendor is not (GpuVendor.Nvidia or GpuVendor.Amd)
+            || p.Gpus.Count(g => !g.IsIntegrated && !g.IsSoftware) != 1) yield break;
         var steps = new List<string>
         {
-            "Если видеокарта в игре загружена на 99–100 %, очередь кадров растёт и задержка ввода увеличивается. Ограничьте FPS немного ниже того, что видеокарта выдаёт, — загрузка около 90–95 % даёт заметно более быстрый отклик.",
+            GameProfiles.FrameLimitTip(p),
+            "Если во время игры загрузка 3D держится на 99–100 %, сравните задержку управления и ровность кадров с ограничением FPS только для этой игры.",
         };
         if (gpu.Vendor == GpuVendor.Nvidia)
         {
-            steps.Add("Игры с поддержкой NVIDIA Reflex: включите «Reflex» в настройках игры. Он заменяет драйверный «Режим низкой задержки»; режим «On + Boost» в тестах TechPowerUp отличий от «On» не дал.");
-            steps.Add("Игры без Reflex: Панель управления NVIDIA → «Режим низкой задержки» → «Вкл». Выгода заметна, когда видеокарта загружена почти на 100 % — на среднем FPS это не сказывается.");
-            steps.Add($"Панель NVIDIA → «Макс. частота кадров» → {hz}. Ровные кадры ощущаются лучше, видеокарта холоднее и тише.");
-            steps.Add("Панель NVIDIA → «Режим управления электропитанием» → «Предпочтителен режим максимальной производительности» — полезно, если частота видеокарты в игре «прыгает»; на средний FPS почти не влияет.");
-            steps.Add("Фильтры NVIDIA (Alt+F3 в игре) выключите, если не пользуетесь ими: они съедают часть кадров.");
-            steps.Add("Драйвер ставьте через «Выборочную установку» → «Выполнить чистую установку», только видеодрайвер: без лишних модулей и телеметрии.");
+            steps.Add("Если игра поддерживает NVIDIA Reflex, сравните отклик с ним и без него. Не меняйте одновременно режим низкой задержки в драйвере.");
+            steps.Add("Если в игре нет лимита FPS, проверьте «Макс. частота кадров» в профиле игры NVIDIA. Для этого не нужно выполнять чистую установку драйвера.");
         }
         else
         {
-            steps.Add("Radeon Software → «Игры» → включите «Radeon Anti-Lag» для игр на DirectX 11 / 12 — уменьшает задержку ввода.");
-            steps.Add("«Radeon Chill» для игр, где нужен максимум FPS, выключите: он сознательно снижает частоту кадров, когда вы не двигаетесь.");
-            steps.Add($"Ограничьте частоту кадров значением {hz} (в игре или через «Radeon Chill» с одинаковым минимумом и максимумом) — кадры ровнее, нагрев ниже.");
+            steps.Add("Radeon Software → «Игры» → профиль нужной игры. Проверьте, не ограничивает ли FPS Radeon Chill. Если доступен Radeon Anti-Lag, проверьте отклик отдельно.");
         }
-        steps.Add("В меню самого монитора выключите «улучшайзеры» — Dynamic Contrast, Local Dimming, шумоподавление, эмуляцию HDR: монитор буферизует кадр, и к выводу добавляется задержка. Режим Overdrive оставьте без артефактов.");
-        yield return new Finding
+        steps.Add("Если у игрового монитора есть дополнительные режимы обработки (например, Dynamic Contrast), сравните отклик с ними и без них.");
+        var f = new Finding
         {
             Id = Id,
             Title = gpu.Vendor == GpuVendor.Nvidia ? "Панель NVIDIA: настройки для игр" : "Radeon Software: настройки для игр",
             Severity = Severity.Advice,
-            Explanation = "Эти настройки драйвера Opti не меняет автоматически (для NVIDIA это требует отдельного интерфейса драйвера, и результат сильно зависит от игры), " +
-                          "но они реально влияют на отклик и ровность кадров. Меняйте по одной и проверяйте замером.",
+            Explanation = "Подсказки для игр, использующих эту видеокарту. Вывод изображения на экран не показывает, какая видеокарта рисует кадры игры. Opti не меняет настройки драйвера.",
             Evidence = { $"Видеокарта: {gpu.Name}" },
             ManualSteps = steps,
             Links = gpu.Vendor == GpuVendor.Nvidia ? new() { Sources.ReflexTest } : new(),
         };
+        if (p.Displays.Count > 1)
+        {
+            foreach (var route in HybridNoMuxInfoDetector.DisplayRoutes(p))
+                f.Evidence.Add($"Вывод: {route.Label} → {route.Gpu.Name}");
+            f.Links.Add(Sources.DisplaySettings);
+        }
+        yield return f;
     }
 }
 
-/// <summary>Resizable BAR (Smart Access Memory) выключен на видеокарте, которая его поддерживает.</summary>
+/// <summary>Небольшое окно BAR1 — повод сверить статус в панели NVIDIA, а не признак неисправности.</summary>
 public sealed class ResizableBarDetector : DetectorBase
 {
-    public override string Id => "GPU_REBAR_OFF";
+    public override string Id => "GPU_REBAR_CHECK";
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
         var gpu = p.DiscreteGpu;
-        if (gpu is not { Vendor: GpuVendor.Nvidia } || p.Graphics.ResizableBarEnabled != false) yield break;
-        // Официально Resizable BAR поддерживают видеокарты GeForce RTX 30-й серии и новее
-        if (!System.Text.RegularExpressions.Regex.IsMatch(gpu.Name, @"RTX\s*[3-5]\d{3}", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) yield break;
+        // В старых профилях ResizableBarEnabled вычислялся по размеру BAR1, независимого подтверждения там нет.
+        if (p.Device.IsVirtualMachine || gpu is not { Vendor: GpuVendor.Nvidia, UsingBasicDriver: false }
+            || p.Gpus.Count(g => !g.IsIntegrated && !g.IsSoftware) != 1 || p.Graphics.Bar1TotalMb != 256) yield break;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(gpu.Name, @"\bGeForce\s+RTX\s*[3-5]\d{3}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = "Resizable BAR выключен",
+            Title = "Проверьте статус Resizable BAR в панели NVIDIA",
             Severity = Severity.Advice,
-            Explanation = "Resizable BAR даёт процессору доступ ко всей видеопамяти сразу, а не окнами по 256 МБ. В части игр это добавляет несколько процентов FPS, " +
-                          "в других ничего не меняет, а в отдельных даже чуть хуже — поэтому после включения проверьте игру замером. Включается в BIOS, из Windows это сделать нельзя.",
-            Evidence = { $"{gpu.Name}: окно BAR1 {p.Graphics.Bar1TotalMb} МБ при видеопамяти {gpu.DedicatedVramMb} МБ" },
+            Explanation = "BAR1 — окно доступа к памяти видеокарты. По размеру окна нельзя определить, сколько памяти доступно игре и включён ли Resizable BAR.",
+            Evidence = { $"{gpu.Name}: nvidia-smi сообщает размер окна BAR1 — {p.Graphics.Bar1TotalMb} МиБ" },
             ManualSteps =
             {
-                "BIOS: включите «Above 4G Decoding», затем «Re-Size BAR Support»; режим загрузки UEFI, CSM выключить.",
-                "Нужны актуальный BIOS материнской платы и драйвер видеокарты. Проверка — в GPU-Z: «Resizable BAR: Enabled».",
+                "Панель управления NVIDIA → «Информация о системе» (System Information) → Resizable BAR. Значение «Да» подтверждает, что функция включена.",
+                "Если строки нет или указано «Нет», уточните поддержку для конкретной модели ПК у производителя.",
             },
-            Links = { Sources.PcTuning },
-            IsHardwareLimitation = false,
+            Links = { "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-gb/mergedProjects/nvcplENG/Get_information_about_your_program_and_computer.htm" },
         };
     }
 }
@@ -159,46 +157,52 @@ public sealed class PeripheralSoftwareDetector : DetectorBase
     }
 }
 
-/// <summary>Диск занят в покое: игре придётся делить его с фоновыми программами.</summary>
+/// <summary>Короткий замер PhysicalDisk(_Total) не определяет ни конкретный диск, ни причину нагрузки.</summary>
 public sealed class DiskBusyDetector : DetectorBase
 {
     public override string Id => "DISK_BUSY";
     public const double BusyThreshold = 70;
 
+    // Порог очереди для одного HDD не переносим на SSD или сумму по нескольким накопителям.
+    private static bool SingleHdd(SystemProfile p) => p.Disks is [{ MediaType: DiskMediaType.Hdd }];
+
+    internal static bool IsBusy(SystemProfile p) => p.DiskActivity is { } a &&
+        (a.BusyPercent >= BusyThreshold || (SingleHdd(p) && a.QueueLength >= 2));
+
     private static readonly (string Process, string Hint)[] Hints =
     {
-        ("MsMpEng", "Microsoft Defender сканирует файлы — дождитесь окончания"),
-        ("TiWorker", "Windows ставит обновления — дождитесь окончания и перезагрузитесь"),
-        ("TrustedInstaller", "Windows ставит обновления — дождитесь окончания и перезагрузитесь"),
-        ("SearchIndexer", "Windows индексирует файлы — после большого копирования пройдёт само"),
-        ("OneDrive", "OneDrive синхронизирует файлы — приостановите на время игры"),
-        ("qbittorrent", "торрент-клиент качает или раздаёт — закройте на время игры"),
-        ("utorrent", "торрент-клиент качает или раздаёт — закройте на время игры"),
-        ("steam", "Steam обновляет игры — пусть закончит или поставьте на паузу"),
-        ("EpicGamesLauncher", "Epic обновляет игры — пусть закончит или поставьте на паузу"),
-        ("Battle.net", "Battle.net обновляет игры — пусть закончит или поставьте на паузу"),
+        ("MsMpEng", "если Microsoft Defender проверяет файлы, дождитесь окончания"),
+        ("TiWorker", "если Windows устанавливает обновления, дождитесь окончания"),
+        ("TrustedInstaller", "если Windows устанавливает обновления, дождитесь окончания"),
+        ("SearchIndexer", "если Windows индексирует файлы, дождитесь окончания"),
+        ("OneDrive", "проверьте, идёт ли синхронизация, и при необходимости приостановите её на время игры"),
+        ("qbittorrent", "проверьте активные загрузки и раздачи, при необходимости поставьте их на паузу"),
+        ("utorrent", "проверьте активные загрузки и раздачи, при необходимости поставьте их на паузу"),
+        ("steam", "проверьте загрузки игр и при необходимости поставьте их на паузу"),
+        ("EpicGamesLauncher", "проверьте загрузки игр и при необходимости поставьте их на паузу"),
+        ("Battle.net", "проверьте загрузки игр и при необходимости поставьте их на паузу"),
     };
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (p.DiskActivity is not { } a || (a.BusyPercent < BusyThreshold && a.QueueLength < 2)) yield break;
-        bool hdd = p.SystemDisk?.MediaType == DiskMediaType.Hdd;
+        if (p.DiskActivity is not { } a || !IsBusy(p)) yield break;
         var f = new Finding
         {
             Id = Id,
-            Title = "Диск занят, хотя компьютер ничем не занят",
-            Severity = a.BusyPercent >= 90 || (hdd && a.BusyPercent >= BusyThreshold) ? Severity.Important : Severity.Advice,
-            Explanation = "Во время анализа диск работал почти на пределе. Пока он занят, игры дольше запускаются и подгружают уровни, а в самой игре возможны фризы: игре приходится делить диск с фоновыми программами." +
-                          (hdd ? " На жёстком диске это ощущается сильнее всего." : ""),
-            Evidence = { $"Занятость диска: {a.BusyPercent:0} %, очередь запросов: {a.QueueLength:0.#}, скорость: {a.ThroughputMBs:0.#} МБ/с" },
+            Title = "Дисковая нагрузка во время анализа",
+            Severity = a.BusyPercent >= 90 || (SingleHdd(p) && a.BusyPercent >= BusyThreshold) ? Severity.Important : Severity.Advice,
+            Explanation = "Если другие задачи используют тот же диск, что и игра, уровни могут загружаться дольше. " +
+                          "Короткий замер по всем дискам не доказывает, что причина задержек именно в этом.",
+            Evidence = { $"Все диски: занятость {a.BusyPercent:0} %, очередь запросов: {a.QueueLength:0.#}, скорость: {a.ThroughputMBs:0.#} МБ/с" },
+            ManualSteps = { "Проверьте столбец «Диск» в «Диспетчере задач» и повторите анализ после завершения фоновых задач." },
         };
+        // IODataBytesPersec включает также сеть и устройства. Это подсказка, а не связь с диском игры.
         foreach (var w in a.Top)
         {
-            f.Evidence.Add($"{w.Name}: {w.MbPerSec:0.#} МБ/с");
-            var hint = Hints.FirstOrDefault(h => w.Name.Contains(h.Process, StringComparison.OrdinalIgnoreCase)).Hint;
-            f.ManualSteps.Add(hint is not null ? $"{w.Name}: {hint}." : $"{w.Name}: закройте или поставьте на паузу, если программа не нужна сейчас.");
+            f.Evidence.Add($"{w.Name}: общий ввод-вывод (включая сеть) {w.MbPerSec:0.#} МБ/с");
+            var hint = Hints.FirstOrDefault(h => string.Equals(w.Name, h.Process, StringComparison.OrdinalIgnoreCase)).Hint;
+            if (hint is not null) f.ManualSteps.Add($"{w.Name}: {hint}.");
         }
-        if (f.ManualSteps.Count == 0) f.ManualSteps.Add("Какая программа грузит диск, определить не удалось: откройте «Диспетчер задач» → «Производительность» → «Диск» и повторите анализ после закрытия лишнего.");
         yield return f;
     }
 }
@@ -219,7 +223,7 @@ public sealed class GamesDiskFullDetector : DetectorBase
             Severity = Severity.Advice,
             Explanation = "Когда на диске остаётся меньше 10 % свободного места, запись замедляется (особенно у SSD): обновления игр, кэш шейдеров и файлы подкачки пишутся дольше, а загрузка может «запинаться». " +
                           "Освободите место или перенесите часть игр на другой диск.",
-            Evidence = full.Select(d => $"{d.Letter} ({d.KindText}): свободно {d.FreeGb:0} ГБ из {d.SizeGb:0} ГБ ({d.FreePercent:0} %)").ToList(),
+            Evidence = full.Select(d => $"{d.Letter} ({d.KindText}): {d.SpaceText} ({d.FreePercentText})").ToList(),
             ManualSteps = { "Удалите игры, в которые не играете (Steam, Epic и другие лаунчеры удаляют и возвращают игры без потери сохранений в облаке).", "Раздел «Очистка» в Opti освободит временные файлы и кэш." },
         };
     }
@@ -250,17 +254,14 @@ public sealed class GameLoadTipsDetector : DetectorBase
             links.Add(Sources.DirectStorageTest);
         }
         foreach (var d in drives.Where(d => d.IsNearlyFull))
-            steps.Add($"На диске {d.Letter} осталось {d.FreePercent:0} % места: освободите — запись на почти полный SSD замедляется, обновления игр и кэш шейдеров пишутся дольше.");
-        if (p.DiskActivity is { } a && (a.BusyPercent >= DiskBusyDetector.BusyThreshold || a.QueueLength >= 2))
-            steps.Add("Диск был занят во время анализа — см. отдельную находку «Диск занят»: пока он занят, игра грузится медленнее.");
+            steps.Add($"На диске {d.Letter} осталось {d.FreePercentText} места: освободите — запись на почти полный SSD замедляется, обновления игр и кэш шейдеров пишутся дольше.");
+        if (DiskBusyDetector.IsBusy(p))
+            steps.Add("Проверьте, занят ли именно диск с игрой: см. «Дисковая нагрузка во время анализа».");
         if (p.Games.Any(g => g.Name.Contains("Fortnite", StringComparison.OrdinalIgnoreCase) || g.Executables.Any(e => e.Contains("Fortnite", StringComparison.OrdinalIgnoreCase))))
         {
             steps.Add("Fortnite: после обновления игры или драйвера первый запуск и первые матчи идут дольше — игра пересобирает шейдеры. Не прерывайте компиляцию. Если играете в DirectX 11, в Epic Games Launcher → Fortnite → «Параметры» можно снять «DirectX 12 Shaders» (по сообщениям игроков, это 3–6 ГБ). Если клиент бесконечно пересобирает шейдеры в DX12, Epic советует очистить их кэш.");
             links.Add(Sources.FortniteShaders);
         }
-        var thirdPartyAv = p.Security.AntiVirus.Where(n => !n.Contains("Defender", StringComparison.OrdinalIgnoreCase) && !n.Contains("Windows", StringComparison.OrdinalIgnoreCase)).ToList();
-        if (thirdPartyAv.Count > 0)
-            steps.Add($"Антивирус ({string.Join(", ", thirdPartyAv)}) может сканировать файлы игры при каждом запуске и подгрузке. Исключение папки игры ускоряет загрузку, но снижает защиту — решайте сами и только для игр из официальных магазинов. Opti этого сам не делает.");
         if (steps.Count == 0) yield break;
 
         steps.Add("Не очищайте кэш шейдеров без нужды: после очистки первые запуски и подгрузки снова будут медленнее (в «Очистке» он по умолчанию не отмечен).");
@@ -270,64 +271,85 @@ public sealed class GameLoadTipsDetector : DetectorBase
             Title = "Как ускорить загрузку игр на этом ПК",
             Severity = Severity.Advice,
             Explanation = "Время загрузки и подгрузки игр почти целиком зависит от диска и от того, что ещё его использует. Файлы игр Opti не меняет — ниже то, что мешает именно на вашем компьютере. Точные секунды зависят от игры и железа.",
-            Evidence = drives.Select(d => $"{d.Letter} — {d.KindText}, свободно {d.FreeGb:0} из {d.SizeGb:0} ГБ: {string.Join(", ", d.Games.Select(g => g.Name).Take(4))}{(d.Games.Count > 4 ? $" и ещё {d.Games.Count - 4}" : "")}").ToList(),
+            Evidence = drives.Select(d => $"{d.Letter} — {d.KindText}, {d.SpaceText}: {string.Join(", ", d.Games.Select(g => g.Name).Take(4))}{(d.Games.Count > 4 ? $" и ещё {d.Games.Count - 4}" : "")}").ToList(),
             ManualSteps = steps,
             Links = links.Distinct().ToList(),
         };
     }
 }
 
-/// <summary>Видеокарта работает не на полной ширине шины PCIe (x8 или x4 вместо x16).</summary>
+/// <summary>Разовое показание ширины PCIe, без проверки нагрузки на видеокарту.</summary>
 public sealed class PcieLinkWidthDetector : DetectorBase
 {
     public override string Id => "GPU_PCIE_WIDTH";
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var g = p.Graphics;
-        if (p.Device.IsLaptop || p.DiscreteGpu is not { Vendor: GpuVendor.Nvidia } gpu) yield break;
-        if (g.PcieWidthCurrent is not { } cur || g.PcieWidthMax is not { } max || max < 16 || cur >= max || cur > 8) yield break;
+        // В сохранённых профилях пара ширин могла относиться к другому адаптеру.
+        if (p.Device.IsLaptop || p.Device.IsVirtualMachine
+            || p.DiscreteGpu is not { Vendor: GpuVendor.Nvidia, UsingBasicDriver: false } gpu
+            || p.Gpus.Count(g => !g.IsIntegrated && !g.IsSoftware) != 1) yield break;
+        if (p.Graphics.PcieWidthCurrent is not int cur || cur is not (1 or 2 or 4 or 8)
+            || p.Graphics.PcieWidthMax is not int max || max is not (16 or 32)) yield break;
+
         yield return new Finding
         {
             Id = Id,
-            Title = $"Видеокарта работает на шине PCIe x{cur} вместо x{max}",
-            Severity = Severity.Important,
-            Explanation = "Видеокарта получила меньше линий PCIe, чем умеет. Для большинства игр x8 хватает, но x4 и меньше уже режет подгрузку текстур и карты (GTA V и ей подобные) и просаживает минимальные кадры. " +
-                          "Частые причины: видеокарта стоит в нижнем слоте, часть линий отдана M.2-накопителю, перекошен райзер или пыль в слоте. Ширина шины в простое у части видеокарт снижается штатно, поэтому проверьте под нагрузкой.",
-            Evidence = { $"{gpu.Name}: x{cur} из x{max}" },
+            Title = $"Ширина PCIe при анализе: x{cur}",
+            Severity = Severity.Advice,
+            Explanation = "Нагрузка на видеокарту в момент опроса неизвестна. Один замер не показывает, какой будет ширина соединения в игре, и не подтверждает неисправность или потерю производительности.",
+            Evidence = { $"{gpu.Name} (nvidia-smi): при анализе x{cur}, указанный максимум x{max}" },
             ManualSteps =
             {
-                "Откройте GPU-Z → «Bus Interface» → «?» и запустите «Render Test»: если под нагрузкой написано x16 — всё в порядке.",
-                "Если ширина осталась x8 или x4: переставьте видеокарту в верхний слот PCIe x16, проверьте в инструкции к плате, не делят ли линии слот M.2 и слот видеокарты, продуйте слот.",
+                "Для проверки сравните значение «Bus Interface» в GPU-Z в простое и во время игры. Сверьте число доступных линий с описанием разъёма в инструкции к материнской плате.",
             },
         };
     }
 }
 
-/// <summary>NVMe-накопитель горячий: при перегреве он сбрасывает скорость, и подгрузка игры «запинается».</summary>
+/// <summary>Разовый замер температуры NVMe, не диагноз троттлинга.</summary>
 public sealed class NvmeThermalDetector : DetectorBase
 {
     public override string Id => "DISK_NVME_HOT";
+    private const int AdvisoryTemperatureC = 65;
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var hot = p.Disks.Where(d => d.MediaType == DiskMediaType.Nvme && (d.TemperatureC >= 65 || d.TemperatureMaxC >= 80)).ToList();
-        if (hot.Count == 0) yield break;
+        var evidence = new List<string>();
+        foreach (var disk in p.Disks)
+        {
+            if (disk.MediaType != DiskMediaType.Nvme || disk.TemperatureC is not int current || current is <= 0 or >= 120) continue;
+
+            // MSFT_StorageReliabilityCounter.TemperatureMax — верхняя граница штатной работы,
+            // не история замеров. Ориентир Opti нужен только при отсутствии достоверной границы.
+            int? limit = disk.TemperatureMaxC is > 0 and < 120 ? disk.TemperatureMaxC : null;
+            if (current < (limit ?? AdvisoryTemperatureC)) continue;
+
+            var name = string.IsNullOrWhiteSpace(disk.Model) ? "NVMe" : disk.Model.Trim();
+            var letter = disk.DriveLetter ?? disk.DriveLetters.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(letter)) name += $" ({letter})";
+            evidence.Add($"{name}: при анализе {current} °C; " + (limit is { } max
+                ? $"верхняя граница штатной работы по данным Windows — {max} °C"
+                : $"рабочий предел неизвестен, ориентир Opti — {AdvisoryTemperatureC} °C"));
+        }
+        if (evidence.Count == 0) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = "NVMe-накопитель сильно греется",
+            Title = "Проверьте температуру NVMe",
             Severity = Severity.Advice,
-            Explanation = "Быстрые NVMe без радиатора греются и при перегреве снижают скорость — иногда до уровня медленного диска. В играх это выглядит как фризы при подгрузке карты, а после выхода из игры температура быстро падает, и причина остаётся незамеченной. " +
-                          "Порог срабатывания защиты зависит от модели (обычно 70–85 °C).",
-            Evidence = hot.Select(d => $"{d.Model}: сейчас {(d.TemperatureC is { } t ? t + " °C" : "?")}" + (d.TemperatureMaxC is { } m ? $", максимум за всё время {m} °C" : "")).ToList(),
-            ManualSteps = { "Поставьте радиатор на M.2 (у многих плат он в комплекте), улучшите обдув корпуса. Накопитель под горячей видеокартой греется сильнее.", "Если слотов несколько, игры лучше держать на накопителе, который остаётся холоднее." },
-            IsHardwareLimitation = true,
+            Explanation = "Рабочая температура зависит от модели. Один замер не подтверждает снижение скорости и не объясняет сам по себе задержки в игре.",
+            Evidence = evidence,
+            ManualSteps =
+            {
+                "Приостановите интенсивную запись, дайте накопителю остыть и повторите замер в простое. Сверьте показания с утилитой производителя SSD.",
+                "Если температура снова достигает рабочего предела, проверьте, не перекрыта ли вентиляция корпуса. Если это повторяется в простое, обратитесь в сервис.",
+            },
         };
     }
 }
 
-/// <summary>Режим MSI у видеокарты явно выключен.</summary>
+/// <summary>Значение MSISupported в реестре устройства, а не измерение режима или задержки прерываний.</summary>
 public sealed class MsiAuditDetector : DetectorBase
 {
     public override string Id => "GPU_MSI_OFF";
@@ -338,12 +360,11 @@ public sealed class MsiAuditDetector : DetectorBase
         yield return new Finding
         {
             Id = Id,
-            Title = "У видеокарты выключен режим прерываний MSI",
+            Title = "Параметр прерываний MSI для видеокарты в реестре Windows",
             Severity = Severity.Advice,
-            Explanation = "Современные видеокарты работают в режиме MSI, а при выключенном используют общие линии прерываний, что увеличивает задержки обработки (ISR/DPC). Иногда режим сбрасывается после неудачного обновления драйвера. " +
-                          "Opti это только показывает: менять ветку реестра устройства вручную рискованно, правильный путь — чистая установка драйвера.",
-            Evidence = { $"{gpu.Name}: MSISupported = 0" },
-            ManualSteps = { "Установите драйвер видеокарты заново: установщик NVIDIA → «Выборочная установка» → «Выполнить чистую установку».", "Если не помогло, проверьте вывод LatencyMon — он покажет, какой драйвер даёт большие задержки." },
+            Explanation = "По одному значению реестра нельзя определить текущий режим прерываний или причину задержек. Оно также не показывает, какая видеокарта обрабатывает кадры игры.",
+            Evidence = { $"{(string.IsNullOrWhiteSpace(gpu.Name) ? "Видеоадаптер" : gpu.Name)}: MSISupported = 0 (DWORD)" },
+            ManualSteps = { "Если уже есть записи DPC/ISR, сравните длительность вызовов в одной и той же сцене с рывками и без них. Отдельный пик не доказывает связь с этим параметром." },
         };
     }
 }
@@ -370,8 +391,7 @@ public sealed class NetRssDetector : DetectorBase
 }
 
 /// <summary>
-/// Дерево решений из диагностики Test-NetConnection / Resolve-DnsName: имя не разрешается (смотрим DNS) — или имя разрешается, а порт закрыт
-/// (файрвол, антивирус, VPN, блокировка провайдером или сервис недоступен) — или DNS просто медленный.
+/// Наблюдения по отдельным DNS- и TCP-проверкам. Они не устанавливают причину ошибки или доступность сервиса в целом.
 /// </summary>
 public sealed class NetServicesDetector : DetectorBase
 {
@@ -382,62 +402,89 @@ public sealed class NetServicesDetector : DetectorBase
     {
         var all = p.NetSettings.Services;
         var control = all.FirstOrDefault(s => s.IsControl);
-        // Не открылся даже контрольный сервис — интернета нет совсем, это не проблема отдельных сервисов
+        // Без подтверждения TCP и полной пары DNS для контроля не делаем выводов об отдельных целях.
         if (all.Count == 0 || control is { TcpOk: false, SystemDnsOk: false } || control is { TcpOk: false, PublicDnsOk: false }) yield break;
         var games = all.Where(s => !s.IsControl).ToList();
 
+        // TCP проверяется отдельно от DNS. Для сравнения нужна одна успешная контрольная
+        // попытка; не выбираем между дублирующимися записями одного узла в сохранённом профиле.
+        static string HostKey(ServiceCheck s) => s.Host?.Trim().TrimEnd('.') ?? "";
+        var hosts = all.ToLookup(HostKey, StringComparer.OrdinalIgnoreCase);
+        bool UniqueEndpoint(ServiceCheck s) => s.Port is >= 1 and <= 65535 &&
+            Uri.CheckHostName(s.Host) == UriHostNameType.Dns && hosts[HostKey(s)].Count() == 1;
+
+        if (control is { TcpOk: true, TcpMs: >= 0 } && all.Count(s => s.IsControl) == 1 && UniqueEndpoint(control))
+        {
+            var evidence = games.Where(s => s is { SystemDnsOk: true, SystemDnsMs: >= 0, TcpOk: false, TcpMs: 0 }
+                                             && UniqueEndpoint(s))
+                .Select(s => $"{s.Host}:{s.Port}: системный DNS вернул ответ, TCP-подключение не подтверждено.").ToList();
+            if (evidence.Count > 0)
+            {
+                evidence.Add($"Контрольный адрес {control.Host}:{control.Port}: TCP-подключение установлено.");
+                yield return new Finding
+                {
+                    Id = "NET_SERVICE_TCP_UNCONFIRMED",
+                    Title = "TCP-подключение к адресу сервиса не подтверждено",
+                    Severity = Severity.Advice,
+                    Explanation = "Результаты относятся только к указанным адресам и портам в момент проверки. " +
+                                  "Они не доказывают блокировку и не показывают, доступен ли весь сервис или интернет в целом.",
+                    Evidence = evidence,
+                    ManualSteps = { "Если в приложении тоже возникла ошибка, сверьте её время и текст с уведомлениями самого сервиса." },
+                };
+            }
+        }
+
+        // DNS сравниваем по именам, независимо от TCP. На весь сценарий сбора отведено 60 с;
+        // нулевое время допустимо для быстрого ответа или ошибки без замера длительности.
+        bool ValidDnsPair(ServiceCheck s) => s.SystemDnsMs is >= 0 and <= 60_000 &&
+            s.PublicDnsMs is >= 0 and <= 60_000 &&
+            Uri.CheckHostName(s.Host) == UriHostNameType.Dns && hosts[HostKey(s)].Count() == 1;
+
         var dnsBroken = games.Where(s => !s.SystemDnsOk && s.PublicDnsOk).ToList();
-        if (dnsBroken.Count > 0)
-            yield return new Finding
+        if (control is { SystemDnsOk: true, PublicDnsOk: true } && all.Count(s => s.IsControl) == 1 && ValidDnsPair(control))
+        {
+            var evidence = dnsBroken.Where(ValidDnsPair)
+                .Select(s => $"{s.Host}: системная проверка DNS не подтвердила ответ, а запрос с указанием 1.1.1.1 вернул результат.").ToList();
+            if (evidence.Count > 0)
             {
-                Id = "NET_DNS_BROKEN",
-                Title = "DNS не находит игровые сервисы",
-                Severity = Severity.Important,
-                Explanation = "Системный DNS (обычно от провайдера) не может найти адреса этих сервисов, а публичный DNS находит. Из-за этого клиенты игр не подключаются или подключаются с задержкой. " +
-                              "Пинг в самой игре это не меняет, но «не заходит в игру» и «долго ищет сервер» объясняет.",
-                Evidence = dnsBroken.Select(s => $"{s.Name} ({s.Host}): системный DNS не ответил, 1.1.1.1 ответил за {s.PublicDnsMs} мс").ToList(),
-                ManualSteps =
+                evidence.Add($"Контрольное имя {control.Host}: обе проверки DNS вернули результат.");
+                yield return new Finding
                 {
-                    "Параметры → Сеть и Интернет → ваше подключение → «Назначение DNS-сервера» → вручную: 1.1.1.1 и 8.8.8.8 (или DNS роутера).",
-                    "Затем в PowerShell: Clear-DnsClientCache — очистит старые ответы.",
-                },
-                Links = { Sources.NetworkStatus },
-            };
+                    Id = "NET_DNS_MISMATCH",
+                    Title = "Результаты проверок DNS различаются",
+                    Severity = Severity.Advice,
+                    Explanation = "Opti один раз проверил записи типа A для указанных имён. Системный запрос мог использовать кэш. " +
+                                  "По этим данным нельзя установить причину расхождения или судить о доступности сервиса.",
+                    Evidence = evidence,
+                    ManualSteps = { "Если приложение сообщило об ошибке, сравните её текст и время с результатами проверки." },
+                };
+            }
+        }
 
-        var blocked = games.Where(s => s.SystemDnsOk && !s.TcpOk).ToList();
-        if (blocked.Count > 0)
-            yield return new Finding
-            {
-                Id = "NET_SERVICE_BLOCKED",
-                Title = "Порт сервиса не открывается, хотя имя находится",
-                Severity = Severity.Important,
-                Explanation = "Адрес сервиса получен, но подключиться к порту 443 не удалось, а остальной интернет работает. Когда DNS отвечает верно, причина обычно не в нём: " +
-                              "файрвол или антивирус, включённый VPN или прокси, блокировка на стороне провайдера или недоступность самого сервиса.",
-                Evidence = blocked.Select(s => $"{s.Name} ({s.Host}:{s.Port}): имя найдено, подключение не удалось").ToList(),
-                ManualSteps =
-                {
-                    "Проверьте на другом устройстве в той же сети: если там тоже не открывается, это сервис или провайдер.",
-                    "Отключите VPN и прокси, проверьте файрвол и антивирус (разрешите клиент игры).",
-                    "Проверка вручную: Test-NetConnection " + blocked[0].Host + " -Port " + blocked[0].Port + " — TcpTestSucceeded покажет результат.",
-                },
-            };
+        // Нулевое время может означать меньше 1 мс. Не подставляем длительность для расчёта отношения.
+        bool TimedPair(ServiceCheck s) => s.SystemDnsOk && s.PublicDnsOk &&
+            s.SystemDnsMs > 0 && s.PublicDnsMs > 0 && ValidDnsPair(s);
+        if (dnsBroken.Count != 0 || control is null || all.Count(s => s.IsControl) != 1 || !TimedPair(control)) yield break;
+        // Сборщик выполняет запросы последовательно, с общим лимитом на все имена.
+        if (all.Where(ValidDnsPair).Sum(s => (long)s.SystemDnsMs + s.PublicDnsMs) > 60_000) yield break;
 
-        var slow = games.Where(s => s.SystemDnsOk && s.PublicDnsOk && s.SystemDnsMs >= SlowDnsMs && s.SystemDnsMs >= 2 * Math.Max(1, s.PublicDnsMs)).ToList();
-        if (slow.Count >= 2 && dnsBroken.Count == 0)
-            yield return new Finding
-            {
-                Id = "NET_DNS_SLOW",
-                Title = "Медленный DNS-сервер",
-                Severity = Severity.Advice,
-                Explanation = "Системный DNS отвечает заметно медленнее публичного. Это замедляет начало подключения (вход в игру, открытие страниц и магазинов), но не пинг во время игры.",
-                Evidence = slow.Select(s => $"{s.Name}: системный DNS {s.SystemDnsMs} мс, 1.1.1.1 — {s.PublicDnsMs} мс").ToList(),
-                ManualSteps = { "Смените DNS на 1.1.1.1 и 8.8.8.8: Параметры → Сеть и Интернет → подключение → «Назначение DNS-сервера»." },
-                Links = { Sources.NetworkStatus },
-            };
+        var gaps = games.Where(s => TimedPair(s) && s.SystemDnsMs >= SlowDnsMs && s.SystemDnsMs >= 2L * s.PublicDnsMs).ToList();
+        if (gaps.Count < 2) yield break;
+        yield return new Finding
+        {
+            Id = "NET_DNS_TIMING_GAP",
+            Title = "Время двух DNS-проверок различалось для нескольких имён",
+            Severity = Severity.Advice,
+            Explanation = "Для каждого имени Opti один раз запросил запись типа A через систему, затем с указанием 1.1.1.1. " +
+                          "На время выполнения могли повлиять кэш и порядок запросов. По одному замеру нельзя сравнить скорость DNS-серверов.",
+            Evidence = gaps.Prepend(control).Select(s => $"{(s.IsControl ? "Контрольное имя " : "")}{s.Host}: " +
+                $"системный запрос {s.SystemDnsMs} мс, запрос с указанием 1.1.1.1 — {s.PublicDnsMs} мс.").ToList(),
+            ManualSteps = { "Если задержка повторяется, сравните данные для тех же имён в сохранённых отчётах." },
+        };
     }
 }
 
-/// <summary>Причины фризов из отдельной проверки (страница «Фризы»): прерывания драйверов, диск, память, процессор.</summary>
+/// <summary>Наблюдения со страницы «Фризы». Системные счётчики не замеряют время кадров игры.</summary>
 public sealed class StutterCauseDetector : DetectorBase
 {
     public override string Id => "STUTTER_CAUSES";
@@ -447,65 +494,115 @@ public sealed class StutterCauseDetector : DetectorBase
         if (p.Stutter is not { } info) yield break;
         foreach (var c in info.Causes)
         {
-            var culprits = c.Culprits.Count > 0 ? string.Join(", ", c.Culprits) : null;
-            var ev = new List<string> { $"{c.Seconds} из {info.Seconds} с: {c.Detail}" };
-            if (culprits is not null) ev.Add("Чаще всего: " + culprits);
+            // У тестового потока своя длительность. У счётчиков — число срабатываний, не время непрерывной нагрузки.
+            if (c.Kind != "stall" && (c.Seconds < StutterAnalyzer.MinSeconds || c.Seconds > info.Seconds
+                || string.IsNullOrWhiteSpace(c.Detail))) continue;
+            var ev = new List<string> { $"Порог достигнут в {c.Seconds} из {info.Seconds} замеров с данными: {c.Detail}." };
+            var leader = c.Culprits is [var name] && !string.IsNullOrWhiteSpace(name) ? name : null;
             switch (c.Kind)
             {
                 case "stall":
                     yield return new Finding
                     {
-                        Id = "STUTTER_STALLS", Title = "Система замирает на миллисекунды", Severity = Severity.Important,
-                        Explanation = "Opti наблюдал за системой с точностью до долей миллисекунды: бывают моменты, когда программы вообще не получают процессор на 4–30 мс. Это и есть микрофризы: секундные счётчики их не видят, а в игре они выглядят как рывок. " +
-                                      "Частые причины: драйвер, надолго занимающий процессор (смотрите отдельную находку про драйверы), перегрев и сброс частот, энергосбережение процессора и шин (PCIe, USB), прерывания от прошивки (SMI) и фоновая нагрузка.",
-                        Evidence = ev,
-                        ManualSteps = { "Подключите питание и включите схему «Максимальная производительность»: исправление «питание от сети» в «Исправлениях» убирает парковку ядер и энергосбережение шин.", "Проверьте температуру: при перегреве процессор и видеокарта сбрасывают частоты рывками (раздел «Анализ»).", "Обновите BIOS и драйверы чипсета, сети и звука: часть замираний даёт прошивка.", "Если замирания повторяются раз в одно и то же число секунд, посмотрите, что запускается по расписанию (антивирус, обновления, облако)." },
+                        Id = "STUTTER_STALLS", Title = "Паузы в работе тестового потока", Severity = Severity.Important,
+                        Explanation = "Opti заметил задержки своего тестового потока. Они могут совпадать с рывками в игре, но не доказывают остановку всей системы. " +
+                                      "Тест не измеряет время кадров игры и не определяет причину пауз.",
+                        Evidence = { info.Stalls is { Seconds: > 0 } probe ? $"За {probe.Seconds:0.###} с наблюдения: {c.Detail}" : c.Detail },
+                        ManualSteps =
+                        {
+                            "Повторите проверку в той же сцене и отметьте, совпадают ли паузы с рывками в игре.",
+                            "Сравнивайте при одинаковом питании. Включать схему «Максимальная производительность» для проверки не нужно.",
+                            "Если паузы повторяются, проверьте в это время нагрузку фоновых программ и температуру процессора.",
+                        },
                     };
                     break;
                 case "dpc":
                     yield return new Finding
                     {
-                        Id = "STUTTER_DPC", Title = "Драйверы надолго занимают процессор", Severity = Severity.Critical,
-                        Explanation = "Пока драйвер обрабатывает прерывания, процессор не занимается игрой: отсюда микрофризы, треск звука и «ватная» мышь. Чаще всего виноваты драйверы сети, Wi-Fi, звука, видео или ACPI. Конкретное имя драйвера показывает отдельный тест DPC/ISR (он включён в эту проверку, если у Opti есть права администратора).",
+                        Id = "STUTTER_DPC", Title = "Высокая доля времени ЦП на DPC или прерывания", Severity = Severity.Critical,
+                        Explanation = "Обработка прерываний и отложенных задач (DPC) может задерживать работу игры или звука. " +
+                                      "Процент времени ЦП не показывает длительность отдельного вызова и не указывает на конкретный драйвер.",
                         Evidence = ev,
-                        ManualSteps = { "Обновите драйверы сети, Wi-Fi и звука с сайта производителя (раздел «Драйверы» подскажет, какие устарели).", "Отключите в «Диспетчере устройств» то, чем не пользуетесь (второй сетевой адаптер, виртуальные адаптеры, Bluetooth).", "Если помогает только после перезагрузки, отключите «Быстрый запуск» (раздел «Твики»)." },
+                        ManualSteps =
+                        {
+                            "Повторите проверку в той же сцене и сравните показания с проверкой без рывков.",
+                            "Если доступна запись DPC/ISR, проверьте, повторяются ли задержки у одного и того же драйвера.",
+                        },
                     };
                     break;
                 case "disk":
+                    // IODataBytesPersec относится ко всему вводу-выводу процесса, а не к PhysicalDisk(_Total).
+                    if (leader is not null) ev.Add($"Среди проверенных процессов в большинстве таких замеров по общему вводу-выводу лидировал «{leader}». Учитываются и сеть, и устройства.");
                     yield return new Finding
                     {
-                        Id = "STUTTER_DISK", Title = "Фризы из-за загруженного диска", Severity = Severity.Important,
-                        Explanation = "Во время проверки диск работал на пределе. Игра, которой в этот момент нужно подгрузить карту или текстуры, ждёт очереди — это и есть фриз. На жёстком диске это ощущается сильнее всего.",
+                        Id = "STUTTER_DISK", Title = "Активность дисков или очередь запросов", Severity = Severity.Important,
+                        Explanation = "Счётчики охватывают все диски. Очередь сама по себе не означает перегрузку. " +
+                                      "По этим данным нельзя установить, ждала ли игра чтения с диска и какой процесс занимал этот диск.",
                         Evidence = ev,
-                        ManualSteps = { culprits is not null ? $"Закройте или поставьте на паузу: {culprits} (облачные диски, торренты, обновления, антивирус)." : "Закройте облачные диски, торренты и обновления на время игры.", "Игры лучше держать на SSD (раздел «Игра» покажет, где лежат ваши)." },
+                        ManualSteps =
+                        {
+                            leader is not null
+                                ? $"В «Мониторе ресурсов» → «Диск» проверьте, обращается ли «{leader}» к тому же диску, что и игра."
+                                : "В «Мониторе ресурсов» → «Диск» проверьте активность на диске с игрой.",
+                            "Если на этом диске идёт загрузка или синхронизация, сравните ту же сцену после её завершения.",
+                        },
                     };
                     break;
                 case "memory":
                     yield return new Finding
                     {
-                        Id = "STUTTER_MEMORY", Title = "Фризы из-за нехватки памяти", Severity = Severity.Important,
-                        Explanation = "Памяти не хватало, и Windows сбрасывала данные на диск и читала обратно. Каждый такой обмен — задержка, которую видно как фриз.",
+                        Id = "STUTTER_MEMORY", Title = "Мало доступной памяти или частый обмен страницами", Severity = Severity.Important,
+                        Explanation = "Порог мог сработать по одному из двух показателей. Частый обмен страницами не доказывает нехватку ОЗУ, " +
+                                      "а небольшой остаток памяти не означает, что игра ждала подкачки.",
                         Evidence = ev,
-                        ManualSteps = { "Закройте браузер с множеством вкладок и ненужные программы перед игрой (страница «Игра» → «Перед игрой»).", "Файл подкачки должен управляться системой (Opti поправит это в исправлениях, если он отключён).", "Если памяти 8 ГБ и меньше, это самая частая причина: поможет только добавить планку." },
+                        ManualSteps =
+                        {
+                            "В «Диспетчере задач» → «Производительность» → «Память» проверьте, сколько памяти доступно во время рывков.",
+                            "Сохраните работу и сравните ту же сцену без одной ненужной программы, которая занимает много памяти.",
+                        },
                     };
                     break;
-                case "cpu-game":
+                case "cpu-game" when leader is not null:
+                case "cpu-background" when leader is not null:
+                    bool game = c.Kind == "cpu-game";
+                    ev.Add($"Среди проверенных процессов в большинстве таких замеров по загрузке ЦП лидировал «{leader}».");
+                    if (!game && c.Background is { } overlap && overlap.Name.Equals(leader, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ev.Add($"В {overlap.Matches} из {overlap.IntervalsWithPauses} промежутков с паузами от 4 мс " +
+                               $"оба соседних опроса показали общую загрузку ЦП от {StutterAnalyzer.CpuBusy} % и долю «{leader}» от {overlap.MinimumShare:0.#} %. " +
+                               "Учитывались только паузы целиком между опросами.");
+                        yield return new Finding
+                        {
+                            Id = "STUTTER_CPU_BG",
+                            Title = "Нагрузка программы и паузы тестового потока",
+                            Severity = Severity.Important,
+                            Explanation = "Opti измерял паузы своего потока, а не время кадров игры. Совпадение по времени не доказывает, что программа работала в фоне или вызывала рывки. Одно имя может относиться к разным процессам.",
+                            Evidence = ev,
+                            ManualSteps =
+                            {
+                                $"Сверьте «{leader}» в Диспетчере задач. Если это знакомая фоновая задача, повторите ту же сцену после её завершения.",
+                                "Сравните загрузку ЦП в той же сцене и при том же питании. По одному имени Opti не меняет ни приоритет, ни режим эффективности.",
+                            },
+                        };
+                        break;
+                    }
                     yield return new Finding
                     {
-                        Id = "STUTTER_CPU_GAME", Title = "Процессор упирается в игру", Severity = Severity.Advice,
-                        Explanation = "Процессор был загружен почти полностью, и больше всего времени брала сама игра. Фризы в таком случае дают просадки кадров, когда нагрузка скачет. Системными настройками это почти не лечится.",
+                        Id = game ? "STUTTER_CPU_GAME" : "STUTTER_CPU_BG",
+                        Title = game ? "Высокая загрузка ЦП" : "Высокая загрузка ЦП: роль программы неизвестна",
+                        Severity = Severity.Advice,
+                        Explanation = (game
+                            ? "Имя процесса совпадает с названием исполняемого файла игры. "
+                            : "Opti не распознал процесс как игру. Это не значит, что он работает в фоне. Данных для связи с паузами тестового потока недостаточно. ") +
+                            "Общая загрузка ЦП не показывает долю этого процесса и не доказывает причину рывков.",
                         Evidence = ev,
-                        ManualSteps = { "Снизьте в игре то, что нагружает процессор: дальность прорисовки, количество объектов, тени.", "Ограничьте FPS лимитом: ровные кадры лучше «максимума» с просадками.", "Закройте фоновые программы (страница «Игра»)." },
-                        IsHardwareLimitation = true,
-                    };
-                    break;
-                default:
-                    yield return new Finding
-                    {
-                        Id = "STUTTER_CPU_BG", Title = "Фоновая программа забирает процессор", Severity = Severity.Important,
-                        Explanation = "Процессор был загружен почти полностью, и не игрой, а фоном. Пока фон забирает ядра, игре их не хватает в самые неудачные моменты.",
-                        Evidence = ev,
-                        ManualSteps = { culprits is not null ? $"Закройте или ограничьте: {culprits}." : "Откройте «Диспетчер задач», вкладка «Процессы», отсортируйте по ЦП.", "Включите «Приглушать фон во время игры» на странице «Игра»." },
+                        ManualSteps =
+                        {
+                            "В «Диспетчере задач» отсортируйте процессы по столбцу «ЦП» и проверьте их долю во время рывков.",
+                            game
+                                ? "Сравните ту же сцену с меньшей дальностью прорисовки. Остальные настройки оставьте прежними."
+                                : "Сравните ту же сцену с отрезком без рывков. По одному имени процесса менять приоритет не стоит.",
+                        },
                     };
                     break;
             }
@@ -513,32 +610,36 @@ public sealed class StutterCauseDetector : DetectorBase
     }
 }
 
-/// <summary>Wi-Fi: на вашем канале тесно — соседние сети мешают, растёт джиттер и теряются пакеты.</summary>
+/// <summary>Совпадение номеров каналов в снимке Wi-Fi, а не измерение загрузки эфира.</summary>
 public sealed class WifiCongestionDetector : DetectorBase
 {
     public override string Id => "NET_WIFI_CROWDED";
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var wifi = p.Network.FirstOrDefault(n => n.IsUp && n.Kind == NetAdapterKind.WiFi);
-        if (wifi?.WifiChannel is not { } ch || p.Network.Any(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet)) yield break;
-        int rivals = Opti.Core.Network.WifiScan.Interfering(ch, p.NetSettings.WifiNeighbors);
-        if (rivals < 3) yield break;
-        bool band24 = ch <= 14;
+        if (p.Network.Any(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet)) yield break;
+        var wifi = p.Network.Where(n => n.IsUp && n.Kind == NetAdapterKind.WiFi).Take(2).ToArray();
+        if (wifi.Length != 1 || wifi[0].WifiChannel is not int ch || ch is <= 0 or > byte.MaxValue) yield break;
+
+        // В снимке нет диапазона и идентификатора каждой точки. Не вычитаем «свою»
+        // по силе сигнала и не объединяем близкие номера как пересекающиеся каналы.
+        const int minSignal = 40;
+        int matches = p.NetSettings.WifiNeighbors?.Count(n => n is { Signal: >= minSignal and <= 100 } && n.Channel == ch) ?? 0;
+        if (matches < 4) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = $"Wi-Fi: канал {ch} перегружен соседними сетями",
-            Severity = Severity.Important,
-            Explanation = "Рядом работают другие сети на том же или пересекающемся канале. Они делят эфир с вашей: растут скачки пинга и потери пакетов, даже когда сигнал сильный. Лечится сменой канала в роутере.",
-            Evidence = { $"Ваш канал: {ch} ({(band24 ? "2,4" : "5")} ГГц), заметных сетей-соперников: {rivals}" },
+            Title = $"Wi-Fi: номер канала {ch} встречается несколько раз",
+            Severity = Severity.Advice,
+            Explanation = "В списке может быть и ваша сеть. У других записей с тем же номером канала диапазон может отличаться. " +
+                          "Число совпадений не показывает загрузку эфира, задержку или потери пакетов.",
+            Evidence = { $"Канал подключения: {ch}. Записей с тем же номером и сигналом от {minSignal} %: {matches}." },
             ManualSteps =
             {
-                band24 ? "В настройках роутера выберите канал 1, 6 или 11 (они не пересекаются) с наименьшим числом соседей; «Авто» часто выбирает неудачно." : "В настройках роутера выберите другой канал 5 ГГц (36–48 или 149–165) или оставьте «Авто».",
-                band24 ? "Лучше перейти на 5 ГГц: там тише и быстрее." : "Если стены мешают сигналу, поставьте роутер ближе.",
-                "Самое надёжное по-прежнему кабель.",
+                "Если связь нестабильна, сверьте диапазон и канал в свойствах текущей сети Wi-Fi в Windows.",
+                "Если сбои повторяются и есть кабель, сравните задержку в том же приложении через Wi-Fi и Ethernet на одном роутере.",
             },
-            IsHardwareLimitation = true,
+            Links = { Sources.WifiSettings },
         };
     }
 }
@@ -550,37 +651,44 @@ public sealed class BatteryHealthDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (!p.Device.IsLaptop || p.Power.BatteryHealthPercent is not { } h || h >= 60) yield break;
+        // PowerCollector сохраняет только 1–100 % или null. Нулевой текущий заряд
+        // допустим, но нулевая доля полной ёмкости в старом профиле не подтверждает износ.
+        if (!p.Device.IsLaptop || p.Device.IsVirtualMachine ||
+            p.Power.BatteryHealthPercent is not int ratio || ratio is < 1 or >= 60) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = $"Батарея ноутбука изношена: осталось {h} % ёмкости",
-            Severity = h < 40 ? Severity.Important : Severity.Advice,
-            Explanation = "Ёмкость батареи упала, ноутбук держит заряд заметно хуже. На скорость при работе от сети это не влияет, но от батареи ноутбук может внезапно выключаться и сбрасывать производительность при нагрузке. Сильно изношенная батарея иногда вздувается, это опасно для корпуса и самой батареи.",
-            Evidence = { $"Полная ёмкость сейчас — {h} % от проектной" },
-            ManualSteps = { "Играйте от сети с оригинальным блоком питания.", "Если батарея вздулась (корпус или тачпад приподнялись), замените её в сервисе, не откладывая." },
-            IsHardwareLimitation = true,
+            Title = "Проверьте оценку полной ёмкости батареи",
+            Severity = ratio < 40 ? Severity.Important : Severity.Advice,
+            Explanation = "Это оценка ёмкости, а не текущий заряд. По ней нельзя определить, заряжается ли батарея, сколько времени ноутбук проработает без сети или как изменится производительность.",
+            Evidence = { $"По данным профиля, полная ёмкость батареи составляет около {ratio} % от проектной." },
+            ManualSteps = { "Если утилита производителя ноутбука показывает полную и проектную ёмкость батареи, сверьте эти значения." },
         };
     }
 }
 
-/// <summary>Два антивируса сразу: конфликтуют и оба сканируют файлы.</summary>
+/// <summary>Список названий продуктов в Центре безопасности не содержит сведений об их активности.</summary>
 public sealed class MultipleAntivirusDetector : DetectorBase
 {
     public override string Id => "AV_MULTIPLE";
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var third = p.Security.AntiVirus.Where(n => !n.Contains("Defender", StringComparison.OrdinalIgnoreCase) && !n.Contains("Windows", StringComparison.OrdinalIgnoreCase)).Distinct().ToList();
-        if (third.Count < 2) yield break;
+        // Прежний фильтр имён ограничивает число подсказок, но не определяет производителя.
+        var names = p.Security.AntiVirus
+            .Where(n => !string.IsNullOrWhiteSpace(n) && !n.Any(char.IsControl))
+            .Select(n => n.Trim())
+            .Where(n => !n.Contains("Defender", StringComparison.OrdinalIgnoreCase) && !n.Contains("Windows", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count < 2) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = "Установлено несколько антивирусов",
-            Severity = Severity.Important,
-            Explanation = "Два сторонних антивируса работают одновременно: они проверяют одни и те же файлы, мешают друг другу и заметно грузят диск и процессор. В играх это выглядит как фризы при подгрузке и долгая загрузка. Защита от этого лучше не становится.",
-            Evidence = third.Select(n => "Установлен: " + n).ToList(),
-            ManualSteps = { "Оставьте один антивирус (подойдёт и встроенный Защитник Windows), второй удалите через «Параметры» → «Приложения» штатным деинсталлятором или утилитой удаления от производителя." },
+            Title = "В Центре безопасности Windows указано несколько названий антивирусов",
+            Severity = Severity.Advice,
+            Explanation = "Opti получил только названия продуктов. По ним нельзя определить, работают ли они одновременно, конфликтуют ли между собой или создают нагрузку.",
+            Evidence = names.Select(n => $"Название в списке Windows: {n}").ToList(),
+            ManualSteps = { "Если нужно уточнить состояние защиты, посмотрите его в приложении «Безопасность Windows»." },
         };
     }
 }

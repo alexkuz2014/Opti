@@ -5,7 +5,7 @@ using Opti.Core.Profile;
 namespace Opti.Workflow.Reports;
 
 /// <summary>
-/// Короткая обезличенная сводка о компьютере (10–15 строк) для техподдержки и чатов: имя пользователя, имя ПК, пути и адреса в неё не попадают.
+/// Короткая сводка с ограниченным набором полей. Модели устройств и замеры сами по себе не анонимны.
 /// </summary>
 public static class DiagnosticCard
 {
@@ -13,14 +13,17 @@ public static class DiagnosticCard
     {
         var sb = new StringBuilder();
         sb.AppendLine($"[Opti {appVersion} — карточка ПК]");
-        if (p.Cpu.Name is { } cpu) sb.AppendLine($"CPU: {Clean(cpu)}, {p.Cpu.Cores} ядер / {p.Cpu.Threads} потоков");
+        if (ShareProfileFields.Model(p.Cpu.Name, p.Label) is { } cpu) sb.AppendLine($"CPU: {Clean(cpu)}, {p.Cpu.TopologyText}");
         foreach (var g in p.Gpus.Where(g => !g.IsSoftware))
         {
+            if (ShareProfileFields.Model(g.Name, p.Label) is not { } gpu) continue;
             var extra = new List<string>();
-            if (g.DriverVersion is { } dv) extra.Add($"драйвер {dv}" + (g.DriverDate is { } dd ? $" от {dd:dd.MM.yyyy}" : ""));
+            if (g.DriverVersion is { Length: > 0 and <= 32 } dv && dv.All(c => char.IsAsciiDigit(c) || c == '.')) extra.Add($"драйвер {dv}" + (g.DriverDate is { } dd ? $" от {dd:dd.MM.yyyy}" : ""));
             if (!g.IsIntegrated && p.Graphics.PcieWidthCurrent is { } w) extra.Add($"PCIe x{w}");
-            if (!g.IsIntegrated && p.Graphics.ResizableBarEnabled is { } rb) extra.Add($"ReBAR: {(rb ? "вкл" : "выкл")}");
-            sb.AppendLine($"GPU: {g.Name} ({string.Join(", ", extra)})".Replace(" ()", ""));
+            if (!g.IsIntegrated && !g.UsingBasicDriver && g.Vendor == GpuVendor.Nvidia && !p.Device.IsVirtualMachine
+                && p.Graphics.Bar1TotalMb is > 0 and var bar && p.Gpus.Count(a => !a.IsIntegrated && !a.IsSoftware) == 1)
+                extra.Add($"BAR1: {bar} МиБ, статус ReBAR не проверен");
+            sb.AppendLine($"GPU: {gpu} ({string.Join(", ", extra)})".Replace(" ()", ""));
         }
         if (p.Memory.TotalMb > 0)
         {
@@ -29,13 +32,27 @@ public static class DiagnosticCard
             sb.AppendLine($"RAM: {p.Memory.TotalMb / 1024.0:0.#} ГБ{(mods.Count > 0 ? $" ({mods.Count} шт.)" : "")}{speed}");
         }
         if (p.PrimaryDisplay is { } d) sb.AppendLine($"Экран: {d.Width}×{d.Height} @ {d.CurrentHz} Гц" + (d.MaxHzAtCurrentResolution > d.CurrentHz + 1 ? $" (макс. {d.MaxHzAtCurrentResolution})" : ""));
-        if (p.SystemDisk is { } sd) sb.AppendLine($"Системный диск: {sd.MediaType}, свободно {sd.FreeGb:0} ГБ" + (sd.TrimEnabled == false ? ", TRIM выкл" : ""));
-        sb.AppendLine($"Windows: {p.Os.ProductName} {p.Os.DisplayVersion}, сборка {p.Os.Build}.{p.Os.Ubr}" + (p.Os.ModifiedBuild is { } m2 ? $" ({m2})" : ""));
-        if (p.NetQuality is { } q && !double.IsNaN(q.IdlePingMs))
-            sb.AppendLine($"Сеть: пинг {q.IdlePingMs:0} мс, скачки ±{q.IdleJitterMs:0.#} мс, потери {q.PacketLossPercent:0.#} %" + (q.GatewayPingMs is { } gw ? $"; до роутера {gw:0.#} мс" : ""));
-        var important = findings.Where(f => f.Severity >= Severity.Important).Take(6).ToList();
-        sb.AppendLine(important.Count == 0 ? "Найдено проблем: нет критичных и важных" : $"Найдено: {findings.Count(f => f.Severity == Severity.Critical)} критичных, {findings.Count(f => f.Severity == Severity.Important)} важных");
-        foreach (var f in important) sb.AppendLine($"  • {f.Title}");
+        if (p.SystemDisk is { } sd) sb.AppendLine($"Системный диск: {sd.MediaType}, {VolumeSpace.SystemText(p)}" + (sd.TrimEnabled == false ? ", TRIM выкл" : ""));
+        if (p.Os.Build > 0) sb.AppendLine($"Windows: сборка {p.Os.Build}.{p.Os.Ubr}");
+        if (p.NetQuality is { } q)
+        {
+            static bool HasAddress(string? host) => host is not null &&
+                Uri.CheckHostName(host.Trim()) != UriHostNameType.Unknown;
+            var lines = new List<string>();
+            if (HasAddress(q.Target) && q.PacketLossPercent != 100 &&
+                (q.IdlePingMs is > 0 and <= 1000 || q.IdlePingMs == 0 && q.IdleMaxPingMs == 0))
+            {
+                lines.Add($"до адреса проверки {q.IdlePingMs:0.##} мс");
+                if (q.IdleJitterMs is >= 0 and <= 1000) lines.Add($"джиттер {q.IdleJitterMs:0.##} мс");
+                if (q.PacketLossPercent is >= 0 and < 100) lines.Add($"без ответа {q.PacketLossPercent:0.#} %");
+            }
+            if (HasAddress(q.Gateway) && q.GatewayPingMs is >= 0 and <= 1000 && q.GatewayLossPercent != 100)
+                lines.Add($"до роутера {q.GatewayPingMs:0.##} мс");
+            if (lines.Count > 0) sb.AppendLine("Сетевые пробы: " + string.Join("; ", lines));
+        }
+        var critical = findings.Count(f => f.Severity == Severity.Critical);
+        var important = findings.Count(f => f.Severity == Severity.Important);
+        sb.AppendLine($"Находки: критичных {critical}, важных {important}.");
         return sb.ToString().TrimEnd();
     }
 

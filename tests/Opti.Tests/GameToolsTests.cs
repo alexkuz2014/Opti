@@ -14,26 +14,9 @@ public class GameToolsTests
     private sealed class FakeProcs : IProcessControl
     {
         public List<ProcInfo> Procs { get; } = new();
-        public List<(int Pid, ProcPriority Prio)> PriorityCalls { get; } = new();
         public List<int> Closed { get; } = new();
         public HashSet<int> CannotClose { get; } = new();
-        public bool EfficiencySupported { get; set; }
-        public HashSet<int> Efficiency { get; } = new();
-        public bool TrySetEfficiency(int pid, bool on)
-        {
-            if (!EfficiencySupported) return false;
-            if (on) Efficiency.Add(pid); else Efficiency.Remove(pid);
-            return true;
-        }
         public IReadOnlyList<ProcInfo> List() => Procs.ToList();
-        public bool TrySetPriority(int pid, ProcPriority priority)
-        {
-            var i = Procs.FindIndex(p => p.Pid == pid);
-            if (i < 0) return false;
-            Procs[i] = Procs[i] with { Priority = priority };
-            PriorityCalls.Add((pid, priority));
-            return true;
-        }
         public bool TryClose(int pid, TimeSpan grace)
         {
             if (CannotClose.Contains(pid)) return false;
@@ -41,9 +24,10 @@ public class GameToolsTests
             Procs.RemoveAll(p => p.Pid == pid);
             return true;
         }
+        private long _start;
         public FakeProcs Add(int pid, string name, long mb, ProcPriority prio = ProcPriority.Normal)
         {
-            Procs.Add(new ProcInfo(pid, name, mb * 1024 * 1024, prio, true));
+            Procs.Add(new ProcInfo(pid, name, mb * 1024 * 1024, prio, true) { StartedAtUtcTicks = ++_start });
             return this;
         }
     }
@@ -54,9 +38,9 @@ public class GameToolsTests
     public void Scan_GroupsByName_HidesProtectedAndSmall_SortsByMemory()
     {
         var f = new FakeProcs().Add(1, "chrome", 300).Add(2, "chrome", 700).Add(3, "svchost", 900).Add(4, "MsMpEng", 800)
-            .Add(5, "discord", 500).Add(6, "tiny", 10).Add(7, "GTA5", 4000).Add(8, "explorer", 400);
+            .Add(5, "editor", 500).Add(6, "tiny", 10).Add(7, "GTA5", 4000).Add(8, "explorer", 400);
         var groups = new GamePrep(f).Scan();
-        Assert.Equal(new[] { "chrome", "discord" }, groups.Select(g => g.Name));
+        Assert.Equal(new[] { "chrome", "editor" }, groups.Select(g => g.Name));
         Assert.Equal(2, groups[0].Count);
         Assert.Equal(1000L * 1024 * 1024, groups[0].Bytes);
     }
@@ -64,68 +48,68 @@ public class GameToolsTests
     [Fact]
     public void Close_NeverTouchesProtectedEvenIfAsked_AndCountsFailures()
     {
-        var f = new FakeProcs().Add(1, "chrome", 300).Add(2, "chrome", 300).Add(3, "svchost", 100).Add(4, "MsMpEng", 100).Add(5, "discord", 100);
+        var f = new FakeProcs().Add(1, "chrome", 300).Add(2, "chrome", 300).Add(3, "svchost", 100).Add(4, "MsMpEng", 100).Add(5, "editor", 100).Add(6, "discord", 100);
         f.CannotClose.Add(5);
-        var r = new GamePrep(f).Close(new[] { "chrome", "svchost", "MsMpEng", "discord" });
+        var r = new GamePrep(f).Close(new[] { "chrome", "svchost", "MsMpEng", "editor", "discord" });
         Assert.Equal(2, r.Closed);
         Assert.Equal(1, r.Failed);
         Assert.Equal(600L * 1024 * 1024, r.FreedBytes);
         Assert.DoesNotContain(3, f.Closed);
         Assert.DoesNotContain(4, f.Closed);
+        Assert.DoesNotContain(6, f.Closed);
     }
 
     // ---------- Приглушать фон ----------
 
-    [Fact]
-    public void Throttler_LowersBackgroundWhileGameRuns_AndRestoresAfter()
+    [Theory]
+    [InlineData("Discord")]
+    [InlineData("DiscordPTB")]
+    [InlineData("DiscordCanary")]
+    [InlineData("obs64")]
+    [InlineData("GameBar")]
+    [InlineData("audiodg")]
+    [InlineData("steamwebhelper")]
+    [InlineData("EpicGamesLauncher")]
+    [InlineData("RiotClientServices")]
+    [InlineData("MsMpEng")]
+    [InlineData("BEService")]
+    [InlineData("EasyAntiCheat_EOS")]
+    public void VoiceCaptureLaunchersAndSecurityAreExcludedEvenIfExplicitlyListed(string name)
     {
-        var f = new FakeProcs().Add(1, "chrome", 300).Add(2, "steamwebhelper", 100).Add(3, "Discord", 100).Add(4, "obs64", 100).Add(5, "notepad", 10);
-        var t = new BackgroundThrottler(f);
-        t.SetGames(Array.Empty<string>());
-
-        Assert.False(t.Tick().GameRunning);                 // игры нет — ничего не трогаем
-        Assert.Empty(f.PriorityCalls);
-
-        f.Add(10, "GTA5", 3000);
-        var st = t.Tick();
-        Assert.True(st.GameRunning);
-        Assert.Equal("GTA5", st.GameName);
-        Assert.Equal(2, st.Throttled);
-        Assert.Equal(ProcPriority.BelowNormal, f.Procs.Single(p => p.Pid == 1).Priority);
-        Assert.Equal(ProcPriority.Normal, f.Procs.Single(p => p.Pid == 3).Priority);   // Discord не трогаем
-        Assert.Equal(ProcPriority.Normal, f.Procs.Single(p => p.Pid == 4).Priority);   // OBS тоже
-
-        t.Tick();                                           // повторный шаг не меняет то, что уже сделано
-        Assert.Equal(2, f.PriorityCalls.Count);
-
-        f.Procs.RemoveAll(p => p.Name == "GTA5");
-        Assert.False(t.Tick().GameRunning);
-        Assert.Equal(ProcPriority.Normal, f.Procs.Single(p => p.Pid == 1).Priority);
-        Assert.Equal(0, t.ThrottledCount);
+        var procs = new FakeProcs().Add(1, name, 400);
+        Assert.Empty(new GamePrep(procs).Scan());
+        Assert.Equal(0, new GamePrep(procs).Close([name]).Closed);
+        Assert.Empty(procs.Closed);
+        var apps = new GameCpuFixture();
+        apps.Game = apps.Game with { Name = name };
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([name]);
+        for (int i = 0; i < 6; i++) Assert.False(mode.Tick().GameRunning);
+        Assert.Empty(apps.Writes);
     }
 
     [Fact]
-    public void Throttler_KeepsUserChosenPriority_AndForgetsClosedProcesses()
+    public void Throttler_UsesGameExecutablesFromAnalysisWithoutHardcodedPaths()
+    {
+        var apps = new GameCpuFixture();
+        apps.Game = apps.Game with { Name = "My.Online.Game" };
+        var t = new BackgroundThrottler(apps);
+        Assert.False(t.Tick().GameRunning);
+        t.SetGames([@"D:\Games\My.Online.Game\My.Online.Game.exe"]);
+        Assert.True(t.Tick().GameRunning);
+        Assert.Empty(apps.Writes);
+    }
+
+    [Fact]
+    public void Throttler_KeepsUserChosenPriorityEvenWhenAnExecutableLooksFamiliar()
     {
         var f = new FakeProcs().Add(1, "chrome", 300, ProcPriority.High).Add(2, "msedge", 300).Add(10, "cs2", 3000);
         var t = new BackgroundThrottler(f);
-        t.SetGames(Array.Empty<string>());
-        t.Tick();
-        Assert.Equal(ProcPriority.High, f.Procs.Single(p => p.Pid == 1).Priority);      // выбор пользователя не трогаем
-        f.Procs.RemoveAll(p => p.Pid == 2);                                              // браузер закрыли во время игры
-        t.Tick();
-        t.Restore();                                                                     // не падает на исчезнувшем процессе
-        Assert.Equal(0, t.ThrottledCount);
-    }
-
-    [Fact]
-    public void Throttler_UsesGameExecutablesFromAnalysis()
-    {
-        var f = new FakeProcs().Add(1, "chrome", 300).Add(10, "MyOnlineGame", 3000);
-        var t = new BackgroundThrottler(f);
-        Assert.False(t.Tick().GameRunning);
-        t.SetGames(new[] { @"D:\Games\MyOnlineGame\MyOnlineGame.exe" });
-        Assert.True(t.Tick().GameRunning);
+        t.SetGames([]);
+        for (int i = 0; i < 6; i++) Assert.Equal(0, t.Tick().Throttled);
+        t.Restore();
+        Assert.Equal(ProcPriority.High, f.Procs.Single(p => p.Pid == 1).Priority);
+        Assert.Equal(ProcPriority.Normal, f.Procs.Single(p => p.Pid == 2).Priority);
     }
 
     // ---------- Страница «Игра» ----------
@@ -139,7 +123,7 @@ public class GameToolsTests
         svc.Processes = f;
         var main = new MainViewModel(svc);
 
-        main.Game.OnShown();
+        main.Navigate(main.Game);
         Assert.True(main.Game.IsAvailable);
         Assert.Equal(2, main.Game.Apps.Count);
 
@@ -162,7 +146,7 @@ public class GameToolsTests
         Assert.True(File.Exists(Path.Combine(dir.Path, "settings.json")));
         f.Add(20, "GTA5", 3000).Add(21, "msedge", 200);
         main.Game.Tick();
-        Assert.Contains("GTA5", main.Game.ThrottleStatus);
+        Assert.Contains("недоступен", main.Game.ThrottleStatus);
         main.Game.ThrottleBackground = false;
         Assert.Equal(ProcPriority.Normal, f.Procs.Single(p => p.Pid == 21).Priority);
     }
@@ -193,17 +177,17 @@ public class GameToolsTests
     [InlineData("NVIDIA GeForce RTX 3060", true, false)]    // уже включён
     [InlineData("NVIDIA GeForce GTX 1660", false, false)]   // не поддерживается официально
     [InlineData("NVIDIA GeForce RTX 2060", false, false)]
-    public void ResizableBar_OnlyForSupportedCardsWhereOff(string gpu, bool enabled, bool expected)
+    public void ResizableBar_OnlyForRelevantCardsWithSmallAperture(string gpu, bool enabled, bool expected)
     {
         var p = new SystemProfile { Gpus = { new GpuInfo { Name = gpu, Vendor = GpuVendor.Nvidia, DedicatedVramMb = 8192 } }, Graphics = { Bar1TotalMb = enabled ? 8192 : 256, ResizableBarEnabled = enabled } };
-        Assert.Equal(expected, TestProfiles.Findings(p).Any(f => f.Id == "GPU_REBAR_OFF"));
+        Assert.Equal(expected, TestProfiles.Findings(p).Any(f => f.Id == "GPU_REBAR_CHECK"));
     }
 
     [Fact]
     public void ResizableBar_UnknownStateGivesNoFinding()
     {
         var p = new SystemProfile { Gpus = { new GpuInfo { Name = "NVIDIA GeForce RTX 4070", Vendor = GpuVendor.Nvidia } } };
-        Assert.DoesNotContain(TestProfiles.Findings(p), f => f.Id == "GPU_REBAR_OFF");
+        Assert.DoesNotContain(TestProfiles.Findings(p), f => f.Id == "GPU_REBAR_CHECK");
     }
 
     // ---------- Уровень доказательности ----------
@@ -308,14 +292,14 @@ public class GameToolsTests
     }
 
     [Fact]
-    public void GameLoadTips_SataSsdIsHonestAboutNvme_FortniteAndAntivirusAreSpecific()
+    public void GameLoadTips_SataSsdAndFortniteAdvice_DoesNotBlameAntivirusInventory()
     {
         var p = Pc(("D:", DiskMediaType.Ssd, 1000, 600, new[] { "Fortnite" }));
         p.Security.AntiVirus.AddRange(new[] { "Windows Defender", "Kaspersky Free" });
         var f = TestProfiles.Findings(p).Single(x => x.Id == "GAME_LOAD_TIPS");
         Assert.Contains(f.ManualSteps, s => s.Contains("Менять диск ради этого не стоит"));
         Assert.Contains(f.ManualSteps, s => s.Contains("DirectX 12 Shaders"));
-        Assert.Contains(f.ManualSteps, s => s.Contains("Kaspersky") && s.Contains("Opti этого сам не делает"));
+        Assert.DoesNotContain(f.ManualSteps, s => s.Contains("Kaspersky"));
         Assert.DoesNotContain(f.ManualSteps, s => s.Contains("Defender"));
         Assert.Contains(Opti.Core.Findings.Sources.FortniteShaders, f.Links);
     }
@@ -432,29 +416,26 @@ public class GameToolsTests
     // ---------- EcoQoS ----------
 
     [Fact]
-    public void Throttler_SetsEfficiencyModeAndClearsItAfterGame()
+    public void Throttler_SetsVerifiedEfficiencyAndClearsItAfterGame()
     {
-        var f = new FakeProcs { EfficiencySupported = true }.Add(1, "chrome", 300).Add(10, "GTA5", 3000);
-        var t = new BackgroundThrottler(f);
-        t.SetGames(Array.Empty<string>());
-        t.Tick();
-        Assert.True(f.Efficiency.Contains(1));
-        f.Procs.RemoveAll(p => p.Name == "GTA5");
-        t.Tick();
-        Assert.False(f.Efficiency.Contains(1));
-        Assert.Equal(ProcPriority.Normal, f.Procs.Single().Priority);
+        var apps = new GameCpuFixture();
+        apps.Identity = apps.Identity with { App = BackgroundFocusApp.Photos };
+        var throttle = apps.Start();
+        Assert.Equal(BackgroundEfficiency.EcoQoS, apps.Mode);
+        apps.Foreground = false;
+        Assert.Equal(BackgroundFocusOutcome.Restored, throttle.Tick().Receipt?.Outcome);
+        Assert.Equal(BackgroundEfficiency.SystemManaged, apps.Mode);
     }
 
     [Fact]
-    public void Throttler_WorksWhereEfficiencyModeIsUnavailable()
+    public void Throttler_UnavailableEfficiencyDoesNotFallBackToPriority()
     {
-        var f = new FakeProcs { EfficiencySupported = false }.Add(1, "chrome", 300).Add(10, "GTA5", 3000);
+        var f = new FakeProcs().Add(1, "chrome", 300).Add(10, "GTA5", 3000);
         var t = new BackgroundThrottler(f);
-        t.SetGames(Array.Empty<string>());
-        Assert.Equal(1, t.Tick().Throttled);
-        Assert.Empty(f.Efficiency);
-        t.Restore();
+        t.SetGames([]);
+        Assert.False(t.Tick().Available);
         Assert.Equal(ProcPriority.Normal, f.Procs.First().Priority);
+        Assert.Empty(f.Closed);
     }
 
     // ---------- PCIe, NVMe, MSI, RSS ----------
@@ -481,13 +462,23 @@ public class GameToolsTests
     }
 
     [Fact]
-    public void NvmeHot_UsesCurrentOrLifetimeMaximum_IgnoresSataAndColdDrives()
+    public void NvmeHot_UsesMeasuredTemperature_IgnoresSataAndColdDrives()
     {
-        var p = new SystemProfile { Disks = { new DiskInfo { Model = "Fast NVMe", MediaType = DiskMediaType.Nvme, TemperatureC = 41, TemperatureMaxC = 84 }, new DiskInfo { Model = "Cold", MediaType = DiskMediaType.Nvme, TemperatureC = 38, TemperatureMaxC = 60 }, new DiskInfo { Model = "Sata", MediaType = DiskMediaType.Ssd, TemperatureC = 70 } } };
+        var p = new SystemProfile
+        {
+            Disks =
+            {
+                new DiskInfo { Model = "Fast NVMe", MediaType = DiskMediaType.Nvme, TemperatureC = 41, TemperatureMaxC = 84 },
+                new DiskInfo { Model = "Cold", MediaType = DiskMediaType.Nvme, TemperatureC = 38, TemperatureMaxC = 60 },
+                new DiskInfo { Model = "Sata", MediaType = DiskMediaType.Ssd, TemperatureC = 70 },
+                new DiskInfo { Model = "Warm NVMe", MediaType = DiskMediaType.Nvme, TemperatureC = 86, TemperatureMaxC = 84 },
+            },
+        };
         var f = TestProfiles.Findings(p).Single(x => x.Id == "DISK_NVME_HOT");
-        Assert.Single(f.Evidence);
-        Assert.Contains("Fast NVMe", f.Evidence[0]);
-        Assert.Contains("84", f.Evidence[0]);
+        var evidence = Assert.Single(f.Evidence);
+        Assert.Contains("Warm NVMe", evidence);
+        Assert.Contains("86 °C", evidence);
+        Assert.Contains("84 °C", evidence);
     }
 
     [Fact]
@@ -606,40 +597,41 @@ public class GameToolsTests
 
     [Fact]
     public void Services_AllHealthyGivesNothing() =>
-        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Steam"), Svc("Discord")), f => f.Id.StartsWith("NET_DNS") || f.Id == "NET_SERVICE_BLOCKED");
+        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Steam"), Svc("Discord")), f => f.Id.StartsWith("NET_DNS") || f.Id is "NET_SERVICE_BLOCKED" or "NET_SERVICE_TCP_UNCONFIRMED");
 
     [Fact]
-    public void Services_NameNotResolvedBySystemDns_PointsAtDns()
+    public void Services_DifferingDnsResults_ReportOnlyTheObservedComparison()
     {
-        var f = Net(Svc("Microsoft", control: true), Svc("Discord", sysOk: false, sysMs: 0, pubMs: 35, tcp: false), Svc("Steam")).Single(x => x.Id == "NET_DNS_BROKEN");
-        Assert.Equal(Severity.Important, f.Severity);
-        Assert.Contains(f.Evidence, e => e.Contains("Discord") && e.Contains("35 мс"));
-        Assert.Contains(f.ManualSteps, s => s.Contains("1.1.1.1"));
-        Assert.Contains(f.ManualSteps, s => s.Contains("Clear-DnsClientCache"));
+        var f = Net(Svc("Microsoft", control: true), Svc("Discord", sysOk: false, sysMs: 0, pubMs: 35, tcp: false), Svc("Steam")).Single(x => x.Id == "NET_DNS_MISMATCH");
+        Assert.Equal(Severity.Advice, f.Severity);
+        Assert.Contains(f.Evidence, e => e.Contains("discord.example") && e.Contains("1.1.1.1"));
+        Assert.Contains(f.Evidence, e => e.Contains("microsoft.example") && e.Contains("обе проверки"));
+        Assert.DoesNotContain(f.ManualSteps, s => s.Contains("1.1.1.1") || s.Contains("Clear-DnsClientCache"));
     }
 
     [Fact]
-    public void Services_PortClosedWhileDnsAnswers_PointsAtFirewallOrBlock()
+    public void Services_DnsAnsweredButTcpUnconfirmed_DoesNotAttributeAnOutage()
     {
-        var f = Net(Svc("Microsoft", control: true), Svc("Steam"), Svc("Discord", tcp: false)).Single(x => x.Id == "NET_SERVICE_BLOCKED");
-        Assert.Contains("файрвол", f.Explanation);
-        Assert.Contains(f.ManualSteps, s => s.Contains("Test-NetConnection discord.example -Port 443"));
-        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Discord", tcp: false)), x => x.Id == "NET_DNS_BROKEN");
+        var f = Net(Svc("Microsoft", control: true), Svc("Steam"), Svc("Discord", tcp: false)).Single(x => x.Id == "NET_SERVICE_TCP_UNCONFIRMED");
+        Assert.Contains("не доказывают блокировку", f.Explanation);
+        Assert.Contains(f.Evidence, s => s.Contains("discord.example:443") && s.Contains("не подтверждено"));
+        Assert.Contains(f.Evidence, s => s.Contains("microsoft.example:443") && s.Contains("установлено"));
+        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Discord", tcp: false)), x => x.Id is "NET_DNS_BROKEN" or "NET_DNS_MISMATCH");
     }
 
     [Fact]
     public void Services_NoInternetAtAll_IsNotBlamedOnServices()
     {
         var all = Net(Svc("Microsoft", sysOk: false, pubOk: false, tcp: false, control: true), Svc("Steam", sysOk: false, pubOk: false, tcp: false), Svc("Discord", sysOk: false, pubOk: false, tcp: false));
-        Assert.DoesNotContain(all, f => f.Id.StartsWith("NET_DNS") || f.Id == "NET_SERVICE_BLOCKED");
+        Assert.DoesNotContain(all, f => f.Id.StartsWith("NET_DNS") || f.Id is "NET_SERVICE_BLOCKED" or "NET_SERVICE_TCP_UNCONFIRMED");
     }
 
     [Fact]
-    public void Services_SlowDnsNeedsTwoServicesAndClearGap()
+    public void Services_DnsTimingNeedsTwoServicesAndClearGap()
     {
-        Assert.Contains(Net(Svc("Microsoft", control: true), Svc("Steam", sysMs: 220, pubMs: 25), Svc("Discord", sysMs: 180, pubMs: 30)), f => f.Id == "NET_DNS_SLOW");
-        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Steam", sysMs: 220, pubMs: 25), Svc("Discord")), f => f.Id == "NET_DNS_SLOW");        // один раз — случайность
-        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Steam", sysMs: 120, pubMs: 100), Svc("Discord", sysMs: 130, pubMs: 110)), f => f.Id == "NET_DNS_SLOW");
+        Assert.Contains(Net(Svc("Microsoft", control: true), Svc("Steam", sysMs: 220, pubMs: 25), Svc("Discord", sysMs: 180, pubMs: 30)), f => f.Id == "NET_DNS_TIMING_GAP");
+        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Steam", sysMs: 220, pubMs: 25), Svc("Discord")), f => f.Id == "NET_DNS_TIMING_GAP");
+        Assert.DoesNotContain(Net(Svc("Microsoft", control: true), Svc("Steam", sysMs: 120, pubMs: 100), Svc("Discord", sysMs: 130, pubMs: 110)), f => f.Id == "NET_DNS_TIMING_GAP");
     }
 
     [Fact]
@@ -677,7 +669,7 @@ public class GameToolsTests
     public void Startup_EnableOfItemDisabledElsewhereWritesEnabledFlag_AndNoKeyThrows()
     {
         var reg = Opti.Fixes.Backends.InMemoryBackend.CreateRegistry(out var map);
-        const string key = @"HKCU\x|Teams";
+        const string key = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run|Teams";
         map[ChangeType.Registry].Seed(key, new StateValue(true, "Binary", "03000000" + new string('0', 16)));
         var svc = new Opti.Fixes.Services.StartupService(reg, new Opti.Fixes.Journal.InMemoryChangeJournal());
         svc.Enable(new StartupItem { Name = "Teams", ApprovedKey = key });

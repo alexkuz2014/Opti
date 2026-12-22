@@ -1,4 +1,4 @@
-# Портативная сборка в Windows: powershell -ExecutionPolicy Bypass -File build\publish.ps1 [-Version 1.1.0]
+# Портативная сборка в Windows: в PowerShell запустите .\build\publish.ps1. Применяется политика выполнения вашей системы.
 param([string]$Version)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')

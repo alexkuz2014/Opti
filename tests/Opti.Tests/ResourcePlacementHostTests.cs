@@ -1,0 +1,119 @@
+using System.Buffers.Binary;
+using System.Collections.Immutable;
+using Opti.Native;
+using Opti.ViewModels;
+using Opti.Workflow.Game;
+using Opti.Workflow.Resources;
+
+namespace Opti.Tests;
+
+public sealed class ResourcePlacementHostTests : IDisposable
+{
+    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("opti-placement-page-");
+    public void Dispose() => _dir.Delete(recursive: true);
+
+    [Fact]
+    public async Task PlacementNeedsBothExplicitSelectionsAndRestoresOnForegroundEvenAfterNavigation()
+    {
+        var (main, services, control) = Setup();
+        var page = main.Resources;
+        main.Navigate(page);
+        Assert.Equal(0, control.Reads);
+        Review(page);
+        Assert.Empty(control.Writes);
+        services.Confirm = (_, message) =>
+        {
+            Assert.Contains("не жёсткое закрепление", message);
+            Assert.Empty(control.Writes);
+            return Task.FromResult(true);
+        };
+        await page.ApplyCpuPlacementCommand.ExecuteAsync(null);
+        Assert.True(page.CanRestorePlacement);
+        Assert.False(page.ReviewFocusCommand.CanExecute(null));
+        Assert.False(page.ReviewTrimCommand.CanExecute(null));
+        Assert.Equal(new uint[] { 10, 11 }, Assert.Single(control.Writes));
+        main.Navigate(main.Home);
+        control.IsBackground = false;
+        page.ObserveBackgroundFocus();
+        Assert.Equal(2, control.Writes.Count);
+        Assert.Empty(control.Writes[1]);
+        Assert.Contains("Возврат предыдущих CPU Sets подтверждён", page.PlacementObservation);
+        page.ShutdownBackgroundFocus();
+        Assert.Equal(2, control.Writes.Count);
+    }
+
+    [Fact]
+    public async Task PlacementCannotWriteWhenUserDeclinesOrLeavesDuringConfirmation()
+    {
+        var (main, services, control) = Setup();
+        var page = main.Resources;
+        main.Navigate(page);
+        Review(page);
+        services.Confirm = (_, _) => Task.FromResult(false);
+        await page.ApplyCpuPlacementCommand.ExecuteAsync(null);
+        Assert.Empty(control.Writes);
+        Review(page);
+        services.Confirm = (_, _) =>
+        {
+            main.Navigate(main.Home);
+            return Task.FromResult(true);
+        };
+        await page.ApplyCpuPlacementCommand.ExecuteAsync(null);
+        Assert.Empty(control.Writes);
+        Assert.Empty(page.PlacementTargets);
+    }
+
+    private static void Review(ResourcesViewModel page)
+    {
+        page.ListPlacementTargetsCommand.Execute(null);
+        Assert.Null(page.SelectedPlacementTarget);
+        Assert.False(page.ReviewCpuPlacementCommand.CanExecute(null));
+        page.SelectedPlacementTarget = Assert.Single(page.PlacementTargets);
+        page.ReviewCpuPlacementCommand.Execute(null);
+        Assert.Null(page.SelectedPlacementChoice);
+        Assert.False(page.ApplyCpuPlacementCommand.CanExecute(null));
+        page.SelectedPlacementChoice = page.PlacementChoices.First();
+    }
+
+    private (MainViewModel, ViewModelTests.FakeServices, ProcessControl) Setup()
+    {
+        var services = new ViewModelTests.FakeServices(_dir.FullName, "fresh-install",
+            _ => throw new InvalidOperationException("No benchmark"));
+        var control = new ProcessControl();
+        services.Processes = control;
+        return (new MainViewModel(services), services, control);
+    }
+
+    private sealed class ProcessControl : IProcessControl, ICpuSetPlatform, ICpuSetProcessScope
+    {
+        private CpuSetProcessIdentity Bound => new(Selection.ProcessId, Selection.CreatedFileTime, 1, "test-user", "test-paint");
+        private BackgroundFocusProcess Selection { get; } = new(BackgroundFocusApp.Paint, int.MaxValue, 1, 1, 1);
+        public int Reads { get; private set; }
+        public List<ImmutableArray<uint>> Writes { get; } = [];
+        public bool IsBackground { get; set; } = true;
+        public IReadOnlyList<ProcInfo> List() => [];
+        public IReadOnlyList<BackgroundFocusProcess>? ListCpuSetCandidates() { Reads++; return [Selection]; }
+        public CpuSetDistribution? CreateCpuSetPlacement(BackgroundFocusProcess selected, TimeProvider? clock = null) =>
+            selected == Selection ? new(this, Bound, clock) : null;
+
+        public CpuSetTopology? ReadTopology() => CpuSetTopologyNative.Decode(
+            [.. Row(10, 0), .. Row(11, 1), .. Row(12, 2), .. Row(13, 3)], [4]);
+
+        private static byte[] Row(uint id, byte index)
+        {
+            var bytes = new byte[32];
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes, 32);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8), id);
+            bytes[14] = bytes[15] = index;
+            bytes[18] = (byte)(index / 2);
+            return bytes;
+        }
+
+        public ICpuSetProcessScope? Open(CpuSetProcessIdentity expected, bool forWrite) =>
+            expected == Bound ? this : null;
+        public CpuSetProcessObservation Observe() => new(CpuSetTargetState.Eligible, Bound, CpuSetOtherPolicy.WindowsDefault,
+            new(0, 15, 15), Writes.Count == 0 ? [] : Writes[^1], IsBackground);
+        public bool TrySetDefaults(ImmutableArray<uint> ids) { Writes.Add(ids); return true; }
+        public void Dispose() { }
+    }
+}

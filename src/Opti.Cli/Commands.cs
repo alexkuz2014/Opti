@@ -37,6 +37,7 @@ internal static class Commands
                        [--process game.exe] [--out file.json]                Замер (в текущую сессию или в файл)
               apply    [--goal <цель>] [--fix ID,ID] [--option ID:key=value] [--yes] [--reboot]
               compare  [before.json after.json] [--html out.html]           Сравнение (сессии или двух файлов)
+                       [--require-evidence]                                  Код 3, если нельзя вынести вердикт (отчёт всё равно сохраняется)
               ab       --fix HAGS_AB|TIMER_RES_GLOBAL|BCD_TIMERS_RESET [--mode synthetic] [--variant on|off]
                                                                              A/B-проверка спорной настройки, остаётся лучший вариант
               report   [--session ID] [--out report.html] [--open]          HTML-отчёт
@@ -100,13 +101,44 @@ internal static class Commands
         return Console.ReadLine()?.Trim() switch { "2" when bench => MeasureMode.Synthetic, "3" => MeasureMode.PresentMon, _ => MeasureMode.Game };
     }
 
+    // После перезагрузки resume не получает аргументы исходного запуска. Повторяем только
+    // единое записанное задание, в тех же пределах, что и в интерфейсе. По кадрам прогрев не восстановить.
+    private static (int Runs, int Duration, int Warmup)? ReplayPlan(MeasureMode mode, IReadOnlyList<MeasurementRun> baseline)
+    {
+        var source = mode switch
+        {
+            MeasureMode.Synthetic => "Opti.Bench",
+            MeasureMode.Game => "ETW",
+            MeasureMode.PresentMon => "PresentMon",
+            _ => null,
+        };
+        if (source is null || baseline.Count is < 1 or > 10 || !BaselineEvidence.CanUse(baseline)
+            || baseline.Any(r => !string.Equals(r.Source?.Trim(), source, StringComparison.OrdinalIgnoreCase))
+            || Comparer.CheckConditions(baseline, []).Any()) return null;
+        var first = baseline[0].Conditions;
+        if (first.RequestedDurationSec is not { } d || !double.IsInteger(d) || d < 10 || d > (mode == MeasureMode.Synthetic ? 300 : 600)
+            || first.WarmupSec is not { } w || !double.IsInteger(w) || w is < 0 or > 120) return null;
+        return (baseline.Count, (int)d, (int)w);
+    }
+
     /// <summary>Серия прогонов с подсказками. Для игры — пауза перед каждым прогоном.</summary>
-    internal static async Task<List<MeasurementRun>> MeasureSeries(OptiSettings settings, MeasureMode mode, string labelPrefix, Args a, string? process)
+    internal static async Task<List<MeasurementRun>> MeasureSeries(OptiSettings settings, MeasureMode mode, string labelPrefix, Args a, string? process,
+        IReadOnlyList<MeasurementRun>? baseline = null)
     {
         RequireWindows("Замер");
         var runner = MeasureRunnerFactory.Create(mode, settings);
         int runs = a.GetInt("runs", settings.MeasureRuns), duration = a.GetInt("duration", settings.MeasureDurationSec),
             warmup = a.GetInt("warmup", mode == MeasureMode.Synthetic ? 5 : settings.MeasureWarmupSec);
+        if (baseline is not null && (!a.Has("runs") || !a.Has("duration") || !a.Has("warmup")))
+        {
+            if (ReplayPlan(mode, baseline) is { } plan)
+            {
+                if (!a.Has("runs")) runs = plan.Runs;
+                if (!a.Has("duration")) duration = plan.Duration;
+                if (!a.Has("warmup")) warmup = plan.Warmup;
+            }
+            else Output.Color(ConsoleColor.Yellow, "Не удалось подтвердить параметры исходной серии. Для пропущенных аргументов использованы значения по умолчанию. Сопоставимость замеров не гарантирована.\n");
+        }
         var list = new List<MeasurementRun>();
         Console.WriteLine($"\n{runner.Name}: {runs} прогона по {duration} с (+{warmup} с прогрева не учитываются).");
         if (mode != MeasureMode.Synthetic)
@@ -140,7 +172,12 @@ internal static class Commands
             {
                 Console.WriteLine();
                 Output.Color(ConsoleColor.Red, "  " + ex.Message + "\n");
-                if (!Output.Confirm("  Повторить прогон?")) break;
+                if (!Output.Confirm("  Повторить прогон?"))
+                {
+                    if (BaselineEvidence.MarkIncomplete(list, runs) is { } warning)
+                        Output.Color(ConsoleColor.DarkYellow, "  ! " + warning + ".\n");
+                    break;
+                }
                 i--;
             }
         }
@@ -159,13 +196,13 @@ internal static class Commands
 
     private static void PrintApplyReport(ApplyReport report)
     {
-        Output.Header($"Применено (сессия {report.SessionId})");
+        Output.Header($"Результат применения (сессия {report.SessionId})");
         if (report.RestorePoint is not null) Console.WriteLine($"Точка восстановления: {report.RestorePoint}");
         if (report.RestorePointWarning is not null) Output.Color(ConsoleColor.Yellow, report.RestorePointWarning + "\n");
         foreach (var res in report.Results)
         {
-            var color = res.Outcome switch { FixOutcome.Applied => ConsoleColor.Green, FixOutcome.Failed => ConsoleColor.Red, _ => ConsoleColor.Gray };
-            var word = res.Outcome switch { FixOutcome.Applied => "применено", FixOutcome.Failed => "ошибка", FixOutcome.NothingToChange => "уже в нужном состоянии", _ => "пропущено" };
+            var color = res.Outcome switch { FixOutcome.Applied => ConsoleColor.Green, FixOutcome.Failed => ConsoleColor.Red, FixOutcome.Unverified => ConsoleColor.Yellow, _ => ConsoleColor.Gray };
+            var word = res.Outcome switch { FixOutcome.Applied => "применено", FixOutcome.Failed => "ошибка", FixOutcome.NothingToChange => "новых записей нет", FixOutcome.Unverified => "запись не подтверждена", _ => "пропущено" };
             Output.Color(color, $"  {res.FixId}: {word}");
             Console.WriteLine(res.Error is null ? "" : " — " + res.Error);
             foreach (var c in res.Unverified) Output.Color(ConsoleColor.Yellow, $"     не подтверждено повторным чтением: {c.Type} {c.Target}\n");
@@ -173,14 +210,17 @@ internal static class Commands
         }
     }
 
+    private static bool HasUnconfirmedChanges(ApplyReport report) =>
+        report.Results.Any(x => x.Outcome is FixOutcome.Failed or FixOutcome.Unverified);
+
     private static string WriteReport(CliHost host, TuneSession s, CompareOutcome? cmp, string? outPath = null)
     {
         var data = new ReportData
         {
             Session = s,
-            Comparison = cmp?.Result ?? (s.Before.Count > 0 && s.After.Count > 0 ? new Comparer().Compare(s.Before, s.After) : null),
+            Comparison = cmp?.Result ?? (s.Before.Count > 0 && s.After.Count > 0 ? TuneWorkflow.CompareMeasurements(s) : null),
             CompareMessage = cmp?.Message,
-            Changes = host.Journal.GetAll().Where(r => r.SessionId.StartsWith(s.Id, StringComparison.Ordinal)).ToList(),
+            Changes = host.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(s, r)).ToList(),
             Catalog = host.Workflow.Catalog,
             AppVersion = AppInfo.Version,
         };
@@ -198,7 +238,7 @@ internal static class Commands
     private static bool OfferReboot(Args a)
     {
         Output.Color(ConsoleColor.Yellow, "\nДля части изменений нужна перезагрузка. После входа в систему Opti продолжит автоматически.\n");
-        if (a.Has("reboot") || Output.Confirm("Перезагрузить сейчас?"))
+        if (a.Enabled("reboot") || Output.Confirm("Перезагрузить сейчас?"))
         {
             if (OperatingSystem.IsWindows()) RebootHelper.RestartNow();
             Console.WriteLine("Перезагрузка через 10 секунд…");
@@ -232,13 +272,28 @@ internal static class Commands
 
         Output.Header("Шаг 1. Замер «ДО»");
         if (Output.Confirm("Сделать замер «до»? (без него программа не сможет честно показать результат)"))
-            wf.RecordBefore(s, await MeasureSeries(host.Settings, s.MeasureMode, "до", a, s.GameProcess));
+        {
+            var recorded = await MeasureSeries(host.Settings, s.MeasureMode, "до", a, s.GameProcess);
+            wf.RecordBefore(s, recorded);
+            if (!BaselineEvidence.CanUse(s.Before))
+            {
+                Console.WriteLine("Исходный замер непригоден. Настройки не изменены.");
+                Console.WriteLine($"Отчёт: {WriteReport(host, s, null)}");
+                wf.Close(s);
+                return 3;
+            }
+        }
+        else
+        {
+            s.SkipMeasure = true;
+            wf.Store.Save(s);
+        }
         s.GameProcess = s.Before.FirstOrDefault()?.Conditions.ProcessName is { } pn && s.MeasureMode != MeasureMode.Synthetic ? pn : s.GameProcess;
 
         Output.Header("Шаг 2. Стратегия");
         var plan = wf.BuildPlan(s);
-        Output.PrintPlan(plan);
-        var chosen = plan.Fixes.Where(p => p.Selected && !p.ApplySeparately).Select(p => p.Fix).ToList();
+        Output.PrintPlan(plan, AutoFixPolicy.IsUnattended);
+        var chosen = plan.Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix).ToList();
         var abCandidates = plan.Fixes.Where(p => p.ApplySeparately).Select(p => p.Fix.Id).ToList();
         if (chosen.Count == 0)
         {
@@ -249,12 +304,19 @@ internal static class Commands
         }
         Console.WriteLine("\nБудут применены: " + string.Join(", ", chosen.Select(f => f.Id)));
         if (abCandidates.Count > 0) Console.WriteLine("Спорные настройки проверяются отдельно: " + string.Join(", ", abCandidates.Select(id => $"opti-cli ab --fix {id}")));
-        if (!a.Has("yes") && !Output.Confirm("Применить? Перед изменениями создаётся точка восстановления, всё записывается в журнал для отката.")) return 1;
+        if (!a.Enabled("yes") && !Output.Confirm("Применить? Перед изменениями Opti пытается создать точку восстановления, всё записывается в журнал для отката.")) return 1;
 
         Output.Header("Шаг 3. Применение");
         var report = wf.Apply(s, chosen, CliHost.ExePath, "resume");
         PrintApplyReport(report);
-        if (report.RebootRequired) { OfferReboot(a); return 0; }
+        bool incomplete = HasUnconfirmedChanges(report);
+        if (report.RebootRequired) { OfferReboot(a); return incomplete ? 3 : 0; }
+        if (incomplete)
+        {
+            Console.WriteLine("Автоцикл остановлен: результат части изменений не подтверждён. Проверьте отчёт и журнал.");
+            Console.WriteLine($"Отчёт: {WriteReport(host, s, null)}");
+            return 3;
+        }
         return await ContinueSession(host, s, a);
     }
 
@@ -264,21 +326,59 @@ internal static class Commands
         var wf = host.Workflow;
         if (s.Stage == SessionStage.AwaitingReboot)
         {
+            int notesBeforeResume = s.Notes.Count;
             var check = wf.ResumeIfRebooted(s);
-            if (check is null) { Console.WriteLine("Сессия ждёт перезагрузки. Перезагрузите компьютер — Opti продолжит сам."); return 0; }
+            if (check is null)
+            {
+                if (s.ResumeSuppressedByRollback) return PauseForRollbackReview();
+                Console.WriteLine("Сессия ждёт перезагрузки. Если Opti не откроется после входа, запустите его вручную.");
+                return 0;
+            }
             PrintPostReboot(check);
+            if (TuneWorkflow.ResumeWarningSince(s, notesBeforeResume) is { } warning)
+                Output.Color(ConsoleColor.Yellow, warning + Environment.NewLine);
+            if (s.ResumeSuppressedByRollback) return PauseForRollbackReview();
             if (check.SuggestRollback && Output.Confirm("После изменений были сбои системы. Откатить изменения этой сессии?"))
             {
-                PrintRollback(wf.RollbackSession(s));
+                var rollback = wf.RollbackSession(s);
+                PrintRollback(rollback);
+                if (rollback.RequiresReview) return 3;
                 wf.Close(s);
                 return 0;
             }
         }
 
+        if (s.ResumeSuppressedByRollback) return PauseForRollbackReview();
+
+        if (s.PostReboot is { Healthy: false })
+        {
+            Console.WriteLine("Самопроверка выявила проблему. Автоматический замер не запущен.");
+            Console.WriteLine($"Отчёт: {WriteReport(host, s, null)}");
+            return 3;
+        }
+        if (s.SkipMeasure || s.PostReboot is { Healthy: true, Verified: 0 }
+            || (s.Stage == SessionStage.Applied && s.AppliedFixIds.Count == 0))
+        {
+            Console.WriteLine($"Проверяемых изменений или замера не требуется. Отчёт: {WriteReport(host, s, null)}");
+            wf.Close(s);
+            return 0;
+        }
         if (s.Stage is SessionStage.Applied or SessionStage.VerifiedAfterReboot && s.Before.Count > 0)
         {
-            Output.Header("Шаг 4. Замер «ПОСЛЕ» — в тех же условиях");
-            wf.RecordAfter(s, await MeasureSeries(host.Settings, s.MeasureMode, "после", a, s.GameProcess));
+            if (!BaselineEvidence.CanUse(s.Before))
+            {
+                Console.WriteLine("Сохранённый исходный замер непригоден. Автоматический замер «после» не запущен.");
+                Console.WriteLine($"Отчёт: {WriteReport(host, s, null)}");
+                return 3;
+            }
+            Output.Header("Шаг 4. Замер «ПОСЛЕ» — повторите прежние условия");
+            var recorded = await MeasureSeries(host.Settings, s.MeasureMode, "после", a, s.GameProcess, s.Before);
+            if (recorded.Count == 0)
+            {
+                Console.WriteLine("Нет прогонов «после». Замер «до» сохранён. Повторите замер «после»: opti-cli resume.");
+                return 3;
+            }
+            wf.RecordAfter(s, recorded);
         }
         if (s.Before.Count == 0 || s.After.Count == 0)
         {
@@ -293,13 +393,19 @@ internal static class Commands
         Console.WriteLine("\n" + cmp.Message);
         var path = WriteReport(host, s, cmp);
         Console.WriteLine($"Отчёт: {path}");
-        if (cmp.Recommendation == Recommendation.SuggestRollback && (a.Has("yes") || Output.Confirm("Откатить изменения этой сессии?")))
+        if (cmp.Recommendation == Recommendation.SuggestRollback && (a.Enabled("yes") || Output.Confirm("Откатить изменения этой сессии?")))
         {
-            PrintRollback(wf.RollbackSession(s));
+            var rollback = wf.RollbackSession(s);
+            PrintRollback(rollback);
             WriteReport(host, s, cmp, path);
+            if (rollback.RequiresReview)
+            {
+                Console.WriteLine("Откат подтверждён не полностью. Сессия оставлена в истории для проверки.");
+                return 3;
+            }
         }
         wf.Close(s);
-        if (!a.Has("no-open")) OpenFile(path);
+        if (!a.Enabled("no-open")) OpenFile(path);
         return 0;
     }
 
@@ -310,7 +416,8 @@ internal static class Commands
         foreach (var n in check.NotApplied) Output.Color(ConsoleColor.Yellow, "  Не применилось: " + n + "\n");
         foreach (var e in check.ReadErrors) Output.Color(ConsoleColor.DarkGray, "  " + e + "\n");
         foreach (var c in check.Crashes) Output.Color(ConsoleColor.Red, $"  Сбой системы {c.Time.LocalDateTime:dd.MM HH:mm}: событие {c.EventId} {c.Source}\n");
-        if (check.Healthy) Output.Color(ConsoleColor.Green, "  Всё применилось, сбоев не было.\n");
+        if (check.Healthy && check.Verified > 0) Output.Color(ConsoleColor.Green, "  Проверенные изменения на месте, сбоев не зарегистрировано.\n");
+        else if (check.Healthy) Console.WriteLine("  Нет активных записей для проверки.");
     }
 
     private static void PrintComparison(ComparisonResult result)
@@ -326,8 +433,8 @@ internal static class Commands
 
     private static void PrintRollback(RollbackReport rep)
     {
-        foreach (var r in rep.Restored) Output.Color(ConsoleColor.Green, $"  восстановлено {r.Type} {r.Target} = {r.Before}\n");
-        foreach (var r in rep.SkippedChangedExternally) Output.Color(ConsoleColor.Yellow, $"  оставлено {r.Type} {r.Target}: значение позже изменено вами или Windows\n");
+        foreach (var r in rep.Restored) Output.Color(ConsoleColor.Green, $"  восстановлено {r.Type} {r.Target} = {rep.RestoredValues.GetValueOrDefault(r.Id, r.Before)}\n");
+        foreach (var r in rep.SkippedChangedExternally) Output.Color(ConsoleColor.Yellow, $"  оставлено {r.Type} {r.Target}: текущее значение не совпало с записью Opti\n");
         foreach (var r in rep.SkippedSupersededBy) Output.Color(ConsoleColor.Yellow, $"  оставлено {r.Type} {r.Target}: позже изменено другим исправлением\n");
         foreach (var e in rep.Errors) Output.Color(ConsoleColor.Red, $"  ошибка: {e}\n");
         if (rep.Restored.Count + rep.SkippedChangedExternally.Count + rep.SkippedSupersededBy.Count + rep.Errors.Count == 0) Console.WriteLine("  Нечего откатывать.");
@@ -352,7 +459,7 @@ internal static class Commands
         else
             rc = await ContinueSession(host, s, a);
 
-        if (!a.Has("yes")) { Console.Write("\nНажмите Enter, чтобы закрыть окно…"); Console.ReadLine(); }
+        if (!a.Enabled("yes")) { Console.Write("\nНажмите Enter, чтобы закрыть окно…"); Console.ReadLine(); }
         return rc;
     }
 
@@ -379,22 +486,34 @@ internal static class Commands
         return await ContinueAb(host, s, a);
     }
 
+    private static int PauseForRollbackReview()
+    {
+        Console.WriteLine("Автоматическое сравнение приостановлено после запроса на откат. Проверьте историю Opti перед новым замером.");
+        return 3;
+    }
+
     private static async Task<int> ContinueAb(CliHost host, TuneSession s, Args a)
     {
+        if (s.ResumeSuppressedByRollback) return PauseForRollbackReview();
         var wf = host.Workflow;
+        int notesBeforeResume = s.Notes.Count;
         if (s.AbTests.Any(x => x.Phase == AbPhase.AwaitRebootB) && !wf.ResumeAbIfRebooted(s))
         {
             Console.WriteLine("A/B-проверка ждёт перезагрузки.");
             return 0;
         }
+        if (TuneWorkflow.ResumeWarningSince(s, notesBeforeResume) is { } warning)
+            Output.Color(ConsoleColor.Yellow, warning + Environment.NewLine);
         Output.Header("Замер варианта B");
-        var runs = await MeasureSeries(host.Settings, s.MeasureMode, "B", a, s.GameProcess);
+        var current = wf.CurrentAb(s);
+        var runs = await MeasureSeries(host.Settings, s.MeasureMode, "B", a, s.GameProcess,
+            current is { Phase: AbPhase.MeasureB, RunsA.Count: >= 2 } ? current.RunsA : []);
         var (ab, result, rb) = wf.DecideAb(s, runs);
         PrintComparison(result);
         Output.Color(ab.KeptB ? ConsoleColor.Green : ConsoleColor.Yellow, "\n" + ab.Summary + "\n");
         if (rb is not null) PrintRollback(rb);
         Console.WriteLine($"Отчёт: {WriteReport(host, s, null)}");
-        return 0;
+        return rb?.RequiresReview == true ? 3 : 0;
     }
 
     // ------------------------------------------------------------------ analyze / plan
@@ -405,14 +524,37 @@ internal static class Commands
         if (a.Get("dpc") is { } dpc && OperatingSystem.IsWindows())
         {
             Console.WriteLine($"Тест DPC/ISR {dpc} с — не нагружайте компьютер…");
-            result.Profile.Dpc = EtwDpcCapture.Run(TimeSpan.FromSeconds(int.Parse(dpc)));
+            result.Profile.Dpc = null;
+            try
+            {
+                result.Profile.Dpc = EtwDpcCapture.Run(TimeSpan.FromSeconds(int.Parse(dpc)));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException
+                or TimeoutException or UnauthorizedAccessException)
+            {
+                result.Profile.CollectorErrors.Add("Дополнительная запись DPC/ISR: " + ex.Message);
+            }
         }
-        if (a.Has("net"))
+        if (a.Enabled("net"))
         {
-            Console.WriteLine("Тест сети (~20 с)…");
-            result.Profile.NetQuality = NetworkTest.RunAsync(OptiSettings.Load().NetworkTarget).GetAwaiter().GetResult();
+            Console.WriteLine("Тест сети: пинг в простое и до 200 МБ полезного трафика под нагрузкой…");
+            try
+            {
+                result.Profile.NetQuality = NetworkTest.RunAsync(OptiSettings.Load().NetworkTarget).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or
+                System.Net.NetworkInformation.PingException or System.Net.Http.HttpRequestException)
+            {
+                result.Profile.CollectorErrors.Add("Дополнительный тест сети: " + ex.Message);
+            }
         }
-        if (a.Has("dpc") || a.Has("net")) result = SystemAnalyzer.FromProfile(result.Profile);
+        if (a.Has("dpc") || a.Enabled("net"))
+            result = new AnalysisResult
+            {
+                Profile = result.Profile,
+                Findings = SystemAnalyzer.FromProfile(result.Profile).Findings,
+                Timings = result.Timings,
+            };
 
         PrintProfileSummary(result.Profile);
         Output.PrintFindings(result.Findings);
@@ -444,13 +586,15 @@ internal static class Commands
         Console.WriteLine($"  {DeviceClassification.From(p).Describe()}");
         Console.WriteLine($"  {p.Device.Manufacturer} {p.Device.Model}");
         Console.WriteLine($"  {p.Os.ProductName} {p.Os.DisplayVersion} (сборка {p.Os.Build}.{p.Os.Ubr}){(p.Os.ModifiedBuild is { } m ? $", модифицированная: {m}" : "")}");
-        Console.WriteLine($"  CPU: {p.Cpu.Name} — {p.Cpu.Cores} ядер / {p.Cpu.Threads} потоков");
+        Console.WriteLine($"  CPU: {p.Cpu.Name} — {p.Cpu.TopologyText}");
         foreach (var g in p.Gpus)
             Console.WriteLine($"  GPU: {g.Name} ({(g.IsIntegrated ? "встроенная" : "дискретная")}, драйвер {g.DriverVersion} от {g.DriverDate:yyyy-MM-dd})");
         foreach (var d in p.Displays)
             Console.WriteLine($"  Экран: {d.FriendlyName ?? d.DeviceName} {d.Width}×{d.Height} @ {d.CurrentHz} Гц (макс. {d.MaxHzAtCurrentResolution}){(d.IsInternal == true ? ", встроенный" : "")}");
-        Console.WriteLine($"  ОЗУ: {p.Memory.TotalMb / 1024.0:0.#} ГБ, свободно {p.Memory.AvailablePercent:0} %, модулей {p.Memory.Modules.Count}");
-        if (p.SystemDisk is { } sd) Console.WriteLine($"  Системный диск: {sd.Model} ({sd.MediaType}), свободно {sd.FreeGb:0} ГБ");
+        var memory = p.Memory.TotalMb > 0 ? $"{p.Memory.TotalMb / 1024.0:0.#} ГБ" : "объём неизвестен";
+        var available = p.Memory.AvailablePercent is { } percent ? $"{percent:0.#} %" : "нет данных";
+        Console.WriteLine($"  ОЗУ: {memory}, свободно: {available}, модулей {p.Memory.Modules.Count}");
+        if (p.SystemDisk is { } sd) Console.WriteLine($"  Системный диск: {sd.Model} ({sd.MediaType}), {VolumeSpace.SystemText(p)}");
         Console.WriteLine($"  Питание: {(p.Power.OnAcPower == true ? "от сети" : p.Power.OnAcPower == false ? "от батареи" : "?")}, схема {p.Power.ActiveSchemeName ?? p.Power.ActiveSchemeGuid}");
         Console.WriteLine($"  Игр найдено: {p.Games.Count}");
     }
@@ -462,22 +606,23 @@ internal static class Commands
         var wf = new TuneWorkflow(settings, new SessionStore(Path.Combine(Path.GetTempPath(), "opti-plan")), InMemoryBackend.CreateRegistry(out _), new InMemoryChangeJournal());
         var session = new TuneSession { Profile = r.Profile, Findings = r.Findings, Goal = ParseGoal(a.Get("goal"), settings.DefaultGoal) };
         var plan = wf.BuildPlan(session);
-        Output.PrintPlan(plan);
+        Output.PrintPlan(plan, AutoFixPolicy.IsUnattended);
 
-        bool emulate = true;
-        IBackendRegistry backends;
-        if (!a.Has("profile") && OperatingSystem.IsWindows())
-        {
-            emulate = false;
-            backends = new DryRunBackendRegistry(WindowsBackends.Create());
-        }
-        else backends = ProfileSeeder.CreateEmulation(r.Profile, out _);
+        // Some real backends capture backup files on read. Preview from the profile only.
+        var backends = ProfileSeeder.CreateEmulation(r.Profile, out _);
         var preview = new ApplyService(backends, new InMemoryChangeJournal(), restore: null)
-            .Apply(r.Profile, plan.Fixes.Where(f => f.Selected).Select(f => f.Fix), plan.Goal);
-        Output.Header(emulate ? "Что будет изменено (эмуляция на сохранённом профиле)" : "Что будет изменено (сухой прогон, ничего не записано)");
+            .Apply(r.Profile, plan.Fixes.Where(AutoFixPolicy.IsUnattended).Select(f => f.Fix), plan.Goal);
+        Output.Header("Что будет изменено (эмуляция на профиле, без записи настроек)");
         foreach (var res in preview.Results)
         {
-            Console.WriteLine($"  {res.FixId}: {res.Outcome}{(res.Error is null ? "" : " — " + res.Error)}");
+            var status = res.Outcome switch
+            {
+                FixOutcome.Applied => "предусмотрено изменение",
+                FixOutcome.NothingToChange => "новая запись не предусмотрена",
+                FixOutcome.Skipped => "пропущено",
+                _ => "не удалось предсказать результат",
+            };
+            Console.WriteLine($"  {res.FixId}: {status}{(res.Error is null ? "" : " — " + res.Error)}");
             foreach (var c in res.Changes) Output.Color(ConsoleColor.DarkGray, $"     {c.Type} {c.Target}: {c.Before} → {c.After}\n");
         }
         return 0;
@@ -493,15 +638,26 @@ internal static class Commands
         if (a.Get("out") is { } outPath)
         {
             var runs = await MeasureSeries(settings, mode, Path.GetFileNameWithoutExtension(outPath), a, null);
+            if (runs.Count == 0)
+            {
+                Console.WriteLine("Нет записанных прогонов. Файл результата не изменён. Повторите замер.");
+                return 3;
+            }
             File.WriteAllText(outPath, OptiJson.Serialize(runs));
             Console.WriteLine($"\nЗамер сохранён: {outPath}");
             return 0;
         }
         using var host = new CliHost();
         var s = SessionForWork(host, a);
-        if (a.Has("mode")) s.MeasureMode = mode;
+        var requestedMode = a.Has("mode") ? mode : s.MeasureMode;
         bool after = a.Get("phase") is { } ph ? ph.Equals("after", StringComparison.OrdinalIgnoreCase) : s.Stage >= SessionStage.Applied;
-        var series = await MeasureSeries(settings, s.MeasureMode, after ? "после" : "до", a, s.GameProcess);
+        var series = await MeasureSeries(settings, requestedMode, after ? "после" : "до", a, s.GameProcess);
+        if (series.Count == 0)
+        {
+            Console.WriteLine("Нет записанных прогонов. Этап сессии не изменён. Повторите замер.");
+            return 3;
+        }
+        s.MeasureMode = requestedMode;
         if (after) host.Workflow.RecordAfter(s, series); else host.Workflow.RecordBefore(s, series);
         Console.WriteLine($"\nЗаписано в сессию {s.Id} как «{(after ? "после" : "до")}».");
         return 0;
@@ -515,10 +671,8 @@ internal static class Commands
         var s = SessionForWork(host, a);
         if (a.Get("goal") is { } g) s.Goal = ParseGoal(g);
         var plan = wf.BuildPlan(s);
-        Output.PrintPlan(plan);
-
         var requested = a.Get("fix")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var chosen = plan.Fixes.Where(p => requested is null ? p.Selected : requested.Contains(p.Fix.Id)).ToList();
+        var chosen = plan.Fixes.Where(p => requested is null ? AutoFixPolicy.IsUnattended(p) : requested.Contains(p.Fix.Id)).ToList();
         if (requested is not null)
             foreach (var id in requested.Where(id => chosen.All(c => !c.Fix.Id.Equals(id, StringComparison.OrdinalIgnoreCase))))
                 Output.Color(ConsoleColor.Yellow, $"{id}: не входит в план для этого ПК и цели — пропущено.\n");
@@ -528,18 +682,29 @@ internal static class Commands
             Output.Color(ConsoleColor.Yellow, "Спорные настройки проверяются отдельно: " + string.Join(", ", separate.Select(x => $"opti-cli ab --fix {x.Fix.Id}")) + "\n");
             chosen = chosen.Except(separate).ToList();
         }
+        Output.PrintPlan(plan, chosen.Contains);
         if (chosen.Count == 0) { Console.WriteLine("Нечего применять."); return 0; }
 
-        foreach (var (fix, opts) in ParseOptions(a)) s.FixOptions[fix] = opts;
+        var options = ParseOptions(a);
+        if (chosen.Any(choice => choice.Fix.Id == FixIds.StartupDisable))
+        {
+            options.TryGetValue(FixIds.StartupDisable, out var freshStartup);
+            var names = StartupCommandSelection.FromRequest(s.Profile?.Background.StartupItems ?? [],
+                freshStartup?.GetValueOrDefault("items"));
+            options[FixIds.StartupDisable] = new(StringComparer.OrdinalIgnoreCase) { ["items"] = string.Join('\n', names) };
+            Console.WriteLine("Отключить выбранные пункты автозагрузки:");
+            foreach (var name in names) Console.WriteLine("  • " + name);
+        }
+        foreach (var (fix, opts) in options) s.FixOptions[fix] = opts;
         Console.WriteLine("\nБудут применены: " + string.Join(", ", chosen.Select(c => c.Fix.Id)));
-        if (!a.Has("yes") && !Output.Confirm("Продолжить? Перед изменениями будет создана точка восстановления.")) return 1;
+        if (!a.Enabled("yes") && !Output.Confirm("Продолжить? Перед изменениями Opti попытается создать точку восстановления.")) return 1;
 
         var report = wf.Apply(s, chosen.Select(c => c.Fix).ToList(), CliHost.ExePath, "resume");
         PrintApplyReport(report);
         Console.WriteLine($"Откат этой сессии: opti-cli rollback --session {s.Id}");
         if (report.RebootRequired) OfferReboot(a);
         else Console.WriteLine("Дальше: «opti-cli measure» (замер «после»), затем «opti-cli compare».");
-        return report.Results.Any(x => x.Outcome == FixOutcome.Failed) ? 3 : 0;
+        return HasUnconfirmedChanges(report) ? 3 : 0;
     }
 
     private static Dictionary<string, Dictionary<string, string>> ParseOptions(Args a)
@@ -551,7 +716,11 @@ internal static class Commands
             if (c <= 0 || e <= c) throw new ArgumentException($"Неверная опция «{o}». Формат: FIX_ID:ключ=значение");
             var fix = o[..c];
             if (!map.TryGetValue(fix, out var d)) map[fix] = d = new(StringComparer.OrdinalIgnoreCase);
-            d[o[(c + 1)..e]] = o[(e + 1)..].Replace(';', '\n');
+            var key = o[(c + 1)..e];
+            if (fix.Equals(FixIds.StartupDisable, StringComparison.OrdinalIgnoreCase)
+                && key.Equals("items", StringComparison.OrdinalIgnoreCase) && d.ContainsKey(key))
+                throw new ArgumentException("Укажите один список пунктов автозагрузки через точку с запятой.");
+            d[key] = o[(e + 1)..].Replace(';', '\n');
         }
         return map;
     }
@@ -573,7 +742,7 @@ internal static class Commands
                 File.WriteAllText(html, HtmlReport.Build(new ReportData { Session = s, Comparison = result, AppVersion = AppInfo.Version }));
                 Console.WriteLine($"HTML-отчёт: {html}");
             }
-            return 0;
+            return CompareExit(a, result);
         }
         RequireWindows("Сравнение сессии");
         using var host = new CliHost();
@@ -586,9 +755,17 @@ internal static class Commands
         Console.WriteLine($"Отчёт: {path}");
         if (a.Get("csv") is { } csv2) WriteCsv(csv2, session.Before, session.After);
         if (cmp.Recommendation == Recommendation.SuggestRollback && Output.Confirm("Откатить изменения этой сессии?"))
-            PrintRollback(host.Workflow.RollbackSession(session));
-        return 0;
+        {
+            var rollback = host.Workflow.RollbackSession(session);
+            PrintRollback(rollback);
+            WriteReport(host, session, cmp, path);
+            if (rollback.RequiresReview) return 3;
+        }
+        return CompareExit(a, cmp.Result);
     }
+
+    private static int CompareExit(Args a, ComparisonResult result) =>
+        a.Enabled("require-evidence") && (!result.Reliable || result.Overall == Verdict.Insufficient) ? 3 : 0;
 
     private static void WriteCsv(string path, IReadOnlyList<MeasurementRun> before, IReadOnlyList<MeasurementRun> after)
     {
@@ -597,7 +774,7 @@ internal static class Commands
         foreach (var (set, runs) in new[] { ("before", before), ("after", after) })
             for (int r = 0; r < runs.Count; r++)
                 for (int f = 0; f < runs[r].FrameTimesMs.Count; f++)
-                    w.WriteLine(FormattableString.Invariant($"{set},{r + 1},{f},{runs[r].FrameTimesMs[f]:0.###}"));
+                    w.WriteLine(FormattableString.Invariant($"{set},{r + 1},{f},{runs[r].FrameTimesMs[f]:R}"));
         Console.WriteLine($"Сырые фреймтаймы: {path}");
     }
 
@@ -611,51 +788,107 @@ internal static class Commands
                                            : host.Workflow.Store.All().FirstOrDefault() ?? throw new InvalidOperationException("Сессий ещё нет.");
         var path = WriteReport(host, s, null, a.Get("out"));
         Console.WriteLine($"Отчёт: {path}");
-        if (a.Has("open")) OpenFile(path);
+        if (a.Enabled("open")) OpenFile(path);
         return 0;
     }
 
-    /// <summary>Сверяет журнал с системой: что из изменённого Opti сбросилось (обновление Windows, установка драйвера). --restore возвращает.</summary>
+    /// <summary>Сверяет журнал с наблюдаемым состоянием; --restore применяет только разрешённые и подтверждённые изменения.</summary>
     public static int Verify(Args a)
     {
         RequireWindows("Проверка настроек");
         using var host = new CliHost();
         var svc = new DriftService(WindowsBackends.Create(), host.Journal);
-        var drift = svc.Check();
-        if (drift.Count == 0) { Console.WriteLine("Все настройки, которые менял Opti, на месте."); return 0; }
-        Output.Color(ConsoleColor.Yellow, $"Изменились {drift.Count}:\n");
+        IReadOnlyList<DriftItem> drift;
+        try { drift = svc.Check(); }
+        catch (Exception ex) { throw new InvalidOperationException("Не удалось прочитать журнал для проверки настроек.", ex); }
+        var unknown = svc.UnreadableCount;
+        var powerReview = svc.PowerPolicyReviewCount;
+        var obsReview = svc.ObsCompatibilityReviewCount;
+        var bcdReview = svc.BcdReviewCount;
+        var mpoReview = svc.MpoReviewCount;
+        var appGpuReview = svc.AppGpuReviewCount;
+        var menuDelayReview = svc.MenuDelayReviewCount;
+        var minimizeReview = svc.MinimizeReviewCount;
+        var taskViewReview = svc.TaskViewReviewCount;
+        var quickAccessReview = svc.QuickAccessReviewCount;
+        var fullPathReview = svc.ExplorerFullPathReviewCount;
+        var shortcutReview = svc.AccessibilityHotkeysReviewCount;
+        var manual = powerReview + obsReview + bcdReview + mpoReview + appGpuReview + menuDelayReview + minimizeReview + taskViewReview + quickAccessReview + fullPathReview + shortcutReview;
+        if (powerReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка политики питания: {powerReview}. Общая команда её не восстановит.\n");
+        if (obsReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка совместимости OBS: {obsReview}. Opti не переписывает флаги общей командой.\n");
+        if (bcdReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка параметров загрузки (BCD): {bcdReview}. Общая команда их не меняет.\n");
+        if (mpoReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка графического параметра MPO: {mpoReview}. Общая команда его не меняет.\n");
+        if (appGpuReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка выбора GPU для приложений: {appGpuReview}. Общая команда не переписывает настройки приложений.\n");
+        if (menuDelayReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка задержки меню Windows: {menuDelayReview}. Общая команда её не меняет.\n");
+        if (minimizeReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка анимации сворачивания: {minimizeReview}. Общая команда её не меняет.\n");
+        if (taskViewReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка кнопки представления задач: {taskViewReview}. Общая команда её настройку не меняет.\n");
+        if (quickAccessReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка настроек быстрого доступа Проводника: {quickAccessReview}. Общая команда их не меняет.\n");
+        if (fullPathReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка показа полного пути Проводника: {fullPathReview}. При демонстрации экрана имена папок могут быть видны. Общая команда не включает показ.\n");
+        if (shortcutReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Ручная проверка горячих клавиш специальных возможностей: {shortcutReview}. Общая команда их не меняет.\n");
+        if (unknown > 0) Output.Color(ConsoleColor.Yellow, $"Не удалось проверить настроек: {unknown}.\n");
+        if (drift.Count == 0)
+        {
+            Console.WriteLine(manual == 0 ? "Среди проверенных настроек подтверждённых отклонений нет."
+                : "Нет подтверждённых отклонений для общего восстановления.");
+            return unknown == 0 && manual == 0 ? 0 : 3;
+        }
+        Output.Color(ConsoleColor.Yellow, $"Подтверждённых отклонений: {drift.Count}.\n");
         foreach (var d in drift)
             Console.WriteLine($"  {FixIds.Title(d.Record.FixId)} ({d.Record.Target}): стояло {d.Record.After}, сейчас {d.Current}");
-        if (!a.Has("restore")) { Console.WriteLine("Вернуть: opti-cli verify --restore"); return 1; }
-        Console.WriteLine($"Восстановлено: {svc.Restore(drift)}.");
-        return 0;
+        if (!a.Enabled("restore"))
+        {
+            Console.WriteLine("Вернуть подтверждённые отклонения: opti-cli verify --restore");
+            return unknown == 0 && manual == 0 ? 1 : 3;
+        }
+        var receipt = svc.RestoreWithResult(drift);
+        if (receipt.Restored > 0) Console.WriteLine($"Подтверждено восстановление настроек: {receipt.Restored}.");
+        if (receipt.AlreadyMatched > 0) Console.WriteLine($"При проверке совпало без записи: {receipt.AlreadyMatched}.");
+        if (receipt.Unconfirmed > 0) Console.WriteLine($"Не подтверждено: {receipt.Unconfirmed}.");
+        return receipt.Unconfirmed == 0 && unknown == 0 && manual == 0 ? 0 : 3;
     }
 
     public static int Rollback(Args a)
     {
         RequireWindows("Откат");
         using var host = new CliHost();
-        var svc = new RollbackService(WindowsBackends.Create(), host.Journal);
+        var workflow = host.Workflow;
+        ChangeRecord[] Active(Func<ChangeRecord, bool> predicate) => host.Journal.GetAll()
+            .Where(record => !record.RolledBack && predicate(record)).ToArray();
         RollbackReport rep;
         if (a.Get("fix") is { } fix)
         {
-            rep = a.Get("session") is { } sid && host.Workflow.Store.Load(sid) is { } s1
-                ? host.Workflow.RollbackFix(s1, fix)
-                : svc.RollbackFix(fix, a.Get("session"));
+            var explicitSessionId = a.Get("session");
+            rep = explicitSessionId is not null && workflow.Store.Load(explicitSessionId) is { } explicitSession
+                ? workflow.RollbackFix(explicitSession, fix)
+                : workflow.RollbackJournal(Active(record => record.FixId.Equals(fix, StringComparison.OrdinalIgnoreCase)
+                    && (explicitSessionId is null || record.SessionId.Equals(explicitSessionId, StringComparison.Ordinal))));
         }
-        else if (a.Get("session") is { } s)
+        else if (a.Get("session") is { } sessionId)
         {
-            rep = host.Workflow.Store.Load(s) is { } session ? host.Workflow.RollbackSession(session)
-                : svc.RollbackRecords(host.Journal.GetAll().Where(r => r.SessionId.StartsWith(s, StringComparison.Ordinal)));
+            rep = workflow.Store.Load(sessionId) is { } knownSession
+                ? workflow.RollbackSession(knownSession)
+                : workflow.RollbackJournal(Active(record => record.SessionId.Equals(sessionId, StringComparison.Ordinal)));
         }
-        else if (a.Has("all"))
+        else if (a.Enabled("all"))
         {
-            if (!a.Has("yes") && !Output.Confirm("Откатить ВСЕ изменения Opti?")) return 1;
-            rep = svc.RollbackAll();
+            var approved = Active(_ => true);
+            if (!a.Enabled("yes") && !Output.Confirm("Откатить ВСЕ выбранные изменения Opti?")) return 1;
+            rep = workflow.RollbackJournal(approved);
         }
         else throw new ArgumentException("Укажите --fix ID, --session ID или --all");
         PrintRollback(rep);
-        return rep.Errors.Count > 0 ? 3 : 0;
+        return rep.RequiresReview ? 3 : 0;
     }
 
     public static int History(Args a)
@@ -667,21 +900,17 @@ internal static class Commands
         if (sessions.Count == 0 && all.Count == 0) { Console.WriteLine("Истории пока нет."); return 0; }
         foreach (var s in sessions)
         {
-            var outcome = s.Outcome switch
-            {
-                SessionOutcome.Improved => "стало лучше", SessionOutcome.Worse => "стало хуже", SessionOutcome.NoEffect => "без эффекта",
-                SessionOutcome.RolledBack => "откачено", _ => "без вердикта",
-            };
-            Output.Header($"{s.CreatedAt.LocalDateTime:yyyy-MM-dd HH:mm} · {s.Id} · {s.Goal.Ru()} · {outcome} · {s.Stage}");
-            foreach (var r in all.Where(r => r.SessionId.StartsWith(s.Id, StringComparison.Ordinal)))
-                Console.WriteLine($"  {(r.RolledBack ? "↩" : "✓")} {r.FixId} {r.Type} {r.Target}: {r.Before} → {r.After}");
+            var saved = JournalHistorySummary.From(s, all);
+            Output.Header($"{s.CreatedAt.LocalDateTime:yyyy-MM-dd HH:mm} · {s.Id} · {s.Goal.Ru()} · {saved.Status} · {s.Stage}");
+            foreach (var r in saved.Entries)
+                Console.WriteLine($"  {(r.RolledBack ? "↩" : "✓")} {r.FixId} {r.Type} {r.Target}: {r.Previous ?? r.Before} → {r.After}");
             foreach (var ab in s.AbTests) Console.WriteLine($"  A/B {ab.FixId}: {ab.Summary ?? ab.Phase.ToString()}");
         }
-        var orphan = all.Where(r => sessions.All(s => !r.SessionId.StartsWith(s.Id, StringComparison.Ordinal))).ToList();
+        var orphan = all.Where(r => sessions.All(s => !TuneWorkflow.OwnsChange(s, r))).ToList();
         if (orphan.Count > 0)
         {
             Output.Header("Изменения вне сессий");
-            foreach (var r in orphan) Console.WriteLine($"  {(r.RolledBack ? "↩" : "✓")} {r.SessionId} {r.FixId} {r.Type} {r.Target}: {r.Before} → {r.After}");
+            foreach (var r in orphan) Console.WriteLine($"  {(r.RolledBack ? "↩" : "✓")} {r.SessionId} {r.FixId} {r.Type} {r.Target}: {r.Previous ?? r.Before} → {r.After}");
         }
         return 0;
     }
@@ -695,13 +924,17 @@ internal static class Commands
         Console.WriteLine($"Тест задержки системы, {seconds} с. Не запускайте тяжёлые программы.");
         var dpc = EtwDpcCapture.Run(TimeSpan.FromSeconds(seconds));
         var timer = TimerAccuracyTest.Run();
-        Output.Header("DPC/ISR — худшие драйверы");
+        Output.Header("DPC/ISR — измеренные обработчики");
+        Console.WriteLine("Длительность обработчика не измеряет задержку игры и не доказывает её причину.");
+        static string Peak(double value) => double.IsFinite(value) && value > 0 ? $"{value:0} мкс" : "нет данных";
+        if (dpc.Drivers.Count == 0) Console.WriteLine("В записи нет подходящих событий.");
         foreach (var d in dpc.Drivers.Take(10))
         {
-            var bad = Math.Max(d.MaxDpcUs, d.MaxIsrUs) > 1000;
-            Output.Color(bad ? ConsoleColor.Red : ConsoleColor.Gray, $"  {d.Driver,-28} DPC {d.MaxDpcUs,8:0} мкс   ISR {d.MaxIsrUs,8:0} мкс\n");
+            var high = Math.Max(d.MaxDpcUs, d.MaxIsrUs) > 1000;
+            Output.Color(high ? ConsoleColor.Yellow : ConsoleColor.Gray,
+                $"  {d.Driver,-28} DPC {Peak(d.MaxDpcUs),12}   ISR {Peak(d.MaxIsrUs),12}\n");
         }
-        Output.Header("Точность таймера (Sleep(1))");
+        Output.Header($"Время ожидания в Sleep(1): {timer.Samples} замеров. Это не задержка игры или ввода.");
         Console.WriteLine($"  среднее {timer.MeanMs:0.###} мс, p99 {timer.P99Ms:0.###} мс, максимум {timer.MaxMs:0.###} мс" +
                           (timer.CurrentResolutionMs is { } res ? $", текущее разрешение таймера {res:0.###} мс" : ""));
         Output.PrintFindings(DetectorCatalog.RunAll(new SystemProfile { Dpc = dpc }, new[] { new DpcLatencyDetector() }));
@@ -711,12 +944,19 @@ internal static class Commands
     public static async Task<int> Net(Args a)
     {
         var target = a.Get("target") ?? OptiSettings.Load().NetworkTarget;
-        Console.WriteLine($"Пинг до {target} в простое{(a.Has("no-load") ? "" : " и под нагрузкой (скачивание ~200 МБ)")}…");
-        var q = await NetworkTest.RunAsync(target, a.Has("no-load") ? null : NetworkTest.DefaultLoadUrl);
+        Console.WriteLine($"Пинг до {target} в простое{(a.Enabled("no-load") ? "" : " и под нагрузкой (до 200 МБ полезного трафика)")}…");
+        var q = await NetworkTest.RunAsync(target, a.Enabled("no-load") ? null : NetworkTest.DefaultLoadUrl);
         Console.WriteLine($"  В простое: {q.IdlePingMs:0.#} мс, джиттер {q.IdleJitterMs:0.#} мс, потери {q.PacketLossPercent:0.#} %");
-        if (q.GatewayPingMs is { } g) Console.WriteLine($"  До роутера ({q.Gateway}): {g:0.#} мс, джиттер {q.GatewayJitterMs:0.#} мс, потери {q.GatewayLossPercent:0.#} %");
-        else Console.WriteLine("  Роутер на пинг не отвечает — домашний участок сети оценить нельзя.");
-        if (q.LoadedPingMs is { } l) Console.WriteLine($"  Под нагрузкой: {l:0.#} мс (+{l - q.IdlePingMs:0.#} мс)");
+        if (q.GatewayPingMs is { } g)
+        {
+            string jitter = q.GatewayJitterMs is { } j ? $"джиттер {j:0.#} мс" : "джиттер: нет данных";
+            string loss = q.GatewayLossPercent is { } p ? $"без ответа {p:0.#} %" : "доля без ответа: нет данных";
+            Console.WriteLine($"  До роутера ({q.Gateway}): {g:0.#} мс, {jitter}, {loss}");
+        }
+        else Console.WriteLine("  Нет данных для оценки участка до роутера.");
+        if (q.LoadedPingMs is { } l) Console.WriteLine($"  Под нагрузкой: {l:0.#} мс ({l - q.IdlePingMs:+0.#;-0.#;0} мс)");
+        else if (!a.Enabled("no-load"))
+            Console.WriteLine("  Под нагрузкой: нет данных (не удалось подтвердить загрузку во время замера или получить ответы).");
         Output.PrintFindings(DetectorCatalog.RunAll(new SystemProfile { NetQuality = q },
             new Opti.Core.Findings.IDetector[] { new NetUnstableDetector(), new NetHighPingDetector(), new BufferbloatDetector() }));
         return 0;
@@ -725,7 +965,7 @@ internal static class Commands
     public static async Task<int> Version(Args a)
     {
         Console.WriteLine($"Opti {AppInfo.Version}");
-        if (OptiSettings.Load().CheckForUpdates && !a.Has("offline"))
+        if (AppInfo.HasUpdateChannel && !a.Enabled("offline") && OptiSettings.Load().CheckForUpdates)
         {
             var u = await UpdateChecker.CheckAsync(AppInfo.Version);
             if (u is null) Console.WriteLine("Не удалось проверить обновления.");

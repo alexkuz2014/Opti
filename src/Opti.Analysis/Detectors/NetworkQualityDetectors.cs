@@ -5,10 +5,7 @@ using Opti.Core.Profile;
 
 namespace Opti.Analysis.Detectors;
 
-/// <summary>
-/// Нестабильная сеть: потери пакетов и скачки пинга. Сравнение «до роутера» и «до интернета»
-/// показывает, где проблема: дома (Wi-Fi, кабель) или у провайдера.
-/// </summary>
+/// <summary>Отдельные серии пинга до шлюза и адреса проверки. Место и причину сбоя они не устанавливают.</summary>
 public sealed class NetUnstableDetector : DetectorBase
 {
     public override string Id => "NET_UNSTABLE";
@@ -20,67 +17,69 @@ public sealed class NetUnstableDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (p.NetQuality is not { } q || double.IsNaN(q.IdlePingMs)) yield break;
-        bool lossBad = q.PacketLossPercent > LossThreshold, jitterBad = q.IdleJitterMs > JitterThresholdMs;
-        bool localKnown = q.GatewayPingMs is not null;
-        bool localBad = localKnown && (q.GatewayLossPercent > LossThreshold || q.GatewayJitterMs > GatewayJitterThresholdMs || q.GatewayPingMs > GatewayPingThresholdMs);
-        if (!lossBad && !jitterBad && !localBad) yield break;
+        if (p.NetQuality is not { } q) yield break;
+        var gateway = Probe.Read(q.Gateway, q.GatewayPingMs, q.GatewayJitterMs, q.GatewayLossPercent);
+        // В отличие от GatewayPingMs, у пропущенного IdlePingMs значение 0. Подтвердить
+        // реальный ноль в этой серии может только явно измеренный нулевой максимум.
+        double? idle = q.IdlePingMs == 0 && q.IdleMaxPingMs != 0 ? null : q.IdlePingMs;
+        var target = Probe.Read(q.Target, idle, q.IdleJitterMs, q.PacketLossPercent);
+        var localIssue = gateway?.Issue(isGateway: true);
+        var targetIssue = target?.Issue(isGateway: false);
+        if (localIssue is null && targetIssue is null) yield break;
 
-        var ev = new List<string> { $"До {q.Target}: пинг {q.IdlePingMs:0} мс, скачки ±{q.IdleJitterMs:0.#} мс, потери {q.PacketLossPercent:0.#} %" };
-        if (localKnown) ev.Add($"До роутера ({q.Gateway}): пинг {q.GatewayPingMs:0.#} мс, скачки ±{q.GatewayJitterMs:0.#} мс, потери {q.GatewayLossPercent:0.#} %");
-        bool onWifi = p.Network.Any(n => n.IsUp && n.Kind == NetAdapterKind.WiFi) && !p.Network.Any(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet);
-
-        if (localBad)
-        {
-            var f = new Finding
-            {
-                Id = "NET_LOCAL_UNSTABLE",
-                Title = onWifi ? "Связь с роутером нестабильна (Wi-Fi)" : "Связь с роутером нестабильна",
-                Severity = Severity.Important,
-                Explanation = "Пакеты теряются или задерживаются уже на пути от компьютера до роутера — ещё до выхода в интернет. " +
-                              "В игре это выглядит как телепорты, «резинка» и скачки пинга. Провайдер здесь ни при чём: причина в Wi-Fi, кабеле или самом роутере.",
-                Evidence = ev,
-                IsHardwareLimitation = true,
-                Links = { Sources.WifiSettings },
-            };
-            if (onWifi)
-            {
-                f.ManualSteps.Add("Подключите компьютер кабелем — это убирает проблему полностью.");
-                f.ManualSteps.Add("Если кабель невозможен: сеть 5 ГГц, роутер ближе и в прямой видимости, без стен и микроволновки на пути.");
-                f.ManualSteps.Add("В настройках роутера смените канал Wi-Fi на свободный (или включите автовыбор) и перезагрузите роутер.");
-            }
-            else
-            {
-                f.ManualSteps.Add("Замените сетевой кабель и попробуйте другой порт роутера.");
-                f.ManualSteps.Add("Перезагрузите роутер; если ему много лет — проблема может быть в нём.");
-            }
-            if (p.Network.Any(n => n.IsUp && n.AllowComputerToTurnOff == true)) f.FixIds.Add(FixIds.NetAdapterPowerOff);
-            yield return f;
-            yield break;
-        }
-
+        var ev = new List<string>();
+        if (gateway is not null) ev.Add(gateway.Describe("Шлюз"));
+        if (target is not null) ev.Add(target.Describe("Адрес проверки"));
+        string scope = gateway is null ? "Нет данных для оценки участка до роутера."
+            : target is null ? "Нет данных по адресу проверки."
+            : gateway.Address.Equals(target.Address, StringComparison.OrdinalIgnoreCase) ? "В обеих сериях указан один и тот же адрес."
+            : "Запросы к шлюзу и адресу проверки отправлялись отдельно.";
         yield return new Finding
         {
-            Id = "NET_ISP_UNSTABLE",
-            Title = lossBad ? "Потери пакетов на линии провайдера" : "Пинг в интернете скачет",
+            Id = localIssue is not null ? "NET_LOCAL_UNSTABLE" : "NET_TARGET_UNSTABLE",
+            Title = localIssue is not null ? $"Проверка шлюза: {localIssue}" : $"Проверка выбранного адреса: {targetIssue}",
             Severity = Severity.Important,
-            Explanation = (localKnown
-                              ? "До роутера связь ровная, а дальше пакеты теряются или задерживаются — значит, проблема на стороне провайдера или маршрута до сервера. "
-                              : "Пакеты до интернета теряются или идут с задержкой. Роутер на пинг не отвечает, поэтому точнее определить место нельзя. ") +
-                          "Настройками компьютера это не исправить.",
+            Explanation = scope + " По результатам пинга нельзя определить причину и место сбоя или оценить потери в самой игре.",
             Evidence = ev,
-            IsHardwareLimitation = true,
             ManualSteps =
             {
-                "Перезагрузите роутер и повторите анализ в другое время суток — вечером линии часто перегружены.",
-                "Если повторяется — обратитесь к провайдеру и покажите эти цифры.",
-                "Мобильный интернет и спутник дают такие скачки всегда — для игр нужен проводной канал.",
+                "Если задержки повторяются, сравните замеры до тех же адресов без фоновых загрузок.",
+                "Если вы используете Wi-Fi и есть кабель, сравните результаты по Wi-Fi и по кабелю через тот же роутер.",
             },
         };
     }
+
+    private sealed record Probe(string Address, double Ping, double? Jitter, double? Loss)
+    {
+        public static Probe? Read(string? address, double? ping, double? jitter, double? loss)
+        {
+            // Среднее возможно только при наличии хотя бы одного успешного ответа.
+            if (string.IsNullOrWhiteSpace(address) || Uri.CheckHostName(address.Trim()) == UriHostNameType.Unknown ||
+                ping is not (>= 0 and < double.PositiveInfinity) || loss == 100) return null;
+
+            // Нулевые значения джиттера и потерь в старых профилях неотличимы от пропущенных полей.
+            // Показываем только положительные показатели, не делая вывода о «чистом» участке.
+            return new(address.Trim(), ping.Value, ping > 0 && jitter is > 0 and < double.PositiveInfinity ? jitter : null,
+                loss is > 0 and < 100 ? loss : null);
+        }
+
+        public string? Issue(bool isGateway) =>
+            Loss > LossThreshold ? "часть запросов осталась без успешного ответа" :
+            Jitter > (isGateway ? GatewayJitterThresholdMs : JitterThresholdMs) ? "время ответа заметно менялось" :
+            isGateway && Ping > GatewayPingThresholdMs ? $"среднее время ответа выше {GatewayPingThresholdMs} мс" : null;
+
+        public string Describe(string label)
+        {
+            static string Number(double n) => n is > 0 and < 0.1 ? $"<{0.1:0.0}" : $"{n:0.##}";
+            string text = $"{label} ({Address}): средний пинг {Number(Ping)} мс";
+            if (Jitter is { } jitter) text += $", джиттер {Number(jitter)} мс";
+            if (Loss is { } loss) text += $", без успешного ответа {Number(loss)} %";
+            return text;
+        }
+    }
 }
 
-/// <summary>Высокий пинг в покое до ближайшего узла Cloudflare — обычно VPN, мобильный интернет или дальний маршрут.</summary>
+/// <summary>Среднее время ответа на пинг до одного из контрольных адресов.</summary>
 public sealed class NetHighPingDetector : DetectorBase
 {
     public override string Id => "NET_HIGH_PING";
@@ -88,23 +87,32 @@ public sealed class NetHighPingDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (p.NetQuality is not { } q || double.IsNaN(q.IdlePingMs) || q.IdlePingMs <= ThresholdMs) yield break;
-        // 1.1.1.1 — сеть с узлами в большинстве крупных городов; до своей цели порог не применяем
-        if (q.Target is not ("1.1.1.1" or "1.0.0.1" or "8.8.8.8" or "8.8.4.4")) yield break;
-        bool vpn = p.NetSettings.ActiveVpnAdapters.Count > 0 || p.NetSettings.ProxyEnabled == true;
+        if (p.NetQuality is not { } q || q.Target is not ("1.1.1.1" or "1.0.0.1" or "8.8.8.8" or "8.8.4.4")) yield break;
+
+        // NetworkQualityCollector и NetworkTest ждут ответ до 1000 мс. Не применяем
+        // ориентир вне этого окна и когда успешных ответов не больше половины.
+        const int timeoutMs = 1000;
+        if (q.IdlePingMs is not (> ThresholdMs and <= timeoutMs) || q.PacketLossPercent is not (>= 0 and < 50)
+            || q.IdleJitterMs is not (>= 0 and <= timeoutMs)) yield break;
+        // Среднее и средняя разница соседних ответов не могут превышать максимум серии.
+        if (q.IdleMaxPingMs is { } max && (max is not (> 0 and <= timeoutMs)
+            || Math.Max(q.IdlePingMs, q.IdleJitterMs) > max + 1e-6)) yield break;
+
+        bool routeSetting = p.NetSettings.ActiveVpnAdapters.Any(a => !string.IsNullOrWhiteSpace(a)) || p.NetSettings.ProxyEnabled == true;
+        string mean = Math.Round(q.IdlePingMs, 2) == ThresholdMs ? $">{ThresholdMs}" : $"{q.IdlePingMs:0.##}";
         yield return new Finding
         {
             Id = Id,
-            Title = "Высокий пинг даже без нагрузки",
-            Severity = Severity.Important,
-            Explanation = "До ближайшего узла крупной сети обычно 5–30 мс. У вас заметно больше — в играх пинг будет ещё выше. " +
-                          (vpn ? "Сейчас включён VPN или прокси: весь трафик идёт в обход, и это самая вероятная причина."
-                               : "Так бывает при мобильном или спутниковом интернете, перегруженной линии или неудачном маршруте провайдера."),
-            Evidence = { $"Пинг до {q.Target}: {q.IdlePingMs:0} мс" + (q.GatewayPingMs is { } g ? $", до роутера {g:0.#} мс" : "") },
-            IsHardwareLimitation = !vpn,
-            ManualSteps = vpn
-                ? new() { "Отключите VPN / прокси на время игры или добавьте игру в исключения (раздельное туннелирование)." }
-                : new() { "Выбирайте в игре ближайший регион серверов.", "Если пинг вырос недавно — обратитесь к провайдеру." },
+            Title = "Пинг до контрольного адреса выше ориентира Opti",
+            Severity = Severity.Advice,
+            Explanation = "Проверка относится только к этому адресу. Она не определяет причину задержки и не предсказывает пинг на игровом сервере." +
+                          (routeSetting ? " По настройкам VPN или прокси нельзя установить маршрут этих запросов." : ""),
+            Evidence = { $"Среднее время успешных ответов от {q.Target}: {mean} мс. Ориентир Opti: {ThresholdMs} мс." },
+            ManualSteps =
+            {
+                "Если задержки повторяются, сравните замеры до того же адреса при одинаковой нагрузке на сеть.",
+                "Если проблема заметна в игре, посмотрите пинг в её сетевой статистике на том же сервере.",
+            },
         };
     }
 }
@@ -116,72 +124,73 @@ public sealed class WifiQualityDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var up = p.Network.Where(n => n.IsUp).ToList();
-        var wifi = up.FirstOrDefault(n => n.Kind == NetAdapterKind.WiFi);
-        if (wifi is null || up.Any(n => n.Kind == NetAdapterKind.Ethernet)) yield break;
+        if (p.Network.Any(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet)) yield break;
+        var active = p.Network.Where(n => n.IsUp && n.Kind == NetAdapterKind.WiFi).Take(2).ToArray();
+        if (active.Length != 1) yield break;
+        var wifi = active[0];
+        bool weak = wifi.WifiSignalPercent is >= 0 and < WeakSignalPercent;
+        bool band24 = wifi.WifiBandGhz == 2.4 && wifi.WifiChannel is null or (>= 1 and <= 14);
+        var radio = wifi.WifiRadioType?.Trim().ToLowerInvariant();
+        bool legacy = radio is "802.11n" or "802.11g" or "802.11b" or "802.11a";
+        if (!weak && !band24 && !legacy) yield break;
 
-        var ev = new List<string>();
-        var steps = new List<string>();
-        bool band24 = wifi.WifiBandGhz is { } b && b < 3;
-        bool weak = wifi.WifiSignalPercent is { } s && s < WeakSignalPercent;
-        bool oldStandard = wifi.WifiRadioType is "802.11n" or "802.11g" or "802.11b" or "802.11a";
-        if (band24)
+        var ev = new List<string>
         {
-            ev.Add("Диапазон 2,4 ГГц: он общий с соседскими сетями, Bluetooth и микроволновками");
-            steps.Add("Подключитесь к сети 5 ГГц того же роутера (часто с суффиксом _5G). Если её нет — включите 5 ГГц в настройках роутера.");
-        }
-        if (weak)
-        {
-            ev.Add($"Уровень сигнала: {wifi.WifiSignalPercent} %");
-            steps.Add("Поставьте роутер ближе или выше, уберите преграды; USB-адаптер Wi-Fi вынесите на удлинителе из-за системного блока.");
-        }
-        if (oldStandard && !band24)
-        {
-            ev.Add($"Старый стандарт Wi-Fi: {wifi.WifiRadioType}");
-            steps.Add("Роутер или адаптер работает по старому стандарту: проверьте режим сети в роутере (должен быть 802.11ac/ax).");
-        }
-        if (ev.Count == 0) yield break;
-        if (wifi.LinkSpeedMbps is { } speed) ev.Add($"Скорость соединения с роутером: {speed} Мбит/с");
-        steps.Add("Самое надёжное — кабель Ethernet.");
+            wifi.WifiSignalPercent is >= 0 and <= 100
+                ? $"Уровень сигнала: {wifi.WifiSignalPercent} %"
+                : "Уровень сигнала неизвестен.",
+        };
+        if (band24) ev.Add("В профиле указан диапазон 2,4 ГГц. Opti мог определить его по номеру канала.");
+        if (legacy || radio is "802.11ac" or "802.11ax" or "802.11be") ev.Add($"Режим Wi-Fi в профиле: {radio}.");
 
         yield return new Finding
         {
-            Id = Id,
-            Title = "Слабое подключение Wi-Fi",
-            Severity = weak || band24 ? Severity.Important : Severity.Advice,
-            Explanation = "При таком подключении пинг скачет, а пакеты теряются — в онлайн-играх это рывки и «телепорты» даже при высоком FPS. " +
-                          "Это исправляется расположением и настройкой роутера, а не Windows.",
+            Id = weak ? Id : "NET_WIFI_MODE_CHECK",
+            Title = weak ? "Сигнал Wi-Fi ниже ориентира Opti" : "Wi-Fi: как проверить режим подключения",
+            Severity = weak ? Severity.Important : Severity.Advice,
+            Explanation = (weak
+                ? $"В момент проверки сигнал был ниже {WeakSignalPercent} %. Это один замер. "
+                : "Диапазон и режим Wi-Fi сами по себе не означают слабый сигнал. ") +
+                "Эти данные не показывают задержку или потери пакетов.",
             Evidence = ev,
-            ManualSteps = steps,
-            IsHardwareLimitation = true,
+            ManualSteps =
+            {
+                weak
+                    ? "Если связь нестабильна, сравните уровень сигнала в обычном месте и ближе к роутеру в той же сети."
+                    : "Если связь нестабильна, сверьте диапазон и протокол в свойствах текущей сети Wi-Fi в Windows.",
+                "Если есть замеры до роутера и до контрольного адреса, сравните их отдельно. Задержка только до второго адреса не доказывает проблему с Wi-Fi.",
+            },
             Links = { Sources.WifiSettings },
         };
     }
 }
 
-/// <summary>Гигабитная сетевая карта, которая подключилась на 100 или 10 Мбит/с, — почти всегда кабель или порт.</summary>
+/// <summary>Скорость приёма активного Ethernet-подключения, а не тест пропускной способности.</summary>
 public sealed class EthernetSlowLinkDetector : DetectorBase
 {
     public override string Id => "NET_LINK_SLOW";
-    private static readonly string[] GigabitMarkers =
-        { "gbe", "gigabit", "2.5g", "5g", "10g", "i210", "i211", "i217", "i218", "i219", "i225", "i226", "8111", "8168", "8125", "8126", "killer e", "aqc", "aquantia" };
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var slow = p.Network.Where(n => n.IsUp && n.Kind == NetAdapterKind.Ethernet && n.LinkSpeedMbps is > 0 and <= 100
-                                        && GigabitMarkers.Any(m => (n.Description ?? "").Contains(m, StringComparison.OrdinalIgnoreCase))).ToList();
-        if (slow.Count == 0) yield break;
+        // Проверяем однозначность имени среди всех активных адаптеров до фильтрации по скорости.
+        // Имя может быть личным: в тексте указываем только номер записи исходного снимка.
+        var readings = p.Network.Select((adapter, index) => (Adapter: adapter, Row: index + 1))
+            .Where(r => r.Adapter is { IsUp: true } && !string.IsNullOrWhiteSpace(r.Adapter.Name))
+            .GroupBy(r => r.Adapter.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.Single())
+            .Where(r => r.Adapter.Kind == NetAdapterKind.Ethernet && !r.Adapter.Name.Any(char.IsControl)
+                && r.Adapter.LinkSpeedMbps is > 0 and <= 100)
+            .Select(r => $"Запись №{r.Row} в списке адаптеров: активный Ethernet, приём (ReceiveLinkSpeed): {r.Adapter.LinkSpeedMbps} Мбит/с.")
+            .ToList();
+        if (readings.Count == 0) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = "Сетевой кабель работает на пониженной скорости",
+            Title = "Ethernet: скорость приёма по данным Windows",
             Severity = Severity.Advice,
-            Explanation = "Сетевая карта умеет 1 Гбит/с и больше, но соединение установилось на 100 Мбит/с или ниже. " +
-                          "Обычно виноват кабель (старый, перегнутый, с четырьмя жилами вместо восьми) или порт роутера. " +
-                          "Игры качаются медленнее, а при повреждённом кабеле возможны и потери пакетов.",
-            Evidence = slow.Select(n => $"{n.Description ?? n.Name}: {n.LinkSpeedMbps} Мбит/с").ToList(),
-            IsHardwareLimitation = true,
-            ManualSteps = { "Замените кабель на Cat 5e или Cat 6.", "Проверьте другой порт роутера: часть портов бывает на 100 Мбит/с." },
+            Explanation = "Это скорость приёма локального подключения на момент проверки, а не замер скорости интернета. " +
+                          "Она не показывает, через какой адаптер идёт трафик приложения и какую скорость поддерживает оборудование.",
+            Evidence = readings,
         };
     }
 }
@@ -192,25 +201,35 @@ public sealed class VpnProxyDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var s = p.NetSettings;
-        var ev = s.ActiveVpnAdapters.Select(a => $"Активный VPN-адаптер: {a}").ToList();
-        if (s.ProxyEnabled == true) ev.Add("Включён системный прокси" + (string.IsNullOrWhiteSpace(s.ProxyServer) ? "" : $": {s.ProxyServer}"));
-        if (ev.Count == 0) yield break;
-        yield return new Finding
+        if (p.NetSettings is not { } s) yield break;
+        // В список попадают также PPP и совпадения по имени. Маршруты и состояние туннелей не проверялись.
+        var adapters = s.ActiveVpnAdapters?.Where(a => !string.IsNullOrWhiteSpace(a) && !a.Any(char.IsControl))
+            .Select(a => a.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [];
+        bool proxy = s.ProxyEnabled == true;
+        if (adapters.Count == 0 && !proxy) yield break;
+
+        var f = new Finding
         {
             Id = Id,
-            Title = "Включён VPN или прокси",
+            Title = adapters.Count == 0 ? "Настройка прокси в Windows"
+                : proxy ? "Адаптер с признаками VPN и настройка прокси" : "Адаптер с признаками VPN",
             Severity = Severity.Advice,
-            Explanation = "Весь трафик, включая игровой, идёт через дополнительный сервер. Пинг вырастает на время пути до него, " +
-                          "а при загруженном сервере добавляются потери пакетов. Если VPN не нужен именно для игры — выключайте его на время игры.",
-            Evidence = ev,
-            ManualSteps =
-            {
-                "Отключите VPN перед запуском игры или включите в нём раздельное туннелирование и исключите игру.",
-                "Прокси: Параметры → Сеть и Интернет → Прокси-сервер.",
-            },
-            Links = { Sources.ProxySettings },
+            Explanation = (adapters.Count > 0 ? "Имя или тип активного адаптера не подтверждает подключение к VPN. " : "") +
+                          "По этим данным нельзя определить маршрут трафика игры или причину задержки.",
         };
+        if (adapters.Count > 0)
+        {
+            foreach (var adapter in adapters) f.Evidence.Add($"Активный адаптер: {adapter}");
+            f.ManualSteps.Add("Если вы используете VPN, проверьте статус подключения в его приложении.");
+        }
+        if (proxy)
+        {
+            // ProxyEnable относится к профилю пользователя. Не переносим адрес сервера в текст находки.
+            f.Evidence.Add("В профиле пользователя Windows включена настройка прокси.");
+            f.ManualSteps.Add("Если нужна проверка, посмотрите раздел «Сеть и Интернет» → «Прокси-сервер» в параметрах Windows. Изменения не нужны.");
+            f.Links.Add(Sources.ProxySettings);
+        }
+        yield return f;
     }
 }
 
@@ -220,41 +239,55 @@ public sealed class BackgroundTrafficDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var apps = p.Background.NetworkHeavyApps;
-        if (apps.Count == 0) yield break;
+        // BackgroundCollector сохраняет названия из NetworkApps.Match, а не замеры по процессам.
+        // DiskActivity.Top собирается отдельно и не разделяет ввод-вывод по типу устройства.
+        if (p.Background?.NetworkHeavyApps is not { Count: > 0 } names) yield break;
+        var matches = NetworkApps.Known.Values.Select(app => app.Title)
+            .Intersect(names.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()), StringComparer.OrdinalIgnoreCase)
+            .Select(name => $"Совпадение по имени запущенного процесса: {name}").ToList();
+        if (matches.Count == 0) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = "В фоне работают программы, которые занимают интернет-канал",
+            Title = "Как проверить сетевую активность приложений",
             Severity = Severity.Advice,
-            Explanation = "Торренты, облачные диски и менеджеры загрузок качают и раздают данные постоянно. Когда канал занят, " +
-                          "пинг в игре растёт и появляются потери пакетов — особенно при раздаче (исходящий канал обычно уже входящего).",
-            Evidence = apps.Select(a => $"Запущено: {a}").ToList(),
-            ManualSteps = apps.Select(a => $"{a}: {NetworkApps.HintFor(a) ?? "закройте на время игры"}.").ToList(),
+            Explanation = "По имени процесса нельзя определить, передаёт ли приложение данные и влияет ли оно на задержку. " +
+                          "Общий счётчик ввода-вывода не отделяет сетевой обмен от работы с диском.",
+            Evidence = matches,
+            ManualSteps =
+            {
+                "Если связь замедляется, откройте «Диспетчер задач» (Ctrl+Shift+Esc) → «Процессы» и отсортируйте список по столбцу «Сеть».",
+                "Если видна передача данных, проверьте, повторяется ли задержка в тех же условиях после её завершения.",
+            },
         };
     }
 }
 
-/// <summary>Отключённая автонастройка окна TCP — «твик», который режет скорость загрузки на быстрых каналах.</summary>
+/// <summary>Локальный режим окна приёма TCP профиля Internet, не фактическая политика соединения.</summary>
 public sealed class TcpAutoTuningDetector : DetectorBase
 {
     public override string Id => "NET_AUTOTUNING_OFF";
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var level = p.NetSettings.TcpAutoTuning;
-        if (level is null || !(level.Equals("Disabled", StringComparison.OrdinalIgnoreCase) || level.Contains("Restricted", StringComparison.OrdinalIgnoreCase)))
-            yield break;
+        var (mode, status) = p.NetSettings?.TcpAutoTuning?.Trim().ToUpperInvariant() switch
+        {
+            "DISABLED" => ("Disabled", "отключена"),
+            "RESTRICTED" => ("Restricted", "ограничена"),
+            "HIGHLYRESTRICTED" => ("HighlyRestricted", "сильно ограничена"),
+            _ => (null, null),
+        };
+        if (mode is null) yield break;
         yield return new Finding
         {
-            Id = Id,
-            Title = "Отключена автонастройка окна приёма TCP",
-            Severity = Severity.Important,
-            Explanation = "Windows не может увеличивать окно приёма, и скорость загрузки упирается в 10–30 Мбит/с даже на быстром тарифе: " +
-                          "игры и обновления качаются в разы дольше. Это популярный «твик для пинга», который пинг не снижает. Стандартное значение — normal.",
-            Evidence = { $"Уровень автонастройки: {level}" },
-            ManualSteps = { "Командная строка от администратора: netsh int tcp set global autotuninglevel=normal" },
-            Links = { Sources.TcpAutoTuning },
+            Id = mode == "Disabled" ? Id : "NET_AUTOTUNING_RESTRICTED",
+            Title = $"Автонастройка окна приёма TCP: локально {status}",
+            Severity = Severity.Advice,
+            Explanation = "Opti прочитал только локальную настройку профиля Internet. Групповая политика может задавать другой режим. " +
+                          "По этой записи нельзя определить режим конкретного соединения, скорость передачи или пинг.",
+            Evidence = { $"Профиль Internet, параметр AutoTuningLevelLocal: {mode}" },
+            ManualSteps = { "Если компьютер управляется организацией и загрузки замедлились, уточните у администратора, какой режим предусмотрен. Менять настройки по этой записи не нужно." },
+            Links = { "https://learn.microsoft.com/en-us/windows/win32/fwp/wmi/nettcpipprov/msft-nettcpsetting" },
         };
     }
 }

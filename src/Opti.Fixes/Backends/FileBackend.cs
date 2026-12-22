@@ -1,3 +1,4 @@
+using System.Text;
 using Opti.Core.Fixes;
 
 namespace Opti.Fixes.Backends;
@@ -14,11 +15,46 @@ public sealed class FileBackend : IStateBackend
 
     public StateValue Read(string target)
     {
-        if (!File.Exists(target)) return StateValue.Missing;
-        Directory.CreateDirectory(_backupDir);
-        var backup = Path.Combine(_backupDir, $"{DateTime.Now:yyyyMMdd-HHmmss-fff}_{Guid.NewGuid():N}_{Path.GetFileName(target)}");
-        File.Copy(target, backup);
-        return new StateValue(true, "BackupPath", backup);
+        // File.Exists возвращает false и при отказе доступа. Не принимаем его за отсутствие файла.
+        FileStream input;
+        try { input = File.OpenRead(target); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return StateValue.Missing; }
+        using (input)
+        {
+            Directory.CreateDirectory(_backupDir);
+            var backup = Path.Combine(_backupDir, $"{DateTime.Now:yyyyMMdd-HHmmss-fff}_{Guid.NewGuid():N}_{Path.GetFileName(target)}");
+            using var output = new FileStream(backup, FileMode.CreateNew, FileAccess.Write);
+            input.CopyTo(output);
+            return new StateValue(true, "BackupPath", backup);
+        }
+    }
+
+    // Сравниваем байты, а не разные пути снимков и не декодированный текст (может отличаться BOM).
+    public bool SameValue(StateValue snapshot, StateValue value) => snapshot == value ||
+        (snapshot.Exists && value.Exists && Bytes(snapshot).AsSpan().SequenceEqual(Bytes(value)));
+
+    public bool IsCurrent(string target, StateValue value)
+    {
+        byte[] current;
+        try { current = File.ReadAllBytes(target); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return !value.Exists; }
+        return value.Exists && current.AsSpan().SequenceEqual(Bytes(value));
+    }
+
+    private byte[] Bytes(StateValue value) => value.Kind switch
+    {
+        "Text" => Encoding.UTF8.GetBytes(value.Value ?? ""),
+        "BackupPath" => File.ReadAllBytes(ResolveBackup(value.Value!)),
+        _ => throw new NotSupportedException($"Тип {value.Kind} для файла не поддерживается"),
+    };
+
+    // Копия могла переехать вместе с папкой данных (GameTune → Opti).
+    private string ResolveBackup(string path)
+    {
+        if (File.Exists(path)) return path;
+        var moved = Path.Combine(_backupDir, Path.GetFileName(path));
+        if (File.Exists(moved)) return moved;
+        throw new FileNotFoundException("Резервная копия не найдена", path);
     }
 
     public void Write(string target, StateValue value)
@@ -32,12 +68,7 @@ public sealed class FileBackend : IStateBackend
                 File.Move(tmp, target, overwrite: true);
                 break;
             case "BackupPath":
-                var backup = value.Value!;
-                // Копия могла переехать вместе с папкой данных (GameTune → Opti) — ищем её по имени в текущей папке копий
-                if (!File.Exists(backup) && File.Exists(Path.Combine(_backupDir, Path.GetFileName(backup))))
-                    backup = Path.Combine(_backupDir, Path.GetFileName(backup));
-                if (!File.Exists(backup)) throw new FileNotFoundException("Резервная копия не найдена", backup);
-                File.Copy(backup, target, overwrite: true);
+                File.Copy(ResolveBackup(value.Value!), target, overwrite: true);
                 break;
             default:
                 throw new NotSupportedException($"Тип {value.Kind} для файла не поддерживается");

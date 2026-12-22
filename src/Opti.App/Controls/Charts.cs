@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using Opti.ViewModels;
 using Opti.Workflow.Reports;
 
 namespace Opti.App.Controls;
@@ -30,6 +31,9 @@ public abstract class ChartBase : FrameworkElement
     public Brush PrimaryBrush { get => (Brush)GetValue(PrimaryBrushProperty); set => SetValue(PrimaryBrushProperty, value); }
     public Brush SecondaryBrush { get => (Brush)GetValue(SecondaryBrushProperty); set => SetValue(SecondaryBrushProperty, value); }
 
+    private FrameChartData? _snapshot;
+    protected FrameChartData? Snapshot() => _snapshot = FrameChartData.Refresh(_snapshot, Primary, Secondary);
+
     private static readonly Brush FallbackGrid = Freeze(new SolidColorBrush(Color.FromArgb(0x30, 0x80, 0x80, 0x80)));
     private static readonly Brush FallbackLabel = Freeze(new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A)));
 
@@ -56,7 +60,7 @@ public abstract class ChartBase : FrameworkElement
         dc.DrawText(ft, new Point(x + dx, y - ft.Height / 2));
     }
 
-    protected void Grid(DrawingContext dc, double w, double h, double yMax, string unit)
+    protected void Grid(DrawingContext dc, double w, double h, double yMax, string unit, bool capped = false)
     {
         var gridPen = GridPen;
         for (int i = 0; i <= 4; i++)
@@ -64,7 +68,8 @@ public abstract class ChartBase : FrameworkElement
             double v = yMax * i / 4;
             double y = Top + (h - Top - Bottom) * (1 - i / 4.0);
             dc.DrawLine(gridPen, new Point(Left, y), new Point(w - Right, y));
-            Label(dc, v.ToString(v >= 10 ? "0" : "0.#", CultureInfo.GetCultureInfo("ru-RU")) + (i == 4 ? " " + unit : ""), Left - 6, y, TextAlignment.Right);
+            string prefix = capped && i == 4 ? "≥" : "";
+            Label(dc, prefix + v.ToString(v >= 10 ? "0" : "0.#", CultureInfo.GetCultureInfo("ru-RU")) + (i == 4 ? " " + unit : ""), Left - 6, y, TextAlignment.Right);
         }
     }
 
@@ -79,21 +84,17 @@ public sealed class FrameTimeChart : ChartBase
     {
         double w = ActualWidth, h = ActualHeight;
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
-        var series = new[] { (Primary, PrimaryBrush), (Secondary, SecondaryBrush) }.Where(s => s.Item1 is { Count: > 1 }).ToList();
-        if (series.Count == 0 || w < Left + Right + 20 || h < Top + Bottom + 20) return;
-
-        var all = series.SelectMany(s => s.Item1!).ToArray();
-        Array.Sort(all);
-        double yMax = SvgCharts.NiceCeil(Math.Max(Pct(all, 99.9) * 1.25, Pct(all, 50) * 2));
-        double xMax = series.Max(s => s.Item1!.Sum() / 1000.0);
+        if (w < Left + Right + 20 || h < Top + Bottom + 20 || Snapshot() is not { } data) return;
+        double yMax = data.LimitMs, xMax = data.DurationSec;
         double pw = w - Left - Right, ph = h - Top - Bottom;
-        Grid(dc, w, h, yMax, "мс");
+        Grid(dc, w, h, yMax, "мс", data.ClipsPeaks);
         for (int i = 0; i <= 4; i++)
             Label(dc, (xMax * i / 4).ToString("0.#", CultureInfo.GetCultureInfo("ru-RU")) + " с", Left + pw * i / 4, h - Bottom / 2 + 2, TextAlignment.Center);
 
-        foreach (var (data, brush) in series)
+        foreach (var trace in data.Series)
         {
-            var pts = SvgCharts.Decimate(data!, (int)pw);
+            var brush = trace.IsSecondary ? SecondaryBrush : PrimaryBrush;
+            var pts = trace.Points((int)pw);
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
@@ -111,8 +112,6 @@ public sealed class FrameTimeChart : ChartBase
             dc.DrawGeometry(null, pen, geo);
         }
     }
-
-    private static double Pct(double[] sorted, double p) => Opti.Measure.Stats.Metrics.PercentileSorted(sorted, p);
 }
 
 /// <summary>Гистограмма распределения фреймтайма (доля кадров, %).</summary>
@@ -122,33 +121,26 @@ public sealed class HistogramChart : ChartBase
     {
         double w = ActualWidth, h = ActualHeight;
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
-        var series = new[] { (Primary, PrimaryBrush), (Secondary, SecondaryBrush) }.Where(s => s.Item1 is { Count: > 1 }).ToList();
-        if (series.Count == 0 || w < Left + Right + 20 || h < Top + Bottom + 20) return;
-        var all = series.SelectMany(s => s.Item1!).ToArray();
-        Array.Sort(all);
-        double lo = Math.Floor(Opti.Measure.Stats.Metrics.PercentileSorted(all, 0.5));
-        double hi = Math.Ceiling(Opti.Measure.Stats.Metrics.PercentileSorted(all, 99));
-        if (hi - lo < 4) hi = lo + 4;
-        const int bins = 40;
-        double bw = (hi - lo) / bins;
-        var hist = series.Select(s =>
-        {
-            var arr = new double[bins];
-            foreach (var v in s.Item1!) { int b = (int)((v - lo) / bw); if (b >= 0 && b < bins) arr[b]++; }
-            return arr.Select(c => c * 100.0 / s.Item1!.Count).ToArray();
-        }).ToList();
-        double yMax = SvgCharts.NiceCeil(hist.SelectMany(x => x).DefaultIfEmpty(1).Max());
+        if (w < Left + Right + 20 || h < Top + Bottom + 20 || Snapshot() is not { } data) return;
+        const int bins = FrameChartData.Bins;
+        double lo = data.LowMs, hi = data.HighMs;
+        double yMax = SvgCharts.NiceCeil(data.Series.Max(s => s.Percentages.Max()));
         double pw = w - Left - Right, ph = h - Top - Bottom;
         Grid(dc, w, h, yMax, "%");
-        double slot = pw / bins, barW = Math.Max(1, (slot - 2) / series.Count);
-        for (int si = 0; si < series.Count; si++)
+        double slot = pw / bins, barW = Math.Max(1, (slot - 2) / data.Series.Count);
+        for (int si = 0; si < data.Series.Count; si++)
+        {
+            var trace = data.Series[si];
+            var brush = trace.IsSecondary ? SecondaryBrush : PrimaryBrush;
+            var hist = trace.Percentages;
             for (int b = 0; b < bins; b++)
             {
-                double v = hist[si][b];
+                double v = hist[b];
                 if (v <= 0) continue;
                 double bh = v / yMax * ph;
-                dc.DrawRoundedRectangle(series[si].Item2, null, new Rect(Left + b * slot + 1 + si * barW, Top + ph - bh, barW, bh), 1.5, 1.5);
+                dc.DrawRoundedRectangle(brush, null, new Rect(Left + b * slot + 1 + si * barW, Top + ph - bh, barW, bh), 1.5, 1.5);
             }
+        }
         for (int i = 0; i <= 5; i++)
             Label(dc, (lo + (hi - lo) * i / 5).ToString("0.#", CultureInfo.GetCultureInfo("ru-RU")) + " мс", Left + pw * i / 5, h - Bottom / 2 + 2, TextAlignment.Center);
     }

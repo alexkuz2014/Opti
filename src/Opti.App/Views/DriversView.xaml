@@ -1,50 +1,140 @@
 <UserControl x:Class="Opti.App.Views.DriversView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer>
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
-            <TextBlock Text="Драйверы" Style="{StaticResource PageTitle}"/>
-            <TextBlock Style="{StaticResource Secondary}" MaxWidth="680" HorizontalAlignment="Left"
-                       Text="Видеокарта, сеть, звук, чипсет, Bluetooth и накопители. Opti ничего не скачивает сам — у каждого устройства ссылка на официальный сайт производителя."/>
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sources="clr-namespace:Opti.Core.Findings;assembly=Opti.Core">
+    <UserControl.Resources>
+        <Style x:Key="DestinationTitle" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,16,0"/>
+        </Style>
+        <Style x:Key="DestinationAddress" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,3,0,0"/>
+        </Style>
+        <Style x:Key="OpenSupportPage" TargetType="Button" BasedOn="{StaticResource LinkButton}">
+            <Setter Property="Content" Value="Открыть страницу поддержки"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+                    <Setter Property="Cursor" Value="Arrow"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <!-- Название утилиты указывает на раздел сайта, а не на запуск программы.
+             Резервный адрес ведёт не в браузер, а в параметры Windows. -->
+        <Style x:Key="OpenDriverDestination" TargetType="Button" BasedOn="{StaticResource OpenSupportPage}">
+            <Setter Property="AutomationProperties.Name">
+                <Setter.Value>
+                    <MultiBinding StringFormat="Открыть страницу поддержки: {0}. Устройство: {1}">
+                        <Binding Path="LinkTitle"/>
+                        <Binding Path="Name"/>
+                    </MultiBinding>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Url}" Value="{x:Static sources:Sources.WindowsOptionalUpdates}">
+                    <Setter Property="Content" Value="Открыть параметры Windows"/>
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Name, StringFormat='Открыть параметры Windows: необязательные обновления. Устройство: {0}'}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+            <TextBlock Text="Драйверы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+            <TextBlock Style="{StaticResource Secondary}"
+                       Text="Данные последнего анализа. Opti не сверяет версии в интернете, не скачивает и не устанавливает драйверы."/>
 
-            <Border Style="{StaticResource Card}" Margin="0,20,0,0">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="Обновления Windows" Command="{Binding OpenOptionalUpdatesCommand}" Margin="0,0,8,0"/>
-                        <Button Style="{StaticResource AccentButton}" Content="{Binding OemTitle}" Command="{Binding OpenOemCommand}" Margin="0"
-                                Visibility="{Binding HasOem, Converter={StaticResource BoolToVis}}"/>
-                    </StackPanel>
-                    <TextBlock Text="&#xE950;" Style="{StaticResource Icon}" FontSize="20" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,14,0"/>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Summary}" Style="{StaticResource Strong}"/>
-                        <TextBlock Text="{Binding BoardText}" Style="{StaticResource Caption}" Visibility="{Binding BoardText, Converter={StaticResource StrToVis}}"/>
-                        <TextBlock Style="{StaticResource Caption}" Text="Порядок: сначала чипсет, затем видеокарта, сеть и звук. После установки — перезагрузка и повторный анализ."/>
-                    </StackPanel>
-                </DockPanel>
+            <Border Style="{StaticResource Card}" Margin="0,16,0,0">
+                <StackPanel>
+                    <TextBlock Text="{Binding Summary}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock Text="{Binding SnapshotText}" Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                               Visibility="{Binding SnapshotText, Converter={StaticResource StrToVis}}"/>
+                    <TextBlock Text="{Binding BoardText}" Style="{StaticResource Secondary}"
+                               Visibility="{Binding BoardText, Converter={StaticResource StrToVis}}"/>
+                    <Border Style="{StaticResource Callout}" Margin="0,10,0,0" Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
+                            Visibility="{Binding CoverageText, Converter={StaticResource StrToVis}}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                        <TextBlock Text="{Binding CoverageText}" Style="{StaticResource Body}" AutomationProperties.LiveSetting="Polite"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                    </Border>
+                </StackPanel>
             </Border>
-            <CheckBox Content="Только требующие внимания" IsChecked="{Binding OnlyAttention}" Margin="0,12,0,0"/>
 
+            <Expander Margin="0,8,0,0" AutomationProperties.Name="Поддержка ПК и параметры Windows">
+                <Expander.Header>
+                    <TextBlock Text="Поддержка ПК и параметры Windows" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                </Expander.Header>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Body}"
+                               Text="Сверьте модель устройства и версию Windows. Для ноутбука сначала проверьте поддержку его модели. Кнопки открывают страницы, а не установщики."/>
+                    <StackPanel Margin="0,12,0,0" Visibility="{Binding HasOem, Converter={StaticResource BoolToVis}}">
+                        <WrapPanel>
+                            <TextBlock Text="{Binding OemTitle}" Style="{StaticResource DestinationTitle}"/>
+                            <Button Style="{StaticResource OpenSupportPage}" Command="{Binding OpenOemCommand}"
+                                    AutomationProperties.Name="{Binding OemTitle, StringFormat='Открыть страницу поддержки: {0}'}"
+                                    ToolTip="{Binding OemUrl}" AutomationProperties.HelpText="{Binding OemUrl}"/>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding OemUrl}" Style="{StaticResource DestinationAddress}"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,12,0,0">
+                        <WrapPanel>
+                            <TextBlock Text="Необязательные обновления" Style="{StaticResource DestinationTitle}"/>
+                            <Button Style="{StaticResource OpenSupportPage}" Content="Открыть параметры Windows" Command="{Binding OpenOptionalUpdatesCommand}"
+                                    ToolTip="{Binding OptionalUrl}" AutomationProperties.Name="Открыть параметры Windows: необязательные обновления"
+                                    AutomationProperties.HelpText="{Binding OptionalUrl}"/>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding OptionalUrl}" Style="{StaticResource DestinationAddress}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Expander>
+
+            <CheckBox Content="Только требующие внимания" IsChecked="{Binding OnlyAttention}" Margin="0,14,0,0"
+                      AutomationProperties.HelpText="Ошибки устройств, базовый видеодрайвер, стандартные драйверы с рекомендацией проверки и старые даты."/>
+            <TextBlock Text="Этот фильтр не показывает записи без оценки." Style="{StaticResource Caption}" Margin="0,2,0,0"
+                       Visibility="{Binding OnlyAttention, Converter={StaticResource BoolToVis}}"/>
+            <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Body}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                       Visibility="{Binding EmptyText, Converter={StaticResource StrToVis}}"/>
             <ItemsControl ItemsSource="{Binding Groups}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <StackPanel>
-                            <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" Margin="0,22,0,8"/>
+                            <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" Margin="0,20,0,8" AutomationProperties.HeadingLevel="Level2"/>
                             <ItemsControl ItemsSource="{Binding Rows}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource Card}" Padding="16,10">
-                                            <DockPanel>
-                                                <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="{Binding LinkTitle}" VerticalAlignment="Center" Margin="16,0,0,0"
-                                                        CommandParameter="{Binding Url}" ToolTip="{Binding Url}"
-                                                        Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                                <Border DockPanel.Dock="Right" Style="{StaticResource Tag}" Margin="16,0,0,0" Background="{Binding Tone, Converter={StaticResource ToneToSoft}}">
-                                                    <TextBlock Text="{Binding StatusText}" Style="{StaticResource TagText}" Foreground="{Binding Tone, Converter={StaticResource ToneToBrush}}"/>
-                                                </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}"/>
-                                                    <TextBlock Text="{Binding Details}" Style="{StaticResource Caption}"/>
-                                                </StackPanel>
-                                            </DockPanel>
+                                        <Border Style="{StaticResource Card}" Padding="16,12">
+                                            <StackPanel>
+                                                <WrapPanel>
+                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}" VerticalAlignment="Center"
+                                                               Margin="0,0,12,4" AutomationProperties.HeadingLevel="Level3"/>
+                                                    <Border Style="{StaticResource Tag}" Margin="0,0,0,4"
+                                                            Background="{Binding Tone, Converter={StaticResource ToneToSoft}}">
+                                                        <TextBlock Text="{Binding StatusText}" Style="{StaticResource TagText}" FontSize="12" TextWrapping="Wrap"/>
+                                                    </Border>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding Details}" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                                           AutomationProperties.ItemStatus="{Binding StatusText}" AutomationProperties.HelpText="{Binding Hint, TargetNullValue=''}">
+                                                    <AutomationProperties.Name>
+                                                        <MultiBinding StringFormat="Устройство: {0}. По данным анализа: {1}">
+                                                            <Binding Path="Name"/>
+                                                            <Binding Path="Details"/>
+                                                        </MultiBinding>
+                                                    </AutomationProperties.Name>
+                                                </TextBlock>
+                                                <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,6,0,0"
+                                                           Visibility="{Binding Hint, Converter={StaticResource StrToVis}}"/>
+                                                <Border Style="{StaticResource Divider}" Margin="0,10,0,8"/>
+                                                <WrapPanel>
+                                                    <TextBlock Text="{Binding LinkTitle}" Style="{StaticResource DestinationTitle}"/>
+                                                    <Button Style="{StaticResource OpenDriverDestination}" ToolTip="{Binding Url}" CommandParameter="{Binding Url}"
+                                                            AutomationProperties.HelpText="{Binding Url}" AutomationProperties.ItemStatus="{Binding StatusText}"
+                                                            Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding Url}" Style="{StaticResource DestinationAddress}"/>
+                                            </StackPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>

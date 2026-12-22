@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.Versioning;
 using Opti.Core.Profile;
 
@@ -54,17 +55,43 @@ public sealed class ExtrasCollector : ICollector
         }
 
         if (Reg.Str(@"HKCU\Control Panel\Mouse", "MouseSpeed") is { } ms) p.Input.MouseAcceleration = ms.Trim() != "0";
-        if (int.TryParse(Reg.Str(@"HKCU\Control Panel\Accessibility\StickyKeys", "Flags"), out var sk)) p.Input.StickyKeysFlags = sk;
-        if (int.TryParse(Reg.Str(@"HKCU\Control Panel\Accessibility\Keyboard Response", "Flags"), out var fk)) p.Input.FilterKeysFlags = fk;
+        p.Input.StickyKeysFlags = ShortcutFlags(Reg.Get(@"HKCU\Control Panel\Accessibility\StickyKeys", "Flags"));
+        p.Input.FilterKeysFlags = ShortcutFlags(Reg.Get(@"HKCU\Control Panel\Accessibility\Keyboard Response", "Flags"));
 
+        PageFileEvidence.Collect(p,
+            () => Wmi.Query("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem")
+                .Select(row => row["AutomaticManagedPagefile"]).ToArray(),
+            () => Wmi.Query("SELECT Name FROM Win32_PageFileSetting").Count > 0,
+            () => Wmi.Query("SELECT Name FROM Win32_PageFileUsage").Count > 0);
+    }
+
+    // Не превращаем произвольный объект в строку. При применении также проверяется тип в реестре.
+    internal static int? ShortcutFlags(object? value) =>
+        value is string text && int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int flags)
+        && flags.ToString(CultureInfo.InvariantCulture) == text ? flags : null;
+}
+
+internal static class PageFileEvidence
+{
+    internal static void Collect(SystemProfile p, Func<IReadOnlyList<object?>> readManagementFlags,
+        Func<bool> hasSetting, Func<bool> hasUsage)
+    {
+        p.Memory.PageFileDisabled = null;
         try
         {
-            var cs = Wmi.Query("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem").FirstOrDefault();
-            bool auto = cs?.Bool("AutomaticManagedPagefile") == true;
-            int settings = Wmi.Query("SELECT Name FROM Win32_PageFileSetting").Count;
-            int usage = Wmi.Query("SELECT Name FROM Win32_PageFileUsage").Count;
-            p.Memory.PageFileDisabled = !auto && settings == 0 && usage == 0;
+            // Только явно выключенное автоуправление. Нет строки, неверный тип или несколько
+            // ответов Win32_ComputerSystem — не основание менять конфигурацию Windows.
+            if (readManagementFlags() is not [bool automatic])
+            {
+                p.CollectorErrors.Add("Файл подкачки: Windows не сообщила однозначный режим управления.");
+                return;
+            }
+            // Настройка следующей загрузки и работающий сейчас файл — разные признаки.
+            p.Memory.PageFileDisabled = !automatic && !hasSetting() && !hasUsage();
         }
-        catch (Exception ex) { p.CollectorErrors.Add("Файл подкачки: " + ex.Message); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            p.CollectorErrors.Add($"Файл подкачки: не удалось проверить состояние ({ex.GetType().Name}).");
+        }
     }
 }

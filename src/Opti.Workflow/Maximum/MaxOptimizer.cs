@@ -1,3 +1,5 @@
+using Opti.Core.Fixes;
+using Opti.Core.Profile;
 using Opti.Core.Tweaks;
 using Opti.Fixes.Services;
 using Opti.Workflow.Cleanup;
@@ -32,119 +34,130 @@ public interface IDriverUpdater
 }
 
 /// <summary>
-/// Шаги «Максимума оптимизации» после исправлений: твики, очистка, драйверы. Каждый шаг независим: ошибка одного не останавливает остальные.
-/// Твики пишутся в журнал той же сессией, что и исправления, поэтому откат сессии возвращает всё разом. Очистка и установка драйверов
-/// откату через журнал не подлежат — об этом честно сказано в итоге.
+/// Только обратимые твики, которые действуют сразу и попадают в журнал сессии.
+/// Очистка, драйверы и настройки с отложенным эффектом остаются в ручных разделах.
 /// </summary>
 public sealed class MaxOptimizer
 {
     private readonly TweakService _tweaks;
-    private readonly Func<IReadOnlyList<ICleanupTarget>> _cleanup;
-    private readonly IDriverUpdater? _drivers;
     private readonly int _osBuild;
-    private readonly Opti.Core.Profile.SystemProfile? _profile;
+    private readonly SystemProfile? _profile;
 
-    public MaxOptimizer(TweakService tweaks, Func<IReadOnlyList<ICleanupTarget>> cleanup, IDriverUpdater? drivers, int osBuild, Opti.Core.Profile.SystemProfile? profile = null)
+    public MaxOptimizer(TweakService tweaks, int osBuild, SystemProfile? profile = null)
     {
         _profile = profile;
         _tweaks = tweaks;
-        _cleanup = cleanup;
-        _drivers = drivers;
         _osBuild = osBuild;
     }
 
-    public sealed record Result(List<MaxStep> Steps, bool RebootRequired);
+    // Совместимость с прежними вызовами. Даже при updateDrivers: true у автоцикла нет
+    // доступа к установщику и очистке: не сохраняем сервисы и не запрашиваем список файлов.
+    public MaxOptimizer(TweakService tweaks, Func<IReadOnlyList<ICleanupTarget>> cleanup, IDriverUpdater? drivers,
+        int osBuild, SystemProfile? profile = null) : this(tweaks, osBuild, profile) { }
 
-    public async Task<Result> RunAsync(string sessionId, IProgress<MaxStep>? stepDone, IProgress<string>? status, bool updateDrivers, CancellationToken ct)
+    public Task<Result> RunAsync(string sessionId, IProgress<MaxStep>? stepDone, IProgress<string>? status,
+        bool updateDrivers, CancellationToken ct) => RunAsync(sessionId, stepDone, status, ct);
+
+    public sealed record Result(List<MaxStep> Steps, bool RebootRequired)
     {
-        var steps = new List<MaxStep>();
-        bool reboot = false;
-        async Task Step(string title, Func<Task<MaxStep>> run)
-        {
-            if (ct.IsCancellationRequested) return;
-            status?.Report(title + "…");
-            MaxStep result;
-            try { result = await run(); }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex) { result = new MaxStep { Title = title, Status = "не удалось", Tone = "bad", Details = { ex.Message } }; }
-            result.Title = title;
-            steps.Add(result);
-            stepDone?.Report(result);
-        }
-
-        await Step("Твики для игр и фоновой нагрузки", () => Task.FromResult(ApplyTweaks(sessionId)));
-        await Step("Очистка временных файлов", () => CleanAsync(ct));
-        if (updateDrivers) await Step("Драйверы через Центр обновления Windows", async () => { var (st, rb) = await UpdateDriversAsync(status, ct); reboot |= rb; return st; });
-        return new Result(steps, reboot);
+        public bool Canceled { get; init; }
     }
 
-    private MaxStep ApplyTweaks(string sessionId)
+    public readonly record struct TweakReadiness(int Pending, int AlreadySet, int Unverified);
+
+    /// <summary>Снимок до замера, не разрешение на запись. Перед применением читаем заново.</summary>
+    public TweakReadiness CheckTweaks()
     {
-        var done = new List<string>();
-        var failed = new List<string>();
+        int pending = 0, alreadySet = 0, unverified = 0;
         foreach (var id in TweakCatalog.MaxIdsFor(_profile))
         {
-            var t = TweakCatalog.Find(id);
-            if (t is null || !_tweaks.IsAvailable(t, _osBuild) || _tweaks.IsOn(t)) continue;
-            try { _tweaks.Enable(t, sessionId); done.Add(t.Title); }
-            catch (Exception ex) { failed.Add($"{t.Title}: {ex.Message}"); }
+            if (EligibleTweak(id) is not { } t) continue;
+            var current = _tweaks.ReadImmediateGaming(t);
+            if (current is null) unverified++;
+            else if (current == StateValue.DWord(0)) alreadySet++;
+            else pending++;
         }
-        var step = new MaxStep { Details = done.Select(d => "включено: " + d).Concat(failed.Select(f => "не удалось: " + f)).ToList() };
-        (step.Status, step.Tone) = (done.Count, failed.Count) switch
-        {
-            (0, 0) => ("уже всё включено", "neutral"),
-            (_, 0) => ($"включено: {done.Count}", "good"),
-            (0, _) => ("не удалось", "bad"),
-            _ => ($"включено {done.Count}, не удалось {failed.Count}", "warn"),
-        };
-        return step;
+        return new(pending, alreadySet, unverified);
     }
 
-    private async Task<MaxStep> CleanAsync(CancellationToken ct)
+    public bool HasPendingTweaks() => CheckTweaks().Pending > 0;
+
+    private Tweak? EligibleTweak(string id)
     {
-        long freed = 0;
-        int files = 0;
-        var errors = new List<string>();
-        // Только то, что отмечено по умолчанию и чистится самой программой (без «Проверьте сами» и параметров Windows)
-        foreach (var target in _cleanup().Where(t => t.DefaultSelected && t.ManualUri is null))
+        var t = TweakCatalog.Find(id);
+        return t is { Category: TweakCategory.Gaming, ApplyMode: TweakApplyMode.Immediate }
+            && t.Evidence != EvidenceLevel.Hypothesis && _tweaks.IsAvailable(t, _osBuild) ? t : null;
+    }
+
+    public async Task<Result> RunAsync(string sessionId, IProgress<MaxStep>? stepDone, IProgress<string>? status, CancellationToken ct)
+    {
+        var steps = new List<MaxStep>();
+        if (!ct.IsCancellationRequested)
         {
-            ct.ThrowIfCancellationRequested();
+            // Реестр и журнал синхронные. Оставляем UI доступным для отмены,
+            // а уже записанные твики возвращаем даже при остановке в середине шага.
+            var step = await Task.Run(() => ApplyTweaks(sessionId, status, ct));
+            if (step is not null)
+            {
+                steps.Add(step);
+                stepDone?.Report(step);
+            }
+        }
+        return new Result(steps, RebootRequired: false) { Canceled = ct.IsCancellationRequested };
+    }
+
+    private MaxStep? ApplyTweaks(string sessionId, IProgress<string>? status, CancellationToken ct)
+    {
+        var step = new MaxStep { Title = "Твики для игр" };
+        int done = 0, failed = 0;
+        foreach (var id in TweakCatalog.MaxIdsFor(_profile))
+        {
+            if (ct.IsCancellationRequested) break;
+            if (EligibleTweak(id) is not { } t) continue;
+            var observed = _tweaks.ReadImmediateGaming(t);
+            if (ct.IsCancellationRequested) break;
+            if (observed is null)
+            {
+                step.Details.Add("исходное значение не подтверждено: " + t.Title);
+                failed++;
+                continue;
+            }
+            if (observed == StateValue.DWord(0)) continue;
+            status?.Report(t.Title + "…");
+            if (ct.IsCancellationRequested) break;
             try
             {
-                var r = await target.CleanAsync(ct);
-                freed += r.FreedBytes;
-                files += r.Deleted;
+                // После отбора твика значение могло измениться вне Opti. Совпадение
+                // итогового состояния само по себе не доказывает запись в этом запуске.
+                bool changed = _tweaks.EnableImmediateGamingIfCurrent(t, observed, sessionId);
+                if (_tweaks.ReadImmediateGaming(t) != StateValue.DWord(0))
+                {
+                    step.Details.Add("настройка не подтверждена: " + t.Title);
+                    failed++;
+                }
+                else if (!changed)
+                    step.Details.Add("уже настроено: " + t.Title);
+                else
+                {
+                    step.Details.Add("включено: " + t.Title);
+                    done++;
+                }
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { errors.Add($"{target.Title}: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                step.Details.Add($"не удалось: {t.Title}: {ex.Message}");
+                failed++;
+            }
         }
-        return new MaxStep
+        if (ct.IsCancellationRequested && done + failed == 0) return null;
+        (step.Status, step.Tone) = (done, failed) switch
         {
-            Status = freed > 0 ? $"освобождено {FormatSize(freed)}" : "чистить было нечего",
-            Tone = errors.Count > 0 ? "warn" : freed > 0 ? "good" : "neutral",
-            Details = new List<string> { $"удалено файлов: {files}" }.Concat(errors).ToList(),
+            (0, 0) => ("изменений не требуется", "neutral"),
+            (_, 0) => ($"включено: {done}", "good"),
+            (0, _) => ("не удалось подтвердить", "bad"),
+            _ => ($"включено {done}, не удалось {failed}", "warn"),
         };
+        if (ct.IsCancellationRequested) (step.Status, step.Tone) = ("остановлено · " + step.Status, "warn");
+        return step;
     }
-
-    private async Task<(MaxStep Step, bool Reboot)> UpdateDriversAsync(IProgress<string>? status, CancellationToken ct)
-    {
-        if (_drivers is null) return (new MaxStep { Status = "недоступно на этом компьютере", Tone = "neutral" }, false);
-        var r = await _drivers.UpdateAsync(status, ct);
-        var step = new MaxStep();
-        step.Details.AddRange(r.Installed.Select(i => "установлено: " + i));
-        step.Details.AddRange(r.Failed.Select(f => "не установилось: " + f));
-        step.Details.AddRange(r.SkippedDisplay.Select(d => "видеодрайвер пропущен (установите с сайта производителя): " + d));
-        if (r.Error is not null) { step.Status = "не удалось проверить"; step.Tone = "warn"; step.Details.Insert(0, r.Error); }
-        else if (r.Installed.Count > 0)
-        {
-            step.Status = $"установлено: {r.Installed.Count}" + (r.Failed.Count > 0 ? $", ошибок: {r.Failed.Count}" : "");
-            step.Tone = r.Failed.Count > 0 ? "warn" : "good";
-        }
-        else if (r.Failed.Count > 0) { step.Status = "не удалось установить"; step.Tone = "warn"; }
-        else { step.Status = "новых драйверов нет"; step.Tone = "neutral"; }
-        step.Details.Add("Драйверы откатываются в Диспетчере устройств: свойства устройства → «Драйвер» → «Откатить». Перед запуском создана точка восстановления.");
-        return (step, r.RebootRequired);
-    }
-
-    public static string FormatSize(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.#} ГБ" : $"{bytes / (1024 * 1024)} МБ";
 }

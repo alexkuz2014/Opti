@@ -5,14 +5,18 @@ namespace Opti.Fixes.Services;
 public sealed class RollbackReport
 {
     public List<ChangeRecord> Restored { get; } = new();
+    /// <summary>Фактическое назначение отката по Id верхнего слоя: не обязательно исходное значение всей цепочки.</summary>
+    public Dictionary<long, StateValue> RestoredValues { get; } = new();
     /// <summary>Настройку позже изменило другое активное исправление — оставлена как есть.</summary>
     public List<ChangeRecord> SkippedSupersededBy { get; } = new();
     /// <summary>Пользователь (или Windows) сам поменял значение после Opti — откат его не затирает.</summary>
     public List<ChangeRecord> SkippedChangedExternally { get; } = new();
     public List<string> Errors { get; } = new();
+    /// <summary>Отдельные значения оставлены без подтверждённого восстановления.</summary>
+    public bool RequiresReview => Errors.Count != 0 || SkippedChangedExternally.Count != 0;
 }
 
-/// <summary>Откат по исправлению, по сессии или полный. Восстанавливает исходные значения в обратном порядке.</summary>
+/// <summary>Откат по исправлению, по сессии или полный. Для каждой настройки меняем систему не более одного раза.</summary>
 public sealed class RollbackService
 {
     private readonly IBackendRegistry _backends;
@@ -25,60 +29,148 @@ public sealed class RollbackService
     }
 
     public RollbackReport RollbackFix(string fixId, string? sessionId = null) =>
-        RollbackRecords(Active().Where(r => string.Equals(r.FixId, fixId, StringComparison.OrdinalIgnoreCase)
-                                            && (sessionId is null || r.SessionId == sessionId)));
+        Rollback(r => string.Equals(r.FixId, fixId, StringComparison.OrdinalIgnoreCase)
+                      && (sessionId is null || r.SessionId == sessionId));
 
-    public RollbackReport RollbackSession(string sessionId) =>
-        RollbackRecords(Active().Where(r => r.SessionId == sessionId));
+    public RollbackReport RollbackSession(string sessionId) => Rollback(r => r.SessionId == sessionId);
 
-    public RollbackReport RollbackAll() => RollbackRecords(Active());
-
-    private IEnumerable<ChangeRecord> Active() => _journal.GetAll().Where(r => !r.RolledBack);
+    public RollbackReport RollbackAll() => Rollback(_ => true);
 
     public RollbackReport RollbackRecords(IEnumerable<ChangeRecord> records)
     {
-        var report = new RollbackReport();
-        var toRollback = records.Where(r => !r.RolledBack).OrderByDescending(r => r.Id).ToList();
-        var ids = toRollback.Select(r => r.Id).ToHashSet();
-        var allActive = _journal.GetAll().Where(r => !r.RolledBack).ToList();
+        // Id уникален лишь внутри одного журнала. После замены файла другой сеанс
+        // может получить те же номера. Сверяем весь выбор до первой записи.
+        var requested = records.Where(r => !r.RolledBack).ToArray();
+        var ids = requested.Select(r => r.Id).ToHashSet();
+        return Rollback(r => ids.Contains(r.Id), requested);
+    }
 
-        foreach (var rec in toRollback)
+    private static bool SameChange(ChangeRecord a, ChangeRecord b) =>
+        a.Id == b.Id && a.SessionId == b.SessionId && a.FixId == b.FixId && a.Type == b.Type &&
+        a.Target == b.Target && a.Timestamp == b.Timestamp && a.ParentId == b.ParentId &&
+        a.Before == b.Before && a.Previous == b.Previous && a.After == b.After;
+
+    // Value == null: снимаем нижние слои, не меняя более позднее действующее значение.
+    private sealed record Pending(long[] Ids, DateTimeOffset At, StateValue? Value);
+
+    private RollbackReport Rollback(Func<ChangeRecord, bool> selected, ChangeRecord[]? requested = null)
+    {
+        var report = new RollbackReport();
+        Dictionary<long, ChangeRecord> journal;
+        try { journal = _journal.GetAll().ToDictionary(r => r.Id); }
+        catch (Exception ex)
         {
-            // Если ту же настройку позже изменило исправление, которое не откатывается, — не трогаем значение.
-            bool superseded = allActive.Any(o => o.Id > rec.Id && !ids.Contains(o.Id) && o.Type == rec.Type
-                                                 && string.Equals(o.Target, rec.Target, StringComparison.OrdinalIgnoreCase));
+            report.Errors.Add($"Не удалось прочитать журнал до отката: {ex.Message}");
+            return report;
+        }
+        if (requested is not null && requested.Any(r => !journal.TryGetValue(r.Id, out var saved) || !SameChange(r, saved)))
+        {
+            report.Errors.Add("Откат не начат: выбранные записи не совпадают с журналом. Обновите историю.");
+            return report;
+        }
+
+        var pending = new List<Pending>();
+        var targets = journal.Values.Where(r => !r.RolledBack)
+            .GroupBy(r => r.Type)
+            .SelectMany(g => g.GroupBy(r => r.Target, StringComparer.OrdinalIgnoreCase))
+            .Select(g => (Active: g, Remove: g.Where(selected).OrderByDescending(r => r.Id).ToList()))
+            .Where(s => s.Remove.Count != 0)
+            .OrderByDescending(s => s.Remove[0].Id);
+
+        foreach (var (active, remove) in targets)
+        {
+            var top = active.MaxBy(r => r.Id)!;
             try
             {
-                if (!superseded && ChangedExternally(rec))
+                // Сверяемся только с верхним слоем. При конфликте/ошибке нельзя продолжить со старого
+                // слоя: его After может случайно совпасть с новым выбором пользователя.
+                var backend = _backends.Get(top.Type);
+                if (!backend.IsCurrent(top.Target, top.After))
                 {
-                    report.SkippedChangedExternally.Add(rec);
-                    _journal.MarkRolledBack(rec.Id, DateTimeOffset.Now);
+                    report.SkippedChangedExternally.AddRange(remove);
                     continue;
                 }
-                if (superseded)
-                    report.SkippedSupersededBy.Add(rec);
-                else
-                    _backends.Get(rec.Type).Write(rec.Target, rec.Before);
-                _journal.MarkRolledBack(rec.Id, DateTimeOffset.Now);
-                if (!superseded) report.Restored.Add(rec);
+                var value = selected(top)
+                    ? Destination(top, active, selected, journal) ?? throw new InvalidDataException("Неизвестно исходное значение.")
+                    : null;
+                if (value is not null && !backend.SameValue(top.After, value))
+                {
+                    backend.Write(top.Target, value);
+                    if (!backend.IsCurrent(top.Target, value))
+                        throw new IOException("Повторное чтение не подтвердило откат.");
+                }
+
+                var receipt = new Pending(remove.Select(r => r.Id).ToArray(), DateTimeOffset.Now, value);
+                try { _journal.MarkRolledBack(receipt.Ids, receipt.At); }
+                catch (Exception ex)
+                {
+                    // Не повторяем запись в Windows и не продолжаем менять другие настройки без журнала.
+                    report.Errors.Add($"{top.FixId} {top.Type} {top.Target}: не удалось подтвердить запись отката в журнале: {ex.Message}");
+                    break;
+                }
+                pending.Add(receipt);
             }
             catch (Exception ex)
             {
-                report.Errors.Add($"{rec.FixId} {rec.Type} {rec.Target}: {ex.Message}");
+                report.Errors.Add($"{top.FixId} {top.Type} {top.Target}: {ex.Message}");
             }
         }
+        if (pending.Count > 0) ConfirmRetirements(report, journal, pending);
         return report;
     }
 
-    /// <summary>Текущее значение не равно ни тому, что поставил Opti, ни исходному: это чужой выбор, перезаписывать молча нельзя.</summary>
-    private bool ChangedExternally(ChangeRecord rec)
+    private void ConfirmRetirements(RollbackReport report, IReadOnlyDictionary<long, ChangeRecord> original,
+        IReadOnlyList<Pending> pending)
     {
-        if (rec.Type == ChangeType.File) return false;
-        try
+        // Один снимок на весь откат, не запрос полного журнала на каждую настройку.
+        // Успех требует и проверки значения, и подтверждения всех снятых слоёв этой настройки.
+        Dictionary<long, ChangeRecord> current;
+        try { current = _journal.GetAll().ToDictionary(r => r.Id); }
+        catch (Exception ex)
         {
-            var current = _backends.Get(rec.Type).Read(rec.Target);
-            return current != rec.After && current != rec.Before;
+            report.Errors.Add($"Откат не подтверждён: не удалось повторно прочитать журнал. {ex.Message}");
+            return;
         }
-        catch { return false; }   // не прочитать — поведение как раньше
+
+        foreach (var (ids, at, value) in pending)
+        {
+            if (ids.Any(id => !current.TryGetValue(id, out var saved) || !saved.RolledBack ||
+                saved.RolledBackAt != at || !SameChange(original[id], saved)))
+            {
+                var record = original[ids[0]];
+                report.Errors.Add($"{record.FixId} {record.Type} {record.Target}: журнал не подтвердил снятие всех выбранных записей.");
+                continue;
+            }
+            if (value is null)
+                report.SkippedSupersededBy.AddRange(ids.Select(id => current[id]));
+            else
+            {
+                // Список упорядочен по убыванию Id. Записано значение только верхнего слоя.
+                report.Restored.Add(current[ids[0]]);
+                report.RestoredValues.Add(ids[0], value);
+            }
+        }
+    }
+
+    private static StateValue Destination(ChangeRecord layer, IEnumerable<ChangeRecord> active,
+        Func<ChangeRecord, bool> selected, IReadOnlyDictionary<long, ChangeRecord> journal)
+    {
+        // Идём по исходным связям, в том числе через уже снятые слои. Иначе при откате A, затем B
+        // последовательность 0 → 1 → 2 воскресила бы уже снятую настройку A.
+        while (layer.ParentId is { } id)
+        {
+            if (id >= layer.Id || !journal.TryGetValue(id, out var parent) || parent.Type != layer.Type
+                || !parent.Target.Equals(layer.Target, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Нарушена цепочка изменений в журнале.");
+            if (!parent.RolledBack && !selected(parent)) return parent.After;
+            layer = parent;
+        }
+        if (layer.Previous is not null) return layer.Previous;
+
+        // В старом журнале есть только общий оригинал. Для выборочного отката нельзя доказать,
+        // что между двумя старыми записями не было ручной правки.
+        if (active.Any(r => r.Id < layer.Id && (!selected(r) || r.Before != layer.Before)))
+            throw new InvalidDataException("Старый журнал не хранит промежуточное значение. Нужен откат всей цепочки этой настройки.");
+        return layer.Before;
     }
 }

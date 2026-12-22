@@ -7,9 +7,10 @@ public sealed record CleanupDetail(string Text, string Path, long Bytes);
 
 public sealed class CleanupResult
 {
+    /// <summary>Сумма длин удалённых файлов, не изменение свободного места на томе.</summary>
     public long FreedBytes { get; set; }
     public int Deleted { get; set; }
-    /// <summary>Пропущено: файл занят, нет доступа или слишком новый.</summary>
+    /// <summary>Пропущено: файл занят, изменился или стал недоступен.</summary>
     public int Skipped { get; set; }
     public List<string> Errors { get; } = new();
 }
@@ -19,12 +20,16 @@ public interface ICleanupTarget
     string Id { get; }
     string Title { get; }
     string Description { get; }
-    /// <summary>Отмечено по умолчанию: безопасно и не влияет ни на что, кроме места.</summary>
+    /// <summary>Начальный выбор в списке. Не заменяет согласие на удаление.</summary>
     bool DefaultSelected { get; }
     /// <summary>О чём предупредить перед очисткой (null — нечего).</summary>
     string? Caution { get; }
     /// <summary>Очистку делает Windows (например, Windows.old) — открываем параметры.</summary>
     string? ManualUri { get; }
+    /// <summary>Только для просмотра. Отсутствие адреса для открытия не превращает пункт в цель удаления.</summary>
+    bool IsManual => ManualUri is not null;
+    /// <summary>Существует измеримая категория, а не только ссылка для ручной проверки.</summary>
+    bool CanEstimate => true;
     Task<CleanupEstimate> EstimateAsync(CancellationToken ct = default);
     Task<CleanupResult> CleanAsync(CancellationToken ct = default);
     /// <summary>Порог, после которого показывается рекомендация WarnText (например, «Загрузки» больше 5 ГБ).</summary>
@@ -38,7 +43,8 @@ public interface ICleanupTarget
 
 /// <summary>
 /// Бережная очистка папки: только файлы старше minAge, ссылки (symlink/junction) не обходятся,
-/// занятые и защищённые файлы пропускаются, корневые папки не удаляются.
+/// занятые и защищённые файлы пропускаются. После оценки удаляем только проверенные файлы
+/// из её одноразового списка. Папки не удаляем, даже если они пусты.
 /// </summary>
 public sealed class FolderCleanupTarget : ICleanupTarget
 {
@@ -47,8 +53,21 @@ public sealed class FolderCleanupTarget : ICleanupTarget
     private readonly Func<string, bool>? _fileFilter;
     private readonly bool _recursive;
 
+    // Оцениваются сразу несколько категорий. Ограничиваем и число записей, и память под пути:
+    // незавершённая оценка не разрешает удаление, даже частичное.
+    private const int MaxFiles = 100_000, MaxPathChars = 16_000_000;
+    private const FileAttributes Excluded = FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.ReadOnly;
+    private readonly object _gate = new();
+    private CleanupEstimate? _issuedPreview;
+    private Dictionary<string, FileStamp>? _preview;
+    private readonly record struct FileStamp(string Root, long Bytes, DateTime Created, DateTime Written, FileAttributes Attributes)
+    {
+        public static FileStamp Read(string root, FileInfo file) =>
+            new(root, file.Length, file.CreationTimeUtc, file.LastWriteTimeUtc, file.Attributes);
+    }
+
     public FolderCleanupTarget(string id, string title, string description, Func<IEnumerable<string>> roots, TimeSpan minAge,
-        bool defaultSelected = true, string? caution = null, Func<string, bool>? fileFilter = null, bool recursive = true)
+        bool defaultSelected = false, string? caution = null, Func<string, bool>? fileFilter = null, bool recursive = true)
     {
         Id = id; Title = title; Description = description; _roots = roots; _minAge = minAge;
         DefaultSelected = defaultSelected; Caution = caution; _fileFilter = fileFilter; _recursive = recursive;
@@ -62,12 +81,43 @@ public sealed class FolderCleanupTarget : ICleanupTarget
     public string? ManualUri => null;
     public DateTime Now { get; init; } = DateTime.UtcNow;
 
-    private IEnumerable<string> SafeRoots() => _roots().Where(r => !string.IsNullOrWhiteSpace(r) && Directory.Exists(r) && IsSafeRoot(r)).Distinct(StringComparer.OrdinalIgnoreCase);
+    private IEnumerable<string> SafeRoots() =>
+        _roots().Select(VerifiedRoot).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Защита от ошибок конфигурации: не корень диска, не сама папка Windows/профиля/Program Files.</summary>
-    public static bool IsSafeRoot(string path)
+    public static bool IsSafeRoot(string path) => VerifiedRoot(path) is not null;
+
+    private static string? VerifiedRoot(string path)
     {
-        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return null;
+        try
+        {
+            var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal) || !AllowedRoot(full)) return null;
+            return DirectoryWithoutLinks(full) ? full : null;
+        }
+        catch (Exception ex) when (PathUnavailable(ex)) { return null; }
+    }
+
+    private static bool PathUnavailable(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException;
+
+    // AttributesToSkip защищает только потомков, а сам корень или его родитель может быть junction.
+    // Проверяем сверху вниз, не запрашивая метаданные внутри уже обнаруженной ссылки.
+    private static bool DirectoryWithoutLinks(string path)
+    {
+        var parents = new Stack<DirectoryInfo>();
+        for (var dir = new DirectoryInfo(path); dir is not null; dir = dir.Parent) parents.Push(dir);
+        foreach (var dir in parents)
+        {
+            var attr = File.GetAttributes(dir.FullName);
+            if ((attr & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Не корень диска, не сама папка Windows/профиля/Program Files.</summary>
+    private static bool AllowedRoot(string full)
+    {
         var dangerous = new[]
         {
             Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
@@ -86,80 +136,123 @@ public sealed class FolderCleanupTarget : ICleanupTarget
         return full.Count(c => c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar) >= 2;
     }
 
-    private IEnumerable<FileInfo> Candidates(string root)
+    private IEnumerable<FileInfo> Candidates(string root, CancellationToken ct)
     {
         var opts = new EnumerationOptions
         {
             RecurseSubdirectories = _recursive,
             IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System,
+            AttributesToSkip = Excluded,
             ReturnSpecialDirectories = false,
         };
-        IEnumerable<string> files;
-        try { files = Directory.EnumerateFiles(root, "*", opts); }
-        catch { yield break; }
         var cutoff = Now - _minAge;
-        foreach (var f in files)
+        foreach (var f in Directory.EnumerateFiles(root, "*", opts))
         {
-            FileInfo fi;
-            try { fi = new FileInfo(f); if (!fi.Exists) continue; }
-            catch { continue; }
+            ct.ThrowIfCancellationRequested();
+            var fi = new FileInfo(f);
+            if (!fi.Exists || (fi.Attributes & opts.AttributesToSkip) != 0) continue;
             if (_fileFilter is not null && !_fileFilter(fi.FullName)) continue;
             if (fi.LastWriteTimeUtc > cutoff) continue;
             yield return fi;
         }
     }
 
-    public Task<CleanupEstimate> EstimateAsync(CancellationToken ct = default) => Task.Run(() =>
+    private Dictionary<string, FileStamp> Capture(CancellationToken ct)
     {
-        long bytes = 0; int files = 0;
-        foreach (var root in SafeRoots())
-            foreach (var fi in Candidates(root))
-            {
-                ct.ThrowIfCancellationRequested();
-                try { bytes += fi.Length; files++; } catch { }
-            }
-        return new CleanupEstimate(bytes, files);
-    }, ct);
-
-    public Task<CleanupResult> CleanAsync(CancellationToken ct = default) => Task.Run(() =>
-    {
-        var result = new CleanupResult();
+        var list = new Dictionary<string, FileStamp>(StringComparer.Ordinal);
+        int pathChars = 0;
+        ct.ThrowIfCancellationRequested();
         foreach (var root in SafeRoots())
         {
-            foreach (var fi in Candidates(root).ToList())
+            ct.ThrowIfCancellationRequested();
+            foreach (var fi in Candidates(root, ct))
+            {
+                if (!list.TryAdd(fi.FullName, FileStamp.Read(root, fi))) continue;
+                pathChars += fi.FullName.Length;
+                if (list.Count > MaxFiles || pathChars > MaxPathChars)
+                    throw new InvalidDataException("Слишком много файлов для безопасной оценки категории.");
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        return list;
+    }
+
+    public Task<CleanupEstimate> EstimateAsync(CancellationToken ct = default) => Task.Run(() =>
+    {
+        lock (_gate)
+        {
+            _issuedPreview = null; // Старая оценка недействительна даже при отмене или ошибке пересчёта.
+            _preview = null;
+            var files = Capture(ct);
+            var estimate = new CleanupEstimate(files.Values.Sum(f => f.Bytes), files.Count);
+            _preview = files;
+            _issuedPreview = estimate;
+            return estimate;
+        }
+    });
+
+    // Сумма и число файлов не идентифицируют список. Даже совпадающий по значению
+    // новый замер нельзя использовать вместо того, который подтвердил пользователь.
+    public bool IsCurrentPreview(CleanupEstimate? estimate)
+    {
+        lock (_gate) return estimate is not null && ReferenceEquals(estimate, _issuedPreview);
+    }
+
+    // Вызов через общий интерфейс не передаёт подтверждённый список. Никогда не
+    // строим список на лету и не считаем последнее сканирование разрешением.
+    public Task<CleanupResult> CleanAsync(CancellationToken ct = default) =>
+        Task.FromResult(new CleanupResult { Errors = { "Подтвердите показанный список перед удалением." } });
+
+    public Task<CleanupResult> CleanPreviewAsync(CleanupEstimate approved, CancellationToken ct = default) => Task.Run(() =>
+    {
+        lock (_gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = new CleanupResult();
+            if (_preview is not { } files || !ReferenceEquals(approved, _issuedPreview))
+            {
+                result.Errors.Add("Заново оцените категорию и подтвердите удаление.");
+                return result;
+            }
+            _preview = null;
+            _issuedPreview = null;
+            if (files.Count == 0) return result;
+
+            HashSet<string> currentRoots;
+            try { currentRoots = SafeRoots().ToHashSet(StringComparer.Ordinal); }
+            catch (Exception ex) when (PathUnavailable(ex))
+            {
+                result.Skipped = files.Count;
+                result.Errors.Add("Не удалось повторно проверить папки категории.");
+                return result;
+            }
+
+            foreach (var (path, stamp) in files)
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    long len = fi.Length;
-                    if (fi.IsReadOnly) fi.IsReadOnly = false;
+                    var fi = new FileInfo(path);
+                    // Это проверка по пути и метаданным, не атомарная проверка файлового
+                    // идентификатора. Не открываем содержимое файлов и не обходим новые папки.
+                    if (!currentRoots.Contains(stamp.Root) ||
+                        (_fileFilter is not null && !_fileFilter(path)) ||
+                        !DirectoryWithoutLinks(fi.DirectoryName!) || !fi.Exists ||
+                        (fi.Attributes & Excluded) != 0 || FileStamp.Read(stamp.Root, fi) != stamp)
+                    {
+                        result.Skipped++;
+                        continue;
+                    }
+                    ct.ThrowIfCancellationRequested();
                     fi.Delete();
-                    result.FreedBytes += len;
+                    result.FreedBytes += stamp.Bytes;
                     result.Deleted++;
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { result.Skipped++; }
+                catch (Exception ex) when (PathUnavailable(ex)) { result.Skipped++; }
             }
-            if (_recursive) RemoveEmptyDirectories(root, isRoot: true);
+            return result;
         }
-        return result;
-    }, ct);
-
-    private void RemoveEmptyDirectories(string dir, bool isRoot)
-    {
-        try
-        {
-            foreach (var sub in Directory.EnumerateDirectories(dir))
-            {
-                var info = new DirectoryInfo(sub);
-                if ((info.Attributes & FileAttributes.ReparsePoint) != 0) continue; // ссылки не трогаем
-                RemoveEmptyDirectories(sub, isRoot: false);
-            }
-            if (!isRoot && !Directory.EnumerateFileSystemEntries(dir).Any() && Directory.GetLastWriteTimeUtc(dir) <= Now - _minAge)
-                Directory.Delete(dir);
-        }
-        catch { /* занято или нет доступа */ }
-    }
+    });
 }
 
 /// <summary>Цель, которую очищает сама Windows: показываем размер и открываем нужный раздел параметров.</summary>
@@ -185,19 +278,32 @@ public sealed class ManualCleanupTarget : ICleanupTarget
     public string Title { get; }
     public string Description { get; }
     public bool DefaultSelected => false;
+    public bool IsManual => true;
     public string? Caution => null;
     public string? ManualUri => _uri?.Invoke() ?? _staticUri;
 
-    public Task<CleanupEstimate> EstimateAsync(CancellationToken ct = default) => Task.Run(() =>
+    public Task<CleanupEstimate> EstimateAsync(CancellationToken ct = default) => Task.Run(async () =>
     {
-        long bytes = 0; int files = 0;
-        var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        foreach (var p in _paths().Where(Directory.Exists))
-            foreach (var f in Directory.EnumerateFiles(p, "*", opts))
-            {
-                ct.ThrowIfCancellationRequested();
-                try { bytes += new FileInfo(f).Length; files++; } catch { }
-            }
+        long bytes = 0;
+        int files = 0;
+        bool measured = false;
+        foreach (var path in _paths())
+        {
+            ct.ThrowIfCancellationRequested();
+            // Путь из каталога, не текст из поля ввода: не подменяем его при снятии кавычек и пробелов.
+            if (string.IsNullOrWhiteSpace(path) || path != path.Trim() || !Path.IsPathFullyQualified(path))
+                throw new InvalidDataException("Не удалось определить папку для оценки.");
+
+            var scan = await SpaceScanner.ScanAsync(path, ct).ConfigureAwait(false);
+            // У этой категории нет подписи «частично»: нельзя выдать неполную сумму за размер папки.
+            if (scan.LimitReached || scan.Skipped != 0)
+                throw new InvalidDataException("Не удалось полностью оценить папку.");
+            bytes = checked(bytes + scan.Bytes);
+            files = checked(files + scan.FileCount);
+            measured = true;
+        }
+        ct.ThrowIfCancellationRequested();
+        if (!measured) throw new InvalidDataException("Нет папок для оценки.");
         return new CleanupEstimate(bytes, files);
     }, ct);
 
@@ -224,6 +330,7 @@ public sealed class LargeFilesTarget : ICleanupTarget
     public string Title { get; }
     public string Description { get; }
     public bool DefaultSelected => false;
+    public bool IsManual => true;
     public string? Caution => null;
     public string? ManualUri => _details.Count > 0 ? Path.GetDirectoryName(_details[0].Path) : _roots().FirstOrDefault(Directory.Exists);
     public string ManualActionText => "Открыть папку";

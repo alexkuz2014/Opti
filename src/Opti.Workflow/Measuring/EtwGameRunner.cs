@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using Opti.Measure.Capture;
 using Opti.Measure.Stats;
@@ -12,22 +13,24 @@ public sealed class EtwGameRunner : IMeasureRunner
 
     public async Task<MeasurementRun> RunAsync(MeasureRequest req, IProgress<MeasureProgress>? progress = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        var total = GameCaptureEvidence.TotalSeconds(req);
+        var target = GameCaptureEvidence.RequestedExe(req);
         using var cap = new EtwPresentCapture();
         cap.Start();
         var probe = new ThrottleProbe();
-        var total = req.DurationSec + req.WarmupSec;
-        var started = DateTime.UtcNow;
+        var clock = Stopwatch.StartNew();
         try
         {
             int tick = 0;
-            while ((DateTime.UtcNow - started).TotalSeconds < total)
+            while (clock.Elapsed.TotalSeconds < total)
             {
                 await Task.Delay(500, ct);
-                var elapsed = (DateTime.UtcNow - started).TotalSeconds;
+                var elapsed = clock.Elapsed.TotalSeconds;
                 if (++tick % 10 == 0) probe.SampleInBackground();
                 if (progress is not null)
                 {
-                    var guess = cap.GuessGameProcess(req.ProcessName);
+                    var guess = cap.GuessGameProcess(target);
                     var recent = guess is null ? new List<double>() : MeasurementRun.FromTimestamps(cap.GetTimestamps(guess.Pid).TakeLast(600).ToList());
                     progress.Report(new MeasureProgress(elapsed, total, recent, guess?.Name, elapsed < req.WarmupSec));
                 }
@@ -35,17 +38,13 @@ public sealed class EtwGameRunner : IMeasureRunner
         }
         finally { cap.Stop(); }
 
-        var proc = cap.GuessGameProcess(req.ProcessName)
+        ct.ThrowIfCancellationRequested();
+        var proc = cap.GuessGameProcess(target, out bool multipleStreams)
                    ?? throw new InvalidOperationException("Не найдено ни одного процесса, выводящего кадры. Игра запущена и находится на экране?");
-        var frames = MeasurementRun.TrimWarmup(MeasurementRun.FromTimestamps(cap.GetTimestamps(proc.Pid)), req.WarmupSec);
-        var run = new MeasurementRun
-        {
-            Label = req.Label,
-            FrameTimesMs = frames,
-            ThermalThrottled = probe.Throttled,
-            Conditions = MeasureConditions.Capture(proc.Name, req.Scenario),
-            Source = "ETW",
-        };
+        var run = GameCaptureEvidence.FromEtw(req, proc, cap.GetTimestamps(proc.Pid), MeasureConditions.Capture,
+            multipleStreams, traceDrained: cap.DrainedAfterStop);
+        ct.ThrowIfCancellationRequested();
+        run.ThermalThrottled = probe.Throttled;
         if (probe.Reason is not null) run.Warnings.Add(probe.Reason);
         return run;
     }

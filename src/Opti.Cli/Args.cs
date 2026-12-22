@@ -9,7 +9,8 @@ public sealed class Args
 
     public Args(string[] argv)
     {
-        bool hasCommand = argv.Length > 0 && !argv[0].StartsWith("--");
+        bool hasCommand = argv.Length > 0 && (!argv[0].StartsWith("--")
+            || argv[0].Equals("--version", StringComparison.OrdinalIgnoreCase));
         Command = hasCommand ? argv[0].ToLowerInvariant() : "help";
         for (int i = hasCommand ? 1 : 0; i < argv.Length; i++)
         {
@@ -28,5 +29,6 @@ public sealed class Args
     public string? Get(string key) => _opts.TryGetValue(key, out var v) ? v[^1] : null;
     public IReadOnlyList<string> GetAll(string key) => _opts.TryGetValue(key, out var v) ? v : Array.Empty<string>();
     public bool Has(string key) => _opts.ContainsKey(key);
+    public bool Enabled(string key) => bool.TryParse(Get(key), out var value) && value;
     public int GetInt(string key, int def) => int.TryParse(Get(key), out var v) ? v : def;
 }

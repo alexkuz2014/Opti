@@ -1,62 +1,153 @@
 <UserControl x:Class="Opti.App.Views.StutterView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
-            <TextBlock Text="Фризы" Style="{StaticResource PageTitle}"/>
-            <TextBlock Style="{StaticResource Secondary}" MaxWidth="700" HorizontalAlignment="Left"
-                       Text="Когда игра или Windows подлагивает, Opti минуту наблюдает за системой и называет причину: драйвер, который надолго занимает процессор, перегруженный диск, нехватку памяти или фоновую программу. Ничего не меняется."/>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Результат проверки и ручные шаги">
+            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+                <TextBlock Text="Фризы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+                <TextBlock Style="{StaticResource Secondary}"
+                           Text="Проверка показывает нагрузку на систему и паузы тестового потока. Она не измеряет FPS и не устанавливает причину рывков. Настройки не меняются."/>
 
-            <Border Style="{StaticResource Card}" Margin="0,20,0,8" Padding="20,18">
-                <StackPanel>
-                    <TextBlock Text="Запустите проверку и играйте или работайте как обычно. Лучше нажать, когда уже подлагивает." Style="{StaticResource Body}"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                        <Button Style="{StaticResource AccentButton}" Content="Проверить фризы (1 минута)" Command="{Binding StartCommand}"/>
-                        <Button Content="Остановить" Command="{Binding CancelCommand}" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"/>
-                    </StackPanel>
-                    <ProgressBar Value="{Binding Progress, Mode=OneWay}" Maximum="100" Height="4" Margin="0,14,0,0" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"/>
-                    <TextBlock Text="{Binding Status}" Style="{StaticResource Caption}" Margin="0,8,0,0" Visibility="{Binding Status, Converter={StaticResource StrToVis}}"/>
-                    <TextBlock Text="Недоступно на этом компьютере." Style="{StaticResource Caption}" Margin="0,8,0,0" Visibility="{Binding IsAvailable, Converter={StaticResource InvBoolToVis}}"/>
+                <!-- После отмены или сбоя может быть пояснение, но нет записи и показаний. -->
+                <StackPanel Margin="0,18,0,0" Visibility="{Binding Headline, Converter={StaticResource StrToVis}}">
+                    <TextBlock Text="{Binding Headline}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" AutomationProperties.HeadingLevel="Level2"
+                               AutomationProperties.HelpText="{Binding Summary}" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock Text="{Binding CaptureText}" Style="{StaticResource Strong}" Margin="0,0,0,6"
+                               Visibility="{Binding CaptureText, Converter={StaticResource StrToVis}}"/>
+                    <ItemsControl ItemsSource="{Binding Sources}" AutomationProperties.Name="Показания и полнота записи по источникам">
+                        <ItemsControl.Template>
+                            <ControlTemplate TargetType="ItemsControl">
+                                <StackPanel>
+                                    <TextBlock x:Name="CoverageHint" Style="{StaticResource Body}" Margin="0,0,0,10"
+                                               Text="Сверьте длительность записи и число удачных опросов. Пропуск в данных не равен нулю. Один пик не доказывает нехватку мощности ПК."/>
+                                    <ItemsPresenter/>
+                                </StackPanel>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="HasItems" Value="False">
+                                        <Setter TargetName="CoverageHint" Property="Visibility" Value="Collapsed"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </ItemsControl.Template>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource Card}" Padding="14,10">
+                                    <StackPanel>
+                                        <WrapPanel>
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" Margin="0,0,12,0"
+                                                       VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
+                                            <Border Style="{StaticResource Tag}" Background="{Binding Tone, Converter={StaticResource ToneToSoft}}"
+                                                    Visibility="{Binding Incomplete, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="неполные данные" Style="{StaticResource TagText}"/>
+                                            </Border>
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding Reading}" Style="{StaticResource Body}" Margin="0,4,0,0"/>
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Border Style="{StaticResource Callout}" Margin="0,6,0,0" Background="{Binding Source=accent, Converter={StaticResource ToneToSoft}}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding NextStep, Converter={StaticResource StrToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="Что дальше" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                            <TextBlock Text="{Binding NextStep}" Style="{StaticResource Body}" Margin="0,3,0,0"/>
+                            <Button Content="Настройки фона в игре" Command="{Binding OpenGamePolicyCommand}"
+                                    Visibility="{Binding HasGamePressure, Converter={StaticResource BoolToVis}}"
+                                    HorizontalAlignment="Left" MinHeight="40" Margin="0,8,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.HelpText="Открыть настройки без включения или изменения режима."/>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
-            </Border>
 
-            <TextBlock Text="{Binding Summary}" Style="{StaticResource Body}" Margin="0,12,0,0" Visibility="{Binding Summary, Converter={StaticResource StrToVis}}"/>
+                <StackPanel Visibility="{Binding HasFindings, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="Наблюдения" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2" Margin="0,20,0,4"/>
+                    <TextBlock Text="Метка показывает приоритет проверки, а не уверенность в причине." Style="{StaticResource Secondary}"/>
+                    <ItemsControl ItemsSource="{Binding Findings}" Margin="0,10,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch" IsExpanded="True" AutomationProperties.Name="{Binding Title}">
+                                    <Expander.Header>
+                                        <DockPanel>
+                                            <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
+                                            <WrapPanel>
+                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" Margin="0,0,12,0"
+                                                           VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
+                                                <Border Style="{StaticResource Tag}" Background="{Binding Color, Converter={StaticResource ToneToSoft}}">
+                                                    <TextBlock Text="{Binding SeverityText}" Style="{StaticResource TagText}" Foreground="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
+                                                </Border>
+                                            </WrapPanel>
+                                        </DockPanel>
+                                    </Expander.Header>
+                                    <StackPanel Margin="18,4,0,4">
+                                        <ItemsControl ItemsSource="{Binding Evidence}" Margin="0,0,0,8" AutomationProperties.Name="Показания">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" Style="{StaticResource Mono}" TextWrapping="Wrap" Margin="0,2"
+                                                               FontSize="13" LineHeight="19" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Text="{Binding Explanation}" Style="{StaticResource Body}"/>
+                                        <TextBlock Text="Как перепроверить" Style="{StaticResource Strong}" Margin="0,12,0,4" AutomationProperties.HeadingLevel="Level4"/>
+                                        <ItemsControl ItemsSource="{Binding ManualSteps}" AutomationProperties.Name="Ручная проверка">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="10" Margin="0,0,8,0" VerticalAlignment="Top" Padding="0,4,0,0"/>
+                                                        <TextBlock Text="{Binding}" Style="{StaticResource Body}" TextWrapping="Wrap"/>
+                                                    </DockPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Expander>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+                    <StackPanel>
+                        <TextBlock Text="Как провести проверку" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0"
+                                   Text="Запустите проверку перед сценой, в которой возникают рывки. Играйте как обычно и отметьте, в какой момент заметили паузу."/>
+                        <TextBlock Text="Для сравнения запишите показания до повтора. При новом запуске прошлые результаты исчезнут с экрана."
+                                   Style="{StaticResource Secondary}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
 
-            <ItemsControl ItemsSource="{Binding Findings}" Margin="0,16,0,0">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch" IsExpanded="True">
-                            <Expander.Header>
-                                <DockPanel>
-                                    <Border DockPanel.Dock="Right" Style="{StaticResource Tag}" Margin="12,0,0,0" Background="{Binding Color, Converter={StaticResource ToneToSoft}}">
-                                        <TextBlock Text="{Binding SeverityText}" Style="{StaticResource TagText}" Foreground="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
-                                    </Border>
-                                    <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
-                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                </DockPanel>
-                            </Expander.Header>
-                            <StackPanel Margin="18,4,0,4">
-                                <TextBlock Text="{Binding Explanation}" Style="{StaticResource Body}"/>
-                                <ItemsControl ItemsSource="{Binding Evidence}" Margin="0,10,0,0">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate><TextBlock Text="{Binding}" Style="{StaticResource Mono}" TextWrapping="Wrap"/></DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <ItemsControl ItemsSource="{Binding ManualSteps}" Margin="0,10,0,0">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <DockPanel Margin="0,2">
-                                                <TextBlock Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="10" Margin="0,0,8,0" VerticalAlignment="Top" Padding="0,4,0,0"/>
-                                                <TextBlock Text="{Binding}" Style="{StaticResource Body}"/>
-                                            </DockPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </Expander>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </StackPanel>
-    </ScrollViewer>
+        <!-- Остановка доступна и при прокрутке. Частый Status не дублируется в живой области. -->
+        <Border Grid.Row="1" Style="{StaticResource ActionBar}">
+            <StackPanel MaxWidth="{StaticResource ContentMaxWidth}">
+                <TextBlock Text="{Binding Status}" Style="{StaticResource Strong}" Margin="0,0,0,8"
+                           Visibility="{Binding Status, Converter={StaticResource StrToVis}}"/>
+                <ProgressBar Value="{Binding Progress, Mode=OneWay}" Maximum="100" Height="5" Margin="0,0,0,8"
+                             IsIndeterminate="{Binding IsStopping}" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
+                             AutomationProperties.Name="Ход опроса системы"/>
+                <TextBlock Text="Источник системных показаний недоступен. Проверка не запущена." Style="{StaticResource Strong}"
+                           Margin="0,0,0,8" Visibility="{Binding IsAvailable, Converter={StaticResource InvBoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
+                <WrapPanel HorizontalAlignment="Right">
+                    <Button Content="Остановить проверку" Command="{Binding CancelCommand}" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
+                            MinHeight="40" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Отменить текущую проверку. Неполный результат не сохраняется."
+                            ToolTip="Остановка отменяет текущую проверку. Неполный результат не сохраняется."/>
+                    <Button Content="Проверить доступность" Command="{Binding CheckAvailabilityCommand}"
+                            MinHeight="40" Margin="0,4,12,0" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Только проверка доступности источника, без запуска замера."
+                            Visibility="{Binding IsAvailable, Converter={StaticResource InvBoolToVis}}"/>
+                    <Button Style="{StaticResource AccentButton}" Content="{Binding StartText}" Command="{Binding StartCommand}"
+                            Visibility="{Binding IsRunning, Converter={StaticResource InvBoolToVis}}" Margin="0,4,0,0" MinHeight="40"
+                            AutomationProperties.HelpText="Запишите нужные показания до повтора. Новый запуск очищает предыдущий результат на экране."/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
 </UserControl>

@@ -21,13 +21,13 @@ public sealed class EtwPresentCapture : IDisposable
     private const int DxgiPresentStart = 42;
     private const int D3D9PresentStart = 1;
 
-    private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
-        { "dwm", "explorer", "obs64", "discord", "steamwebhelper", "msedgewebview2", "chrome", "msedge", "firefox", "Opti", "Opti.Dev", "opti" };
-
     private readonly object _lock = new();
-    private readonly Dictionary<int, List<double>> _presents = new();
+    private readonly PresentEventLog _presents = new();
     private TraceEventSession? _session;
-    private Task? _pump;
+    private Task<bool>? _pump;
+
+    /// <summary>Подтверждены остановка сессии и завершение чтения в пределах времени ожидания.</summary>
+    public bool DrainedAfterStop { get; private set; }
 
     public string SessionName { get; } = "Opti-Present-" + Environment.ProcessId;
 
@@ -35,6 +35,7 @@ public sealed class EtwPresentCapture : IDisposable
     {
         if (!(TraceEventSession.IsElevated() ?? false))
             throw new UnauthorizedAccessException("Для замера кадров через ETW нужны права администратора.");
+        DrainedAfterStop = false;
         _session = new TraceEventSession(SessionName) { StopOnDispose = true };
         _session.EnableProvider(DxgiProvider, TraceEventLevel.Informational);
         _session.EnableProvider(D3D9Provider, TraceEventLevel.Informational);
@@ -48,38 +49,33 @@ public sealed class EtwPresentCapture : IDisposable
         bool present = (e.ProviderGuid == DxgiProvider && (int)e.ID == DxgiPresentStart)
                        || (e.ProviderGuid == D3D9Provider && (int)e.ID == D3D9PresentStart);
         if (!present) return;
-        lock (_lock)
-        {
-            if (!_presents.TryGetValue(e.ProcessID, out var list)) _presents[e.ProcessID] = list = new List<double>(8192);
-            list.Add(e.TimeStampRelativeMSec);
-        }
+        lock (_lock) _presents.Record(e.ProcessID, e.ProviderGuid, e.TimeStampRelativeMSec);
     }
 
     public void Stop()
     {
-        _session?.Stop();
-        _pump?.Wait(TimeSpan.FromSeconds(5));
+        DrainedAfterStop = _session is { } session &&
+            PresentEventLog.StopAndDrain(_pump, () => session.Stop(), TimeSpan.FromSeconds(5));
     }
 
+    /// <summary>Порядок — по активности процесса, Presents — число событий в его основной последовательности.</summary>
     public IReadOnlyList<PresentProcessStats> GetProcesses()
     {
-        lock (_lock)
-            return _presents.Select(kv => new PresentProcessStats(kv.Key, ProcessName(kv.Key), kv.Value.Count))
-                .OrderByDescending(p => p.Presents).ToList();
+        lock (_lock) return _presents.GetProcesses(ProcessName);
     }
 
     /// <summary>Процесс игры: больше всего кадров, исключая DWM, браузеры, OBS и т. п.</summary>
-    public PresentProcessStats? GuessGameProcess(string? preferredName = null)
+    public PresentProcessStats? GuessGameProcess(string? preferredName = null) => GuessGameProcess(preferredName, out _);
+
+    /// <summary>Отмечает разные PID с одним именем и разные провайдеры Present в выбранном PID.</summary>
+    public PresentProcessStats? GuessGameProcess(string? preferredName, out bool multipleStreams)
     {
-        var procs = GetProcesses();
-        if (preferredName is not null)
-            return procs.FirstOrDefault(p => p.Name.Equals(Path.GetFileNameWithoutExtension(preferredName), StringComparison.OrdinalIgnoreCase));
-        return procs.FirstOrDefault(p => !IgnoredProcesses.Contains(p.Name));
+        lock (_lock) return _presents.GuessGameProcess(preferredName, ProcessName, out multipleStreams);
     }
 
     public List<double> GetTimestamps(int pid)
     {
-        lock (_lock) return _presents.TryGetValue(pid, out var l) ? new List<double>(l) : new List<double>();
+        lock (_lock) return _presents.GetTimestamps(pid);
     }
 
     private static string ProcessName(int pid)
@@ -88,4 +84,58 @@ public sealed class EtwPresentCapture : IDisposable
     }
 
     public void Dispose() => _session?.Dispose();
+}
+
+/// <summary>Разделяет известные источники. Несколько цепочек одного провайдера в одном PID здесь неразличимы.</summary>
+internal sealed class PresentEventLog
+{
+    private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
+        { "dwm", "explorer", "obs64", "discord", "steamwebhelper", "msedgewebview2", "chrome", "msedge", "firefox", "Opti", "Opti.Dev", "opti" };
+
+    private readonly Dictionary<int, Dictionary<Guid, List<double>>> _presents = new();
+    // Только явно запрошенные имена этой записи: PID первого совпадения, null при неоднозначности.
+    private readonly Dictionary<string, int?> _requestedPids = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool StopAndDrain(Task<bool>? pump, Func<bool> stop, TimeSpan timeout)
+    {
+        bool stopped = stop();
+        // Даже если Stop не подтверждён, дожидаемся читателя как раньше.
+        // Wait сообщает о завершении задачи, а её результат — об окончании чтения без прерывания.
+        return pump is not null && pump.Wait(timeout) && pump.Result && stopped;
+    }
+
+    internal void Record(int pid, Guid provider, double timestampMs)
+    {
+        if (!_presents.TryGetValue(pid, out var streams)) _presents[pid] = streams = new();
+        if (!streams.TryGetValue(provider, out var list)) streams[provider] = list = new List<double>(8192);
+        list.Add(timestampMs);
+    }
+
+    private static List<double> Primary(Dictionary<Guid, List<double>> streams) => streams.Values.MaxBy(s => s.Count)!;
+
+    // Сохраняем порядок автоматического выбора PID, не складывая кадры разных провайдеров для замера.
+    internal IReadOnlyList<PresentProcessStats> GetProcesses(Func<int, string> processName) =>
+        _presents.OrderByDescending(kv => kv.Value.Values.Sum(s => (long)s.Count))
+            .Select(kv => new PresentProcessStats(kv.Key, processName(kv.Key), Primary(kv.Value).Count)).ToList();
+
+    internal PresentProcessStats? GuessGameProcess(string? preferredName, Func<int, string> processName, out bool multipleStreams)
+    {
+        var procs = GetProcesses(processName);
+        var name = Path.GetFileNameWithoutExtension(preferredName);
+        var game = procs.FirstOrDefault(p => name is null ? !IgnoredProcesses.Contains(p.Name)
+            : p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        multipleStreams = game is not null && (_presents[game.Pid].Count > 1 ||
+            procs.Any(p => p.Pid != game.Pid && p.Name.Equals(game.Name, StringComparison.OrdinalIgnoreCase)));
+        // Завершившийся процесс позже может отображаться как «pid …». Прежние наблюдения
+        // не заменяют поиск по текущему имени, но уже замеченный конфликт остаётся до конца записи.
+        if (name is not null && game is not null)
+        {
+            if (_requestedPids.TryGetValue(name, out var seen) && seen != game.Pid) multipleStreams = true;
+            _requestedPids[name] = multipleStreams ? null : game.Pid;
+        }
+        return game;
+    }
+
+    internal List<double> GetTimestamps(int pid) =>
+        _presents.TryGetValue(pid, out var streams) ? new List<double>(Primary(streams)) : new();
 }

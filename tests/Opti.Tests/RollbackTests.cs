@@ -16,6 +16,7 @@ public class RollbackTests
         // «Реальное» состояние машины до Opti
         map[ChangeType.PowerSetting].Seed(Targets.ActiveScheme, StateValue.Str("381b4222-f694-41f0-9685-ff5bb260df2e"));
         map[ChangeType.Registry].Seed(Targets.Reg(MpoResetFix.Key, "OverlayTestMode"), StateValue.DWord(5));
+        map[ChangeType.Registry].Seed(Targets.Reg(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled"), StateValue.DWord(0));
         map[ChangeType.Registry].Seed(Targets.Reg(GpuPreferenceDgpuFix.Key, WindowedOptimizationsFix.ValueName), StateValue.Str("AutoHDREnable=1;"));
         map[ChangeType.Bcd].Seed(Targets.Bcd("useplatformclock"), StateValue.Str("Yes"));
         map[ChangeType.Display].Seed(Targets.DisplayRefresh(@"\\.\DISPLAY1"), StateValue.Str("60"));
@@ -92,14 +93,19 @@ public class RollbackTests
     public void FailedWriteMidFix_RollsBackPartialChanges()
     {
         var profile = TestProfiles.Load("laptop-optimus");
-        var (reg, map) = Backends();
+        profile.Power.AcMaxProcessorState = 80;
+        var reg = ProfileSeeder.CreateEmulation(profile, out var map);
         var before = Snapshot(map);
         var journal = new InMemoryChangeJournal();
-        map[ChangeType.Registry].FailWriteWhen = t => t.Contains("AppCaptureEnabled");
+        string limit = Targets.PowerAc(profile.Power.ActiveSchemeGuid!, PowerGuids.SubProcessor, PowerGuids.ProcThrottleMax);
+        map[ChangeType.PowerSetting].FailWriteWhen = t => t == limit;
 
-        var report = new ApplyService(reg, journal, null).Apply(profile, new[] { new GameDvrOffFix() }, UserGoal.MaxFps);
+        var report = new ApplyService(reg, journal, null).Apply(profile, new[] { new PowerAcTuningFix() }, UserGoal.MaxFps);
         var r = Assert.Single(report.Results);
         Assert.Equal(FixOutcome.Failed, r.Outcome);
+        Assert.Contains(limit, r.Error);
+        Assert.Equal(Targets.PowerOverlay, Assert.Single(r.Compensation!.Restored).Target);
+        Assert.True(Assert.Single(journal.GetAll()).RolledBack);
         AssertSameState(before, Snapshot(map));
     }
 
@@ -132,7 +138,10 @@ public class RollbackTests
     public void WindowedOptimizations_PreservesOtherGlobalSettings()
     {
         var profile = TestProfiles.Load("desktop-rtx");
+        profile.Graphics.VrrOptimizationsEnabled = true;
         var (reg, map) = Backends();
+        map[ChangeType.Registry].Seed(Targets.Reg(GpuPreferenceDgpuFix.Key, WindowedOptimizationsFix.ValueName),
+            StateValue.Str("AutoHDREnable=1;SwapEffectUpgradeEnable=0;VRROptimizeEnable=1;"));
         new ApplyService(reg, new InMemoryChangeJournal(), null).Apply(profile, new[] { new WindowedOptimizationsFix() }, UserGoal.MaxFps);
         var v = map[ChangeType.Registry].Read(Targets.Reg(GpuPreferenceDgpuFix.Key, WindowedOptimizationsFix.ValueName)).Value;
         Assert.Equal("AutoHDREnable=1;SwapEffectUpgradeEnable=1;VRROptimizeEnable=1;", v);
@@ -169,6 +178,8 @@ public class RollbackTests
         {
             var profile = TestProfiles.Load("desktop-rtx");
             var (reg, map) = Backends();
+            profile.Power.ActiveSchemeGuid = map[ChangeType.PowerSetting].Read(Targets.ActiveScheme).Value;
+            map[ChangeType.PowerSetting].Seed(Targets.AcLinePower, StateValue.DWord(1));
             var original = Snapshot(map);
             string session;
             using (var journal = new SqliteChangeJournal(path))
@@ -200,15 +211,17 @@ public class RollbackTests
         var dir = Directory.CreateTempSubdirectory("opti-obs-").FullName;
         try
         {
-            var scene = Path.Combine(dir, "Untitled.json");
-            var originalJson = """{"name":"Untitled","sources":[{"id":"monitor_capture","versioned_id":"monitor_capture","name":"Экран","settings":{"monitor":1}},{"id":"wasapi_input_capture","name":"Mic"}]}""";
+            var scenes = Directory.CreateDirectory(Path.Combine(dir, "basic", "scenes"));
+            var scene = Path.Combine(scenes.FullName, "Untitled.json");
+            var originalJson = """{"name":"Untitled","sources":[{"id":"monitor_capture","versioned_id":"monitor_capture","name":"Экран","settings":{}},{"id":"wasapi_input_capture","name":"Mic"}]}""";
             File.WriteAllText(scene, originalJson);
 
             var profile = TestProfiles.Load("laptop-optimus");
-            profile.Obs!.SceneFilesWithDisplayCapture = new() { scene };
+            profile.Obs!.ConfigDir = dir;
+            profile.Obs.SceneFilesWithDisplayCapture = new() { scene };
             var reg = new BackendRegistry(new IStateBackend[] { new FileBackend(Path.Combine(dir, "backups")) });
             var journal = new InMemoryChangeJournal();
-            var rep = new ApplyService(reg, journal, null).Apply(profile, new[] { new ObsGameCaptureFix() }, UserGoal.Streaming);
+            var rep = new ApplyService(reg, journal, null).Apply(profile, new[] { new ObsGameCaptureFix(() => false) }, UserGoal.Streaming);
             Assert.Equal(FixOutcome.Applied, rep.Results.Single().Outcome);
             var changed = File.ReadAllText(scene);
             Assert.Contains("game_capture", changed);

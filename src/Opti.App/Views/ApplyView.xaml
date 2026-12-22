@@ -1,69 +1,183 @@
 <UserControl x:Class="Opti.App.Views.ApplyView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer>
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
-            <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}"/>
-            <TextBlock Text="{Binding Headline}" Style="{StaticResource Body}"/>
-            <TextBlock Text="{Binding RestorePoint}" Style="{StaticResource Caption}" Margin="0,4,0,0" Visibility="{Binding RestorePoint, Converter={StaticResource StrToVis}}"/>
-
-            <Border Style="{StaticResource Card}" Margin="0,20,0,8" Padding="20,18">
+    <UserControl.Resources>
+        <Style x:Key="ApplyReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <!-- Один и тот же порядок чтения для журнала и проверки после входа в Windows.
+             Статус не отнимает ширину у длинного названия и не прячется в подробностях. -->
+        <DataTemplate x:Key="ApplyStatusRow">
+            <DockPanel>
+                <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"
+                         VerticalAlignment="Top" Margin="0,6,10,0"/>
                 <StackPanel>
-                    <TextBlock Text="{Binding NextText}" Style="{StaticResource Body}"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0" Visibility="{Binding CountdownText, Converter={StaticResource StrToVis}}">
-                        <TextBlock Text="{Binding CountdownText}" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                        <Button Content="Отменить перезагрузку" Command="{Binding CancelRebootCommand}"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                        <Button Style="{StaticResource AccentButton}" Content="Перезагрузить сейчас" Command="{Binding RebootNowCommand}"
-                                Visibility="{Binding RebootRequired, Converter={StaticResource BoolToVis}}"/>
-                        <Button Style="{StaticResource AccentButton}" Content="Продолжить" Command="{Binding ContinueCommand}"
-                                Visibility="{Binding RebootRequired, Converter={StaticResource InvBoolToVis}}"/>
-                        <Button Content="Откатить изменения" Command="{Binding RollbackCommand}"
-                                Visibility="{Binding SuggestRollback, Converter={StaticResource BoolToVis}}"/>
-                    </StackPanel>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Status}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Background="{Binding Color, Converter={StaticResource ToneToSoft}}" HorizontalAlignment="Left" Padding="6,2"/>
                 </StackPanel>
-            </Border>
+            </DockPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      KeyboardNavigation.TabNavigation="Continue" Focusable="True" IsTabStop="True"
+                      FocusVisualStyle="{StaticResource NavFocusRing}" AutomationProperties.Name="Результаты применения и проверки"
+                      AutomationProperties.ItemStatus="{Binding Headline}">
+            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+                <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}"/>
+                <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="16,12"
+                        Visibility="{Binding Headline, Converter={StaticResource StrToVis}}">
+                    <TextBlock Text="{Binding Headline}" Style="{StaticResource Strong}" FontSize="16"
+                               TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
+                </Border>
+                <TextBlock Text="{Binding RestorePoint}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
+                           Visibility="{Binding RestorePoint, Converter={StaticResource StrToVis}}"/>
 
-            <ItemsControl ItemsSource="{Binding PostRebootItems}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Border Style="{StaticResource Card}">
-                            <DockPanel>
-                                <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
-                                <StackPanel>
-                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                    <TextBlock Text="{Binding Status}" Style="{StaticResource Caption}"/>
+                <TextBlock Text="Самопроверка касается записанных настроек, а не скорости ПК. Если проверка недоступна, результат неизвестен."
+                           Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                           Visibility="{Binding PostRebootItems.Count, Converter={StaticResource CountToVis}}"/>
+                <ItemsControl ItemsSource="{Binding PostRebootItems}" AutomationProperties.Name="Самопроверка после перезагрузки"
+                              KeyboardNavigation.TabNavigation="Continue">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Card}" Margin="0,8,0,0">
+                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ApplyStatusRow}"
+                                                HorizontalContentAlignment="Stretch" Focusable="True" IsTabStop="True"
+                                                FocusVisualStyle="{StaticResource FocusRing}"
+                                                AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding Status}"/>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- Сводка не подменяет проверку записей: оставляем подписи и порядок из модели. -->
+                <Border Style="{StaticResource Card}" Margin="0,8,0,0" Padding="14,4"
+                        Visibility="{Binding Overview.Count, Converter={StaticResource CountToVis}}">
+                    <ItemsControl ItemsSource="{Binding Overview}" AutomationProperties.Name="Сводка по этапам"
+                                  KeyboardNavigation.TabNavigation="Continue">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,7">
+                                    <TextBlock Text="{Binding Label, Mode=OneWay}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                                    <TextBlock Text="{Binding Summary, Mode=OneWay}" Style="{StaticResource Body}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                               AutomationProperties.ItemStatus="{Binding Label}"/>
+                                    <Expander Header="Остальные настройки" IsExpanded="False" Margin="0,6,0,0"
+                                              Visibility="{Binding MoreNames, Converter={StaticResource StrToVis}}"
+                                              AutomationProperties.Name="{Binding Label, StringFormat='Остальные настройки: {0}'}">
+                                        <TextBlock Text="{Binding MoreNames, Mode=OneWay}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                                   AutomationProperties.ItemStatus="{Binding Label}"/>
+                                    </Expander>
                                 </StackPanel>
-                            </DockPanel>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Border>
 
-            <TextBlock Text="Что сделано" Style="{StaticResource SectionTitle}" Visibility="{Binding Log.Count, Converter={StaticResource CountToVis}}"/>
-            <ItemsControl ItemsSource="{Binding Log}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch">
-                            <Expander.Header>
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="12,0,0,0" MaxWidth="320"/>
-                                    <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"/>
-                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                </DockPanel>
-                            </Expander.Header>
-                            <ItemsControl ItemsSource="{Binding Details}" Margin="18,4,0,4">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" Style="{StaticResource Mono}" Margin="0,1" TextWrapping="Wrap"/>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </Expander>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </StackPanel>
-    </ScrollViewer>
+                <TextBlock Text="Подробности применения" Style="{StaticResource SectionTitle}" Visibility="{Binding Log.Count, Converter={StaticResource CountToVis}}"/>
+                <TextBlock Style="{StaticResource ApplyReading}" TextWrapping="Wrap" Margin="0,0,0,10"
+                           Visibility="{Binding Log.Count, Converter={StaticResource CountToVis}}">
+                    <Run Text="Строка в журнале не всегда означает изменение." FontWeight="SemiBold"/>
+                    <LineBreak/>
+                    <Run Text="«Применено» подтверждает запись настройки, а не прирост скорости."/>
+                    <LineBreak/>
+                    <Run Text="«Пропущено»: шаг не применён. «Ожидает проверки»: результат пока неизвестен."/>
+                    <LineBreak/>
+                    <Run Text="Откройте шаг, чтобы узнать причину пропуска или сверить значения, если они записаны."/>
+                </TextBlock>
+                <ItemsControl ItemsSource="{Binding Log}" AutomationProperties.Name="Подробности применения"
+                              KeyboardNavigation.TabNavigation="Continue">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Expander Margin="0,0,0,8" HorizontalAlignment="Stretch"
+                                      AutomationProperties.HelpText="Разверните строку, чтобы прочитать доступные причины и значения."
+                                      AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding Status}">
+                                <Expander.Header>
+                                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ApplyStatusRow}"
+                                                    HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False"/>
+                                </Expander.Header>
+                                <StackPanel Margin="18,4,0,4">
+                                    <ItemsControl x:Name="StepDetails" ItemsSource="{Binding Details}" KeyboardNavigation.TabNavigation="Continue"
+                                                  AutomationProperties.Name="Причины и записанные значения">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" Style="{StaticResource ApplyReading}" Margin="0,4"
+                                                           FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap"
+                                                           AutomationProperties.ItemStatus="{Binding DataContext.Title, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock x:Name="EmptyDetails" Text="В отчёте нет подробностей об этом шаге."
+                                               Style="{StaticResource ApplyReading}" AutomationProperties.ItemStatus="{Binding Title}"/>
+                                </StackPanel>
+                            </Expander>
+                            <DataTemplate.Triggers>
+                                <Trigger SourceName="StepDetails" Property="HasItems" Value="True">
+                                    <Setter TargetName="EmptyDetails" Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- При длинном журнале следующий шаг остаётся виден. Сначала переход без перезагрузки,
+             затем отдельные действия с подтверждением. Ни одно не назначено на Enter по умолчанию. -->
+        <Border Grid.Row="1" Style="{StaticResource ActionBar}">
+            <Grid MaxWidth="{StaticResource ContentMaxWidth}">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <!-- Alt+Д ведёт к тексту, а не к действию. Сначала читаются доступные предупреждения. -->
+                <Label Content="_Дальше" Target="{Binding ElementName=ApplyNextStep}" Padding="0,0,12,0"
+                       VerticalAlignment="Top" FontWeight="SemiBold" ToolTip="Alt+Д: к следующему шагу. Tab: к предупреждениям и кнопкам."/>
+                <TextBlock x:Name="ApplyNextStep" Grid.Column="1" Text="{Binding NextText}" Style="{StaticResource ApplyReading}"
+                           TextWrapping="Wrap" AutomationProperties.AccessKey="Alt+Д" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Перезагрузка закроет открытые программы. Opti сначала запросит подтверждение."
+                           Style="{StaticResource ApplyReading}" Margin="0,6,0,0"
+                           Visibility="{Binding RebootRequired, Converter={StaticResource BoolToVis}}"/>
+                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource ApplyReading}" Margin="0,6,0,0"
+                           Visibility="{Binding PendingCount, Converter={StaticResource CountToVis}}">
+                    <Run Text="{Binding PendingCount, Mode=OneWay, StringFormat='Записей сессии для проверки при откате: {0}.'}" FontWeight="SemiBold"/>
+                    <Run Text="&#x20;Откат требует подтверждения. Если значение меняли вне Opti, программа может его пропустить."/>
+                </TextBlock>
+                <TextBlock Grid.Row="3" Grid.ColumnSpan="2" Text="Запрос ещё не завершён. Дождитесь результата." Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                           Visibility="{Binding IsIdle, Converter={StaticResource InvBoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
+                <WrapPanel Grid.Row="4" Grid.ColumnSpan="2" IsEnabled="{Binding IsIdle}">
+                    <Button Style="{StaticResource AccentButton}" Content="Позже · на главную" Command="{Binding RebootLaterCommand}"
+                            Margin="0,10,12,0" MinHeight="40" AutomationProperties.Name="Позже: на главную без перезагрузки"
+                            ToolTip="Вернуться на главную без перезагрузки"
+                            Visibility="{Binding RebootRequired, Converter={StaticResource BoolToVis}}"/>
+                    <Button Style="{StaticResource AccentButton}" Content="{Binding ContinueText}" Command="{Binding ContinueCommand}"
+                            Margin="0,10,12,0" MinHeight="40" AutomationProperties.HelpText="Перейти к замеру или завершить сессию без сравнения и открыть историю. Эта кнопка не перезагружает ПК."
+                            Visibility="{Binding RebootRequired, Converter={StaticResource InvBoolToVis}}"/>
+                    <Button Content="Перезагрузить сейчас…" Command="{Binding RebootNowCommand}" Margin="0,10,12,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Потребуется подтверждение. Сохраните работу: открытые программы закроются."
+                            Visibility="{Binding RebootRequired, Converter={StaticResource BoolToVis}}"/>
+                    <Button Content="Откатить эту сессию…" Command="{Binding RollbackCommand}" Margin="0,10,0,0"
+                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.ItemStatus="{Binding PendingCount, StringFormat='Записей для проверки: {0}'}"
+                            AutomationProperties.HelpText="После подтверждения Opti проверит записи этой сессии. Изменённые вне Opti значения будут пропущены."
+                            ToolTip="Проверить записи этой сессии для отката. Сначала потребуется подтверждение."
+                            Visibility="{Binding PendingCount, Converter={StaticResource CountToVis}}"/>
+                </WrapPanel>
+            </Grid>
+        </Border>
+    </Grid>
 </UserControl>

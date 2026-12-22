@@ -9,26 +9,40 @@ public sealed class RamBelowRatedDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (p.Device.IsLaptop) yield break; // в ноутбуках XMP обычно недоступен
-        var slow = p.Memory.Modules.Where(m => m.RatedSpeed > 0 && m.ConfiguredSpeed > 0 && m.ConfiguredSpeed < m.RatedSpeed * 0.95).ToList();
-        if (slow.Count == 0) yield break;
-        yield return new Finding
+        if (p.Device.IsLaptop || p.Device.IsVirtualMachine) yield break;
+        var modules = p.Memory.Modules;
+        // SMBIOS Type 17: 0 — неизвестно, 0xFFFF — отсылка к расширенному полю.
+        // Без полного набора показаний нельзя исключить более медленный модуль.
+        if (modules.Count == 0 || modules.Any(m => m.CapacityMb <= 0
+            || m.RatedSpeed is <= 0 or >= ushort.MaxValue
+            || m.ConfiguredSpeed is <= 0 or >= ushort.MaxValue)) yield break;
+        if (modules.Sum(m => m.CapacityMb) < p.Memory.TotalMb) yield break;
+
+        var configured = modules[0].ConfiguredSpeed;
+        if (modules.Any(m => m.ConfiguredSpeed != configured)) yield break;
+        var slowest = modules.Min(m => m.RatedSpeed);
+        // Общая скорость по самому медленному модулю штатна. При расхождении примерно
+        // вдвое или больше нельзя исключить разные единицы DDR (МГц и МТ/с) или ошибку данных.
+        if (configured >= slowest * 0.95 || configured * 2 <= slowest * 1.05) yield break;
+
+        var finding = new Finding
         {
             Id = Id,
-            Title = "Память работает ниже своей номинальной частоты",
-            Severity = Severity.Important,
-            Explanation = "Модули памяти рассчитаны на более высокую частоту, но BIOS запустил их на стандартной. " +
-                          "Включение профиля XMP (Intel) или EXPO (AMD) в BIOS обычно даёт прирост минимального FPS. Программа не может сделать это сама.",
-            Evidence = slow.Select(m => $"{m.Slot ?? "слот ?"} {m.PartNumber?.Trim()}: {m.ConfiguredSpeed} МТ/с из {m.RatedSpeed} МТ/с").ToList(),
-            IsHardwareLimitation = true,
+            Title = "Проверьте скорость оперативной памяти",
+            Severity = Severity.Advice,
+            Explanation = "По данным Windows, настроенная скорость ниже указанной для каждого модуля. Это может быть штатным ограничением процессора, платы или установленного набора памяти.",
+            Evidence = modules.Select((m, i) =>
+                (string.IsNullOrWhiteSpace(m.Slot) ? $"Модуль {i + 1}" : m.Slot.Trim()) +
+                (string.IsNullOrWhiteSpace(m.PartNumber) ? "" : $" ({m.PartNumber.Trim()})") +
+                $": ConfiguredClockSpeed = {configured}, Speed = {m.RatedSpeed}").ToList(),
             ManualSteps =
             {
-                "Перезагрузитесь в BIOS (обычно клавиша Del или F2 при включении).",
-                "Найдите пункт XMP / DOCP / EXPO и выберите Profile 1, сохраните (F10).",
-                "Если компьютер не стартует — BIOS сам сбросит настройку через несколько попыток, либо сбросьте CMOS.",
+                "Ctrl+Shift+Esc → Производительность → Память. Проверьте строку «Скорость» и единицы измерения: МГц и МТ/с не одно и то же.",
+                "Сверьте скорость со спецификациями платы и процессора для вашего числа модулей. Если она штатная, менять настройки не нужно.",
             },
-            Links = { Sources.IntelXmp },
         };
+        if (Opti.Core.Drivers.DriverAdvisor.OemSupport(p.Device) is { } oem) finding.Links.Add(oem.Url);
+        yield return finding;
     }
 }
 
@@ -38,21 +52,22 @@ public sealed class RamSingleChannelDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        bool single = p.Memory.ChannelsPopulated == 1 || (p.Memory.ChannelsPopulated is null && p.Memory.Modules.Count == 1);
-        if (!single) yield break;
-        bool igpuOnly = p.DiscreteGpu is null;
+        // ChannelsPopulated оценивается по распознанным подписям, а не по контроллеру памяти.
+        // Если видимый Windows объём больше единственной записи, список явно неполон.
+        var memory = p.Memory;
+        if (p.Device.IsVirtualMachine || memory.ChannelsPopulated is not (null or 1) ||
+            memory.Modules is not [{ CapacityMb: > 0 } module] ||
+            memory.TotalMb <= 0 || memory.TotalMb > module.CapacityMb) yield break;
+
         yield return new Finding
         {
             Id = Id,
-            Title = "Память, вероятно, работает в одноканальном режиме",
-            Severity = igpuOnly ? Severity.Important : Severity.Advice,
-            Explanation = "Установлен один модуль памяти (или заполнен один канал). Пропускная способность памяти в два раза ниже, чем в двухканальном режиме. " +
-                          (igpuOnly ? "Встроенная графика использует оперативную память как видеопамять, поэтому теряет особенно много — до 30–50 % FPS. "
-                                    : "Это снижает минимальный FPS в играх, нагружающих процессор. ") +
-                          "Решается только установкой второго модуля такого же объёма.",
-            Evidence = p.Memory.Modules.Select(m => $"{m.Slot ?? "слот ?"}: {m.CapacityMb / 1024.0:0.#} ГБ").ToList(),
-            IsHardwareLimitation = true,
-            ManualSteps = { "Добавьте второй модуль того же объёма и частоты (в ноутбуке проверьте, есть ли свободный слот)." },
+            Title = "В списке модулей памяти Windows одна запись",
+            Severity = Severity.Advice,
+            Explanation = "По числу записей и названиям разъёмов нельзя определить, сколько каналов памяти работает. " +
+                          "Эти данные не показывают пропускную способность памяти и наличие свободных разъёмов.",
+            Evidence = { $"Объём в записи о модуле: {module.CapacityMb} МБ. Windows видит {memory.TotalMb} МБ оперативной памяти." },
+            ManualSteps = { "Если уточняете конфигурацию, сверьте объём в Диспетчере задач → Производительность → Память с документацией вашей модели ПК." },
         };
     }
 }
@@ -63,17 +78,43 @@ public sealed class RamPressureDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (p.Memory.TotalMb <= 0 || p.Memory.AvailablePercent >= 20) yield break;
+        const long mib = 1024 * 1024;
+        var m = p.Memory;
+        var reading = m.Pressure;
+        var available = m.AvailablePercent;
+        var committed = reading?.CommitUsedPercent;
+        bool lowRam = available is < 20;
+        bool highCommit = committed is >= 90;
+        if (!lowRam && !highCommit) yield break;
+        bool exactPhysical = reading?.PhysicalAvailablePercent is not null;
+        bool important = (available is < 10 &&
+            (exactPhysical ? reading!.PhysicalAvailableBytes < 4096L * mib : m.AvailableMb < 4096)) || committed is >= 95;
+
         var f = new Finding
         {
             Id = Id,
-            Title = "Мало свободной оперативной памяти уже в простое",
-            Severity = Severity.Important,
-            Explanation = "Свободно меньше 20 % памяти ещё до запуска игры. Игре придётся вытеснять данные в файл подкачки, а это фризы. " +
-                          "Закройте лишние программы (ниже — кто занимает больше всего) или добавьте память. «Очистители ОЗУ» не помогают.",
-            Evidence = { $"Свободно {p.Memory.AvailableMb / 1024.0:0.0} ГБ из {p.Memory.TotalMb / 1024.0:0.0} ГБ ({p.Memory.AvailablePercent:0} %)" },
+            Title = lowRam ? highCommit ? "Мало доступной ОЗУ, высокий commit" : "Проверьте запас оперативной памяти"
+                : "Выделенная память близка к текущему пределу",
+            Severity = important ? Severity.Important : Severity.Advice,
+            Explanation = (lowRam ? "В снимке запас доступной ОЗУ был небольшим. Резервный кэш уже входит в доступную память. " : "") +
+                (highCommit ? "Выделенная память (commit) — обязательства Windows перед программами и системой, а не объём занятой ОЗУ. Текущий предел может измениться. " : "") +
+                "Один замер не показывает, хватает ли памяти во время игры или связаны ли задержки с подкачкой.",
+            ManualSteps =
+            {
+                "Ctrl+Shift+Esc → Производительность → Память. Сравните «Доступно» и «Выделено» в той же сцене с рывками и без них.",
+                "Если запас регулярно мал, сохраните работу, штатно закройте только ненужное приложение и сравните ту же сцену снова.",
+            },
         };
-        foreach (var c in p.Memory.TopConsumers.Take(8)) f.Evidence.Add($"{c.Name}: {c.WorkingSetMb} МБ");
+        static string Mb(long bytes) => bytes is > 0 and < mib ? "< 1" : (bytes / mib).ToString();
+        if (exactPhysical)
+            f.Evidence.Add($"Доступно {Mb(reading!.PhysicalAvailableBytes!.Value)} МБ из {Mb(reading.PhysicalTotalBytes!.Value)} МБ ОЗУ ({available:0.#} %). Резервный кэш отдельно не измерялся.");
+        else if (available.HasValue)
+            f.Evidence.Add($"Доступно {m.AvailableMb} МБ из {m.TotalMb} МБ");
+        if (committed.HasValue)
+            f.Evidence.Add($"Выделено (commit) {Mb(reading!.CommitTotalBytes!.Value)} МБ из текущего предела {Mb(reading.CommitLimitBytes!.Value)} МБ ({committed:0.#} %).");
+        if (lowRam)
+            foreach (var c in m.TopConsumers.Where(c => c.WorkingSetMb > 0 && !string.IsNullOrWhiteSpace(c.Name)).Take(8))
+                f.Evidence.Add($"{c.Name}: рабочие наборы {c.WorkingSetMb} МБ. Общие страницы могут учитываться несколько раз; это не объём освобождаемой ОЗУ.");
         yield return f;
     }
 }
@@ -87,30 +128,41 @@ public sealed class ThermalThrottleDetector : DetectorBase
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
         var t = p.Thermals;
-        bool hot = t.CpuTempC >= CpuHotC || t.GpuTempC >= GpuHotC;
-        if (t.ThrottleObserved != true && !hot) yield break;
+        // Одно горячее показание и низкая частота CPU без данных о нагрузке не доказывают троттлинг.
+        var cpu = Reading(t.CpuTempC);
+        var gpu = Reading(t.GpuTempC);
+        bool observed = t.ThrottleObserved == true;
+        if (!observed && !(cpu >= CpuHotC || gpu >= GpuHotC)) yield break;
+
+        // ThermalCollector хранит в CpuTempC максимум по зонам ACPI, а не температуру ядра CPU.
+        bool acpi = t.Source?.Contains("ACPI", StringComparison.OrdinalIgnoreCase) == true;
+        bool nvidia = t.Source?.Contains("nvidia-smi", StringComparison.OrdinalIgnoreCase) == true;
         var f = new Finding
         {
-            Id = Id,
-            Title = "Перегрев и сброс частот",
-            Severity = Severity.Critical,
-            Explanation = "Процессор или видеокарта нагреваются до предела и снижают частоту, чтобы не сгореть. Отсюда проседания FPS через несколько минут игры. " +
-                          "Это аппаратная проблема: программные твики её не решат. Помогает чистка от пыли, замена термопасты, подставка для ноутбука, " +
-                          "а в игре — ограничение FPS (меньше нагрев при той же плавности).",
-            IsHardwareLimitation = true,
-            ManualSteps =
-            {
-                "Почистите систему охлаждения от пыли (ноутбук — в сервисе, если нет опыта).",
-                "Ноутбук: поставьте на твёрдую поверхность или подставку, не закрывайте решётки.",
-                "Ограничьте FPS в игре или в панели драйвера до частоты экрана.",
-            },
+            Id = observed ? Id : "THERMAL_HIGH_READING",
+            Title = observed ? "Нагрев ограничивает частоту" : "Датчик показал высокую температуру",
+            Severity = observed ? Severity.Critical : Severity.Advice,
+            Explanation = observed
+                ? "Зафиксировано снижение частоты из-за нагрева. Это может снижать FPS, но по одному замеру нельзя определить причину всех просадок."
+                : "Разовый замер не подтверждает перегрев или снижение частоты. Допустимая температура зависит от модели и нагрузки.",
+            IsHardwareLimitation = observed,
         };
-        if (t.CpuTempC is { } c) f.Evidence.Add($"CPU: {c:0} °C");
-        if (t.GpuTempC is { } g) f.Evidence.Add($"GPU: {g:0} °C");
-        if (t.ThrottleObserved == true) f.Evidence.Add("Зафиксировано снижение частоты под нагрузкой");
-        if (p.Cpu.PerformancePercent is { } pp) f.Evidence.Add($"Частота CPU: {pp:0} % от номинала");
+        if (observed)
+            f.Evidence.Add(nvidia ? "nvidia-smi: активно тепловое ограничение частоты GPU" : "Зафиксировано тепловое ограничение частоты");
+        if (cpu is { } c) f.Evidence.Add(acpi ? $"Самая горячая зона ACPI: ≈{c:0} °C (компонент неизвестен)" : $"CPU: {c:0} °C");
+        if (gpu is { } g) f.Evidence.Add($"GPU: {g:0} °C");
+
+        f.ManualSteps.Add(p.Device.IsLaptop
+            ? "Дайте ноутбуку остыть. Поставьте его на твёрдую ровную поверхность и освободите вентиляционные решётки."
+            : "Дайте компьютеру остыть. Проверьте, не перекрыты ли вентиляционные отверстия корпуса.");
+        f.ManualSteps.Add("Сравните показания в простое и в одной и той же игровой сцене при одинаковом питании. Сверьте температуру и частоту с данными утилиты производителя.");
+        if (observed)
+            f.ManualSteps.Add("Попробуйте снизить лимит FPS в игре. Если ограничение частоты повторяется даже при небольшой нагрузке, проверьте систему охлаждения в сервисе.");
         yield return f;
     }
+
+    // Как и при сборе температур, не используем пустые и неправдоподобные значения датчиков.
+    private static double? Reading(double? value) => value is > 0 and < 120 ? value : null;
 }
 
 public sealed class DiskFullDetector : DetectorBase
@@ -119,17 +171,15 @@ public sealed class DiskFullDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        if (p.SystemDisk is not { SizeGb: > 0 } d || d.UsedPercent <= 90) yield break;
+        if (VolumeSpace.SystemReading(p) is not { } v || v.FreeGb / v.SizeGb >= 0.1) yield break;
         yield return new Finding
         {
             Id = Id,
-            Title = "Системный диск почти заполнен",
+            Title = "На томе Windows доступно меньше 10 % места",
             Severity = Severity.Important,
-            Explanation = "Когда на системном диске меньше 10 % свободного места, Windows хуже управляет файлом подкачки и обновлениями, а SSD замедляет запись. " +
-                          "Освободите место стандартной «Очисткой диска» и удалите ненужные игры/файлы.",
-            Evidence = { $"{d.DriveLetter}: свободно {d.FreeGb:0.#} ГБ из {d.SizeGb:0} ГБ ({100 - d.UsedPercent:0.#} %)" },
-            ManualSteps = { "Откройте раздел «Очистка» в Opti — он бережно удалит временные файлы и кеш.", "Проверьте папку «Загрузки» и старые игры." },
-            Links = { Sources.FreeUpSpace },
+            Explanation = "Это объём, доступный пользователю на момент анализа. Он не показывает скорость записи и не подтверждает причину задержек.",
+            Evidence = { $"{v.Letter} доступно {VolumeSpace.Number(v.FreeGb)} ГБ из {VolumeSpace.Number(v.SizeGb)} ГБ" },
+            ManualSteps = { "Если обновлению не хватает места, сверьте его требования с доступным объёмом в разделе «Параметры → Система → Память»." },
         };
     }
 }
@@ -140,17 +190,57 @@ public sealed class DiskHealthDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var bad = p.Disks.Where(d => d.HealthStatus is { } h && !h.Equals("Healthy", StringComparison.OrdinalIgnoreCase)
-                                     || d.WearPercent >= 90).ToList();
-        if (bad.Count > 0)
+        // MSFT_PhysicalDisk.HealthStatus и MSFT_StorageReliabilityCounter.Wear — разные сигналы.
+        // Неизвестный статус не доказывает неисправность. Wear — оценка износа (UInt8), а не вероятность отказа.
+        var warnings = new List<string>();
+        var wear = new List<string>();
+        bool unhealthy = false, limitReached = false;
+        foreach (var disk in p.Disks)
+        {
+            var status = disk.HealthStatus?.Trim();
+            bool failedHealth = string.Equals(status, "Unhealthy", StringComparison.OrdinalIgnoreCase);
+            bool highWear = disk.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme
+                && disk.WearPercent is >= 90 and <= byte.MaxValue;
+            if (failedHealth || string.Equals(status, "Warning", StringComparison.OrdinalIgnoreCase))
+            {
+                unhealthy |= failedHealth;
+                warnings.Add($"{DiskLabel(disk)}: Windows HealthStatus = {(failedHealth ? "Unhealthy" : "Warning")}"
+                    + (highWear ? $", Wear = {disk.WearPercent} %" : ""));
+            }
+            else if (highWear)
+            {
+                limitReached |= disk.WearPercent >= 100;
+                wear.Add($"{DiskLabel(disk)}: Wear = {disk.WearPercent} %");
+            }
+        }
+
+        if (warnings.Count > 0)
             yield return new Finding
             {
                 Id = Id,
-                Title = "Диск сообщает о проблемах со здоровьем",
-                Severity = Severity.Critical,
-                Explanation = "Диск сам сообщает о деградации. Это может вызывать зависания и потерю данных. Сделайте резервную копию и планируйте замену.",
-                Evidence = bad.Select(d => $"{d.Model}: состояние {d.HealthStatus}, износ {d.WearPercent?.ToString() ?? "?"} %").ToList(),
+                Title = unhealthy ? "Windows сообщает о неисправности накопителя" : "Windows предупреждает о состоянии накопителя",
+                Severity = unhealthy ? Severity.Critical : Severity.Important,
+                Explanation = "Windows сообщает о проблеме с физическим накопителем. Этот статус не указывает точную причину и не доказывает, что именно диск вызывает задержки в играх.",
+                Evidence = warnings,
                 IsHardwareLimitation = true,
+                ManualSteps =
+                {
+                    "Сначала сохраните важные файлы на другом физическом накопителе или в облаке. Другой раздел того же диска не защитит от его отказа.",
+                    "Сверьте модель и состояние в утилите производителя. При статусе Unhealthy отложите нагрузочные тесты и обратитесь в сервис.",
+                },
+            };
+        if (wear.Count > 0)
+            yield return new Finding
+            {
+                Id = "DISK_WEAR_HIGH",
+                Title = "Проверьте остаточный ресурс SSD",
+                Severity = limitReached ? Severity.Important : Severity.Advice,
+                Explanation = "Счётчик Wear показывает, сколько расчётного ресурса израсходовано. Даже 100 % не означают, что накопитель уже неисправен, и не позволяют предсказать дату отказа.",
+                Evidence = wear,
+                ManualSteps =
+                {
+                    "Проверьте резервную копию важных файлов. Сравните показания с оценкой ресурса в утилите производителя SSD и запланируйте повторную проверку.",
+                },
             };
 
         if (p.SystemDisk?.MediaType == DiskMediaType.Hdd)
@@ -165,18 +255,30 @@ public sealed class DiskHealthDetector : DetectorBase
                 IsHardwareLimitation = true,
             };
 
-        var noTrim = p.Disks.Where(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme && d.TrimEnabled == false).ToList();
-        if (noTrim.Count > 0)
+        // DiskCollector копирует единый ответ NTFS во все записи SSD/NVMe.
+        // Как и TrimOnFix, не выбираем одно значение из противоречивых данных.
+        var ntfsTrim = p.Disks.Where(d => d.MediaType is DiskMediaType.Ssd or DiskMediaType.Nvme)
+            .Select(d => d.TrimEnabled).Distinct().Take(2).ToArray();
+        if (ntfsTrim is [false])
             yield return new Finding
             {
                 Id = "DISK_TRIM_OFF",
-                Title = "TRIM для SSD отключён",
+                Title = "В NTFS отключены уведомления об освобождённых блоках (TRIM)",
                 Severity = Severity.Advice,
-                Explanation = "Без TRIM SSD не знает, какие блоки свободны: скорость записи со временем падает, а износ растёт. " +
-                              "В Windows TRIM включён по умолчанию — его отключают «оптимизаторы».",
-                Evidence = noTrim.Select(d => $"{d.Model}: TRIM выключен").ToList(),
+                Explanation = "Это общая настройка NTFS. Она не показывает, какие тома используют NTFS и выполняет ли конкретный накопитель команды TRIM.",
+                Evidence = { "Параметр NTFS в профиле: DisableDeleteNotify = 1." },
                 FixIds = { Opti.Core.Fixes.FixIds.TrimOn },
             };
+    }
+
+    private static string DiskLabel(DiskInfo disk)
+    {
+        var model = string.IsNullOrWhiteSpace(disk.Model) ? "Накопитель без названия" : disk.Model.Trim();
+        var letters = disk.DriveLetters.Concat(disk.Volumes.Select(v => v.Letter)).Prepend(disk.DriveLetter)
+            .Where(l => l is { Length: 2 } && char.IsAsciiLetter(l[0]) && l[1] == ':')
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var volumes = string.Join(", ", letters);
+        return volumes.Length > 0 ? $"{model} ({volumes})" : model;
     }
 }
 
@@ -187,7 +289,7 @@ public sealed class WeakHardwareDetector : DetectorBase
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
         var reasons = new List<string>();
-        if (p.Cpu.Cores is > 0 and <= 4) reasons.Add($"Процессор: {p.Cpu.Cores} ядер / {p.Cpu.Threads} потоков");
+        if (p.Cpu.Cores is > 0 and <= 4) reasons.Add($"Процессор: {p.Cpu.TopologyText}");
         if (p.Memory.TotalMb is > 0 and <= 8 * 1024 + 512) reasons.Add($"Оперативная память: {p.Memory.TotalMb / 1024.0:0.#} ГБ");
         if (reasons.Count == 0) yield break;
         yield return new Finding

@@ -14,7 +14,9 @@ namespace Opti.Workflow.Measuring;
 public sealed class PresentMonRunner : IMeasureRunner
 {
     private readonly string _exe;
-    public PresentMonRunner(string exe) => _exe = exe;
+    private readonly Func<string, string, RunConditions> _capture;
+    public PresentMonRunner(string exe) : this(exe, MeasureConditions.Capture) { }
+    internal PresentMonRunner(string exe, Func<string, string, RunConditions> capture) => (_exe, _capture) = (exe, capture);
     public string Name => "PresentMon";
 
     public static string? Locate(string? configured)
@@ -32,59 +34,91 @@ public sealed class PresentMonRunner : IMeasureRunner
 
     public async Task<MeasurementRun> RunAsync(MeasureRequest req, IProgress<MeasureProgress>? progress = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        int total = GameCaptureEvidence.TotalSeconds(req);
+        var target = GameCaptureEvidence.RequestedExe(req);
         var csv = Path.Combine(Path.GetTempPath(), $"opti-pm-{Guid.NewGuid():N}.csv");
-        int total = req.DurationSec + req.WarmupSec;
-        var proc = req.ProcessName is null ? "" : $"--process_name \"{Path.GetFileName(req.ProcessName)}\" ";
-        // Синтаксис PresentMon 2.x; при ошибке — 1.x (одинарный дефис).
-        var args2 = $"{proc}--output_file \"{csv}\" --timed {total} --terminate_after_timed --no_console_stats --stop_existing_session --session_name Opti_PM";
-        var args1 = (req.ProcessName is null ? "" : $"-process_name \"{Path.GetFileName(req.ProcessName)}\" ") +
-                    $"-output_file \"{csv}\" -timed {total} -terminate_after_timed -no_top -stop_existing_session -session_name Opti_PM";
         var probe = new ThrottleProbe();
-
-        int exit = await RunPm(args2, total, req, progress, probe, ct);
-        if (exit != 0 && !File.Exists(csv)) exit = await RunPm(args1, total, req, progress, probe, ct);
-        if (!File.Exists(csv)) throw new InvalidOperationException($"PresentMon не создал файл замера (код {exit}). Запущена ли игра и есть ли права администратора?");
-
-        List<PresentMonProcessData> data;
-        using (var reader = new StreamReader(csv)) data = PresentMonCsv.Parse(reader);
-        try { File.Delete(csv); } catch { }
-
-        var ignored = new[] { "dwm.exe", "explorer.exe", "obs64.exe", "Discord.exe", "steamwebhelper.exe", "chrome.exe", "msedge.exe", "firefox.exe" };
-        var game = data.FirstOrDefault(d => !ignored.Contains(d.Application, StringComparer.OrdinalIgnoreCase))
-                   ?? throw new InvalidOperationException("PresentMon не увидел ни одного процесса игры.");
-        var run = new MeasurementRun
+        try
         {
-            Label = req.Label,
-            FrameTimesMs = MeasurementRun.TrimWarmup(game.FrameTimesMs, req.WarmupSec),
-            Source = "PresentMon",
-            PresentModes = game.PresentModes,
-            IndependentFlipShare = game.IndependentFlipShare,
-            AvgPcLatencyMs = game.PcLatencyMs.Count > 0 ? game.PcLatencyMs.Average() : null,
-            AvgDisplayLatencyMs = game.DisplayLatencyMs.Count > 0 ? game.DisplayLatencyMs.Average() : null,
-            ThermalThrottled = probe.Throttled,
-            Conditions = MeasureConditions.Capture(Path.GetFileNameWithoutExtension(game.Application), req.Scenario),
-        };
-        if (probe.Reason is not null) run.Warnings.Add(probe.Reason);
-        return run;
-    }
+            // Повтор с синтаксисом 1.x допустим только до начала записи. Частичный файл не доказывает успех.
+            int exit = await RunPm(false);
+            if (exit != 0 && !File.Exists(csv)) exit = await RunPm(true);
+            ct.ThrowIfCancellationRequested();
+            if (exit != 0) throw new InvalidOperationException($"PresentMon завершился с ошибкой (код {exit}). Повторите замер.");
+            if (!File.Exists(csv)) throw new InvalidOperationException("PresentMon не создал файл замера. Запущена ли игра и есть ли права администратора?");
 
-    private async Task<int> RunPm(string args, int total, MeasureRequest req, IProgress<MeasureProgress>? progress, ThrottleProbe probe, CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo(_exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        using var p = Process.Start(psi) ?? throw new InvalidOperationException("Не удалось запустить PresentMon");
-        _ = p.StandardOutput.ReadToEndAsync();
-        _ = p.StandardError.ReadToEndAsync();
-        var sw = Stopwatch.StartNew();
-        int tick = 0;
-        while (!p.HasExited)
-        {
-            if (ct.IsCancellationRequested) { try { p.Kill(true); } catch { } ct.ThrowIfCancellationRequested(); }
-            if (sw.Elapsed.TotalSeconds > total + 30) { try { p.Kill(true); } catch { } break; }
-            await Task.Delay(500, CancellationToken.None);
-            if (++tick % 10 == 0) probe.SampleInBackground();
-            progress?.Report(new MeasureProgress(Math.Min(sw.Elapsed.TotalSeconds, total), total, Array.Empty<double>(), req.ProcessName, sw.Elapsed.TotalSeconds < req.WarmupSec));
-            if (sw.Elapsed.TotalSeconds < 3 && p.HasExited) break; // мгновенный выход — неверные аргументы
+            List<PresentMonProcessData> data;
+            using (var reader = new StreamReader(csv)) data = PresentMonCsv.Parse(reader);
+            ct.ThrowIfCancellationRequested();
+            var run = GameCaptureEvidence.FromPresentMon(req, data, _capture);
+            ct.ThrowIfCancellationRequested();
+            run.ThermalThrottled = probe.Throttled;
+            if (probe.Reason is not null) run.Warnings.Add(probe.Reason);
+            return run;
         }
-        return p.HasExited ? p.ExitCode : -1;
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidOperationException("Не удалось прочитать замер PresentMon: " + ex.Message, ex);
+        }
+        finally
+        {
+            try { File.Delete(csv); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        async Task<int> RunPm(bool legacy)
+        {
+            ct.ThrowIfCancellationRequested();
+            var psi = new ProcessStartInfo(_exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            var prefix = legacy ? "-" : "--";
+            var args = psi.ArgumentList;
+            if (target is not null) { args.Add(prefix + "process_name"); args.Add(target); }
+            args.Add(prefix + "output_file"); args.Add(csv);
+            args.Add(prefix + "timed"); args.Add(total.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            args.Add(prefix + "terminate_after_timed");
+            args.Add(legacy ? "-no_top" : "--no_console_stats");
+            args.Add(prefix + "stop_existing_session");
+            args.Add(prefix + "session_name"); args.Add("Opti_PM");
+
+            using var p = Process.Start(psi) ?? throw new InvalidOperationException("Не удалось запустить PresentMon.");
+            try
+            {
+                var output = p.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct);
+                var error = p.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
+                var sw = Stopwatch.StartNew();
+                int tick = 0;
+                while (!p.HasExited)
+                {
+                    if (sw.Elapsed.TotalSeconds > total + 30.0) throw new TimeoutException("PresentMon не завершил замер вовремя.");
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                    if (p.HasExited) break;
+                    if (++tick % 10 == 0) probe.SampleInBackground();
+                    progress?.Report(new MeasureProgress(Math.Min(sw.Elapsed.TotalSeconds, total), total, Array.Empty<double>(), req.ProcessName, sw.Elapsed.TotalSeconds < req.WarmupSec));
+                }
+                await Task.WhenAll(output, error).WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return p.ExitCode;
+            }
+            catch (Exception failure)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.Kill(entireProcessTree: true);
+                        using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await p.WaitForExitAsync(grace.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception stopError)
+                {
+                    if (!p.HasExited)
+                        throw new InvalidOperationException("Не удалось подтвердить остановку PresentMon.", new AggregateException(failure, stopError));
+                }
+                throw;
+            }
+        }
     }
 }

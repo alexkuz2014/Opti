@@ -1,37 +1,93 @@
 <UserControl x:Class="Opti.App.Views.SoftwareView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer>
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
-            <TextBlock Text="Полезные программы" Style="{StaticResource PageTitle}"/>
-            <TextBlock Style="{StaticResource Secondary}" MaxWidth="680" HorizontalAlignment="Left"
-                       Text="Проверенные программы по задачам. Ссылки ведут только на официальные сайты разработчиков — не скачивайте их со сборников и торрентов."/>
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:Opti.App.Views">
+    <UserControl.Resources>
+        <!-- До внешних ссылок можно прочитать с клавиатуры сводку, каждую архитектуру и оговорки. -->
+        <Style x:Key="SoftwareEvidence" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" KeyboardNavigation.TabNavigation="Continue">
+        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+            <TextBlock Text="Библиотеки и программы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+            <TextBlock Style="{StaticResource Secondary}"
+                       Text="Проверки работают без интернета. Opti ничего не скачивает и не устанавливает."/>
+
+            <views:RecentActivityPanel DataContext="{Binding Recent}" Margin="0,20,0,0"/>
+
+            <Border Style="{StaticResource Card}" Margin="0,20,0,0">
+                <StackPanel>
+                    <TextBlock Text="Microsoft Visual C++ Redistributable · v14" Style="{StaticResource SectionTitle}"
+                               Margin="0" AutomationProperties.HeadingLevel="Level2"/>
+                    <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                               Text="Сверяйте разрядность пакета с приложением, а не с Windows. Запись в реестре не гарантирует совместимость и не показывает, последняя ли это версия."/>
+                    <Button Style="{StaticResource AccentButton}" Content="{Binding RuntimeButton}"
+                            Command="{Binding CheckRuntimesCommand}" Margin="0,12,0,0" HorizontalAlignment="Left"
+                            AutomationProperties.AutomationId="CheckVisualCpp" AutomationProperties.ItemStatus="{Binding RuntimeSummary}"
+                            AutomationProperties.Name="Проверить пакеты Microsoft Visual C++ v14"
+                            AutomationProperties.HelpText="Только чтение реестра Windows. Без подключения к интернету и установки программ."/>
+                    <ProgressBar Height="4" Margin="0,12,0,0" Visibility="{Binding IsChecking, Converter={StaticResource BoolToVis}}"
+                                 IsIndeterminate="{Binding IsChecking}" AutomationProperties.Name="Чтение записей Visual C++"/>
+                    <TextBlock Text="{Binding RuntimeSummary}" Style="{StaticResource SoftwareEvidence}" FontWeight="SemiBold"
+                               Margin="0,14,0,6" AutomationProperties.LiveSetting="Polite"/>
+                    <ItemsControl ItemsSource="{Binding RuntimeRows}" AutomationProperties.Name="Регистрация Visual C++ по архитектурам">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Padding="0,8" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
+                                    <DockPanel>
+                                        <Ellipse Style="{StaticResource Dot}" Fill="{Binding Tone, Converter={StaticResource ToneToBrush}}"
+                                                 VerticalAlignment="Top" Margin="0,6,10,0"/>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Text}" Style="{StaticResource SoftwareEvidence}" FontWeight="SemiBold"
+                                                       AutomationProperties.Name="{Binding Text}" AutomationProperties.HelpText="{Binding AppliesTo}"/>
+                                            <TextBlock Text="{Binding AppliesTo}" Style="{StaticResource Secondary}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding RuntimeNote}" Style="{StaticResource SoftwareEvidence}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"
+                               Visibility="{Binding RuntimeNote, Converter={StaticResource StrToVis}}"/>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="Официальные сайты · по желанию" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock Style="{StaticResource Secondary}" Text="Ссылки не зависят от результатов проверки. Сайт откроется в браузере только по нажатию."/>
+            <Button Style="{StaticResource LinkButton}" Content="{Binding GuideLabel}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                    Command="{Binding OpenCommand}" CommandParameter="{Binding RuntimeGuide}" ToolTip="{Binding RuntimeGuide.Url}"
+                    AutomationProperties.Name="{Binding GuideLabel}" AutomationProperties.HelpText="{Binding RuntimeGuide.Url}"/>
             <ItemsControl ItemsSource="{Binding Categories}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,26,0,10">
+                            <DockPanel Margin="0,20,0,10">
                                 <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,10,0"/>
-                                <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" Margin="0"/>
-                            </StackPanel>
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" Margin="0" AutomationProperties.HeadingLevel="Level3"/>
+                            </DockPanel>
                             <ItemsControl ItemsSource="{Binding Items}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource Card}" Width="300" Margin="0,0,8,8">
-                                            <DockPanel>
-                                                <Button DockPanel.Dock="Bottom" Content="Официальный сайт" HorizontalAlignment="Left" Margin="0,10,0,0"
-                                                        CommandParameter="{Binding}" ToolTip="{Binding Url}"
+                                        <Border Style="{StaticResource Card}" MaxWidth="300" Margin="0,0,8,8">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}"/>
+                                                <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+                                                <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" FontStyle="Italic" Margin="0,4,0,0"
+                                                           Visibility="{Binding Note, Converter={StaticResource StrToVis}}"/>
+                                                <TextBlock Text="{Binding Url}" ToolTip="{Binding Url}" Style="{StaticResource Caption}"
+                                                           TextWrapping="Wrap" Margin="0,10,0,6"/>
+                                                <Button Content="Открыть сайт" HorizontalAlignment="Left" CommandParameter="{Binding}" ToolTip="{Binding Url}"
+                                                        FocusVisualStyle="{StaticResource FocusRing}" MinHeight="34"
+                                                        AutomationProperties.Name="{Binding Name, StringFormat='Открыть сайт {0}'}" AutomationProperties.HelpText="{Binding Url}"
                                                         Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                                <StackPanel>
-                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}"/>
-                                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
-                                                    <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" FontStyle="Italic" Margin="0,4,0,0"
-                                                               Visibility="{Binding Note, Converter={StaticResource StrToVis}}"/>
-                                                </StackPanel>
-                                            </DockPanel>
+                                            </StackPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>

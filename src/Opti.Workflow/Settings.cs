@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Opti.Core.Json;
 using Opti.Core.Strategy;
 using Opti.Fixes.Backends;
@@ -19,31 +20,69 @@ public sealed class OptiSettings
     public int SyntheticDurationSec { get; set; } = 30;
     /// <summary>Путь к PresentMon.exe. Если пусто — ищется рядом с программой.</summary>
     public string? PresentMonPath { get; set; }
-    public string NetworkTarget { get; set; } = "1.1.1.1";
+    private const string DefaultNetworkTarget = "1.1.1.1";
+    public string NetworkTarget { get; set; } = DefaultNetworkTarget;
     /// <summary>Во время анализа коротко пинговать роутер и NetworkTarget (несколько секунд, без нагрузки на канал).</summary>
     public bool NetworkCheckInAnalysis { get; set; } = true;
     /// <summary>Откатывать изменения, если замер не показал улучшения (принцип 2 ТЗ). Иначе — только пометка.</summary>
     public bool RollbackWhenNoEffect { get; set; }
     /// <summary>Проверять наличие новой версии на GitHub (только уведомление, ничего не скачивается).</summary>
     public bool CheckForUpdates { get; set; } = true;
-    /// <summary>Во время игры понижать приоритет браузеров и помощников лаунчеров (страница «Игра»).</summary>
+    /// <summary>Отдельное согласие на измеряемый EcoQoS. Старый флаг ThrottleBackground не переносится.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("gameCpuEcoQoS")]
     public bool ThrottleBackground { get; set; }
-    /// <summary>«Максимум оптимизации» ставит драйверы из Центра обновления Windows.</summary>
-    public bool MaxIncludeDrivers { get; set; } = true;
+    /// <summary>Старый флаг не является согласием на установку драйверов. Не читаем и не сохраняем его.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MaxIncludeDrivers { get => false; set { } }
     /// <summary>Программы, отмеченные в «Перед игрой» в прошлый раз.</summary>
     public List<string> PrepareCloseList { get; set; } = new();
 
     public static OptiSettings Load(string? path = null)
     {
-        path ??= OptiPaths.SettingsPath;
-        try { return File.Exists(path) ? OptiJson.Deserialize<OptiSettings>(File.ReadAllText(path)) : new(); }
+        try
+        {
+            // Открытый читатель видит прежний снимок, но не блокирует атомарную замену в Windows.
+            using var file = File.Open(path ?? OptiPaths.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            var settings = OptiJson.Deserialize<OptiSettings>(reader.ReadToEnd());
+            // Явный null в JSON перезаписывает значения из инициализаторов.
+            settings.ExcludedFixIds ??= new();
+            settings.PrepareCloseList ??= new();
+            if (settings.NetworkTarget is null)
+            {
+                // Раньше null исключал сетевые проверки из анализа. Не включаем их при восстановлении адреса.
+                settings.NetworkTarget = DefaultNetworkTarget;
+                settings.NetworkCheckInAnalysis = false;
+            }
+            return settings;
+        }
         catch { return new(); }
     }
 
     public void Save(string? path = null)
     {
-        path ??= OptiPaths.SettingsPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, OptiJson.Serialize(this));
+        path = Path.GetFullPath(path ?? OptiPaths.SettingsPath);
+        var directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+        var temp = Path.Combine(directory, $".settings-{Guid.NewGuid():N}.tmp");
+        var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (file)
+            {
+                JsonSerializer.Serialize(file, this, OptiJson.Options);
+                file.Flush(flushToDisk: true);
+            }
+
+            // Не перезаписываем исходный файл на месте, даже если замена не поддерживается.
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        catch
+        {
+            try { File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* сохраняем исходную ошибку */ }
+            throw;
+        }
     }
 }

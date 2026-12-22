@@ -8,101 +8,192 @@
             <Setter Property="Margin" Value="0,0,0,4"/>
         </Style>
     </UserControl.Resources>
-    <ScrollViewer>
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}" HorizontalAlignment="Left">
-            <TextBlock Text="Настройки" Style="{StaticResource PageTitle}"/>
+    <UserControl.InputBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}"/>
+    </UserControl.InputBindings>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" KeyboardNavigation.TabNavigation="Continue">
+            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+                <TextBlock Text="Настройки" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+                <TextBlock Style="{StaticResource Secondary}"
+                           Text="«Только проверить» собирает отчёт без изменения настроек ПК. «Оптимизировать ПК» также применяет подходящие изменения. Сохранение настроек не запускает проверку."/>
 
-            <TextBlock Text="Цель по умолчанию" Style="{StaticResource SectionTitle}"/>
-            <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Goals}" SelectedItem="{Binding DefaultGoal}">
-                <ListBox.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Orientation="Horizontal" Width="150">
-                            <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" Margin="0,0,10,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                            <TextBlock Text="{Binding Title}" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
-
-            <TextBlock Text="Замеры" Style="{StaticResource SectionTitle}"/>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <TextBox DockPanel.Dock="Right" Width="90" Text="{Binding MeasureRuns, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"/>
-                    <StackPanel><TextBlock Text="Прогонов" Style="{StaticResource Strong}"/><TextBlock Text="Больше прогонов — точнее вывод (1–10)" Style="{StaticResource Caption}"/></StackPanel>
-                </DockPanel>
-            </Border>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <TextBox DockPanel.Dock="Right" Width="90" Text="{Binding SyntheticDuration, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"/>
-                    <StackPanel><TextBlock Text="Синтетический тест, секунд на прогон" Style="{StaticResource Strong}"/><TextBlock Text="Сцена всегда одинаковая — 30 секунд обычно достаточно" Style="{StaticResource Caption}"/></StackPanel>
-                </DockPanel>
-            </Border>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBox Width="70" Text="{Binding MeasureDuration, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"/>
-                        <TextBox Width="70" Text="{Binding MeasureWarmup, UpdateSourceTrigger=PropertyChanged}"/>
-                    </StackPanel>
-                    <StackPanel><TextBlock Text="Замер в игре: длительность и прогрев, с" Style="{StaticResource Strong}"/><TextBlock Text="Прогрев не учитывается — в это время грузятся шейдеры" Style="{StaticResource Caption}"/></StackPanel>
-                </DockPanel>
-            </Border>
-
-            <TextBlock Text="Поведение" Style="{StaticResource SectionTitle}"/>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding RollbackWhenNoEffect}" VerticalAlignment="Center" MinWidth="0"/>
-                    <StackPanel><TextBlock Text="Предлагать откат, если эффекта нет" Style="{StaticResource Strong}"/><TextBlock Text="Иначе изменения остаются с пометкой «не дало эффекта»" Style="{StaticResource Caption}"/></StackPanel>
-                </DockPanel>
-            </Border>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding NetworkCheckInAnalysis}" VerticalAlignment="Center" MinWidth="0"/>
-                    <StackPanel><TextBlock Text="Проверять сеть при анализе" Style="{StaticResource Strong}"/><TextBlock Text="Несколько секунд пинга до роутера и до адреса из поля «Адрес для теста сети» — пинг, скачки, потери" Style="{StaticResource Caption}" TextWrapping="Wrap"/></StackPanel>
-                </DockPanel>
-            </Border>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding CheckForUpdates}" VerticalAlignment="Center" MinWidth="0"/>
-                    <StackPanel><TextBlock Text="Сообщать о новых версиях" Style="{StaticResource Strong}"/><TextBlock Text="Только уведомление — ничего не скачивается" Style="{StaticResource Caption}"/></StackPanel>
-                </DockPanel>
-            </Border>
-            <Border Style="{StaticResource Row}">
-                <DockPanel>
-                    <TextBox DockPanel.Dock="Right" Width="160" Text="{Binding NetworkTarget, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"/>
-                    <StackPanel><TextBlock Text="Сервер для теста сети" Style="{StaticResource Strong}"/><TextBlock Text="Пинг и проверка bufferbloat" Style="{StaticResource Caption}"/></StackPanel>
-                </DockPanel>
-            </Border>
-            <Border Style="{StaticResource Row}">
-                <StackPanel>
-                    <TextBlock Text="Папка настроек OBS" Style="{StaticResource Strong}"/>
-                    <TextBlock Text="Только если OBS портативный" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
-                    <TextBox Text="{Binding ObsConfigDir, UpdateSourceTrigger=PropertyChanged}"/>
-                </StackPanel>
-            </Border>
-
-            <Expander Header="Никогда не предлагать эти исправления" Margin="0,16,0,0">
-                <ItemsControl ItemsSource="{Binding ExcludedFixes}" Margin="18,4,0,4">
-                    <ItemsControl.ItemTemplate>
+                <TextBlock Text="Цель оптимизации ПК по умолчанию" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Goals}" SelectedItem="{Binding DefaultGoal}"
+                         TextSearch.TextPath="Title" AutomationProperties.Name="Цель оптимизации ПК по умолчанию">
+                    <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <CheckBox IsChecked="{Binding IsChecked}" Margin="0,2" Content="{Binding Detail}"/>
+                            <StackPanel Width="150" AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Description}">
+                                <DockPanel>
+                                    <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" Margin="0,0,8,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,5,0,0"/>
+                            </StackPanel>
                         </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </Expander>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Style="{StaticResource Caption}" Text="«Стрим» и «Тихо» выбираются только здесь. Сохраните цель перед новой проверкой."/>
 
-            <StackPanel Orientation="Horizontal" Margin="0,20,0,0">
-                <Button Style="{StaticResource AccentButton}" Content="Сохранить" Command="{Binding SaveCommand}"/>
-                <Button Content="Проверить обновления" Command="{Binding CheckUpdatesCommand}" Margin="0,0,8,0"/>
-                <Button Content="Папка данных" Command="{Binding OpenDataDirCommand}" Margin="0,0,8,0"/>
-                <Button Content="Все версии" Command="{Binding OpenReleasesCommand}"/>
+                <TextBlock Text="Замеры" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Style="{StaticResource Secondary}" Margin="0,0,0,12"
+                           Text="Если есть что изменить, «Оптимизировать ПК» использует быстрый 3D-тест: 2 × 20 с до изменений и столько же после. Длительность этого теста не зависит от настроек ручных замеров."/>
+                <TextBlock Style="{StaticResource Strong}" Text="Полный тест и ручные замеры" Margin="0,0,0,8"/>
+                <Border Style="{StaticResource Row}">
+                    <DockPanel>
+                        <ComboBox DockPanel.Dock="Right" Width="90" ItemsSource="{Binding RunCounts}" SelectedItem="{Binding MeasureRuns}"
+                                  AutomationProperties.Name="Число прогонов на каждом этапе" VerticalAlignment="Center"/>
+                        <StackPanel>
+                            <TextBlock Text="Прогонов на каждом этапе" Style="{StaticResource Strong}"/>
+                            <TextBlock Text="Для сравнения нужно не менее двух надёжных прогонов до и после." Style="{StaticResource Caption}"/>
+                            <TextBlock Text="Один прогон даст цифры, но не подтвердит эффект." Style="{StaticResource Caption}"
+                                       Visibility="{Binding SingleRun, Converter={StaticResource BoolToVis}}" AutomationProperties.LiveSetting="Polite"
+                                       Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource Row}">
+                    <DockPanel>
+                        <TextBox DockPanel.Dock="Right" Width="90" Text="{Binding SyntheticDurationText, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"
+                                 AutomationProperties.Name="3D-тест, секунд на прогон" AutomationProperties.HelpText="От 10 до 300 секунд"/>
+                        <StackPanel><TextBlock Text="Встроенный 3D-тест, секунд на прогон" Style="{StaticResource Strong}"/><TextBlock Text="10–300 с записи и ещё 5 с прогрева" Style="{StaticResource Caption}"/></StackPanel>
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource Row}">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel Width="90" Margin="8,0,8,0">
+                                <TextBlock Text="Запись, с" Style="{StaticResource Caption}"/>
+                                <TextBox Text="{Binding MeasureDurationText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Запись в игре, секунд" AutomationProperties.HelpText="От 10 до 600 секунд"/>
+                            </StackPanel>
+                            <StackPanel Width="90">
+                                <TextBlock Text="Прогрев, с" Style="{StaticResource Caption}"/>
+                                <TextBox Text="{Binding MeasureWarmupText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Прогрев в игре, секунд" AutomationProperties.HelpText="От 0 до 120 секунд"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center"><TextBlock Text="Ручной замер в игре" Style="{StaticResource Strong}"/><TextBlock Text="10–600 с записи, 0–120 с прогрева. Прогрев не входит в результат." Style="{StaticResource Caption}"/></StackPanel>
+                    </DockPanel>
+                </Border>
+                <TextBlock Text="{Binding MeasurementTime}" Style="{StaticResource Caption}" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+
+                <TextBlock Text="Поведение" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <Border Style="{StaticResource Row}">
+                    <DockPanel>
+                        <CheckBox DockPanel.Dock="Right" IsChecked="{Binding RollbackWhenNoEffect}" VerticalAlignment="Center" MinWidth="0"
+                                  AutomationProperties.Name="Предлагать откат, если эффекта нет"/>
+                        <StackPanel><TextBlock Text="Предлагать откат, если эффекта нет" Style="{StaticResource Strong}"/><TextBlock Text="В окне сравнения это рекомендация. Решение об откате принимаете вы." Style="{StaticResource Caption}"/></StackPanel>
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource Row}">
+                    <StackPanel>
+                        <TextBlock Text="Папка настроек OBS" Style="{StaticResource Strong}"/>
+                        <TextBlock Text="Только если OBS портативный" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
+                        <TextBox Text="{Binding ObsConfigDir, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Папка настроек портативной OBS"/>
+                    </StackPanel>
+                </Border>
+
+                <Expander Header="Исключить исправления из плана" Margin="0,16,0,0">
+                    <StackPanel Margin="18,4,0,4">
+                        <TextBlock Style="{StaticResource Body}" Margin="0,0,0,8" TextWrapping="Wrap"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                   Text="После сохранения отмеченные исправления не попадут в новый план. Даже если отметить всё, «Оптимизировать ПК» может применить игровые твики без дополнительного подтверждения. Для отчёта без изменений выберите «Только проверить»."/>
+                        <ItemsControl ItemsSource="{Binding ExcludedFixes}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <CheckBox IsChecked="{Binding IsChecked}" Margin="0,2" AutomationProperties.Name="{Binding Detail}"
+                                              AutomationProperties.HelpText="Отметьте, чтобы исключить это исправление из плана после сохранения. Это не откат.">
+                                        <TextBlock Text="{Binding Detail}" TextWrapping="Wrap"/>
+                                    </CheckBox>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Expander>
+
+                <TextBlock Text="Сетевые тесты при анализе" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="Анализ использует новые параметры после сохранения. На поиск обновлений они не влияют."
+                           Style="{StaticResource Secondary}" Margin="0,0,0,10"/>
+                <Border Style="{StaticResource Row}">
+                    <StackPanel>
+                        <CheckBox IsChecked="{Binding NetworkCheckInAnalysis}" MinWidth="0" FocusVisualStyle="{StaticResource FocusRing}"
+                                  AutomationProperties.Name="Проверять сеть при анализе"
+                                  AutomationProperties.HelpText="Для обеих кнопок на главной. Пинг, проверка DNS и подключение к сервисам. Не влияет на поиск обновлений.">
+                            <TextBlock Text="Проверять сеть в обоих режимах на главной" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                        </CheckBox>
+                        <StackPanel Margin="28,4,0,0">
+                            <TextBlock Text="Пинг до роутера и указанного сервера. Запросы к системному DNS и 1.1.1.1." Style="{StaticResource Caption}"/>
+                            <TextBlock Text="{Binding ServiceChecks}" Style="{StaticResource Caption}"/>
+                            <TextBlock Text="Если выключить, Opti всё равно прочитает локальные параметры сети." Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Row}">
+                    <StackPanel>
+                        <TextBlock Text="Сервер для пинга" Style="{StaticResource Strong}"/>
+                        <TextBlock Text="Пустое поле означает 1.1.1.1. На адрес DNS и список сервисов не влияет." Style="{StaticResource Caption}"/>
+                        <TextBox Text="{Binding NetworkTarget, UpdateSourceTrigger=PropertyChanged}" Margin="0,8,0,0"
+                                 IsEnabled="{Binding NetworkCheckInAnalysis}" AutomationProperties.Name="Сервер для пинга"
+                                 AutomationProperties.HelpText="Пустое поле означает 1.1.1.1. На адрес DNS и список сервисов не влияет."/>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Text="Обновления Opti" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="Для этой тестовой сборки проверка обновлений недоступна." Style="{StaticResource Secondary}"
+                           Visibility="{Binding HasUpdateChannel, Converter={StaticResource InvBoolToVis}}"/>
+                <Border Style="{StaticResource Row}" Visibility="{Binding HasUpdateChannel, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <CheckBox IsChecked="{Binding CheckForUpdates}" MinWidth="0" FocusVisualStyle="{StaticResource FocusRing}"
+                                  AutomationProperties.Name="Проверять новые версии Opti при запуске"
+                                  AutomationProperties.HelpText="После сохранения Opti будет использовать этот выбор при запуске. Разовая проверка запускается отдельно.">
+                            <TextBlock Text="Проверять новые версии Opti при запуске" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                        </CheckBox>
+                        <TextBlock Text="Отдельный запрос к GitHub с версией Opti. Только уведомление, без установки. «Проверить сейчас» отправляет разовый запрос даже при выключенной автопроверке."
+                                   Style="{StaticResource Caption}" Margin="28,4,0,0"/>
+                    </StackPanel>
+                </Border>
+                <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasUpdateChannel, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="Разовые действия:" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,12,8"/>
+                    <Button Content="Проверить сейчас" Command="{Binding CheckUpdatesCommand}" Margin="0,0,12,8"
+                            FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.Name="Проверить обновления Opti сейчас" AutomationProperties.HelpText="Однократный запрос к GitHub без изменения настройки запуска."/>
+                    <Button Content="Версии на GitHub" Command="{Binding OpenReleasesCommand}" Margin="0,0,0,8" FocusVisualStyle="{StaticResource FocusRing}"/>
+                </WrapPanel>
+                <TextBlock Text="{Binding UpdateStatus}" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"
+                           Visibility="{Binding UpdateStatus, Converter={StaticResource StrToVis}}"/>
+                <TextBlock Text="Данные Opti" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,8">
+                    <Run Text="Opti"/>
+                    <Run Text="{Binding Version, Mode=OneWay}"/>
+                    <Run Text="· данные и журнал отката:"/>
+                    <Run Text="{Binding DataDir, Mode=OneWay}"/>
+                </TextBlock>
+                <Button Content="Папка данных" Command="{Binding OpenDataDirCommand}" HorizontalAlignment="Left"/>
             </StackPanel>
-            <TextBlock Text="{Binding UpdateStatus}" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
-            <TextBlock Style="{StaticResource Caption}" Margin="0,16,0,0">
-                <Run Text="Opti"/>
-                <Run Text="{Binding Version, Mode=OneWay}"/>
-                <Run Text="· данные и журнал отката:"/>
-                <Run Text="{Binding DataDir, Mode=OneWay}"/>
-            </TextBlock>
-        </StackPanel>
-    </ScrollViewer>
+        </ScrollViewer>
+        <!-- Действующие проверки и состояние правок видны независимо от ширины кнопок.
+             Цвет дублирует статус, но не снижает контраст текста ошибки. -->
+        <Border Grid.Row="1" Style="{StaticResource ActionBar}">
+            <StackPanel MaxWidth="{StaticResource ContentMaxWidth}">
+                <TextBlock Text="{Binding ActiveChecks}" Style="{StaticResource Secondary}" AutomationProperties.LiveSetting="Polite"/>
+                <DockPanel Margin="0,4,0,0">
+                    <TextBlock Text="●" Margin="0,0,8,0" AutomationProperties.Name="Состояние правок"
+                               Foreground="{Binding DraftTone, Converter={StaticResource ToneToBrush}}"/>
+                    <TextBlock Text="{Binding DraftStatus}" Style="{StaticResource Strong}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+                <WrapPanel HorizontalAlignment="Right">
+                    <TextBlock Text="Ctrl+S — сохранить" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,8,16,0"/>
+                    <Button Style="{StaticResource AccentButton}" Content="Сохранить" Command="{Binding SaveCommand}" Margin="0,8,12,0" MinHeight="40"
+                            AutomationProperties.AcceleratorKey="Ctrl+S" ToolTip="Сохранить настройки (Ctrl+S)"
+                            AutomationProperties.HelpText="Если сохранить не удалось, повторите попытку этой же кнопкой."/>
+                    <Button Content="Отменить правки" Command="{Binding DiscardCommand}" Margin="0,8,0,0" MinHeight="40"
+                            FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.HelpText="Вернуть значения, которые сейчас действуют. Файл не изменится."/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
 </UserControl>

@@ -24,29 +24,21 @@ public static class OptiPaths
     public static string LegacyDataDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "GameTune");
 
-    /// <summary>
-    /// Переносит журнал отката, сессии и резервные копии из C:\ProgramData\GameTune в C:\ProgramData\Opti,
-    /// чтобы изменения, сделанные бета-версией, можно было откатить. Возвращает текст для пользователя или null.
-    /// </summary>
+    /// <summary>Копирует закрытый журнал GameTune и связанные данные, сохраняя исходную папку.</summary>
     public static string? MigrateLegacyData()
     {
         try
         {
             if (Environment.GetEnvironmentVariable("OPTI_DATA_DIR") is { Length: > 0 }) return null;
-            var legacy = LegacyDataDir;
-            if (!Directory.Exists(legacy) || Directory.Exists(DataDir)) return null;
-            try { Directory.Move(legacy, DataDir); }
-            catch (IOException) { CopyDirectory(legacy, DataDir); }
-            return "Данные GameTune (журнал отката и история) перенесены в " + DataDir + ".";
+            return LegacyStateImport.CopyIfNeeded(LegacyDataDir, DataDir)
+                ? "Данные GameTune скопированы в Opti. Исходная папка осталась на месте."
+                : null;
         }
-        catch (Exception ex) { return "Не удалось перенести данные GameTune: " + ex.Message; }
-    }
-
-    private static void CopyDirectory(string from, string to)
-    {
-        Directory.CreateDirectory(to);
-        foreach (var f in Directory.EnumerateFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), overwrite: false);
-        foreach (var d in Directory.EnumerateDirectories(from)) CopyDirectory(d, Path.Combine(to, Path.GetFileName(d)));
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Do not open a new empty journal after a failed copy; that would hide the legacy history on retry.
+            throw new InvalidOperationException("Не удалось импортировать данные GameTune: " + ex.Message, ex);
+        }
     }
 }
 

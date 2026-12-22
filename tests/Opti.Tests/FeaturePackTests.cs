@@ -30,10 +30,14 @@ public sealed class FeaturePackTests : IDisposable
         foreach (var t in TweakCatalog.All)
         {
             var reg = InMemoryBackend.CreateRegistry(out var map);
+            if (t.Id == "NO_UPDATE_SHARING")
+                map[ChangeType.Registry].Seed(Targets.Reg(t.Values[0].Key, t.Values[0].Name), StateValue.DWord(3));
             var before = map[ChangeType.Registry].Snapshot().OrderBy(k => k.Key).ToList();
             var svc = new TweakService(reg, new InMemoryChangeJournal());
             Assert.False(svc.IsOn(t), t.Id);
-            svc.Enable(t);
+            if (t.Id == "NO_SEARCH_BOX")
+                Assert.True(svc.EnableReviewedTaskbarSearch(StateValue.Missing, 26100));
+            else svc.Enable(t);
             Assert.True(svc.IsOn(t), t.Id);
             svc.Disable(t);
             Assert.False(svc.IsOn(t), t.Id);

@@ -31,7 +31,7 @@ public class GamingAndNetworkTests
         Assert.Contains("GPU_LEGACY", ids);
         Assert.Contains("GAME_ON_HDD", ids);
         Assert.Contains("DISK_TRIM_OFF", ids);
-        Assert.Contains("NET_ISP_UNSTABLE", ids);       // до роутера чисто, дальше потери
+        Assert.Contains("NET_TARGET_UNSTABLE", ids);    // часть запросов к адресу проверки без ответа
         Assert.Contains("NET_LINK_SLOW", ids);
         Assert.Contains("NET_EEE_ON", ids);
         Assert.Contains("NET_AUTOTUNING_OFF", ids);
@@ -75,25 +75,28 @@ public class GamingAndNetworkTests
     {
         // 1 из 20 = 5 % — случайность, а не диагноз
         var ids = Ids(WithNet(new NetworkQuality { Target = "1.1.1.1", IdlePingMs = 14, IdleJitterMs = 2, PacketLossPercent = 5 }));
-        Assert.DoesNotContain("NET_ISP_UNSTABLE", ids);
+        Assert.DoesNotContain("NET_TARGET_UNSTABLE", ids);
         Assert.DoesNotContain("NET_LOCAL_UNSTABLE", ids);
     }
 
     [Fact]
-    public void LossBeforeRouter_BlamesHomeNetworkNotProvider()
+    public void BothSeriesAboveThreshold_ReportGatewayAndTargetWithoutChoosingACause()
     {
         var p = WithNet(new NetworkQuality { Target = "1.1.1.1", IdlePingMs = 40, IdleJitterMs = 25, PacketLossPercent = 15, Gateway = "192.168.0.1", GatewayPingMs = 18, GatewayJitterMs = 14, GatewayLossPercent = 10 }, wifi: true);
         var f = Run(p).Single(x => x.Id.EndsWith("_UNSTABLE"));
         Assert.Equal("NET_LOCAL_UNSTABLE", f.Id);
-        Assert.Contains("Wi-Fi", f.Title);
+        Assert.Contains("шлюза", f.Title);
+        Assert.DoesNotContain("Wi-Fi", f.Title);
+        Assert.Contains(f.Evidence, e => e.Contains("192.168.0.1") && e.Contains("10 %"));
+        Assert.Contains(f.Evidence, e => e.Contains("1.1.1.1") && e.Contains("15 %"));
         Assert.Contains(f.ManualSteps, s => s.Contains("кабел"));
     }
 
     [Fact]
     public void LossWithoutGatewayData_SaysLocationUnknown()
     {
-        var f = Run(WithNet(new NetworkQuality { Target = "1.1.1.1", IdlePingMs = 30, IdleJitterMs = 3, PacketLossPercent = 20 })).Single(x => x.Id == "NET_ISP_UNSTABLE");
-        Assert.Contains("Роутер на пинг не отвечает", f.Explanation);
+        var f = Run(WithNet(new NetworkQuality { Target = "1.1.1.1", IdlePingMs = 30, IdleJitterMs = 3, PacketLossPercent = 20 })).Single(x => x.Id == "NET_TARGET_UNSTABLE");
+        Assert.Contains("Нет данных для оценки участка до роутера", f.Explanation);
     }
 
     [Fact]
@@ -121,14 +124,14 @@ public class GamingAndNetworkTests
     }
 
     [Theory]
-    [InlineData(2.4, 80, "802.11ax", true)]
-    [InlineData(5.0, 45, "802.11ac", true)]
-    [InlineData(5.0, 85, "802.11n", true)]
-    [InlineData(5.0, 85, "802.11ax", false)]
-    public void WifiQuality(double band, int signal, string radio, bool expected)
+    [InlineData(2.4, 80, "802.11ax", "NET_WIFI_MODE_CHECK")]
+    [InlineData(5.0, 45, "802.11ac", "NET_WIFI_WEAK")]
+    [InlineData(5.0, 85, "802.11n", "NET_WIFI_MODE_CHECK")]
+    [InlineData(5.0, 85, "802.11ax", null)]
+    public void WifiQuality(double band, int signal, string radio, string? expectedId)
     {
         var p = new SystemProfile { Network = { new NetAdapterInfo { Name = "Wi-Fi", Kind = NetAdapterKind.WiFi, IsUp = true, WifiBandGhz = band, WifiSignalPercent = signal, WifiRadioType = radio } } };
-        Assert.Equal(expected, Ids(p).Contains("NET_WIFI_WEAK"));
+        Assert.Equal(expectedId, Ids(p).SingleOrDefault(id => id is "NET_WIFI_WEAK" or "NET_WIFI_MODE_CHECK"));
     }
 
     [Fact]
@@ -142,29 +145,30 @@ public class GamingAndNetworkTests
                 new NetAdapterInfo { Name = "Ethernet", Kind = NetAdapterKind.Ethernet, IsUp = true, LinkSpeedMbps = 1000 },
             },
         };
-        Assert.DoesNotContain("NET_WIFI_WEAK", Ids(p));
+        Assert.DoesNotContain(Ids(p), id => id is "NET_WIFI_WEAK" or "NET_WIFI_MODE_CHECK");
     }
 
     [Theory]
     [InlineData("Realtek PCIe GbE Family Controller", 100, true)]
     [InlineData("Realtek PCIe GbE Family Controller", 1000, false)]
-    [InlineData("Realtek PCIe FE Family Controller", 100, false)] // Fast Ethernet: 100 Мбит/с — её потолок
-    public void SlowLink_OnlyForGigabitCards(string description, int speed, bool expected)
+    [InlineData("Realtek PCIe FE Family Controller", 100, true)]
+    public void EthernetRate_UsesReportedReceiveSpeedNotControllerName(string description, int speed, bool expected)
     {
         var p = new SystemProfile { Network = { new NetAdapterInfo { Name = "Ethernet", Description = description, Kind = NetAdapterKind.Ethernet, IsUp = true, LinkSpeedMbps = speed } } };
         Assert.Equal(expected, Ids(p).Contains("NET_LINK_SLOW"));
     }
 
     [Theory]
-    [InlineData("Normal", false)]
-    [InlineData("Disabled", true)]
-    [InlineData("HighlyRestricted", true)]
-    [InlineData(null, false)]
-    public void AutoTuning(string? level, bool expected)
+    [InlineData("Normal", null)]
+    [InlineData("Disabled", "NET_AUTOTUNING_OFF")]
+    [InlineData("Restricted", "NET_AUTOTUNING_RESTRICTED")]
+    [InlineData("HighlyRestricted", "NET_AUTOTUNING_RESTRICTED")]
+    [InlineData(null, null)]
+    public void AutoTuning(string? level, string? expectedId)
     {
         var p = new SystemProfile();
         p.NetSettings.TcpAutoTuning = level;
-        Assert.Equal(expected, Ids(p).Contains("NET_AUTOTUNING_OFF"));
+        Assert.Equal(expectedId, Ids(p).SingleOrDefault(id => id.StartsWith("NET_AUTOTUNING_", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -213,13 +217,13 @@ public class GamingAndNetworkTests
         new() { Os = new OsInfo { Build = build, Edition = edition, ProductName = build >= 22000 ? "Windows 11" : "Windows 10", LastUpdateInstalled = lastUpdate } };
 
     [Fact]
-    public void StaleUpdates_SeverityGrowsWithAge()
+    public void StaleHotfixInventory_RemainsAdvisoryRegardlessOfAge()
     {
         // TestProfiles.Now = 08.11.2026; сборка 26200 (25H2) ещё обслуживается
         Assert.DoesNotContain("OS_UPDATES_STALE", Ids(Os(26200, "Professional", new DateTime(2026, 10, 14))));
         Assert.Equal(Severity.Advice, Run(Os(26200, "Professional", new DateTime(2026, 7, 1))).Single(f => f.Id == "OS_UPDATES_STALE").Severity);
         var year = Run(Os(26200, "Professional", new DateTime(2025, 11, 1))).Single(f => f.Id == "OS_UPDATES_STALE");
-        Assert.Equal(Severity.Important, year.Severity);
+        Assert.Equal(Severity.Advice, year.Severity);
         Assert.Contains(year.Evidence, e => e.Contains("01.11.2025"));
         // Нет данных — нет вывода
         Assert.DoesNotContain("OS_UPDATES_STALE", Ids(Os(26200, "Professional", null)));
@@ -404,6 +408,8 @@ public class GamingAndNetworkTests
 
         var reg = InMemoryBackend.CreateRegistry(out var map);
         var svc = new TweakService(reg, new InMemoryChangeJournal());
+        var sharing = Assert.Single(TweakCatalog.Find("NO_UPDATE_SHARING")!.Values);
+        map[ChangeType.Registry].Seed(Targets.Reg(sharing.Key, sharing.Name), StateValue.DWord(3));
         var before = map[ChangeType.Registry].Snapshot();
         foreach (var t in gaming)
         {
@@ -508,8 +514,8 @@ public class GamingAndNetworkTests
         Assert.Contains(f.ManualSteps, s => s.Contains("MSAA"));
         Assert.Contains(f.ManualSteps, s => s.Contains("144 Гц"));
         Assert.Contains(f.ManualSteps, s => s.Contains("Discord"));
-        // Видеопамяти достаточно — предупреждения про текстуры нет
-        Assert.DoesNotContain(f.ManualSteps, s => s.Contains("Видеопамяти мало"));
+        // В объёме выделенной памяти не учтён текущий расход игры.
+        Assert.Contains(f.ManualSteps, s => s.Contains("6144 МиБ выделенной видеопамяти") && s.Contains("не объём свободной"));
         // Порядок по убыванию эффекта
         var order = f.ManualSteps.Select(s => s.StartsWith("[больше всего]") ? 0 : s.StartsWith("[заметно]") ? 1 : 2).ToList();
         Assert.Equal(order.OrderBy(x => x), order);
@@ -518,13 +524,13 @@ public class GamingAndNetworkTests
     }
 
     [Fact]
-    public void Gta5Profile_AbsentWithoutTheGame_AndLowVramWarns()
+    public void Gta5Profile_AbsentWithoutTheGame_AndLowVramSuggestsComparison()
     {
         Assert.DoesNotContain("GAME_GTA5_PROFILE", TestProfiles.FindingIds("desktop-rtx"));
         var p = TestProfiles.Load("gta-majestic-pc");
         p.Gpus[0].DedicatedVramMb = 2048;
         var f = Run(p).Single(x => x.Id == "GAME_GTA5_PROFILE");
-        Assert.Contains(f.ManualSteps, s => s.Contains("Видеопамяти мало"));
+        Assert.Contains(f.ManualSteps, s => s.Contains("2048 МиБ выделенной видеопамяти") && s.Contains("может быть ограничен"));
     }
 
     [Theory]

@@ -1,6 +1,7 @@
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Fixes.Backends;
+using Opti.Fixes.Services;
 
 namespace Opti.Fixes.Catalog;
 
@@ -43,21 +44,72 @@ public sealed class PowerSchemePerfFix : FixBase
         ?? p.Power.AvailableSchemeGuids.FirstOrDefault(g => Eq(g, PowerGuids.HighPerformance));
 
     /// <summary>Скрытую схему «Максимальная производительность» можно создать на настольном ПК с Windows 10 1803 и новее.</summary>
-    public static bool CanCreateUltimate(SystemProfile p) => !p.Device.IsLaptop && p.Os.Build >= 17134;
+    public static bool CanCreateUltimate(SystemProfile p) => Desktop(p) && p.Os.Build >= 17134;
 
-    public override bool IsApplicable(SystemProfile p) => !p.Device.IsLaptop && p.Power.OnAcPower != false && (PickScheme(p) is not null || CanCreateUltimate(p));
+    internal static bool Desktop(SystemProfile p) => !p.Device.FormFactorUnverified && !p.Device.IsLaptop && !p.Device.HasBattery;
+    internal static bool KnownAcScheme(SystemProfile p) => p.Power.OnAcPower == true
+        && Guid.TryParse(p.Power.ActiveSchemeGuid, out var scheme) && scheme != Guid.Empty;
+
+    // Пустой или противоречивый список не означает, что доступна только «Сбалансированная».
+    private static bool HasSourceScheme(SystemProfile p)
+    {
+        if (p.Power.AvailableSchemeGuids is not { Count: > 0 } schemes ||
+            !Guid.TryParse(p.Power.ActiveSchemeGuid, out var active)) return false;
+        var seen = new HashSet<Guid>();
+        foreach (var scheme in schemes)
+            if (!Guid.TryParse(scheme, out var id) || id == Guid.Empty || !seen.Add(id)) return false;
+        return seen.Contains(active);
+    }
+
+    public override bool IsApplicable(SystemProfile p) => Desktop(p) && KnownAcScheme(p) && HasSourceScheme(p)
+        && (PickScheme(p) is not null || CanCreateUltimate(p));
     public override bool IsAlreadyApplied(SystemProfile p) =>
         Eq(p.Power.ActiveSchemeGuid, PowerGuids.HighPerformance) || Eq(p.Power.ActiveSchemeGuid, PowerGuids.UltimatePerformance);
 
     protected override void Execute(ChangeContext ctx)
     {
-        // В списке нет ни «Высокой», ни «Максимальной» (как на чистой Windows 11) — бэкенд создаст скрытую «Максимальную производительность»
+        // ApplyService допускает и прямой вызов без отбора в StrategyEngine.
+        if (!Desktop(ctx.Profile))
+            throw new ChangeAbortedException("Переключение всей схемы доступно только на настольном ПК без батареи.");
+        if (!HasSourceScheme(ctx.Profile))
+            throw new ChangeAbortedException("Список схем питания не подтверждает исходную схему. Повторите анализ.");
+        var active = RequireActive(ctx, ctx.Profile.Power.ActiveSchemeGuid);
+        if (IsAlreadyApplied(ctx.Profile)) return;
         var scheme = PickScheme(ctx.Profile) ?? (CanCreateUltimate(ctx.Profile) ? PowerGuids.UltimatePerformance
             : throw new ChangeAbortedException("Схема высокой производительности не найдена"));
-        ctx.Set(ChangeType.PowerSetting, Targets.ActiveScheme, StateValue.Str(scheme.Trim('{', '}').ToLowerInvariant()));
+        RequireLiveAc(ctx);
+        ctx.SetIfCurrent(ChangeType.PowerSetting, Targets.ActiveScheme, active, StateValue.Str(Guid.Parse(scheme).ToString()));
     }
 
-    internal static bool Eq(string? a, string b) => string.Equals(a?.Trim('{', '}'), b, StringComparison.OrdinalIgnoreCase);
+    internal static StateValue RequireActive(ChangeContext ctx, string? expected)
+    {
+        if (!KnownAcScheme(ctx.Profile))
+            throw new ChangeAbortedException("Не подтверждены питание от сети и активная схема. Повторите анализ.");
+        if (ctx.Read(ChangeType.PowerSetting, Targets.ActiveScheme) is not { Exists: true, Kind: "String" } live
+            || !Eq(live.Value, expected))
+            throw new ChangeAbortedException("Активная схема питания изменилась или недоступна. Повторите анализ.");
+        return live;
+    }
+
+    // Снимок позволяет предложить действие, но не подтверждает питание при записи.
+    // Это проверка в данный момент, не атомарная гарантия питания до конца операции.
+    internal static void RequireLiveAc(ChangeContext ctx)
+    {
+        const string unknown = "Не удалось подтвердить питание от сети перед записью. Проверьте подключение и повторите анализ.";
+        StateValue state;
+        try { state = ctx.Read(ChangeType.PowerSetting, Targets.AcLinePower); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+            or NotSupportedException or System.Security.SecurityException)
+        { throw new ChangeAbortedException(unknown, ex); }
+
+        if (state == StateValue.DWord(1)) return;
+        throw new ChangeAbortedException(state == StateValue.DWord(0)
+            ? "Перед записью Windows показала «питание от сети: нет». Проверьте подключение и повторите анализ."
+            : unknown);
+    }
+
+    internal static bool Eq(string? a, string? b) => Guid.TryParse(a, out var left) && left != Guid.Empty
+        && Guid.TryParse(b, out var right) && left == right;
 }
 
 /// <summary>Параметры активной схемы только для работы от сети: без ограничения частоты, без энергосбережения USB/PCIe/Wi-Fi.</summary>
@@ -71,43 +123,93 @@ public sealed class PowerAcTuningFix : FixBase
                                           "энергосбережение PCIe (ASPM) и Wi-Fi. Параметры батареи не меняются.";
     public override FixCategory Category => FixCategory.Power;
 
-    public override bool IsApplicable(SystemProfile p) => p.Power.OnAcPower != false;
+    public override bool IsApplicable(SystemProfile p) => PowerSchemePerfFix.KnownAcScheme(p);
     public override bool IsAlreadyApplied(SystemProfile p) =>
-        p.Power.AcMaxProcessorState is 100 && (p.Device.IsLaptop || p.Power.AcCoreParkingMinCores is 100)
+        p.Power.AcMaxProcessorState is 100 && (!PowerSchemePerfFix.Desktop(p) || p.Power.AcCoreParkingMinCores is 100)
         && !string.Equals(p.Power.PowerModeOverlay, "BetterBattery", StringComparison.OrdinalIgnoreCase);
 
-    protected override void Execute(ChangeContext ctx)
-    {
-        if (ctx.Profile.Power.OnAcPower == true && string.Equals(ctx.Profile.Power.PowerModeOverlay, "BetterBattery", StringComparison.OrdinalIgnoreCase))
-            ctx.Set(ChangeType.PowerSetting, Targets.PowerOverlay, StateValue.Str(PowerGuids.OverlayBestPerformance));
+    protected override void Execute(ChangeContext ctx) => Tune(ctx, null);
 
-        var scheme = ctx.Read(ChangeType.PowerSetting, Targets.ActiveScheme).Value
-                     ?? throw new ChangeAbortedException("Не удалось определить активную схему питания");
-        void Set(string sub, string setting, uint v) =>
-            ctx.Set(ChangeType.PowerSetting, Targets.PowerAc(scheme, sub, setting), StateValue.Str(v.ToString()));
+    internal void Tune(ChangeContext ctx, FixApplyResult? priorSwitch)
+    {
+        var expected = ctx.Profile.Power.ActiveSchemeGuid;
+        // Допускаем только подтверждённое переключение с исходной схемы в том же вызове Apply.
+        // Старый журнал, параметры пользователя и совпадение с «Высокой» схемой сами по себе не разрешение.
+        if (priorSwitch is { Outcome: not FixOutcome.NothingToChange })
+        {
+            if (priorSwitch is not { Outcome: FixOutcome.Applied, Changes: [
+                    { Type: ChangeType.PowerSetting, Target: Targets.ActiveScheme, FixId: FixIds.PowerSchemePerf, RolledBack: false } change] }
+                || change.SessionId != ctx.SessionId || !PowerSchemePerfFix.Eq(change.Previous?.Value, expected)
+                || !PowerSchemePerfFix.Eq(change.After.Value, PowerSchemePerfFix.PickScheme(ctx.Profile) ?? PowerGuids.UltimatePerformance))
+                throw new ChangeAbortedException("Переключение схемы не подтверждено. Настройки от сети не изменены.");
+            expected = change.After.Value;
+        }
+
+        PowerSchemePerfFix.RequireActive(ctx, expected);
+        string scheme = Guid.Parse(expected!).ToString();
+        if (string.Equals(ctx.Profile.Power.PowerModeOverlay, "BetterBattery", StringComparison.OrdinalIgnoreCase))
+        {
+            const string betterBattery = "961cc777-2547-4f9d-8174-7d86181b8a7a";
+            var overlay = ctx.Read(ChangeType.PowerSetting, Targets.PowerOverlay);
+            if (overlay is not { Exists: true, Kind: "String" } || !PowerSchemePerfFix.Eq(overlay.Value, betterBattery))
+                throw new ChangeAbortedException("Режим питания изменился или недоступен. Повторите анализ.");
+            PowerSchemePerfFix.RequireLiveAc(ctx);
+            ctx.Set(ChangeType.PowerSetting, Targets.PowerOverlay, StateValue.Str(PowerGuids.OverlayBestPerformance));
+        }
+
+        void Set(string sub, string setting, uint v)
+        {
+            if (ctx.Unverified.Count != 0) return;
+            string target = Targets.PowerAc(scheme, sub, setting);
+            // У параметров схемы нет операции удаления. Без исходного индекса откат невозможен.
+            var current = ctx.Read(ChangeType.PowerSetting, target);
+            if (!current.Exists) return;
+            if (current.Kind != "String" || !uint.TryParse(current.Value, out var index))
+                throw new ChangeAbortedException("Не удалось проверить исходный параметр схемы питания.");
+            if (index == v) return;
+            PowerSchemePerfFix.RequireActive(ctx, scheme);
+            PowerSchemePerfFix.RequireLiveAc(ctx);
+            ctx.Set(ChangeType.PowerSetting, target, StateValue.Str(v.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
 
         Set(PowerGuids.SubProcessor, PowerGuids.ProcThrottleMax, 100);
-        // На ноутбуках с гибридными ядрами (P/E) парковкой управляет Thread Director — не трогаем.
-        if (!ctx.Profile.Device.IsLaptop) Set(PowerGuids.SubProcessor, PowerGuids.CpMinCores, 100);
+        if (PowerSchemePerfFix.Desktop(ctx.Profile)) Set(PowerGuids.SubProcessor, PowerGuids.CpMinCores, 100);
         Set(PowerGuids.SubUsb, PowerGuids.UsbSelectiveSuspend, 0);
         Set(PowerGuids.SubPciExpress, PowerGuids.PcieAspm, 0);
         Set(PowerGuids.SubWireless, PowerGuids.WirelessPowerSaving, 0);
+        if (ctx.Records.Count > 0) PowerSchemePerfFix.RequireActive(ctx, scheme);
     }
 }
 
 public sealed class PowerThrottlingOffFix : FixBase
 {
     public const string Key = @"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling";
+    internal static readonly string PolicyTarget = Targets.Reg(Key, "PowerThrottlingOff");
     public override string Id => FixIds.PowerThrottlingOff;
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
-    public override string Title => "Отключить Power Throttling";
-    public override string Explanation => "Power Throttling переводит «фоновые» процессы на энергоэффективные режимы. Иногда под него попадают лаунчеры, OBS и сама игра в окне. " +
-                                          "Отключение глобальное — точечное отключение по процессу Windows не поддерживает постоянно.";
+    public override string Title => "Отключить Power Throttling при питании от сети и от батареи";
+    public override string Explanation => "Отключает энергосбережение фоновых процессов для всего ПК. Настройка сохраняется при переходе на батарею и может увеличить нагрев и расход заряда. " +
+                                          "Если политика уже задана, Opti её не заменяет.";
     public override RiskLevel Risk => RiskLevel.Moderate;
     public override bool RequiresReboot => true;
     public override FixCategory Category => FixCategory.Power;
+    public override bool IsApplicable(SystemProfile p) => p.Power.OnAcPower == true;
     public override bool IsAlreadyApplied(SystemProfile p) => p.Power.PowerThrottlingDisabledGlobally == true;
-    protected override void Execute(ChangeContext ctx) => SetDword(ctx, Key, "PowerThrottlingOff", 1);
+
+    protected override void Execute(ChangeContext ctx)
+    {
+        if (IsAlreadyApplied(ctx.Profile)) return;
+        if (!IsApplicable(ctx.Profile))
+            throw new ChangeAbortedException("Питание от сети не подтверждено. Подключите питание и повторите анализ.");
+
+        // Снимок не отличает явно заданный 0 от отсутствия политики. Не заменяем ни одно заданное значение.
+        var current = ctx.Read(ChangeType.Registry, PolicyTarget);
+        var off = StateValue.DWord(1);
+        if (current == off) return;
+        if (current != StateValue.Missing)
+            throw new ChangeAbortedException("Политика Power Throttling уже задана или имеет неизвестный формат. Opti её не меняет.");
+        ctx.SetIfMissing(ChangeType.Registry, PolicyTarget, off);
+    }
 }
 
 public sealed class BcdTimersResetFix : FixBase
@@ -140,7 +242,7 @@ public sealed class TimerResolutionGlobalFix : FixBase
     public override string Id => FixIds.TimerResGlobal;
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
     public override string Title => "Глобальные запросы разрешения таймера (Windows 11)";
-    public override string Explanation => "Возвращает поведение Windows 10: запрос точного таймера от игры действует, даже когда её окно не на переднем плане. По измерениям PC-Tuning на Windows 11 22H2 интервал Sleep(1) падал с ~15,6 до ~1,5 мс; на Windows 10 21H2 эффекта нет. Для FPS игры это не гарантия — оставляется только при улучшении по замеру.";
+    public override string Explanation => "Меняет область действия запросов разрешения таймера на поддерживаемых Windows 11. Время Sleep(1) не измеряет FPS или задержку игры. Если улучшение в A/B не подтверждено, Opti попытается вернуть прежнее значение.";
     public override RiskLevel Risk => RiskLevel.Moderate;
     public override bool RequiresReboot => true;
     public override bool RequiresAbTest => true;
@@ -161,15 +263,43 @@ public sealed class StartupDisableFix : FixBase
     public override bool IsApplicable(SystemProfile p) => p.Background.StartupItems.Any(i => i.Enabled && i.ApprovedKey is not null);
     public override bool IsAlreadyApplied(SystemProfile p) => false;
 
+    /// <summary>Only exact, unambiguous enabled entries can be selected in the name-based preview.</summary>
+    public static IEnumerable<StartupItem> SelectableStartupItems(IEnumerable<StartupItem> items)
+    {
+        var candidates = items.Where(i => !string.IsNullOrWhiteSpace(i.ApprovedKey)).ToArray();
+        var names = candidates.ToLookup(i => i.Name, StringComparer.OrdinalIgnoreCase);
+        var keys = candidates.ToLookup(i => i.ApprovedKey!, StringComparer.OrdinalIgnoreCase);
+        return candidates.Where(i => i.Enabled && StartupService.IsUserEntry(i)
+            && i.Name == i.Name.Trim() && !i.Name.Contains('\r') && !i.Name.Contains('\n')
+            && names[i.Name].Count() == 1 && keys[i.ApprovedKey!].Count() == 1);
+    }
+
     /// <summary>Опция «items»: имена пунктов через перевод строки.</summary>
     protected override void Execute(ChangeContext ctx)
     {
         if (!ctx.Options.TryGetValue("items", out var raw)) return;
         var names = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Other callers can replay a saved plan without the UI's duplicate check.
+        // Match against all current candidates, including disabled ones, before changing anything.
+        var candidates = ctx.Profile.Background.StartupItems.Where(i => i.ApprovedKey is not null).ToArray();
+        var selected = candidates.Where(i => names.Contains(i.Name)).ToArray();
+        var usable = SelectableStartupItems(candidates).ToHashSet();
+        if (selected.Any(i => i.Enabled && !usable.Contains(i))
+            || selected.GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
+            throw new InvalidOperationException("Некоторые выбранные пункты неоднозначны или не принадлежат текущему пользователю. Проверьте автозагрузку в Диспетчере задач.");
+
+        // Validate the live state before any write. Read failures or unsupported flag formats
+        // stop the whole fix; already-disabled entries keep their existing timestamp.
+        var enabledTargets = selected.Where(i => i.Enabled)
+            .Select(i => i.ApprovedKey!)
+            .Select(target => (Target: target, Flag: ctx.Read(ChangeType.Registry, target)))
+            .Where(item => StartupService.IsEnabled(item.Flag))
+            .ToArray();
         // 03 00 00 00 + FILETIME — так помечает отключённые пункты Диспетчер задач
         var disabled = "03000000" + Convert.ToHexString(BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()));
-        foreach (var item in ctx.Profile.Background.StartupItems.Where(i => i.Enabled && i.ApprovedKey is not null && names.Contains(i.Name)))
-            ctx.Set(ChangeType.Registry, item.ApprovedKey!, new StateValue(true, "Binary", disabled));
+        // При чтении для журнала флаг должен совпасть целиком, включая тип и метку времени.
+        foreach (var (target, flag) in enabledTargets)
+            ctx.SetIfCurrent(ChangeType.Registry, target, flag, new StateValue(true, "Binary", disabled));
     }
 }
 
@@ -178,12 +308,47 @@ public sealed class NetAdapterPowerOffFix : FixBase
     public override string Id => FixIds.NetAdapterPowerOff;
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
     public override string Title => "Запретить отключение сетевого адаптера для экономии энергии";
-    public override string Explanation => "Снимает «Разрешить отключение этого устройства для экономии энергии» у активных сетевых адаптеров.";
+    public override string Explanation => "Снимает флажок «Разрешить отключение этого устройства для экономии энергии» у поддерживаемых адаптеров Ethernet и Wi-Fi, подключённых при анализе. " +
+                                          "Доступно, если анализ подтвердил питание от сети. Настройка действует и при работе от батареи, поэтому она может разряжаться быстрее.";
+    public override RiskLevel Risk => RiskLevel.Moderate;
     public override FixCategory Category => FixCategory.Network;
-    public override bool IsAlreadyApplied(SystemProfile p) => !p.Network.Any(n => n.IsUp && n.AllowComputerToTurnOff == true);
+
+    private static IEnumerable<string> Candidates(SystemProfile p) =>
+        AdapterSwitches.Active(p).Where(n => n.AllowComputerToTurnOff == true)
+            .Select(n => Targets.NetAdapter(n.Name, "AllowComputerToTurnOffDevice"));
+
+    public override bool IsApplicable(SystemProfile p) => p.Power.OnAcPower == true && Candidates(p).Any();
+    public override bool IsAlreadyApplied(SystemProfile p)
+    {
+        var active = AdapterSwitches.Active(p).ToArray();
+        return active.Length > 0 && active.All(n => n.AllowComputerToTurnOff == false);
+    }
+
     protected override void Execute(ChangeContext ctx)
     {
-        foreach (var a in ctx.Profile.Network.Where(n => n.IsUp && n.AllowComputerToTurnOff == true))
-            ctx.Set(ChangeType.NetAdapter, Targets.NetAdapter(a.Name, "AllowComputerToTurnOffDevice"), StateValue.Str("Disabled"));
+        if (IsAlreadyApplied(ctx.Profile)) return;
+        if (ctx.Profile.Power.OnAcPower != true)
+            throw new ChangeAbortedException("Питание от сети не подтверждено. Подключите питание и повторите анализ.");
+        var targets = Candidates(ctx.Profile).ToArray();
+        if (targets.Length == 0)
+            throw new ChangeAbortedException("Нет подтверждённых настроек питания подключённых адаптеров. Повторите анализ.");
+
+        // Драйвер разрешает восстановить только Enabled или Disabled. Проверяем все цели до первой записи.
+        var enabled = StateValue.Str("Enabled");
+        var disabled = StateValue.Str("Disabled");
+        var pending = new List<string>();
+        foreach (var target in targets)
+        {
+            var current = ctx.Read(ChangeType.NetAdapter, target);
+            if (current == disabled) continue;
+            if (current != enabled)
+                throw new ChangeAbortedException($"Драйвер не подтвердил исходное значение «{target}». Повторите анализ.");
+            pending.Add(target);
+        }
+        foreach (var target in pending)
+        {
+            ctx.SetIfCurrent(ChangeType.NetAdapter, target, enabled, disabled);
+            if (ctx.Unverified.Count != 0) return;
+        }
     }
 }

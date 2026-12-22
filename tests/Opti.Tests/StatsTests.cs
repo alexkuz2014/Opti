@@ -107,7 +107,96 @@ public class StatsTests
         Assert.False(r.Reliable);
         Assert.Contains(r.Warnings, w => w.Contains("b3") && w.Contains("троттлинг"));
         Assert.Equal(2, r.Metrics.First().BeforeRuns.Length);
-        Assert.NotEqual(Verdict.Better, r.Overall); // без троттлинга разницы нет
+        Assert.Equal(Verdict.Insufficient, r.Overall);
+        Assert.All(r.Metrics, m => Assert.Equal(Verdict.Insufficient, m.Verdict));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public void OneRunOrAllThrottled_IsDescriptiveOnly(int count, bool throttled)
+    {
+        var before = Enumerable.Range(1, count).Select(i => Run($"b{i}", 20, 0, 0, i, 400, throttled)).ToList();
+        var after = new[] { Run("a1", 10, 0, 0, 3, 400), Run("a2", 10, 0, 0, 4, 400) };
+        var r = new Comparer { BootstrapIterations = 25 }.Compare(before, after);
+
+        Assert.False(r.Reliable);
+        Assert.Equal(Verdict.Insufficient, r.Overall);
+        Assert.Contains(r.Warnings, w => w.Contains("до") && w.Contains("меньше двух надёжных"));
+        Assert.All(r.Metrics, m => Assert.Equal(Verdict.Insufficient, m.Verdict));
+        var avg = r.Metrics.Single(m => m.Metric.Id == MetricId.AvgFps);
+        Assert.Equal(50, avg.Before);
+        Assert.Equal(100, avg.After);
+        Assert.Equal(100, avg.DeltaPercent);
+        Assert.DoesNotContain("достоверно", avg.Format());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void InvalidFrameIntervals_DoNotCountTowardMinimum(double invalid)
+    {
+        var before = new[] { Run("b1", 20, 0, 0, 1, 400), Run("b2", 20, 0, 0, 2, 400) };
+        before[1].FrameTimesMs[0] = invalid;
+        var after = new[] { Run("a1", 10, 0, 0, 3, 400), Run("a2", 10, 0, 0, 4, 400) };
+        var r = new Comparer { BootstrapIterations = 25 }.Compare(before, after);
+
+        Assert.False(r.Reliable);
+        Assert.Equal(Verdict.Insufficient, r.Overall);
+        Assert.Contains(r.Warnings, w => w.Contains("b2") && w.Contains("интервалы"));
+        Assert.Contains(r.Warnings, w => w.Contains("меньше двух надёжных"));
+        Assert.Equal(50, Assert.Single(r.Metrics.First().BeforeRuns));
+    }
+
+    [Fact]
+    public void EmptySeries_PreservesAvailableSide()
+    {
+        var after = new[] { Run("a1", 10, 0, 0, 3, 400), Run("a2", 10, 0, 0, 4, 400) };
+        var r = new Comparer { BootstrapIterations = 25 }.Compare([], after);
+        Assert.False(r.Reliable);
+        Assert.Equal(Verdict.Insufficient, r.Overall);
+        var avg = r.Metrics.Single(m => m.Metric.Id == MetricId.AvgFps);
+        Assert.True(double.IsNaN(avg.Before));
+        Assert.Equal(100, avg.After);
+        Assert.DoesNotContain("NaN", avg.Format());
+    }
+
+    [Fact]
+    public void MismatchedConditionsOrCaptureWarnings_PreventPositiveVerdicts()
+    {
+        var before = new[] { Run("b1", 20, 0, 0, 1, 400), Run("b2", 20, 0, 0, 2, 400) };
+        var after = new[] { Run("a1", 10, 0, 0, 3, 400), Run("a2", 10, 0, 0, 4, 400) };
+        var c = new Comparer { BootstrapIterations = 25 };
+        Assert.Empty(Comparer.CheckSeries(after, "A"));
+        Assert.Equal(Verdict.Better, c.Compare(before, after).Overall);
+        after[0].Source = "ETW";
+        after[1].Source = "PresentMon";
+        Assert.Contains(Comparer.CheckSeries(after, "A"), w => w.Contains("источник"));
+        var mixed = c.Compare(before, after);
+        Assert.Contains(mixed.Warnings, w => w.Contains("источник"));
+        Assert.Equal(Verdict.Insufficient, mixed.Overall);
+        Assert.All(mixed.Metrics, m => Assert.Equal(Verdict.Insufficient, m.Verdict));
+
+        after[0].Source = after[1].Source = null;
+        after[0].Warnings.Add("FPS ограничен частотой экрана");
+        Assert.Contains(Comparer.CheckSeries(after, "A"), w => w.Contains("ограничен"));
+        var capped = c.Compare(before, after);
+        Assert.Contains(capped.Warnings, w => w.Contains("ограничен"));
+        Assert.Equal(Verdict.Insufficient, capped.Overall);
+        Assert.Single(capped.Metrics.First().AfterRuns);
+    }
+
+    [Fact]
+    public void MissingPowerOrChangedDisplayAndPowerScheme_AreNotEquivalent()
+    {
+        var before = new MeasurementRun { Label = "b", Conditions = new RunConditions { ProcessName = "game", RefreshHz = 60, PowerScheme = "1", OnAcPower = true } };
+        var after = new MeasurementRun { Label = "a", Conditions = before.Conditions with { RefreshHz = 144, PowerScheme = "2", OnAcPower = null } };
+        var warnings = Comparer.CheckConditions([before], [after]).ToList();
+        Assert.Contains(warnings, w => w.Contains("частота"));
+        Assert.Contains(warnings, w => w.Contains("схема"));
+        Assert.Contains(warnings, w => w.Contains("питание") && w.Contains("нет данных"));
     }
 
     [Fact]

@@ -50,28 +50,36 @@ public static class Metrics
     public static Dictionary<MetricId, double> ComputeAllSorted(double[] sorted)
     {
         var r = new Dictionary<MetricId, double>(All.Count);
-        if (sorted.Length == 0) { foreach (var m in All) r[m.Id] = double.NaN; return r; }
+        ComputeAllSorted(sorted, r);
+        return r;
+    }
+
+    /// <summary>Бутстреп передаёт только заполненную часть буфера и переиспользует словарь между итерациями.</summary>
+    internal static void ComputeAllSorted(ReadOnlySpan<double> sorted, Dictionary<MetricId, double> r)
+    {
+        if (sorted.Length == 0) { foreach (var m in All) r[m.Id] = double.NaN; return; }
         double sum = 0, sumSq = 0;
         foreach (var v in sorted) { sum += v; sumSq += v * v; }
         int n = sorted.Length;
-        double WorstMeanSorted(double fraction)
+        static double WorstMeanSorted(ReadOnlySpan<double> frames, double fraction)
         {
-            int k = Math.Max(1, (int)Math.Ceiling(n * fraction));
+            int k = Math.Max(1, (int)Math.Ceiling(frames.Length * fraction));
             double s = 0;
-            for (int i = n - k; i < n; i++) s += sorted[i];
+            for (int i = frames.Length - k; i < frames.Length; i++) s += frames[i];
             return s / k;
         }
         r[MetricId.AvgFps] = 1000.0 * n / sum;
-        r[MetricId.Low1Fps] = 1000.0 / WorstMeanSorted(0.01);
-        r[MetricId.Low01Fps] = 1000.0 / WorstMeanSorted(0.001);
+        r[MetricId.Low1Fps] = 1000.0 / WorstMeanSorted(sorted, 0.01);
+        r[MetricId.Low01Fps] = 1000.0 / WorstMeanSorted(sorted, 0.001);
         r[MetricId.FrameTimeMedian] = PercentileSorted(sorted, 50);
         r[MetricId.FrameTimeP95] = PercentileSorted(sorted, 95);
         r[MetricId.FrameTimeP99] = PercentileSorted(sorted, 99);
         r[MetricId.FrameTimeStdDev] = n < 2 ? 0 : Math.Sqrt(Math.Max(0, (sumSq - sum * sum / n) / (n - 1)));
-        return r;
     }
 
-    public static double PercentileSorted(double[] sorted, double p)
+    public static double PercentileSorted(double[] sorted, double p) => PercentileSorted(sorted.AsSpan(), p);
+
+    private static double PercentileSorted(ReadOnlySpan<double> sorted, double p)
     {
         if (sorted.Length == 0) return double.NaN;
         if (sorted.Length == 1) return sorted[0];

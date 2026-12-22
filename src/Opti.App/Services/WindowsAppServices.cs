@@ -22,7 +22,6 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     {
         StartupNotice = OptiPaths.MigrateLegacyData();
         var scheduler = new WindowsResumeScheduler();
-        scheduler.CancelLegacy();
         Settings = OptiSettings.Load();
         _journal = new SqliteChangeJournal(OptiPaths.JournalPath);
         var backends = WindowsBackends.Create();
@@ -35,6 +34,9 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public TuneWorkflow Workflow { get; }
     public TweakService Tweaks { get; }
     public int OsBuild => Environment.OSVersion.Version.Build;
+    public Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() =>
+        Opti.Analysis.Collectors.MemoryCollector.ReadCurrentPressure();
+    public Opti.Native.CpuSetTopology? ReadCpuSetTopology() => Opti.Native.CpuSetTopologyNative.Read();
     public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; } = new Opti.Analysis.Collectors.WmiStutterSampler();
     public Opti.Core.Stutter.IStallProbe? StallProbe { get; } = new Opti.Measure.Capture.SpinStallProbe();
     public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) => Task.Run<Opti.Core.Profile.DpcLatencyInfo?>(() =>
@@ -43,30 +45,25 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         catch { return null; }   // нет прав администратора
     });
     public IReadOnlyList<Opti.Core.Profile.StartupItem> ReadStartupItems() => Opti.Analysis.Collectors.BackgroundCollector.ReadStartupItems();
+    public Opti.Analysis.Collectors.RuntimeInventory ReadVisualCppRuntimes() => Opti.Analysis.Collectors.RuntimeInventory.ReadWindows();
+    public Opti.Analysis.Collectors.RecentSoftwareInventory? ReadRecentSoftware(DateOnly through) =>
+        Opti.Analysis.Collectors.RecentSoftwareInventory.ReadWindows(through);
+    public Task<Opti.Analysis.Collectors.DefenderEvidence?> ReadDefenderAsync(DateOnly through) =>
+        Opti.Analysis.Collectors.DefenderEvidence.ReadWindowsAsync(through);
     public Opti.Fixes.Services.StartupService? Startup { get; private set; }
     public Opti.Workflow.Maximum.IDriverUpdater? DriverUpdater { get; } = new Opti.Workflow.Maximum.WindowsUpdateDriverUpdater();
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
     /// <summary>ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED: без сна и без отключения экрана (на тёмном экране замер теста ненадёжен).</summary>
     public void KeepAwake(bool on) => SetThreadExecutionState(on ? 0x80000000u | 0x00000001u | 0x00000002u : 0x80000000u);
-    public void CopyText(string text) { try { System.Windows.Clipboard.SetText(text); } catch { /* буфер обмена занят */ } }
+    public void CopyText(string text) => System.Windows.Clipboard.SetText(text);
     public Opti.Workflow.Game.IProcessControl? Processes { get; } = new Opti.Workflow.Game.SystemProcessControl();
     public int AnalysisStepCount => SystemAnalyzer.DefaultCollectors(null, Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null).Count;
 
-    public void RestartExplorer()
-    {
-        try
-        {
-            foreach (var p in Process.GetProcessesByName("explorer")) { try { p.Kill(); p.WaitForExit(5000); } catch { } }
-            // Обычно Windows перезапускает оболочку сама; если нет — запускаем
-            Thread.Sleep(1500);
-            if (Process.GetProcessesByName("explorer").Length == 0) Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
-        }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "Opti", MessageBoxButton.OK, MessageBoxImage.Warning); }
-    }
     public OptiSettings Settings { get; }
     public IChangeJournal Journal => _journal;
     public string AppVersion => AppInfo.Version;
+    public bool HasUpdateChannel => AppInfo.HasUpdateChannel;
     public string ReportsDir => OptiPaths.ReportsDir;
     public string DataDir => OptiPaths.DataDir;
     public string? StartupNotice { get; }
@@ -75,7 +72,8 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct) =>
         Task.Run(() =>
         {
-            var result = SystemAnalyzer.Collect(SystemAnalyzer.DefaultCollectors(Settings.ObsConfigDir, Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null), progress.Report);
+            var result = SystemAnalyzer.Collect(SystemAnalyzer.DefaultCollectors(Settings.ObsConfigDir,
+                Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null), progress.Report, ct);
 #if DEV
             Opti.App.Services.DevExport.OnAnalysis(result);
 #endif
@@ -106,7 +104,8 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     }
 
     public Task<bool> ConfirmAsync(string title, string message) =>
-        Task.FromResult(MessageBox.Show(Application.Current.MainWindow, message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes);
+        Task.FromResult(MessageBox.Show(Application.Current.MainWindow, message, title,
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
 
     public Task<UpdateInfo?> CheckForUpdatesAsync() => UpdateChecker.CheckAsync(AppVersion);
 

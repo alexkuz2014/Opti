@@ -2,14 +2,23 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 using Opti.Core.Profile;
 using Opti.Native;
 
 namespace Opti.Analysis.Collectors;
 
-[SupportedOSPlatform("windows")]
-public sealed class BackgroundCollector : ICollector
+public sealed class BackgroundCollector(
+    Func<string, IEnumerable<(string Name, object? Value)>> readValues,
+    Func<Environment.SpecialFolder, string> folderPath,
+    Func<string, IEnumerable<string>> files,
+    Func<Process[]> processes) : ICollector
 {
+    [SupportedOSPlatform("windows")]
+    public BackgroundCollector() : this(WindowsValues,
+        folder => Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify),
+        Directory.EnumerateFiles, Process.GetProcesses) { }
+
     public string Name => "Фоновые программы";
 
     private const string Explorer = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
@@ -36,62 +45,125 @@ public sealed class BackgroundCollector : ICollector
     };
 
     /// <summary>Автозагрузка (Run, папки «Автозагрузка») с состоянием из StartupApproved — как во вкладке «Автозагрузка» Диспетчера задач.</summary>
-    public static List<StartupItem> ReadStartupItems()
+    [SupportedOSPlatform("windows")]
+    public static List<StartupItem> ReadStartupItems() => new BackgroundCollector().ReadStartup(null);
+
+    private List<StartupItem> ReadStartup(SystemProfile? profile)
     {
         var list = new List<StartupItem>();
+        bool partial = false;
         foreach (var (runKey, approvedKey) in RunKeys)
-        {
-            var approved = Reg.Values(approvedKey).ToDictionary(v => v.Name, v => v.Value as byte[], StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, value) in Reg.Values(runKey))
-            {
-                approved.TryGetValue(name, out var flag);
-                list.Add(new StartupItem
-                {
-                    Name = name,
-                    Command = value?.ToString(),
-                    Location = runKey,
-                    Enabled = IsEnabled(flag),
-                    ApprovedKey = approvedKey + "|" + name,
-                });
-            }
-        }
-        foreach (var (folder, approvedKey) in new[]
+            AddBranch(runKey, approvedKey, () => readValues(runKey), folder: false);
+        foreach (var (special, approvedKey) in new[]
                  {
-                     (Environment.GetFolderPath(Environment.SpecialFolder.Startup), @"HKCU\" + Explorer + @"\StartupFolder"),
-                     (Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), @"HKLM\" + Explorer + @"\StartupFolder"),
+                     (Environment.SpecialFolder.Startup, @"HKCU\" + Explorer + @"\StartupFolder"),
+                     (Environment.SpecialFolder.CommonStartup, @"HKLM\" + Explorer + @"\StartupFolder"),
                  })
         {
-            if (!Directory.Exists(folder)) continue;
-            var approved = Reg.Values(approvedKey).ToDictionary(v => v.Name, v => v.Value as byte[], StringComparer.OrdinalIgnoreCase);
-            foreach (var file in Directory.EnumerateFiles(folder).Where(f => !f.EndsWith("desktop.ini", StringComparison.OrdinalIgnoreCase)))
+            try
             {
-                var fn = Path.GetFileName(file);
-                approved.TryGetValue(fn, out var flag);
+                var path = folderPath(special);
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                AddBranch(path, approvedKey, () => files(path)
+                    .Select(file => (Name: Path.GetFileName(file), Value: (object?)file))
+                    .Where(x => !x.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)), folder: true);
+            }
+            catch (Exception ex) when (ReadFailed(ex)) { partial = true; }
+        }
+
+        if (partial) profile?.CollectorErrors.Add("Автозагрузка: список неполный. Недоступные или неоднозначные записи пропущены. Проверьте их в Диспетчере задач.");
+        return list;
+
+        void AddBranch(string location, string approvedKey, Func<IEnumerable<(string Name, object? Value)>> entries, bool folder)
+        {
+            var commands = Unique(entries, out _, folder);
+            if (commands.Count == 0) return;
+            var approvals = Unique(() => readValues(approvedKey), out bool complete);
+            foreach (var (name, value) in commands)
+            {
+                // Запись без флага включена по умолчанию только после успешного чтения всего раздела.
+                bool? enabled = approvals.TryGetValue(name, out var flag) ? ParseFlag(flag) : complete ? true : null;
+                var label = folder ? Path.GetFileNameWithoutExtension(name) : name;
+                if (enabled is null || value is not string command || string.IsNullOrWhiteSpace(command)
+                    || string.IsNullOrWhiteSpace(label) || label != label.Trim() || name.Contains('|') || name.Any(char.IsControl))
+                {
+                    partial = true;
+                    continue;
+                }
                 list.Add(new StartupItem
                 {
-                    Name = Path.GetFileNameWithoutExtension(file), Command = file, Location = folder,
-                    Enabled = IsEnabled(flag), ApprovedKey = approvedKey + "|" + fn,
+                    Name = label, Command = command, Location = location, Enabled = enabled.Value,
+                    // Общесистемные записи видны, но не предлагаются для переключения от имени пользователя.
+                    ApprovedKey = approvedKey.StartsWith(@"HKCU\", StringComparison.OrdinalIgnoreCase) ? approvedKey + "|" + name : null,
                 });
             }
         }
 
-        return list;
+        Dictionary<string, object?> Unique(Func<IEnumerable<(string Name, object? Value)>> read, out bool complete, bool folder = false)
+        {
+            var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            complete = true;
+            try
+            {
+                foreach (var (name, value) in read())
+                {
+                    if (string.IsNullOrEmpty(name)) continue;
+                    if (!result.TryAdd(name, value)) result[name] = null; // даже одинаковый регистр не гарантирован
+                }
+            }
+            catch (DirectoryNotFoundException) when (folder && result.Count == 0) { /* папки ещё нет */ }
+            catch (Exception ex) when (ReadFailed(ex)) { complete = false; partial = true; }
+            return result;
+        }
+    }
+
+    private static bool ReadFailed(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException;
+
+    [SupportedOSPlatform("windows")]
+    private static IEnumerable<(string Name, object? Value)> WindowsValues(string path)
+    {
+        var hive = path.StartsWith(@"HKCU\", StringComparison.OrdinalIgnoreCase) ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
+        using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+        using var key = root.OpenSubKey(path[5..], writable: false);
+        if (key is null) yield break;
+        foreach (var name in key.GetValueNames())
+        {
+            object? value;
+            try
+            {
+                value = key.GetValueKind(name) is RegistryValueKind.String or RegistryValueKind.ExpandString or RegistryValueKind.Binary
+                    ? key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) : null;
+            }
+            catch (Exception ex) when (ReadFailed(ex)) { value = null; } // значение исчезло или недоступно, остальные читаем
+            yield return (name, value);
+        }
     }
 
     public void Collect(SystemProfile p)
     {
-        p.Background.StartupItems.AddRange(ReadStartupItems());
-        var procs = Process.GetProcesses();
+        p.Background.StartupItems.AddRange(ReadStartup(p));
+        var procs = processes();
         try
         {
-            var names = procs.Select(pr => pr.ProcessName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var t0 = new Dictionary<int, (string Name, TimeSpan Cpu, long Ws)>();
+            foreach (var pr in procs)
+            {
+                try
+                {
+                    var name = pr.ProcessName;
+                    names.Add(name);
+                    t0[pr.Id] = (name, pr.TotalProcessorTime, pr.WorkingSet64);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+            }
             p.Background.RunningOverlays = OverlayProcesses.Where(kv => names.Contains(kv.Key)).Select(kv => kv.Value).ToList();
             p.Background.NetworkHeavyApps = Opti.Core.Network.NetworkApps.Match(names).ToList();
             p.Background.PeripheralApps = Opti.Core.Hardware.PeripheralApps.Match(names).ToList();
 
             // Загрузка CPU за 1 секунду
-            var t0 = new Dictionary<int, (string Name, TimeSpan Cpu, long Ws)>();
-            foreach (var pr in procs) { try { t0[pr.Id] = (pr.ProcessName, pr.TotalProcessorTime, pr.WorkingSet64); } catch { } }
+            if (t0.Count == 0) return;
             var sw = Stopwatch.StartNew();
             Thread.Sleep(1000);
             var elapsed = sw.Elapsed.TotalMilliseconds * Environment.ProcessorCount;
@@ -113,8 +185,12 @@ public sealed class BackgroundCollector : ICollector
         finally { foreach (var pr in procs) pr.Dispose(); }
     }
 
-    /// <summary>StartupApproved: нечётный первый байт (03, 07) — отключено.</summary>
-    public static bool IsEnabled(byte[]? flag) => flag is not { Length: > 0 } || (flag[0] & 1) == 0;
+    // Поддерживаем только известные заголовки с необязательной меткой FILETIME.
+    private static bool? ParseFlag(object? value) => value is byte[] { Length: 4 or 12 } b
+        && b[1] == 0 && b[2] == 0 && b[3] == 0
+        ? b[0] switch { 2 or 6 => true, 3 or 7 => false, _ => null } : null;
+
+    public static bool IsEnabled(byte[]? flag) => flag is null || ParseFlag(flag) == true;
 }
 
 [SupportedOSPlatform("windows")]
@@ -204,15 +280,34 @@ public static class ObsConfig
         {
             var path = Path.Combine(configDir, name);
             if (!File.Exists(path)) continue;
-            var ini = ParseIni(File.ReadAllText(path));
-            if (ini.TryGetValue("Basic", out var basic) && basic.TryGetValue("ProfileDir", out var dir))
+            // Словарь ParseIni оставляет последнее значение. При двух указаниях профиля
+            // нельзя выбирать одно из них или искать произвольный basic.ini в архиве.
+            string? dir = null;
+            bool basic = false;
+            foreach (var raw in File.ReadLines(path))
             {
-                var p = Path.Combine(configDir, "basic", "profiles", dir, "basic.ini");
-                if (File.Exists(p)) return p;
+                var line = raw.Trim();
+                if (line.Length == 0 || line[0] is ';' or '#') continue;
+                if (line[0] == '[')
+                {
+                    basic = line.Equals("[Basic]", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                if (!basic) continue;
+                int i = line.IndexOf('=');
+                var key = i < 0 ? line : line[..i].Trim();
+                if (!key.Equals("ProfileDir", StringComparison.OrdinalIgnoreCase)) continue;
+                if (i < 0 || dir is not null) return null;
+                dir = line[(i + 1)..].Trim();
+                if (dir.Length == 0 || dir.EndsWith('.') || dir.Any(char.IsControl) ||
+                    dir.IndexOfAny(['\\', '/', ':', '"', '?', '*', '|', '<', '>']) >= 0) return null;
             }
+            // Старый global.ini подходит только при отсутствии выбора в user.ini.
+            if (dir is null) continue;
+            var selected = Path.Combine(configDir, "basic", "profiles", dir, "basic.ini");
+            return File.Exists(selected) ? selected : null;
         }
-        var profiles = Path.Combine(configDir, "basic", "profiles");
-        return Directory.Exists(profiles) ? Directory.EnumerateFiles(profiles, "basic.ini", SearchOption.AllDirectories).FirstOrDefault() : null;
+        return null;
     }
 
     public static void ReadReplayBuffer(string basicIni, ObsInfo obs)

@@ -2,11 +2,11 @@ using Opti.Core.Profile;
 
 namespace Opti.Core.Games;
 
-public enum TipImpact { Big, Medium, Small }
+public enum TipImpact { Big, Medium, Small, Check }
 
 public sealed record GameTip(TipImpact Impact, string Text)
 {
-    public string Label => Impact switch { TipImpact.Big => "больше всего", TipImpact.Medium => "заметно", _ => "немного" };
+    public string Label => Impact switch { TipImpact.Big => "больше всего", TipImpact.Medium => "заметно", TipImpact.Check => "проверка", _ => "немного" };
 }
 
 /// <summary>
@@ -25,6 +25,19 @@ public static class GameProfiles
         || g.Executables.Any(e => e.Split('\\', '/')[^1].Equals("GTA5.exe", StringComparison.OrdinalIgnoreCase));
 
     public static IReadOnlyList<GameInfo> MatchGta5(SystemProfile p) => p.Games.Where(IsGta5).ToList();
+
+    /// <summary>Основной экран Windows не обязательно игровой. Поддержка VRR не означает, что он включён.</summary>
+    public static string FrameLimitTip(SystemProfile p)
+    {
+        if (p.Displays.Count != 1 || p.Displays[0] is not { Width: > 0, Height: > 0, CurrentHz: > 1 } d
+            || d.MaxHzAtCurrentResolution > 1 && d.CurrentHz > d.MaxHzAtCurrentResolution + 1)
+            return "Лимит FPS: выберите игровой экран в самой игре и проверьте его частоту в Windows → Система → Дисплей → Расширенный дисплей. Основной экран Windows может быть другим. Задавайте лимит только для этой игры.";
+
+        var screen = $"Windows показывает {d.CurrentHz} Гц.";
+        if (d.VrrSupported == true && FpsCap.Recommend(d.CurrentHz, true) is > 0 and var cap)
+            return $"{screen} Если на игровом экране включён VRR, для сравнения попробуйте лимит FPS около {cap}. Это ориентир, а не прогноз производительности.";
+        return $"{screen} Проверьте частоту в самой игре. Сравните плавность с лимитом FPS и без него в одной сцене, не меняя глобальные настройки драйвера.";
+    }
 
     /// <summary>
     /// Что даёт FPS в GTA V (и на серверах altV, например Majestic RP), по убыванию эффекта. Пункты про процессор, видеопамять,
@@ -45,17 +58,12 @@ public static class GameProfiles
             new(TipImpact.Small, "Анизотропная фильтрация x16 можно оставить: она почти ничего не стоит и делает дорогу вдали чётче."),
         };
 
-        var gpu = p.DiscreteGpu ?? p.IntegratedGpu;
-        if (gpu is { DedicatedVramMb: > 0 and <= 2048 })
-            tips.Insert(0, new(TipImpact.Big, $"Видеопамяти мало ({gpu.DedicatedVramMb / 1024.0:0.#} ГБ): текстуры — не выше «Стандарт», иначе игра упирается в память и появляются подгрузки и фризы."));
-        else if (gpu is { DedicatedVramMb: >= 6000 })
-            tips.Add(new(TipImpact.Small, $"Видеопамяти достаточно ({gpu.DedicatedVramMb / 1024.0:0.#} ГБ): текстуры «Высокое» или «Очень высокое» можно оставить — на FPS они влияют мало."));
+        tips.Add(new(TipImpact.Check, Gta5TextureTip(p)));
 
         if (p.Cpu.Cores is > 0 and <= 4)
             tips.Add(new(TipImpact.Medium, $"Процессор {p.Cpu.Cores}-ядерный, а GTA V сильно зависит от процессора: параметры дальности прорисовки и теней дают здесь больше, чем снижение разрешения."));
 
-        if (p.PrimaryDisplay is { CurrentHz: > 0 } d)
-            tips.Add(new(TipImpact.Medium, $"Лимит FPS около {FpsCap.Recommend(d.CurrentHz, d.VrrSupported)} (монитор {d.CurrentHz} Гц{(d.VrrSupported == true ? ", VRR: чуть ниже частоты" : "")}) — в игре или в драйвере. Движок GTA V капризен на очень высоком FPS (по отчётам игроков, возможны статтеры), а ровные кадры ощущаются лучше «максимума»."));
+        tips.Add(new(TipImpact.Medium, FrameLimitTip(p)));
 
         var hddLetters = p.Disks.Where(x => x.MediaType == DiskMediaType.Hdd).SelectMany(x => x.DriveLetters).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (MatchGta5(p).Any(g => g.InstallDir is { Length: >= 2 } dir && hddLetters.Contains(dir[..2])))
@@ -64,9 +72,29 @@ public static class GameProfiles
         if (p.Background.RunningOverlays.Count > 0)
             tips.Add(new(TipImpact.Small, "Оверлеи запущены: " + string.Join(", ", p.Background.RunningOverlays) + ". Выключите те, что не нужны во время игры."));
 
-        if (p.Hybrid.IsHybrid && p.DiscreteGpu is not null)
-            tips.Add(new(TipImpact.Big, "Ноутбук с двумя видеокартами: GTA V и клиент Majestic должны работать на дискретной. Opti привяжет их сам — см. исправление «Привязать игры к дискретной видеокарте»."));
+        if (p.Hybrid.IsHybrid && p.DiscreteGpu is { UsingBasicDriver: false })
+            tips.Add(new(TipImpact.Medium, "Проверьте, какая видеокарта обрабатывает 3D у процесса GTA V, а не только у лаунчера Majestic. Если выбор вас устраивает, оставьте его. Подключение монитора само по себе не определяет, где обрабатывается игра."));
 
         return tips.OrderBy(t => t.Impact).ToList();
+    }
+
+    private static string Gta5TextureTip(SystemProfile p)
+    {
+        // DXGI DedicatedVideoMemory не сообщает, сколько памяти доступно процессу игры.
+        var adapters = p.Gpus.Where(g => !g.IsSoftware).ToArray();
+        const string unknown = "Надёжных данных о видеопамяти нет.";
+        var note = adapters switch
+        {
+            _ when p.Device.IsVirtualMachine => unknown,
+            _ when p.Hybrid.IsHybrid || adapters.Length > 1 =>
+                "Сверьте в Диспетчере задач, какой GPU обрабатывает игру. Не складывайте память разных видеокарт.",
+            [{ UsingBasicDriver: false, IsIntegrated: true }] =>
+                "Встроенная графика может использовать оперативную память. Объём выделенной видеопамяти не ограничивает выбор текстур сам по себе.",
+            [{ UsingBasicDriver: false, Vendor: GpuVendor.Nvidia or GpuVendor.Amd or GpuVendor.Intel, DedicatedVramMb: > 0 } gpu] =>
+                $"У видеокарты {gpu.DedicatedVramMb} МиБ выделенной видеопамяти. " +
+                (gpu.DedicatedVramMb <= 2048 ? "Запас для игры может быть ограничен." : "Это не объём свободной памяти для игры."),
+            _ => unknown,
+        };
+        return $"Качество текстур: {note} При рывках сравните один маршрут с текущим качеством и на ступень ниже, если такой вариант есть. Если разницы нет, верните исходное качество.";
     }
 }

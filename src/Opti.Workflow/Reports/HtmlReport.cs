@@ -19,6 +19,9 @@ public sealed class ReportData
     public IReadOnlyList<ChangeRecord> Changes { get; init; } = Array.Empty<ChangeRecord>();
     public IReadOnlyList<IFix> Catalog { get; init; } = Array.Empty<IFix>();
     public string AppVersion { get; init; } = "";
+    /// <summary>Сокращённый HTML с моделями устройств, замерами и числом проблем, без путей и содержимого журнала.
+    /// Это не анонимизация устройства. Имя файла и исходную сессию параметр не изменяет.</summary>
+    public bool RedactPersonalData { get; init; }
 }
 
 /// <summary>Самодостаточный HTML-отчёт (один файл, без внешних ресурсов), светлая и тёмная темы.</summary>
@@ -27,81 +30,66 @@ public static class HtmlReport
     public static string DiagnosticCardText(Opti.Core.Profile.SystemProfile p, IReadOnlyList<Opti.Core.Findings.Finding> findings, string version) => DiagnosticCard.Build(p, findings, version);
 
     private static string E(string? s) => WebUtility.HtmlEncode(s ?? "");
-    private static string F(double v, string fmt = "0.#") => double.IsNaN(v) ? "—" : v.ToString(fmt, CultureInfo.GetCultureInfo("ru-RU"));
+    private static string F(double v, string fmt = "0.#") => !double.IsFinite(v) ? "—" : v.ToString(fmt, CultureInfo.GetCultureInfo("ru-RU"));
 
     public static string Build(ReportData d)
     {
         var s = d.Session;
-        var p = s.Profile ?? new SystemProfile();
         var sb = new StringBuilder();
         sb.Append("<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
         sb.Append($"<title>Отчёт Opti</title><style>{Css}</style></head><body><main>");
 
+        if (d.RedactPersonalData) return BuildRedacted(d, sb);
+
         // ---------- Шапка ----------
+        var (limit, intervals) = Evidence(d);
         var verdictBadge = s.Outcome switch
         {
-            SessionOutcome.Improved => "<span class=\"badge good\">Стало лучше</span>",
-            SessionOutcome.Worse => "<span class=\"badge bad\">Стало хуже</span>",
-            SessionOutcome.NoEffect => "<span class=\"badge neutral\">Без изменений</span>",
-            SessionOutcome.RolledBack => "<span class=\"badge neutral\">Изменения откачены</span>",
+            SessionOutcome.Improved when limit is null && d.Comparison?.Overall == Verdict.Better => "<span class=\"badge good\">Стало лучше</span>",
+            SessionOutcome.Worse when limit is null && d.Comparison?.Overall == Verdict.Worse => "<span class=\"badge bad\">Стало хуже</span>",
+            SessionOutcome.NoEffect when limit is null && d.Comparison?.Overall == Verdict.NoChange => "<span class=\"badge neutral\">Без изменений</span>",
+            SessionOutcome.RolledBack when d.Changes.Count != 0 && d.Changes.All(c => c.RolledBack) => "<span class=\"badge neutral\">Записи сняты с учёта</span>",
             _ => "",
         };
-        sb.Append($"<header><div><h1>Отчёт Opti</h1><p class=\"muted\">{E(p.Device.Manufacturer)} {E(p.Device.Model)} · {E(DeviceClassification.From(p).Describe())}</p>");
+        sb.Append("<header><div><h1>Отчёт Opti</h1>");
+        if (s.Profile is { } profile)
+        {
+            var model = $"{profile.Device.Manufacturer} {profile.Device.Model}".Trim();
+            var kind = profile.DiscreteGpu is not null || profile.IntegratedGpu is not null
+                ? DeviceClassification.From(profile).Describe() : "";
+            sb.Append($"<p class=\"muted\">{E(string.Join(" · ", new[] { model, kind }.Where(v => v.Length > 0)))}</p>");
+        }
         sb.Append($"<p class=\"muted\">Цель: <b>{E(s.Goal.Ru())}</b> · сессия {E(s.Id)} · {s.CreatedAt.LocalDateTime:dd.MM.yyyy HH:mm}</p></div>{verdictBadge}</header>");
 
-        if (d.CompareMessage is not null) sb.Append($"<p class=\"lead\">{E(d.CompareMessage)}</p>");
+        if (d.CompareMessage is not null)
+            sb.Append(limit is null ? $"<p class=\"lead\">{E(d.CompareMessage)}</p>"
+                : $"<details><summary>Сохранённое сообщение. Вывод не подтверждён</summary><p>{E(d.CompareMessage)}</p></details>");
 
         // ---------- Сравнение ----------
+        AppendEvidence(sb, d, limit, intervals);
         if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
         {
             sb.Append("<section><h2>Сравнение «до / после»</h2><div class=\"cards\">");
-            foreach (var m in cmp.Metrics)
-            {
-                var cls = m.Verdict switch { Verdict.Better => "good", Verdict.Worse => "bad", _ => "neutral" };
-                var word = m.Verdict switch { Verdict.Better => "лучше, достоверно", Verdict.Worse => "хуже, достоверно", Verdict.NoChange => "в пределах шума", _ => "мало данных" };
-                sb.Append($"<div class=\"card {cls}\"><div class=\"label\">{E(m.Metric.Name)}</div>");
-                sb.Append($"<div class=\"value\">{F(m.Before)} → <b>{F(m.After)}</b> <small>{E(m.Metric.Unit)}</small></div>");
-                sb.Append($"<div class=\"delta\">{(m.DeltaPercent >= 0 ? "+" : "")}{F(m.DeltaPercent)} % · {word}</div>");
-                sb.Append($"<div class=\"ci\">95 % ДИ: {F(m.BeforeCi.Low, "0.##")}–{F(m.BeforeCi.High, "0.##")} → {F(m.AfterCi.Low, "0.##")}–{F(m.AfterCi.High, "0.##")}</div></div>");
-            }
+            foreach (var m in cmp.Metrics) AppendMetric(sb, m, m.Metric, limit is null, intervals);
             sb.Append("</div>");
             foreach (var w in cmp.Warnings) sb.Append($"<p class=\"warn\">⚠ {E(w)}</p>");
             sb.Append("</section>");
         }
 
         // ---------- Графики ----------
-        var b = Representative(s.Before);
-        var a = Representative(s.After);
+        var b = Representative(s.Before.Where(HasFrames).ToList());
+        var a = Representative(s.After.Where(HasFrames).ToList());
         if (b is not null || a is not null)
         {
             var series = new List<ChartSeries>();
             if (b is not null) series.Add(new ChartSeries("До: " + b.Label, "--before", b.FrameTimesMs));
             if (a is not null) series.Add(new ChartSeries("После: " + a.Label, "--after", a.FrameTimesMs));
-            sb.Append("<section><h2>Фреймтайм</h2>");
-            sb.Append(Legend(series));
-            sb.Append(SvgCharts.FrameTimeLines(series));
-            sb.Append("<p class=\"muted small\">Показан прогон, ближайший к медиане по среднему FPS. Пики вверх — это заметные глазу рывки.</p>");
-            sb.Append("<h2>Распределение фреймтайма</h2>");
-            sb.Append(Legend(series));
-            sb.Append(SvgCharts.Histogram(series));
-            sb.Append("<p class=\"muted small\">Чем уже и левее «горб», тем ровнее и быстрее кадры.</p></section>");
+            AppendCharts(sb, series);
         }
 
-        // ---------- Режим вывода ----------
-        var modesB = Modes(s.Before);
-        var modesA = Modes(s.After);
-        if (modesB.Count > 0 || modesA.Count > 0)
-        {
-            sb.Append("<section><h2>Режим вывода кадров</h2><table><thead><tr><th>Режим</th><th>До</th><th>После</th></tr></thead><tbody>");
-            foreach (var mode in modesB.Keys.Union(modesA.Keys).OrderBy(k => k))
-                sb.Append($"<tr><td>{E(mode)}</td><td>{F(modesB.GetValueOrDefault(mode))} %</td><td>{F(modesA.GetValueOrDefault(mode))} %</td></tr>");
-            sb.Append("</tbody></table><p class=\"muted small\">«Independent Flip» — кадр идёт на экран напрямую, минимальная задержка. «Composed» — через композитор Windows (оверлеи, окно, захват экрана).</p>");
-            var latB = s.Before.Where(r => r.AvgPcLatencyMs is not null).Select(r => r.AvgPcLatencyMs!.Value).DefaultIfEmpty(double.NaN).Average();
-            var latA = s.After.Where(r => r.AvgPcLatencyMs is not null).Select(r => r.AvgPcLatencyMs!.Value).DefaultIfEmpty(double.NaN).Average();
-            if (!double.IsNaN(latB) || !double.IsNaN(latA))
-                sb.Append($"<p>Оценка задержки ПК: {F(latB)} → <b>{F(latA)}</b> мс</p>");
-            sb.Append("</section>");
-        }
+        // ---------- Режим вывода и задержки ----------
+        AppendModes(sb, s);
+        AppendLatency(sb, s);
 
         // ---------- A/B ----------
         if (s.AbTests.Count > 0)
@@ -109,14 +97,8 @@ public static class HtmlReport
             sb.Append("<section><h2>A/B-проверка спорных настроек</h2><table><thead><tr><th>Настройка</th><th>Результат</th><th>Средний FPS A → B</th><th>1 % low A → B</th></tr></thead><tbody>");
             foreach (var ab in s.AbTests)
             {
-                string fps = "—", low = "—";
-                if (ab.RunsA.Count > 0 && ab.RunsB.Count > 0)
-                {
-                    double Avg(List<MeasurementRun> runs, MetricId id) => runs.Select(r => Metrics.Compute(id, r.FrameTimesMs)).Average();
-                    fps = $"{F(Avg(ab.RunsA, MetricId.AvgFps))} → {F(Avg(ab.RunsB, MetricId.AvgFps))}";
-                    low = $"{F(Avg(ab.RunsA, MetricId.Low1Fps))} → {F(Avg(ab.RunsB, MetricId.Low1Fps))}";
-                }
-                sb.Append($"<tr><td>{E(Title(d, ab.FixId))}</td><td>{E(ab.Summary ?? ab.Phase.ToString())}</td><td>{fps}</td><td>{low}</td></tr>");
+                var (fps, low) = AbMetrics(ab);
+                sb.Append($"<tr><td>{E(Title(d, ab.FixId))}</td><td>{Status(ab)}<br>{E(ab.Summary ?? ab.Phase.ToString())}</td><td>{fps}</td><td>{low}</td></tr>");
             }
             sb.Append("</tbody></table></section>");
         }
@@ -126,7 +108,7 @@ public static class HtmlReport
         {
             sb.Append("<section><h2>Что изменено</h2><table><thead><tr><th>Исправление</th><th>Настройка</th><th>Было</th><th>Стало</th><th>Статус</th></tr></thead><tbody>");
             foreach (var c in d.Changes)
-                sb.Append($"<tr><td>{E(Title(d, c.FixId))}</td><td class=\"mono\">{E(c.Type.ToString())} {E(c.Target)}</td><td class=\"mono\">{E(c.Before.ToString())}</td><td class=\"mono\">{E(c.After.ToString())}</td><td>{(c.RolledBack ? "откачено" : "действует")}</td></tr>");
+                sb.Append($"<tr><td>{E(Title(d, c.FixId))}</td><td class=\"mono\">{E(c.Type.ToString())} {E(c.Target)}</td><td class=\"mono\">{E((c.Previous ?? c.Before).ToString())}</td><td class=\"mono\">{E(c.After.ToString())}</td><td>{(c.RolledBack ? "снято с учёта" : "ещё в журнале")}</td></tr>");
             sb.Append("</tbody></table>");
             sb.Append($"<p class=\"muted small\">Откат всей сессии: <code>opti-cli rollback --session {E(s.Id)}</code>, одного исправления: <code>opti-cli rollback --fix ID --session {E(s.Id)}</code>, или кнопка «Откатить» в программе.</p></section>");
         }
@@ -136,9 +118,17 @@ public static class HtmlReport
             sb.Append("<section><h2>Самопроверка после перезагрузки</h2>");
             sb.Append($"<p>Подтверждено изменений: <b>{pr.Verified}</b>.</p>");
             foreach (var n in pr.NotApplied) sb.Append($"<p class=\"warn\">Не применилось: {E(n)}</p>");
+            foreach (var error in pr.ReadErrors) sb.Append($"<p class=\"warn\">Ошибка проверки: {E(error)}</p>");
             foreach (var c in pr.Crashes) sb.Append($"<p class=\"bad-text\">Сбой системы {c.Time.LocalDateTime:dd.MM HH:mm}: событие {c.EventId} ({E(c.Source)}) {E(c.Description)}</p>");
             sb.Append("</section>");
         }
+
+        sb.Append("<section><h2>Диагностика</h2>");
+        AppendCoverage(sb, s);
+        if (s.Profile is { } collected)
+            foreach (var error in collected.CollectorErrors) sb.Append($"<p class=\"warn\">{E(error)}</p>");
+        foreach (var problem in s.FailedFixes.Except(s.Notes)) sb.Append($"<p class=\"warn\">Не подтверждено: {E(problem)}</p>");
+        sb.Append("</section>");
 
         // ---------- Найденные проблемы ----------
         if (s.Findings.Count > 0)
@@ -153,28 +143,290 @@ public static class HtmlReport
                 sb.Append($"</summary><p>{E(f.Explanation)}</p>");
                 if (f.Evidence.Count > 0) sb.Append("<ul class=\"evidence\">" + string.Concat(f.Evidence.Select(e => $"<li>{E(e)}</li>")) + "</ul>");
                 if (f.ManualSteps.Count > 0) sb.Append("<ol>" + string.Concat(f.ManualSteps.Select(e => $"<li>{E(e)}</li>")) + "</ol>");
-                foreach (var l in f.Links) sb.Append($"<p><a href=\"{E(l)}\" rel=\"noopener\">{E(l)}</a></p>");
+                foreach (var link in f.Links)
+                {
+                    if (Uri.TryCreate(link, UriKind.Absolute, out var destination) &&
+                        destination.Scheme == Uri.UriSchemeHttps && destination.Host.Length > 0 &&
+                        destination.UserInfo.Length == 0)
+                    {
+                        sb.Append($"<p><a href=\"{E(destination.AbsoluteUri)}\" rel=\"noopener noreferrer\">{E(link)}</a></p>");
+                    }
+                    else if (!string.IsNullOrWhiteSpace(link))
+                    {
+                        sb.Append($"<p class=\"muted\">Справочная запись (не ссылка): {E(link)}</p>");
+                    }
+                }
                 sb.Append("</details>");
             }
             sb.Append("</section>");
         }
 
-        // ---------- Профиль ----------
-        sb.Append("<section><h2>Профиль ПК</h2><table class=\"kv\"><tbody>");
-        void Row(string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) sb.Append($"<tr><th>{E(k)}</th><td>{E(v)}</td></tr>"); }
-        Row("Windows", $"{p.Os.ProductName} {p.Os.DisplayVersion} (сборка {p.Os.Build}.{p.Os.Ubr})" + (p.Os.ModifiedBuild is { } mb ? $", {mb}" : ""));
-        Row("Процессор", p.Cpu.Name is null ? null : $"{p.Cpu.Name} — {p.Cpu.Cores} ядер / {p.Cpu.Threads} потоков");
-        foreach (var g in p.Gpus) Row(g.IsIntegrated ? "Встроенная графика" : "Видеокарта", $"{g.Name}, драйвер {g.DriverVersion} от {g.DriverDate:dd.MM.yyyy}");
-        foreach (var disp in p.Displays) Row("Экран", $"{disp.FriendlyName ?? disp.DeviceName}: {disp.Width}×{disp.Height} @ {disp.CurrentHz} Гц (макс. {disp.MaxHzAtCurrentResolution})");
-        Row("Память", p.Memory.TotalMb > 0 ? $"{F(p.Memory.TotalMb / 1024.0)} ГБ, модулей: {p.Memory.Modules.Count}" : null);
-        if (p.SystemDisk is { } sd) Row("Системный диск", $"{sd.Model} ({sd.MediaType}), свободно {F(sd.FreeGb, "0")} ГБ");
-        Row("Питание", $"{(p.Power.OnAcPower == true ? "от сети" : p.Power.OnAcPower == false ? "от батареи" : "?")}, схема {p.Power.ActiveSchemeName ?? p.Power.ActiveSchemeGuid}");
-        sb.Append("</tbody></table></section>");
+        if (s.Profile is { } p) AppendProfile(sb, p);
 
         foreach (var n in s.Notes) sb.Append($"<p class=\"muted\">{E(n)}</p>");
-        sb.Append($"<footer>Opti {E(d.AppVersion)} · отчёт создан {DateTime.Now:dd.MM.yyyy HH:mm} · все цифры — из реальных замеров на этом ПК</footer>");
+        sb.Append($"<footer>Opti {E(d.AppVersion)} · отчёт создан {DateTime.Now:dd.MM.yyyy HH:mm}</footer>");
         sb.Append("</main></body></html>");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Независимый список разрешённых полей. Не фильтруем готовый HTML: пути и имена
+    /// встречаются также в ссылках, заголовках SVG, журнале и произвольном тексте.
+    /// </summary>
+    private static string BuildRedacted(ReportData d, StringBuilder sb)
+    {
+        var s = d.Session;
+        sb.Append("<header><div><h1>Отчёт Opti · сокращённая версия</h1>");
+        sb.Append("<p class=\"muted\">Скрыты идентификаторы сессии, пути, ссылки, заметки и тексты журнала. Перед передачей проверьте оставшиеся модели устройств и результаты замеров.</p></div></header>");
+
+        if (s.Profile is { } p)
+        {
+            sb.Append("<section><h2>Профиль ПК</h2><table class=\"kv\"><tbody>");
+            void Row(string key, string? value)
+            {
+                if (!string.IsNullOrWhiteSpace(value)) sb.Append($"<tr><th>{E(key)}</th><td>{E(value)}</td></tr>");
+            }
+            Row("Устройство", $"{ShareProfileFields.Model(p.Device.Manufacturer, p.Label)} {ShareProfileFields.Model(p.Device.Model, p.Label)}".Trim());
+            if (p.Os.Build > 0) Row("Windows", $"сборка {p.Os.Build}.{p.Os.Ubr}");
+            Row("Процессор", ShareProfileFields.Model(p.Cpu.Name, p.Label));
+            if (p.Cpu.Cores > 0) Row("Ядра / потоки", $"{p.Cpu.Cores} / {(p.Cpu.Threads > 0 ? p.Cpu.Threads.ToString() : "—")}");
+            foreach (var g in p.Gpus) Row(g.IsIntegrated ? "Встроенная графика" : "Видеокарта", ShareProfileFields.Model(g.Name, p.Label));
+            foreach (var screen in p.Displays) Row("Экран", DisplayMode(screen));
+            if (p.Memory.TotalMb > 0) Row("Память", $"{F(p.Memory.TotalMb / 1024.0)} ГБ");
+            sb.Append("</tbody></table></section>");
+        }
+
+        sb.Append("<section><h2>Диагностика</h2>");
+        AppendCoverage(sb, s);
+        if (d.Changes.Count > 0)
+            sb.Append($"<p>Записей об изменениях: {d.Changes.Count}. Снято с учёта: {d.Changes.Count(c => c.RolledBack)}.</p>");
+        if (s.FailedFixes.Count > 0) sb.Append($"<p class=\"warn\">Не подтверждено исправлений: {s.FailedFixes.Count}.</p>");
+        if (s.PostReboot is { } pr)
+            sb.Append($"<p>После перезагрузки подтверждено: {pr.Verified}, не применилось: {pr.NotApplied.Count}, ошибок проверки: {pr.ReadErrors.Count}, сбоев системы: {pr.Crashes.Count}.</p>");
+        sb.Append("</section>");
+
+        var (limit, intervals) = Evidence(d);
+        AppendEvidence(sb, d, limit, intervals);
+        if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
+        {
+            sb.Append("<section><h2>Сравнение «до / после»</h2>");
+            sb.Append("<div class=\"cards\">");
+            foreach (var m in cmp.Metrics)
+            {
+                // Имена и единицы из входного отчёта могут содержать произвольный текст.
+                if (Metrics.All.FirstOrDefault(item => item.Id == m.Metric.Id) is { } def)
+                    AppendMetric(sb, m, def, limit is null, intervals);
+            }
+            sb.Append("</div></section>");
+        }
+
+        var series = new List<ChartSeries>();
+        foreach (var (label, runs, color) in new[] { ("До", s.Before, "--before"), ("После", s.After, "--after") })
+        {
+            if (runs.Count == 0) continue;
+            var sources = runs.Select(r => r.Source switch
+            {
+                "Opti.Bench" => "Opti.Bench (синтетическая сцена)",
+                "ETW" => "ETW",
+                "PresentMon" => "PresentMon",
+                _ => "источник не указан",
+            }).Distinct();
+            sb.Append($"<p>{label}: {string.Join(", ", sources)} · прогонов: {runs.Count} · кадров: {runs.Sum(r => (long)r.FrameTimesMs.Count)}.</p>");
+            if (Representative(runs.Where(HasFrames).ToList()) is { } plot)
+                series.Add(new ChartSeries($"{label} · прогон №{runs.IndexOf(plot) + 1}", color, plot.FrameTimesMs));
+        }
+        if (series.Count > 0) AppendCharts(sb, series);
+
+        if (s.AbTests.Count > 0)
+        {
+            sb.Append("<section><h2>A/B · наблюдения</h2>");
+            for (int i = 0; i < s.AbTests.Count; i++)
+            {
+                var ab = s.AbTests[i];
+                var (fps, low) = AbMetrics(ab);
+                sb.Append($"<p>Проверка №{i + 1}: {Status(ab)}. Средний FPS A → B: {fps}. 1 % low A → B: {low}.</p>");
+            }
+            sb.Append("</section>");
+        }
+        return sb.Append("</main></body></html>").ToString();
+    }
+
+    private static string Hz(int value) => value > 1 ? $"{value} Гц" : "нет данных";
+    private static string DisplayMode(DisplayInfo d) =>
+        (d.Width > 0 && d.Height > 0 ? $"{d.Width}×{d.Height} @ " : "") + Hz(d.CurrentHz);
+
+    // Общая часть двух копий: только фиксированные категории и числа, не тексты ошибок.
+    private static void AppendCoverage(StringBuilder sb, TuneSession s)
+    {
+        if (s.Findings.Count > 0)
+            sb.Append($"<p>Находок в отчёте: {s.Findings.Count}. Критичных: {s.Findings.Count(f => f.Severity == Severity.Critical)}, важных: {s.Findings.Count(f => f.Severity == Severity.Important)}.</p>");
+        if (s.Profile is not { } p)
+        {
+            sb.Append("<p class=\"warn\">Профиль ПК недоступен. Полноту диагностики оценить нельзя.</p>");
+            return;
+        }
+        var missing = new List<string>();
+        if (p.Gpus.Count == 0) missing.Add("видеокарта");
+        if (p.Memory.TotalMb <= 0) missing.Add("объём ОЗУ");
+        if (p.Displays.Count == 0 || p.Displays.Any(d => d.Width <= 0 || d.Height <= 0 || d.CurrentHz <= 1 || d.MaxHzAtCurrentResolution <= 1))
+            missing.Add("разрешение или частота экрана");
+        if (missing.Count > 0 || p.CollectorErrors.Count > 0)
+        {
+            sb.Append("<p class=\"warn\">Проверка неполная.");
+            if (missing.Count > 0) sb.Append($" Не хватает данных: {string.Join(", ", missing)}.");
+            if (p.CollectorErrors.Count > 0) sb.Append($" Сообщений об ошибках сбора: {p.CollectorErrors.Count}.");
+            sb.Append("</p>");
+        }
+        if (s.Findings.Count == 0)
+            sb.Append("<p>По доступным данным находок нет. Это не исключает проблем вне проверенных параметров.</p>");
+    }
+
+    // Результат мог быть рассчитан до отката, повторного замера или самопроверки.
+    // Для сокращённой копии не подставляем сюда ни одну строку из сессии.
+    private static (string? Limit, bool Intervals) Evidence(ReportData d)
+    {
+        var s = d.Session;
+        if (s.SkipMeasure) return ("Сессия без замеров.", false);
+        if (s.Outcome == SessionOutcome.RolledBack || d.Changes.Any(c => c.SessionId == s.Id && c.RolledBack))
+            return ("В истории есть откат. Замеры не описывают текущее состояние.", false);
+        if (s.Stage == SessionStage.AwaitingReboot || s.RebootRequired && s.PostReboot is null)
+            return ("Проверка после перезагрузки не завершена.", false);
+        if (s.PostReboot is { SuggestRollback: true }) return ("После изменений зарегистрированы сбои системы.", false);
+        if (s.FailedFixes.Count > 0 || s.PostReboot is { Healthy: false } or { Verified: <= 0 }
+            || s.PostReboot?.CheckedAt < s.AppliedAt)
+            return ("Не все изменения подтверждены.", false);
+        // Запрос сохраняется до обращения к настройкам. Даже активная запись не доказывает,
+        // что после него состояние осталось таким же, как во время замера.
+        if (s.ResumeSuppressedByRollback)
+            return ("Откат запрошен. Проверьте результат в «Истории».", false);
+        if (s.Before.Count == 0 && s.After.Count == 0)
+            return ("В сессии нет замеров производительности.", false);
+        if (d.Comparison is not { Metrics.Count: > 0 } cmp)
+            return ("Нет расчёта для сравнения серий.", false);
+        if (SeriesLimit(s.Before, s.After) is { } reason) return (reason, false);
+        if (cmp.Overall == Verdict.Insufficient || cmp.Warnings.Count > 0)
+            return ("Недостаточно надёжных данных.", false);
+        if (!Matches(cmp, s))
+            return ("Расчёт не соответствует записанным прогонам.", false);
+        if (!SameDuration(s.Before, s.After))
+            return ("Длительность прогонов различается.", true);
+        return (null, true);
+    }
+
+    private static string? SeriesLimit(List<MeasurementRun> before, List<MeasurementRun> after)
+    {
+        if (before.Count < 2 || after.Count < 2)
+            return "Нужно не менее двух надёжных прогонов в каждой серии.";
+        var all = before.Concat(after).ToArray();
+        if (all.Any(r => !r.IsReliable || !double.IsFinite(r.DurationSec)))
+            return "Есть прогоны с предупреждениями или неполными данными.";
+        if (all.Any(r => r.Source is not ("Opti.Bench" or "PresentMon" or "ETW"))
+            || Comparer.CheckConditions(before, after).Any())
+            return "Не удалось подтвердить одинаковые условия замера.";
+        return null;
+    }
+
+    // Интервалы длительности с допуском ±10 % должны пересекаться, как на экране сравнения.
+    private static bool SameDuration(List<MeasurementRun> before, List<MeasurementRun> after)
+    {
+        var seconds = before.Concat(after).Select(r => r.DurationSec).ToArray();
+        return seconds.Min() * 1.1 >= seconds.Max() * 0.9;
+    }
+
+    private static bool Matches(ComparisonResult cmp, TuneSession s)
+    {
+        // Сверяем значения по прогонам, не повторяя бутстреп и не меняя сессию.
+        var before = s.Before.Select(r => Metrics.ComputeAll(r.FrameTimesMs)).ToArray();
+        var after = s.After.Select(r => Metrics.ComputeAll(r.FrameTimesMs)).ToArray();
+        static bool Valid(ConfidenceInterval ci) => double.IsFinite(ci.Low) && double.IsFinite(ci.High) && ci.Low <= ci.High;
+        return cmp.Metrics.Count == Metrics.All.Count && cmp.Metrics.Select(m => m.Metric.Id).Distinct().Count() == Metrics.All.Count
+            && cmp.Metrics.All(m => Enum.IsDefined(m.Metric.Id) && m.Verdict is Verdict.Better or Verdict.NoChange or Verdict.Worse
+                && Valid(m.BeforeCi) && Valid(m.AfterCi) && double.IsFinite(m.Before) && double.IsFinite(m.After)
+                && m.BeforeRuns.SequenceEqual(before.Select(v => v[m.Metric.Id]))
+                && m.AfterRuns.SequenceEqual(after.Select(v => v[m.Metric.Id]))
+                && m.Before == m.BeforeRuns.Average() && m.After == m.AfterRuns.Average());
+    }
+
+    private static void AppendEvidence(StringBuilder sb, ReportData d, string? limit, bool intervals)
+    {
+        var s = d.Session;
+        if (d.Comparison is null && s.Before.Count == 0 && s.After.Count == 0 && s.AbTests.Count > 0) return;
+        if (limit is not null)
+        {
+            sb.Append($"<p class=\"warn\">Эффект не подтверждён. {E(limit)}");
+            if (d.Comparison is not null || s.Before.Count + s.After.Count > 0) sb.Append(" Значения только для справки.");
+            if (intervals) sb.Append(" Доверительные интервалы относятся к каждой серии отдельно.");
+            if (d.Comparison is { Warnings.Count: > 0 } cmp) sb.Append($" Предупреждений: {cmp.Warnings.Count}.");
+            sb.Append("</p>");
+        }
+        else sb.Append("<p>Сравнение относится только к записанным прогонам. Оно не доказывает причину различий.</p>");
+        if (s.Before.Concat(s.After).Any(r => r.Source == "Opti.Bench"))
+            sb.Append("<p class=\"muted\">Opti.Bench измеряет синтетическую сцену, а не FPS в игре.</p>");
+    }
+
+    private static bool HasFrames(MeasurementRun run) =>
+        run.FrameTimesMs.Count > 1 && run.FrameTimesMs.All(ms => double.IsFinite(ms) && ms > 0)
+        && run.DurationSec is > 0 and < double.PositiveInfinity;
+
+    private static string Status(AbTestRecord ab) =>
+        ab.Phase != AbPhase.Decided ? "не завершена, значения только для справки"
+        : ab.Verdict is not (Verdict.Better or Verdict.Worse or Verdict.NoChange) || SeriesLimit(ab.RunsA, ab.RunsB) is not null || !SameDuration(ab.RunsA, ab.RunsB)
+            ? "недостаточно данных, значения только для справки" : "завершена";
+
+    private static void AppendProfile(StringBuilder sb, SystemProfile p)
+    {
+        sb.Append("<section><h2>Профиль ПК</h2><table class=\"kv\"><tbody>");
+        void Row(string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) sb.Append($"<tr><th>{E(k)}</th><td>{E(v)}</td></tr>"); }
+        Row("Windows", $"{p.Os.ProductName} {p.Os.DisplayVersion}" + (p.Os.Build > 0 ? $" (сборка {p.Os.Build}.{p.Os.Ubr})" : "") + (p.Os.ModifiedBuild is { } mb ? $", {mb}" : ""));
+        Row("Процессор", p.Cpu.Name + (p.Cpu.Cores > 0 && p.Cpu.Threads > 0 ? $" — {p.Cpu.Cores} ядер / {p.Cpu.Threads} потоков" : ""));
+        foreach (var g in p.Gpus)
+            Row(g.IsIntegrated ? "Встроенная графика" : "Видеокарта", g.Name +
+                (g.DriverVersion is null ? "" : $", драйвер {g.DriverVersion}") +
+                (g.DriverDate is null ? "" : $" от {g.DriverDate:dd.MM.yyyy}"));
+        foreach (var disp in p.Displays) Row("Экран", $"{disp.FriendlyName ?? disp.DeviceName}: {DisplayMode(disp)} (макс. {Hz(disp.MaxHzAtCurrentResolution)})");
+        Row("Память", p.Memory.TotalMb > 0 ? $"{F(p.Memory.TotalMb / 1024.0)} ГБ" +
+            (p.Memory.Modules.Count > 0 ? $", модулей: {p.Memory.Modules.Count}" : "") : null);
+        if (p.SystemDisk is { } sd) Row("Системный диск", $"{sd.Model} ({sd.MediaType}), {VolumeSpace.SystemText(p)}");
+        var scheme = p.Power.ActiveSchemeName ?? p.Power.ActiveSchemeGuid;
+        Row("Питание", (p.Power.OnAcPower switch { true => "от сети", false => "от батареи", _ => "нет данных" })
+            + (scheme is null ? "" : $", схема {scheme}"));
+        sb.Append("</tbody></table></section>");
+    }
+
+    private static void AppendMetric(StringBuilder sb, MetricComparison m, MetricDef def, bool compare, bool intervals)
+    {
+        var cls = !compare ? "neutral" : m.Verdict switch { Verdict.Better => "good", Verdict.Worse => "bad", _ => "neutral" };
+        var word = m.Verdict switch { Verdict.Better => "лучше, достоверно", Verdict.Worse => "хуже, достоверно", Verdict.NoChange => "в пределах шума", _ => "мало данных" };
+        sb.Append($"<div class=\"card {cls}\"><div class=\"label\">{E(def.Name)}</div>");
+        sb.Append($"<div class=\"value\">{F(m.Before)} → <b>{F(m.After)}</b> <small>{E(def.Unit)}</small></div>");
+        if (compare)
+        {
+            var delta = m.Before == 0 || !double.IsFinite(m.DeltaPercent) ? ""
+                : $"{(m.DeltaPercent >= 0 ? "+" : "")}{F(m.DeltaPercent)} % · ";
+            sb.Append($"<div class=\"delta\">{delta}{word}</div>");
+        }
+        if (!intervals) { sb.Append("</div>"); return; }
+        sb.Append($"<div class=\"ci\">95 % ДИ: {F(m.BeforeCi.Low, "0.##")}–{F(m.BeforeCi.High, "0.##")} → {F(m.AfterCi.Low, "0.##")}–{F(m.AfterCi.High, "0.##")}</div></div>");
+    }
+
+    private static void AppendCharts(StringBuilder sb, IReadOnlyList<ChartSeries> series)
+    {
+        sb.Append("<section><h2>Фреймтайм</h2>");
+        sb.Append(Legend(series));
+        sb.Append(SvgCharts.FrameTimeLines(series));
+        sb.Append("<p class=\"muted small\">Показан прогон, ближайший к медиане по среднему FPS. Пики вверх — это заметные глазу рывки.</p>");
+        sb.Append("<h2>Распределение фреймтайма</h2>");
+        sb.Append(Legend(series));
+        sb.Append(SvgCharts.Histogram(series));
+        sb.Append("<p class=\"muted small\">Чем уже и левее «горб», тем ровнее и быстрее кадры.</p></section>");
+    }
+
+    private static (string Fps, string Low) AbMetrics(AbTestRecord ab)
+    {
+        static string Mean(List<MeasurementRun> runs, MetricId id) =>
+            runs.Count == 0 || !runs.All(HasFrames) ? "—" : F(runs.Average(r => Metrics.Compute(id, r.FrameTimesMs)));
+        string Pair(MetricId id) => $"{Mean(ab.RunsA, id)} → {Mean(ab.RunsB, id)}";
+        return (Pair(MetricId.AvgFps), Pair(MetricId.Low1Fps));
     }
 
     /// <summary>Прогон, ближайший к медиане по среднему FPS (надёжные — в приоритете).</summary>
@@ -187,13 +439,87 @@ public static class HtmlReport
         return ordered[ordered.Count / 2];
     }
 
-    private static Dictionary<string, double> Modes(IReadOnlyList<MeasurementRun> runs)
+    private static void AppendModes(StringBuilder sb, TuneSession s)
     {
-        var total = new Dictionary<string, int>();
+        if (!s.Before.Concat(s.After).Any(r => r.PresentModes is { Count: > 0 })) return;
+        var before = Modes(s.Before);
+        var after = Modes(s.After);
+        static string Coverage(int used, int total) => total == 0 ? "нет прогонов" : $"{used} из {total}";
+        sb.Append("<section><h2>Режим вывода кадров</h2>");
+        sb.Append($"<p>Прогоны с режимом для каждого кадра: до — {Coverage(before.Used, s.Before.Count)}; после — {Coverage(after.Used, s.After.Count)}.</p>");
+        if (before.Used == 0 && after.Used == 0)
+            sb.Append("<p class=\"warn\">Для расчёта долей не хватает полных данных о режимах.</p>");
+        else if (before.Used < s.Before.Count || after.Used < s.After.Count)
+            sb.Append("<p class=\"warn\">При неполных данных доли кадров рассчитаны только по указанным прогонам, не по всей серии.</p>");
+
+        if (before.Used > 0 || after.Used > 0)
+        {
+            static string Share(Dictionary<string, double> shares, string mode, bool complete)
+            {
+                if (!shares.TryGetValue(mode, out var value)) return complete && shares.Count > 0 ? "0 %" : "—";
+                return value switch
+                {
+                    < 0.1 => "&lt;0,1 %",
+                    > 99.9 and < 100 => "&gt;99,9 %",
+                    _ => $"{F(value)} %",
+                };
+            }
+            sb.Append("<table><thead><tr><th>Режим</th><th>До</th><th>После</th></tr></thead><tbody>");
+            foreach (var mode in before.Shares.Keys.Union(after.Shares.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+            {
+                var b = Share(before.Shares, mode, before.Used == s.Before.Count);
+                var a = Share(after.Shares, mode, after.Used == s.After.Count);
+                sb.Append($"<tr><td>{E(mode)}</td><td>{b}</td><td>{a}</td></tr>");
+            }
+            sb.Append("</tbody></table><p class=\"muted small\">Independent Flip и Composed описывают режим вывода кадров. По режиму нельзя определить задержку ввода или причину её изменения.</p>");
+        }
+        sb.Append("</section>");
+    }
+
+    private static (Dictionary<string, double> Shares, int Used) Modes(IReadOnlyList<MeasurementRun> runs)
+    {
+        // В старых записях счётчики могли включать прогрев или пропускать часть кадров.
+        var total = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        int used = 0;
         foreach (var r in runs)
-            foreach (var (k, v) in r.PresentModes) total[k] = total.GetValueOrDefault(k) + v;
-        int sum = total.Values.Sum();
-        return sum == 0 ? new() : total.ToDictionary(kv => kv.Key, kv => kv.Value * 100.0 / sum);
+        {
+            if (r.PresentModes is not { Count: > 0 } modes || !HasFrames(r)
+                || modes.Any(p => p.Value <= 0 || p.Key.Trim().ToUpperInvariant() is "" or "NA" or "N/A" or "UNKNOWN" or "?" or "-")
+                || modes.Values.Sum(v => (long)v) != r.FrameTimesMs.Count) continue;
+            foreach (var (name, count) in modes)
+            {
+                var key = name.Trim();
+                total[key] = total.GetValueOrDefault(key) + count;
+            }
+            used++;
+        }
+        long sum = total.Values.Sum();
+        return (total.ToDictionary(kv => kv.Key, kv => kv.Value * 100.0 / sum, StringComparer.OrdinalIgnoreCase), used);
+    }
+
+    private static void AppendLatency(StringBuilder sb, TuneSession s)
+    {
+        var all = s.Before.Concat(s.After);
+        bool pc = all.Any(r => r.AvgPcLatencyMs.HasValue);
+        bool display = all.Any(r => r.AvgDisplayLatencyMs.HasValue);
+        if (!pc && !display) return;
+
+        static string Cell(List<MeasurementRun> runs, Func<MeasurementRun, double?> read)
+        {
+            if (runs.Count == 0) return "—";
+            var known = runs.Where(HasFrames).Select(read).Where(ms => ms is > 0 and < double.PositiveInfinity)
+                .Select(ms => ms!.Value).ToList();
+            double mean = known.Count == runs.Count ? known.Average() : double.NaN;
+            var value = !double.IsFinite(mean) ? "—" : mean < 0.01 ? "&lt;0,01 мс" : $"{F(mean, "0.##")} мс";
+            return $"{value} ({known.Count} из {runs.Count})";
+        }
+
+        sb.Append("<section><h2>Оценки задержки</h2><table><thead><tr><th>Показатель</th><th>До</th><th>После</th></tr></thead><tbody>");
+        void Row(string label, Func<MeasurementRun, double?> read) =>
+            sb.Append($"<tr><td>{label}</td><td>{Cell(s.Before, read)}</td><td>{Cell(s.After, read)}</td></tr>");
+        if (pc) Row("Оценка задержки ПК", r => r.AvgPcLatencyMs);
+        if (display) Row("До показа кадра", r => r.AvgDisplayLatencyMs);
+        sb.Append("</tbody></table><p class=\"muted small\">В скобках указано, для скольких прогонов сохранена оценка. Среднее показано, только если она есть во всех прогонах серии. Это отдельные показатели, их нельзя складывать или считать полной задержкой ввода.</p></section>");
     }
 
     private static string Title(ReportData d, string fixId) =>

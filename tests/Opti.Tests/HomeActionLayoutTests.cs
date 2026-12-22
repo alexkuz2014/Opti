@@ -1,0 +1,104 @@
+using System.Xml.Linq;
+
+namespace Opti.Tests;
+
+/// <summary>Проверки структуры XAML. Не заменяют проверку переноса и фокуса в окне Windows.</summary>
+public sealed class HomeActionLayoutTests
+{
+    private static readonly XDocument View = Load();
+
+    private static XDocument Load()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "src", "Opti.App", "Views", "HomeView.xaml");
+            if (File.Exists(path)) return XDocument.Load(path);
+        }
+        throw new FileNotFoundException("HomeView.xaml");
+    }
+
+    private static XElement Bound(string property, string name) =>
+        View.Descendants().Single(e => e.Attribute(property)?.Value == "{Binding " + name + "}");
+
+    private static bool VisibleFor(XElement e, string name, string converter = "BoolToVis") =>
+        e.Attribute("Visibility")?.Value == "{Binding " + name + ", Converter={StaticResource " + converter + "}}";
+
+    [Fact]
+    public void CurrentGoalAndBothLaunchActionsComeBeforeTheOptionalPresetList()
+    {
+        var goal = Bound("Text", "GoalText");
+        var start = Bound("Command", "MaximumCommand");
+        var check = Bound("Command", "AnalyzeCommand");
+        var choices = Bound("ItemsSource", "Goals");
+        Assert.True(XNode.DocumentOrderComparer.Compare(goal, start) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(start, check) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(check, choices) < 0);
+        Assert.Equal("{Binding GoalText}", start.Attribute("AutomationProperties.ItemStatus")?.Value);
+        Assert.Equal("{Binding SelectedGoal}", choices.Attribute("SelectedItem")?.Value);
+        Assert.Equal("{Binding IsIdle}", choices.Attribute("IsEnabled")?.Value);
+        Assert.Equal("Once", choices.Attribute("KeyboardNavigation.TabNavigation")?.Value);
+        Assert.Equal("Title", choices.Attribute("TextSearch.TextPath")?.Value);
+        Assert.Contains(choices.ElementsBeforeSelf(), e => e.Attribute("Text")?.Value.Contains("необязательно") == true);
+        Assert.DoesNotContain(View.Descendants(), e => e.Attribute("IsDefault")?.Value == "True");
+    }
+
+    [Fact]
+    public void EachActionWrapsWithItsOwnVisibleConsequence()
+    {
+        var start = Bound("Command", "MaximumCommand");
+        var check = Bound("Command", "AnalyzeCommand");
+        var wrap = start.Ancestors().Single(e => e.Name.LocalName == "WrapPanel");
+        Assert.True(VisibleFor(wrap, "IsIdle"));
+        Assert.NotSame(start.Parent, check.Parent);
+        foreach (var (button, text) in new[] { (start, "применение настроек"), (check, "без изменения настроек") })
+        {
+            var group = button.Parent!;
+            Assert.Same(wrap, group.Parent);
+            Assert.Null(group.Attribute("Width"));
+            Assert.Contains(group.Elements(), e => e.Attribute("Text")?.Value.Contains(text) == true
+                && e.Attribute("Visibility") is null);
+            Assert.Contains(button.Ancestors(), e => VisibleFor(e, "CanStartNewSession"));
+            Assert.NotNull(button.Attribute("AutomationProperties.HelpText"));
+        }
+        Assert.NotNull(check.Attribute("FocusVisualStyle"));
+    }
+
+    [Fact]
+    public void ReadOnlyWorkDoesNotShowOptimizationInstructionsAndCancelIsNotInsideTheIdleControls()
+    {
+        var notice = View.Descendants().Single(e => VisibleFor(e, "AnalyzeCommand.IsRunning"));
+        Assert.Contains("без изменения настроек", notice.Attribute("Text")!.Value);
+        Assert.Contains(View.Descendants(), e => VisibleFor(e, "MaximumCommand.IsRunning"));
+        foreach (var phrase in new[] { "В один клик", "3D-тест:" })
+        {
+            var copy = View.Descendants().Single(e => e.Attribute("Text")?.Value.StartsWith(phrase) == true);
+            Assert.Contains(copy.AncestorsAndSelf(), e => VisibleFor(e, "IsIdle"));
+        }
+        var cancel = Bound("Command", "CancelAnalysisCommand");
+        Assert.Contains(cancel.Ancestors(), e => VisibleFor(e, "IsAnalyzing"));
+        Assert.DoesNotContain(cancel.AncestorsAndSelf(), e => VisibleFor(e, "IsIdle")
+            || e.Attribute("IsEnabled")?.Value == "{Binding IsIdle}");
+        Assert.True(XNode.DocumentOrderComparer.Compare(cancel, Bound("ItemsSource", "Goals")) < 0);
+        Assert.NotNull(cancel.Attribute("FocusVisualStyle"));
+        Assert.Equal("Polite", Bound("Text", "ProgressText").Attribute("AutomationProperties.LiveSetting")?.Value);
+    }
+
+    [Fact]
+    public void RecoveryStaysAheadOfNewWorkAndDriftRemainsIndependentlyVisible()
+    {
+        var start = Bound("Command", "MaximumCommand");
+        var retry = Bound("Command", "RecheckHistoryCommand");
+        var resume = Bound("Command", "ContinueSessionCommand");
+        Assert.Contains(retry.Ancestors(), e => VisibleFor(e, "HistoryIssue", "StrToVis"));
+        Assert.Contains(resume.Ancestors(), e => VisibleFor(e, "ShowSession"));
+        foreach (var action in new[] { retry, resume })
+        {
+            Assert.True(XNode.DocumentOrderComparer.Compare(action, start) < 0);
+            Assert.DoesNotContain(action.Ancestors(), e => VisibleFor(e, "CanStartNewSession"));
+        }
+        var restore = Bound("Command", "RestoreDriftCommand");
+        Assert.True(VisibleFor(restore, "HasDriftChanges"));
+        Assert.Contains(restore.Ancestors(), e => VisibleFor(e, "DriftText", "StrToVis"));
+        Assert.DoesNotContain(Bound("Text", "DriftText").Ancestors(), e => VisibleFor(e, "HasDriftChanges"));
+    }
+}

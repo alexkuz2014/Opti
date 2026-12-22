@@ -3,12 +3,12 @@ using Opti.Core.Profile;
 
 namespace Opti.Analysis.Collectors;
 
-/// <summary>Один замер нагрузки на диск: занятость, очередь, скорость и кто сколько читает и пишет.</summary>
+/// <summary>Общие счётчики дисков и отдельный показатель ввода-вывода процессов, включая сеть.</summary>
 public sealed record DiskSample(double BusyPercent, double QueueLength, double BytesPerSec, IReadOnlyDictionary<string, double> ProcessBytesPerSec);
 
 /// <summary>
-/// Три замера по секунде во время анализа. Если диск занят, когда компьютер ничем не занят, игра будет грузиться медленнее:
-/// ей придётся делить диск с обновлениями, индексатором, антивирусом или облачными дисками.
+/// Три наблюдения во время анализа. Общие счётчики не определяют нагрузку на конкретный диск
+/// и не связывают её с конкретным процессом.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class DiskActivityCollector : ICollector
@@ -30,11 +30,22 @@ public sealed class DiskActivityCollector : ICollector
             {
                 var name = Normalize(r.Str("Name") ?? "");
                 if (name.Length == 0 || Ignored.Contains(name)) continue;
-                procs[name] = procs.GetValueOrDefault(name) + (r.Long("IODataBytesPersec") ?? 0);
+                var io = r.Long("IODataBytesPersec");
+                // Неизвестный вклад одного экземпляра делает сумму для этого имени неполной.
+                procs[name] = io is >= 0 ? procs.GetValueOrDefault(name) + io.Value : double.NaN;
             }
-            samples.Add(new DiskSample(disk?.Long("PercentDiskTime") ?? 0, disk?.Long("AvgDiskQueueLength") ?? 0, disk?.Long("DiskBytesPersec") ?? 0, procs));
+            samples.Add(CreateSample(disk?.Long("PercentDiskTime"), disk?.Long("AvgDiskQueueLength"),
+                disk?.Long("DiskBytesPersec"), procs));
         }
         p.DiskActivity = Summarize(samples);
+    }
+
+    internal static DiskSample CreateSample(long? busy, long? queue, long? rate, IReadOnlyDictionary<string, double> processes)
+    {
+        // В профиле нет признака частичной серии: сообщаем о неполном сборе через SystemAnalyzer.
+        if (busy is not >= 0 || queue is not >= 0 || rate is not >= 0)
+            throw new InvalidOperationException("Не удалось прочитать все счётчики нагрузки на диски.");
+        return new DiskSample(busy.Value, queue.Value, rate.Value, processes);
     }
 
     /// <summary>«chrome#12» → «chrome».</summary>
@@ -46,13 +57,18 @@ public sealed class DiskActivityCollector : ICollector
 
     public static DiskActivityInfo? Summarize(IReadOnlyList<DiskSample> samples)
     {
-        if (samples.Count == 0) return null;
+        // Исходные счётчики читаются как Int64. Не подставляем нули и не выдаём часть серии за всю.
+        static bool Valid(double value) => value is >= 0 and <= long.MaxValue;
+        if (samples.Count == 0 || samples.Any(s => !Valid(s.BusyPercent) || !Valid(s.QueueLength) || !Valid(s.BytesPerSec)))
+            return null;
         var top = samples.SelectMany(s => s.ProcessBytesPerSec).GroupBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Where(g => !string.IsNullOrWhiteSpace(g.Key) && g.All(kv => Valid(kv.Value)))
             .Select(g => new DiskWriter { Name = g.Key, MbPerSec = Math.Round(g.Sum(kv => kv.Value) / samples.Count / 1e6, 1) })
             .Where(w => w.MbPerSec >= 1).OrderByDescending(w => w.MbPerSec).Take(5).ToList();
         return new DiskActivityInfo
         {
-            BusyPercent = Math.Round(Math.Min(100, samples.Average(s => s.BusyPercent)), 0),
+            // Нормализуем каждое наблюдение отдельно: пик 300 и два нуля не означают 100 % в среднем.
+            BusyPercent = Math.Round(samples.Average(s => Math.Min(100, s.BusyPercent)), 0),
             QueueLength = Math.Round(samples.Average(s => s.QueueLength), 1),
             ThroughputMBs = Math.Round(samples.Average(s => s.BytesPerSec) / 1e6, 1),
             Top = top,
