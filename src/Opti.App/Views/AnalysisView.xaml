@@ -35,14 +35,14 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Результаты анализа">
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
-                <TextBlock Text="Результаты анализа" Style="{StaticResource PageTitle}"/>
+                <TextBlock Text="Результаты анализа" Style="{StaticResource WorkspacePageTitle}"/>
                 <!-- В отчёте остаётся цель этой сессии, даже если для нового запуска выбрана другая. -->
                 <Expander Margin="0,8,0,0" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
                           AutomationProperties.Name="Снимок ПК и цель отчёта" AutomationProperties.ItemStatus="{Binding DeviceText}"
                           AutomationProperties.HelpText="Показания на момент анализа. «Повторить анализ» использует цель с главной.">
                     <Expander.Header>
                         <StackPanel>
-                            <TextBlock Text="Снимок ПК и цель отчёта" Style="{StaticResource SectionTitle}" Margin="0,0,0,2"/>
+                            <TextBlock Text="Снимок ПК и цель отчёта" Style="{StaticResource WorkspaceCardTitle}" Margin="0,0,0,4"/>
                             <TextBlock Text="{Binding DeviceText}" Style="{StaticResource Body}" TextWrapping="Wrap"/>
                             <TextBlock Text="«Повторить анализ» использует цель с главной." Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
                         </StackPanel>
