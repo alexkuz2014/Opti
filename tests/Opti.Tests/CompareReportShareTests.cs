@@ -133,6 +133,71 @@ public sealed class CompareReportShareTests : IDisposable
         Assert.Null(page.RevealCopyText);
     }
 
+    [Theory]
+    [InlineData(false, 1, "Opti-summary.html")]
+    [InlineData(true, 2, "Opti-summary-2.html")]
+    public async Task OldCopyCannotBeRevealedWhileNewPreviewWaits(bool approve, int copies, string selectedName)
+    {
+        var (_, services, page) = OpenComparison();
+        var reveal = page.RevealRedactedCopyCommand;
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+        Assert.True(reveal.CanExecute(null));
+        var availability = new List<bool>();
+        reveal.CanExecuteChanged += (_, _) => availability.Add(reveal.CanExecute(null));
+
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        services.Confirm = (_, _) => decision.Task;
+        var pending = page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+
+        Assert.False(reveal.CanExecute(null));
+        reveal.Execute(null);
+        Assert.Empty(services.Opened);
+        Assert.Equal(new[] { false }, availability);
+        var folder = Path.Combine(services.ReportsDir, "share");
+        Assert.Single(Directory.GetFiles(folder));
+
+        decision.SetResult(approve);
+        await pending;
+
+        Assert.Empty(services.Opened);
+        Assert.True(reveal.CanExecute(null));
+        Assert.Equal(new[] { false, true }, availability);
+        Assert.Equal(copies, Directory.GetFiles(folder).Length);
+        Assert.Contains(selectedName, page.RevealCopyText);
+        reveal.Execute(null);
+        Assert.Equal(folder, Assert.Single(services.Opened));
+    }
+
+    [Fact]
+    public async Task RevealRequiresThePageAndSessionContextThatSavedTheCopy()
+    {
+        var (main, services, page) = OpenComparison();
+        // A displayed historical comparison can differ from the live session on the shell.
+        main.Session = new TuneSession { Profile = services.Profile };
+        var originalContext = main.Session;
+        await page.ExportRedactedHtmlCommand.ExecuteAsync(null);
+        var reveal = page.RevealRedactedCopyCommand;
+        Assert.True(reveal.CanExecute(null));
+        var availability = new List<bool>();
+        reveal.CanExecuteChanged += (_, _) => availability.Add(reveal.CanExecute(null));
+
+        main.Navigate(main.Home);
+        Assert.False(reveal.CanExecute(null));
+        reveal.Execute(null);
+        main.Navigate(page);
+        Assert.True(reveal.CanExecute(null));
+        main.Session = new TuneSession { Profile = services.Profile };
+        Assert.False(reveal.CanExecute(null));
+        reveal.Execute(null);
+        Assert.Empty(services.Opened);
+
+        main.Session = originalContext;
+        Assert.True(reveal.CanExecute(null));
+        Assert.Equal(new[] { false, true, false, true }, availability);
+        reveal.Execute(null);
+        Assert.Equal(Path.Combine(services.ReportsDir, "share"), Assert.Single(services.Opened));
+    }
+
     [Fact]
     public async Task FailedConfirmationCannotCreateOrRevealAnything()
     {
