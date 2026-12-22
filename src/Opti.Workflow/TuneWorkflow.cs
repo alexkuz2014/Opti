@@ -80,7 +80,8 @@ public sealed partial class TuneWorkflow
     {
         Store.AssertCanApply(s);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
-        var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id);
+        var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id,
+            recordReadbackEvidence: !s.AutoMode && !s.Maximum);
         s.SelectedFixIds = fixes.Select(f => f.Id).ToList();
         foreach (var r in report.Results)
         {
@@ -95,6 +96,7 @@ public sealed partial class TuneWorkflow
         s.AppliedAt = DateTimeOffset.Now;
         s.RestorePoint ??= report.RestorePoint;
         if (report.RestorePointWarning is not null) s.Notes.Add(report.RestorePointWarning);
+        if (report.ReadbackEvidenceWarning is { } evidenceWarning) s.Notes.Add(evidenceWarning);
         s.RebootRequired = report.RebootRequired;
         s.Stage = report.RebootRequired ? SessionStage.AwaitingReboot : SessionStage.Applied;
         if (report.RebootRequired && _scheduler is not null && resumeExe is not null)

@@ -14,6 +14,7 @@ public sealed class ChangeContext
     private readonly IBackendRegistry _backends;
     private readonly IChangeJournal _journal;
     private readonly List<ChangeRecord> _records = new();
+    private List<VerifiedPostWriteReadback>? _verifiedReadbacks;
 
     public ChangeContext(IBackendRegistry backends, IChangeJournal journal, string sessionId, string fixId,
         SystemProfile profile, IReadOnlyDictionary<string, string>? options = null)
@@ -36,6 +37,10 @@ public sealed class ChangeContext
     private readonly List<ChangeRecord> _unverified = new();
     /// <summary>Записи, после которых повторное чтение вернуло не то значение: Windows приняла вызов, но настройка не изменилась (или не читается).</summary>
     public IReadOnlyList<ChangeRecord> Unverified => _unverified;
+
+    /// <summary>Включает сбор подтверждённых чтений для этого вызова Apply. Сам сбор не пишет в журнал.</summary>
+    public IReadOnlyList<VerifiedPostWriteReadback> TrackVerifiedReadbacks() =>
+        (_verifiedReadbacks ??= new()).AsReadOnly();
 
     public StateValue Read(ChangeType type, string target) => _backends.Get(type).Read(target);
 
@@ -117,12 +122,33 @@ public sealed class ChangeContext
             throw new ChangeAbortedException(message, ex);
         }
         _records.Add(record);
-        try { if (!backend.IsCurrent(target, value)) _unverified.Add(record); }
-        catch { _unverified.Add(record); }
+        bool verified = false;
+        try { verified = backend.IsCurrent(target, value); }
+        catch { /* Ошибка чтения — не подтверждение. */ }
+        if (!verified) _unverified.Add(record);
+        else if (_verifiedReadbacks is not null) _verifiedReadbacks.Add(new VerifiedPostWriteReadback(record));
         return record;
     }
 
     public ChangeRecord? Delete(ChangeType type, string target) => Set(type, target, StateValue.Missing);
+}
+
+/// <summary>Свидетельство успешного сравнения с состоянием бэкенда после записи, не новое чтение.</summary>
+public sealed class VerifiedPostWriteReadback
+{
+    private readonly ChangeRecord _intent;
+
+    internal VerifiedPostWriteReadback(ChangeRecord record) => _intent = Copy(record);
+
+    // Ни перечисление результатов, ни изменения Id/флага отката у исходного объекта не меняют свидетельство.
+    public ChangeRecord CopyJournalIntent() => Copy(_intent);
+
+    private static ChangeRecord Copy(ChangeRecord r) => new()
+    {
+        Id = r.Id, FixId = r.FixId, Type = r.Type, Target = r.Target, Before = r.Before,
+        Previous = r.Previous, ParentId = r.ParentId, After = r.After, Timestamp = r.Timestamp,
+        SessionId = r.SessionId, RolledBack = r.RolledBack, RolledBackAt = r.RolledBackAt,
+    };
 }
 
 public sealed class ChangeAbortedException : Exception

@@ -154,7 +154,19 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
     {
         ArgumentNullException.ThrowIfNull(expected);
         ArgumentNullException.ThrowIfNull(observed);
-        if (expected.Id <= 0 || expected.RolledBack || observed != expected.After) return false;
+        return observed == expected.After && TryMarkCurrentReadback(expected);
+    }
+
+    /// <summary>Сохраняет подтверждение, полученное от существующего readback бэкенда (включая сравнение байтов файла).</summary>
+    internal bool TryMarkVerifiedReadback(VerifiedPostWriteReadback readback)
+    {
+        ArgumentNullException.ThrowIfNull(readback);
+        return TryMarkCurrentReadback(readback.CopyJournalIntent());
+    }
+
+    private bool TryMarkCurrentReadback(ChangeRecord expected)
+    {
+        if (expected.Id <= 0 || expected.RolledBack) return false;
 
         using var tx = _db.BeginTransaction(deferred: false);
         var previous = ReadCurrentEvidence(expected, tx);
