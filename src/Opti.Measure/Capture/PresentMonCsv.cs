@@ -123,6 +123,8 @@ public static class PresentMonCsv
         // В официальном CSV имя DisplayLatency. Старое имя Opti MsDisplayLatency
         // само по себе не подтверждает начальную точку измерения.
         int iFrameStart = FindUnique("DisplayLatency"), iPresentCall = FindUnique("MsUntilDisplayed");
+        int iDropped = FindUnique("Dropped");
+        bool hasDropped = Find(new[] { "Dropped" }) >= 0;
         var displayColumns = iFrameStart >= 0 || iPresentCall >= 0
             ? new PresentMonDisplayTimingColumns(iFrameStart >= 0, iPresentCall >= 0) : null;
 
@@ -149,10 +151,18 @@ public static class PresentMonCsv
             string? mode = iMode >= 0 && iMode < f.Count && f[iMode].Length > 0 && f[iMode] != "NA" ? f[iMode] : null;
             if (mode is not null) data.PresentModes[mode] = data.PresentModes.GetValueOrDefault(mode) + 1;
             if (TryNum(f, iPc, out var pc) && pc > 0) data.PcLatencyMs.Add(pc);
-            if (TryNum(f, iFrameStart, out var frameStart) && frameStart is > 0 and < double.PositiveInfinity)
-                data.FrameStartToDisplayMs.Add(frameStart);
-            if (TryNum(f, iPresentCall, out var presentCall) && presentCall is > 0 and < double.PositiveInfinity)
-                data.PresentCallToDisplayMs.Add(presentCall);
+            // В старом CSV с Dropped только однозначный 0 допускает данные о показе.
+            // Отсутствие/неясность показа не отменяет сам вызов Present().
+            bool mayHaveDisplayed = !hasDropped
+                || (iDropped >= 0 && iDropped < f.Count && f[iDropped].Trim() == "0");
+            double frameStart = 0, presentCall = 0;
+            if (mayHaveDisplayed)
+            {
+                if (TryNum(f, iFrameStart, out frameStart) && frameStart is > 0 and < double.PositiveInfinity)
+                    data.FrameStartToDisplayMs.Add(frameStart);
+                if (TryNum(f, iPresentCall, out presentCall) && presentCall is > 0 and < double.PositiveInfinity)
+                    data.PresentCallToDisplayMs.Add(presentCall);
+            }
 
             // Записываем в том же порядке, в каком пригодные интервалы попадают в замер.
             if (hasMetadata && ft is > 0 and < double.PositiveInfinity)

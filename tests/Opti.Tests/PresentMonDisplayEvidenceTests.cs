@@ -76,6 +76,80 @@ public sealed class PresentMonDisplayEvidenceTests
         Assert.False(json.TryGetProperty("avgPresentCallToDisplayMs", out _));
     }
 
+    [Theory]
+    [InlineData("1")]
+    [InlineData("")]
+    [InlineData("NA")]
+    [InlineData("2")]
+    [InlineData("0.0")]
+    [InlineData(null)]
+    public void DropOrUnverifiedRowWithholdsDisplayTimingButKeepsOtherEvidence(string? dropped)
+    {
+        const string fields = "DisplayLatency,MsUntilDisplayed,PresentMode,MsPCLatency,Dropped";
+        const string unconfirmed = "97,89,Composed: Flip,3";
+        var run = Run(fields, Rows(399, "24,6,Composed: Flip,3,0")
+            + Rows(1, dropped is null ? unconfirmed : $"{unconfirmed},{dropped}"));
+
+        Assert.True(run.IsReliable);
+        Assert.Equal(400, run.FrameTimesMs.Count);
+        Assert.All(run.FrameTimesMs, value => Assert.Equal(10d, value));
+        Assert.Equal(400, run.PresentModes["Composed: Flip"]);
+        Assert.Equal(3d, run.AvgPcLatencyMs);
+        Assert.Equal(new PresentMonDisplayTimingColumns(true, true), run.PresentMonDisplayColumns);
+        Assert.Null(run.AvgFrameStartToDisplayMs);
+        Assert.Null(run.AvgPresentCallToDisplayMs);
+    }
+
+    [Theory]
+    [InlineData("0,0")]
+    [InlineData("0,1")]
+    [InlineData("1,0")]
+    public void DuplicateDropColumnCannotConfirmDisplayEvenWhenItAgrees(string dropped)
+    {
+        var run = Run("DisplayLatency,MsUntilDisplayed,Dropped,dropped", Rows(400, $"24,6,{dropped}"));
+
+        Assert.True(run.IsReliable);
+        Assert.Equal(400, run.FrameTimesMs.Count);
+        Assert.Null(run.AvgFrameStartToDisplayMs);
+        Assert.Null(run.AvgPresentCallToDisplayMs);
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(", dRoPpEd", ", 0 ")]
+    public void AbsentOrConfirmedDropColumnPreservesDisplayEvidence(string field, string value)
+    {
+        var run = Run($"DisplayLatency,MsUntilDisplayed{field}", Rows(400, $"24,6{value}"));
+
+        Assert.True(run.IsReliable);
+        Assert.Equal(24d, run.AvgFrameStartToDisplayMs);
+        Assert.Equal(6d, run.AvgPresentCallToDisplayMs);
+    }
+
+    [Fact]
+    public void DropDuringWarmupDoesNotHideVerifiedActiveWindow()
+    {
+        var run = Run("DisplayLatency,MsUntilDisplayed,Dropped",
+            Rows(100, "97,89,1") + Rows(400, "24,6,0"), warmup: 1);
+
+        Assert.True(run.IsReliable);
+        Assert.Equal(400, run.FrameTimesMs.Count);
+        Assert.Equal(24d, run.AvgFrameStartToDisplayMs);
+        Assert.Equal(6d, run.AvgPresentCallToDisplayMs);
+    }
+
+    [Fact]
+    public void DroppedRowDoesNotAppearInRawDisplaySamples()
+    {
+        using var csv = new StringReader("Application,ProcessID,MsBetweenPresents,DisplayLatency,MsUntilDisplayed,Dropped\n"
+            + Rows(1, "24,6,0") + Rows(1, "97,89,1"));
+        var data = Assert.Single(PresentMonCsv.Parse(csv));
+
+        Assert.Equal(2, data.FrameTimesMs.Count);
+        Assert.Equal(24d, Assert.Single(data.FrameStartToDisplayMs));
+        Assert.Equal(6d, Assert.Single(data.PresentCallToDisplayMs));
+    }
+
     [Fact]
     public void DuplicatedConfirmedHeaderDoesNotShadowThePresentCallSeries()
     {

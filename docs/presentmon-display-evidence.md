@@ -14,7 +14,10 @@ Opti не подставляет одну оценку задержки вмес
 подтверждает точку отсчёта и не записывается как новый показатель.
 Поле presentMonDisplayColumns отмечает только однозначные заголовки
 displayLatency и msUntilDisplayed, не версию сборщика и не наличие значений
-во всех строках.
+во всех строках. Если CSV содержит Dropped, строка даёт задержку показа только
+при одном таком столбце и значении 0. При другом или отсутствующем значении
+задержка не учитывается, а пригодный интервал между вызовами Present() сохраняется.
+Форматы без Dropped обрабатываются как прежде.
 
 Opti использует только MsBetweenPresents как интервалы между вызовами Present().
 PresentMon 2.3.1 при запуске с параметрами Opti записывает MsBetweenPresents и
@@ -33,6 +36,7 @@ FrameTime, CPUFrameTime и время между показанными кадр
 
 Источники: [определения полей CSV](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/README-ConsoleApplication.md),
 [формат вывода PresentMon 2.3.1](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp#L287-L338),
+[значения Dropped в старом формате](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp#L61-L68),
 [параметры запуска по умолчанию](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CommandLine.cpp#L394-L408),
 [отсчёт от Present()](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/OutputThread.cpp#L289-L297)
 и [от начала кадра на ЦП](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/OutputThread.cpp#L461-L469).
