@@ -499,10 +499,19 @@ public static class HtmlReport
 
     private static void AppendLatency(StringBuilder sb, TuneSession s)
     {
+        static bool FromPresentMon(MeasurementRun run) =>
+            string.Equals(run.Source?.Trim(), "PresentMon", StringComparison.OrdinalIgnoreCase);
+        static double? FrameStart(MeasurementRun run) =>
+            FromPresentMon(run) && run.PresentMonDisplayColumns is { DisplayLatency: true } ? run.AvgFrameStartToDisplayMs : null;
+        static double? PresentCall(MeasurementRun run) =>
+            FromPresentMon(run) && run.PresentMonDisplayColumns is { MsUntilDisplayed: true } ? run.AvgPresentCallToDisplayMs : null;
+
         var all = s.Before.Concat(s.After);
         bool pc = all.Any(r => r.AvgPcLatencyMs.HasValue);
-        bool display = all.Any(r => r.AvgDisplayLatencyMs.HasValue);
-        if (!pc && !display) return;
+        bool frameStart = all.Any(r => FrameStart(r).HasValue);
+        bool presentCall = all.Any(r => PresentCall(r).HasValue);
+        bool unclassified = all.Any(r => r.AvgDisplayLatencyMs.HasValue);
+        if (!pc && !frameStart && !presentCall && !unclassified) return;
 
         static string Cell(List<MeasurementRun> runs, Func<MeasurementRun, double?> read)
         {
@@ -514,12 +523,20 @@ public static class HtmlReport
             return $"{value} ({known.Count} из {runs.Count})";
         }
 
-        sb.Append("<section><h2>Оценки задержки</h2><table><thead><tr><th>Показатель</th><th>До</th><th>После</th></tr></thead><tbody>");
-        void Row(string label, Func<MeasurementRun, double?> read) =>
-            sb.Append($"<tr><td>{label}</td><td>{Cell(s.Before, read)}</td><td>{Cell(s.After, read)}</td></tr>");
-        if (pc) Row("Оценка задержки ПК", r => r.AvgPcLatencyMs);
-        if (display) Row("До показа кадра", r => r.AvgDisplayLatencyMs);
-        sb.Append("</tbody></table><p class=\"muted small\">В скобках указано, для скольких прогонов сохранена оценка. Среднее показано, только если она есть во всех прогонах серии. Это отдельные показатели, их нельзя складывать или считать полной задержкой ввода.</p></section>");
+        sb.Append("<section><h2>Оценки задержки</h2>");
+        if (pc || frameStart || presentCall)
+        {
+            sb.Append("<table><thead><tr><th>Показатель</th><th>До</th><th>После</th></tr></thead><tbody>");
+            void Row(string label, Func<MeasurementRun, double?> read) =>
+                sb.Append($"<tr><td>{label}</td><td>{Cell(s.Before, read)}</td><td>{Cell(s.After, read)}</td></tr>");
+            if (pc) Row("Оценка задержки ПК", r => r.AvgPcLatencyMs);
+            if (frameStart) Row("С начала кадра на ЦП до показа", FrameStart);
+            if (presentCall) Row("От вызова Present() до показа", PresentCall);
+            sb.Append("</tbody></table><p class=\"muted small\">В скобках указано, для скольких прогонов сохранена оценка. Среднее показано, только если она есть во всех прогонах серии. Это отдельные показатели, их нельзя складывать или считать полной задержкой ввода.</p>");
+        }
+        if (unclassified)
+            sb.Append("<p class=\"muted small\">В старых записях точка отсчёта неизвестна. Значения сохранены в данных сессии, но не включены в сравнение.</p>");
+        sb.Append("</section>");
     }
 
     private static string Title(ReportData d, string fixId) =>

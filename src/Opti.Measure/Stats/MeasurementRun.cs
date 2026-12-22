@@ -17,6 +17,9 @@ public sealed record RunConditions
     public string? PowerScheme { get; init; }
 }
 
+/// <summary>Однозначные столбцы CSV; не версия PresentMon и не подтверждение полноты значений.</summary>
+public sealed record PresentMonDisplayTimingColumns(bool DisplayLatency, bool MsUntilDisplayed);
+
 public sealed class MeasurementRun
 {
     public required string Label { get; init; }            // «до #1», «после #2»
@@ -32,7 +35,12 @@ public sealed class MeasurementRun
     public Dictionary<string, int> PresentModes { get; set; } = new();
     /// <summary>Средняя оценка задержки ПК (PC latency), мс — если PresentMon/Reflex её отдают.</summary>
     public double? AvgPcLatencyMs { get; set; }
-    /// <summary>Средняя задержка «конец рендера → экран» (MsUntilDisplayed / DisplayLatency), мс.</summary>
+    /// <summary>Среднее время от начала кадра на ЦП до показа по PresentMon, мс (DisplayLatency).</summary>
+    public double? AvgFrameStartToDisplayMs { get; set; }
+    /// <summary>Среднее время от вызова Present() до показа по PresentMon, мс (MsUntilDisplayed).</summary>
+    public double? AvgPresentCallToDisplayMs { get; set; }
+    public PresentMonDisplayTimingColumns? PresentMonDisplayColumns { get; set; }
+    /// <summary>Только совместимость со старым JSON. Точка отсчёта неизвестна; новым замером не записывается.</summary>
     public double? AvgDisplayLatencyMs { get; set; }
     public bool ThermalThrottled { get; set; }
     public List<string> Warnings { get; init; } = new();

@@ -71,7 +71,7 @@ public sealed class PresentMonIntervalGapTests
     [Fact]
     public void RepeatedAndTrailingInvalidRows_DoNotHideAnEarlierGapOrShiftTheRecordedMetadata()
     {
-        const string header = "Application,ProcessID,MsBetweenPresents,PresentMode,MsPCLatency,MsDisplayLatency\n";
+        const string header = "Application,ProcessID,MsBetweenPresents,PresentMode,MsPCLatency,DisplayLatency\n";
         const string good = "10,Hardware: Independent Flip,12,7";
         const string bad = "NA,Composed: Flip,400,300";
         var run = Read(Rows(100, "10,NA,NA,NA") + Rows(250, good) + Rows(2, bad) + Rows(750, good) + Rows(1, bad), header);
@@ -80,7 +80,7 @@ public sealed class PresentMonIntervalGapTests
         Assert.Equal(1000, Assert.Single(run.PresentModes).Value);
         Assert.Equal(1, run.IndependentFlipShare);
         Assert.Equal(12, run.AvgPcLatencyMs);
-        Assert.Equal(7, run.AvgDisplayLatencyMs);
+        Assert.Equal(7, run.AvgFrameStartToDisplayMs);
     }
 
     [Fact]
