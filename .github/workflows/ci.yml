@@ -16,6 +16,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Проверка инструкции SHA-256 и привязки smoke к артефакту
+        shell: pwsh
+        run: |
+          ./tests/windows-first-run-checksum.ps1
+          ./tests/windows-smoke-artifact.ps1
       - name: Тесты
         run: dotnet test -c Release --nologo
       - name: Сборка интерфейса и командной строки
@@ -28,4 +33,15 @@ jobs:
           $smokeDir = Join-Path $env:RUNNER_TEMP 'opti-native-smoke'
           dotnet publish src/Opti.App -c Release -r win-x64 -o $smokeDir --nologo
           if ($LASTEXITCODE -ne 0) { throw 'Opti publish failed.' }
-          ./build/windows-ui-smoke.ps1 -Executable (Join-Path $smokeDir 'Opti.exe')
+          $candidate = Join-Path $smokeDir 'Opti.exe'
+          $candidateSha = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
+          ./build/windows-ui-smoke.ps1 -Executable $candidate -ExpectedSha256 $candidateSha
+          $checkoutSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not identify smoke checkout.' }
+          @(
+            '### Windows UI smoke (CI staging only)'
+            "- Checked-out commit: $checkoutSha"
+            "- Opti.exe SHA-256: $candidateSha"
+            "- Windows: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
+            '- Hidden WPF startup/layout. Not a signed release, optimizer run or manual accessibility check.'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
