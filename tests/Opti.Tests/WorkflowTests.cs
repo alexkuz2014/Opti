@@ -508,12 +508,14 @@ public sealed class WorkflowTests : IDisposable
 
 public class UpdateCheckerTests
 {
-    [Fact]
-    public async Task PrivateNumberedDistributionDoesNotConsultAnUpstreamFeed()
+    [Theory]
+    [InlineData("2.1.0")]
+    [InlineData("2.2.0")]
+    public async Task PrivateNumberedDistributionDoesNotConsultAnUpstreamFeed(string version)
     {
-        Assert.False(AppInfo.AllowsPublicUpdates("2.1.0"));
+        Assert.False(AppInfo.AllowsPublicUpdates(version));
         Assert.False(AppInfo.AllowsPublicUpdates("1.2.3-dev.8"));
-        Assert.Null(await UpdateChecker.CheckAsync("2.1.0"));
+        Assert.Null(await UpdateChecker.CheckAsync(version));
     }
 
     [Theory]
