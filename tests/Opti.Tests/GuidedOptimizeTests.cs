@@ -12,7 +12,7 @@ public sealed class GuidedOptimizeTests : IDisposable
     public void Dispose() => _dir.Delete(recursive: true);
 
     [Fact]
-    public void HomeHasOnePrimaryActionAndASeparateReadOnlyCheck()
+    public void HomeHasOnePrimaryReadOnlyCheckAndASeparateOptimizationAction()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "Opti.App"))) root = root.Parent;
@@ -20,11 +20,17 @@ public sealed class GuidedOptimizeTests : IDisposable
         var view = XDocument.Load(Path.Combine(root.FullName, "src", "Opti.App", "Views", "HomeView.xaml"));
         var buttons = view.Descendants().Where(e => e.Name.LocalName == "Button").ToArray();
         var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource AccentButton}");
-        Assert.Equal("Оптимизировать ПК", (string?)primary.Attribute("Content"));
-        Assert.Equal("{Binding MaximumCommand}", (string?)primary.Attribute("Command"));
+        Assert.Equal("Только проверить", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding AnalyzeCommand}", (string?)primary.Attribute("Command"));
         Assert.DoesNotContain(buttons, b => (string?)b.Attribute("Command") == "{Binding OptimizeCommand}");
-        var check = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding AnalyzeCommand}");
-        Assert.Equal("Только проверить", (string?)check.Attribute("Content"));
+        var optimization = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding MaximumCommand}");
+        Assert.Equal("Оптимизировать ПК", (string?)optimization.Attribute("Content"));
+        Assert.Null(optimization.Attribute("Visibility"));
+        Assert.All(new[] { primary, optimization }, button =>
+        {
+            Assert.Null(button.Attribute("IsDefault"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
+        });
         Assert.Contains(view.Descendants(), e => ((string?)e.Attribute("Text"))?.Contains(
             "Без удаления файлов, установки драйверов и автоматической перезагрузки") == true);
     }

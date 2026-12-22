@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Opti.Analysis;
 using Opti.Analysis.Detectors;
 using Opti.Core.Fixes;
@@ -35,6 +36,7 @@ internal static class Commands
               plan     --goal <цель> [--profile profile.json]                План и точный список изменений (сухой прогон)
               measure  [--mode game|synthetic|presentmon] [--phase before|after] [--runs 3] [--duration 60] [--warmup 10]
                        [--process game.exe] [--out file.json]                Замер (в текущую сессию или в файл)
+              presentmon-evidence <file.csv>                                 Чтение CSV --v2_metrics в JSON, без замера и сравнения
               apply    [--goal <цель>] [--fix ID,ID] [--option ID:key=value] [--yes] [--reboot]
               compare  [before.json after.json] [--html out.html]           Сравнение (сессии или двух файлов)
                        [--require-evidence]                                  Код 3, если нельзя вынести вердикт (отчёт всё равно сохраняется)
@@ -725,12 +727,53 @@ internal static class Commands
         return map;
     }
 
+    public static int PresentMonEvidence(string[] argv)
+    {
+        if (argv.Length != 2 || argv[1].StartsWith("--", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("Использование: opti-cli presentmon-evidence <file.csv>");
+            return 2;
+        }
+
+        PresentMonV2Evidence evidence;
+        try
+        {
+            static bool Unc(string p) => p.StartsWith(@"\\", StringComparison.Ordinal)
+                || p.StartsWith("//", StringComparison.Ordinal);
+            if (Unc(argv[1]) || argv[1].Contains("://", StringComparison.Ordinal))
+                throw new InvalidDataException("Выберите локальный CSV, не сетевой путь или URL.");
+            var path = Path.GetFullPath(argv[1]);
+            if (Unc(path) || (OperatingSystem.IsWindows() && Path.GetPathRoot(path) is { } root
+                && new DriveInfo(root).DriveType == DriveType.Network))
+                throw new InvalidDataException("Выберите локальный CSV, не сетевой путь.");
+
+            using var input = File.OpenRead(path);
+            if (input.Length > PresentMonV2Csv.MaxFileBytes)
+                throw new InvalidDataException("CSV больше 32 МиБ. Выберите более короткую запись.");
+            using var reader = new StreamReader(input);
+            evidence = PresentMonV2Csv.Parse(reader);
+        }
+        catch (InvalidDataException ex)
+        {
+            Console.Error.WriteLine("Ошибка: " + ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Console.Error.WriteLine("Ошибка: не удалось прочитать локальный CSV.");
+            return 2;
+        }
+
+        Console.WriteLine(OptiJson.Serialize(evidence));
+        return 0;
+    }
+
     public static int Compare(Args a)
     {
         if (a.Positional.Count >= 2)
         {
-            var before = OptiJson.Deserialize<List<MeasurementRun>>(File.ReadAllText(a.Positional[0]));
-            var after = OptiJson.Deserialize<List<MeasurementRun>>(File.ReadAllText(a.Positional[1]));
+            var before = ReadComparisonRuns(a.Positional[0]);
+            var after = ReadComparisonRuns(a.Positional[1]);
             var result = new Comparer().Compare(before, after);
             Output.Header("Сравнение «до / после»");
             PrintComparison(result);
@@ -762,6 +805,15 @@ internal static class Commands
             if (rollback.RequiresReview) return 3;
         }
         return CompareExit(a, cmp.Result);
+    }
+
+    private static List<MeasurementRun> ReadComparisonRuns(string path)
+    {
+        try { return OptiJson.Deserialize<List<MeasurementRun>>(File.ReadAllText(path)); }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("Сравнение принимает JSON-массив замеров Opti. CSV и JSON presentmon-evidence для сравнения не подходят.", ex);
+        }
     }
 
     private static int CompareExit(Args a, ComparisonResult result) =>

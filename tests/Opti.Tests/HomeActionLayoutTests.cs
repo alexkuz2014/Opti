@@ -24,15 +24,18 @@ public sealed class HomeActionLayoutTests
         e.Attribute("Visibility")?.Value == "{Binding " + name + ", Converter={StaticResource " + converter + "}}";
 
     [Fact]
-    public void CurrentGoalAndBothLaunchActionsComeBeforeTheOptionalPresetList()
+    public void CurrentGoalAndDiagnosticFirstLaunchOrderComeBeforeTheOptionalPresetList()
     {
         var goal = Bound("Text", "GoalText");
         var start = Bound("Command", "MaximumCommand");
         var check = Bound("Command", "AnalyzeCommand");
         var choices = Bound("ItemsSource", "Goals");
-        Assert.True(XNode.DocumentOrderComparer.Compare(goal, start) < 0);
-        Assert.True(XNode.DocumentOrderComparer.Compare(start, check) < 0);
-        Assert.True(XNode.DocumentOrderComparer.Compare(check, choices) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(goal, check) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(check, start) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(start, choices) < 0);
+        Assert.Same(check.Parent!.Parent, start.Parent!.Parent);
+        Assert.DoesNotContain(new[] { check, start }.SelectMany(e => e.AncestorsAndSelf()),
+            e => e.Attribute("TabIndex") is not null || e.Attribute("KeyboardNavigation.TabIndex") is not null);
         Assert.Equal("{Binding GoalText}", start.Attribute("AutomationProperties.ItemStatus")?.Value);
         Assert.Equal("{Binding SelectedGoal}", choices.Attribute("SelectedItem")?.Value);
         Assert.Equal("{Binding IsIdle}", choices.Attribute("IsEnabled")?.Value);

@@ -8,7 +8,7 @@
     <Deterministic>true</Deterministic>
     <Company>Opti</Company>
     <Product>Opti</Product>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <OptiPublicUpdateChannel Condition="'$(OptiPublicUpdateChannel)' == ''">false</OptiPublicUpdateChannel>
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
     <Authors>Opti</Authors>

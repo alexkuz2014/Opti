@@ -34,6 +34,8 @@ public sealed partial class ApplyViewModel : PageViewModel
         }
         RestorePoint = report.RestorePoint is not null ? $"Точка восстановления создана: {report.RestorePoint}" : report.RestorePointWarning;
         RebootRequired = report.RebootRequired;
+        // An unavailable journal marker is separate from the observed setting and from rollback.
+        ReadbackEvidenceNotice = !_abMode && _session is not null ? report.ReadbackEvidenceWarning : null;
         foreach (var r in report.Results)
         {
             var fix = Main.Services.Workflow.Catalog.FirstOrDefault(f => f.Id == r.FixId);
@@ -75,6 +77,7 @@ public sealed partial class ApplyViewModel : PageViewModel
         result.Outcome == FixOutcome.Unverified || result.Unverified.Count > 0 || result.CompensationIncomplete;
 
     public override string Title => _abMode ? "A/B: вариант B" : "Применение";
+    public string? ReadbackEvidenceNotice { get; }
     public ObservableCollection<ApplyOverviewItem> Overview { get; } = new();
     public ObservableCollection<LogItem> Log { get; } = new();
     public ObservableCollection<LogItem> PostRebootItems { get; } = new();

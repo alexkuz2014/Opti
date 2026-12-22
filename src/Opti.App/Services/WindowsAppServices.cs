@@ -58,7 +58,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public void KeepAwake(bool on) => SetThreadExecutionState(on ? 0x80000000u | 0x00000001u | 0x00000002u : 0x80000000u);
     public void CopyText(string text) => System.Windows.Clipboard.SetText(text);
     public Opti.Workflow.Game.IProcessControl? Processes { get; } = new Opti.Workflow.Game.SystemProcessControl();
-    public int AnalysisStepCount => SystemAnalyzer.DefaultCollectors(null, Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null).Count;
+    public int AnalysisStepCount => OrdinaryAnalysis.CreateCollectors(Settings).Count;
 
     public OptiSettings Settings { get; }
     public IChangeJournal Journal => _journal;
@@ -72,8 +72,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct) =>
         Task.Run(() =>
         {
-            var result = SystemAnalyzer.Collect(SystemAnalyzer.DefaultCollectors(Settings.ObsConfigDir,
-                Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null), progress.Report, ct);
+            var result = SystemAnalyzer.Collect(OrdinaryAnalysis.CreateCollectors(Settings), progress.Report, ct);
 #if DEV
             Opti.App.Services.DevExport.OnAnalysis(result);
 #endif

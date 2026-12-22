@@ -19,6 +19,7 @@ internal static class DevExport
     private static IReadOnlyDictionary<string, string>? _probes;
     private static DispatcherTimer? _timer;
     private static Action<string>? _status;
+    private static bool _allowActiveNetworkProbes;
 
     public static string ZipPath { get; } = ResolvePath();
 
@@ -35,10 +36,11 @@ internal static class DevExport
         catch { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "dev.zip"); }
     }
 
-    public static void Start(WindowsAppServices services, Action<string> status)
+    public static void Start(WindowsAppServices services, bool allowActiveNetworkProbes, Action<string> status)
     {
         _services = services;
         _status = status;
+        _allowActiveNetworkProbes = allowActiveNetworkProbes;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         _timer.Tick += (_, _) => Write("таймер");
         _timer.Start();
@@ -49,12 +51,13 @@ internal static class DevExport
     {
         _analysis = result;
         Write("после анализа");
-        // Утилиты — после анализа, чтобы пинги не искажали проверку сети; в фоне, окно не блокируется
+        // Локальные утилиты, а при отдельном разрешении DEV и сетевые пробы — только после анализа.
+        var allowActiveNetwork = _allowActiveNetworkProbes;
         Task.Run(() =>
         {
             try
             {
-                var probes = DevBundle.CollectProbes(result.Profile.NetQuality?.Gateway);
+                var probes = DevBundle.CollectProbes(result.Profile.NetQuality?.Gateway, allowActiveNetwork);
                 lock (Gate) _probes = probes;
                 Write("системные утилиты собраны");
             }

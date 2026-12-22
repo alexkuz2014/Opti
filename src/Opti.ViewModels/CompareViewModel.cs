@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Fixes.Services;
@@ -279,9 +280,28 @@ public sealed partial class CompareViewModel : PageViewModel
     }
 
     private string? _shareCopyPath;
+    private TuneSession? _shareCopyContext;
+    private bool _sharePreviewPending;
     public string? RevealCopyText => _shareCopyPath is null ? null : $"Показать {Path.GetFileName(_shareCopyPath)} в папке";
 
-    private string BuildHtml(bool redactPersonalData) => HtmlReport.Build(new ReportData
+    public override void OnShown()
+    {
+        Main.PropertyChanged -= OnShareRevealContextChanged;
+        if (ReferenceEquals(Main.CurrentPage, this)) Main.PropertyChanged += OnShareRevealContextChanged;
+        RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+    }
+
+    private void OnShareRevealContextChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is not (nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))) return;
+        if (!ReferenceEquals(Main.CurrentPage, this)) Main.PropertyChanged -= OnShareRevealContextChanged;
+        RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanRevealRedactedCopy() => !_sharePreviewPending && _shareCopyPath is not null
+        && ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(Main.Session, _shareCopyContext);
+
+    private ReportData CreateReportData() => new()
     {
         Session = _session,
         Comparison = _ab is null ? Result : (_session.Before.Count > 0 && _session.After.Count > 0 ? TuneWorkflow.CompareMeasurements(_session) : null),
@@ -289,44 +309,71 @@ public sealed partial class CompareViewModel : PageViewModel
         Changes = Main.Services.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(_session, r)).ToList(),
         Catalog = Main.Services.Workflow.Catalog,
         AppVersion = Main.Services.AppVersion,
-        RedactPersonalData = redactPersonalData,
-    });
+    };
 
     [RelayCommand]
     private void ExportHtml()
     {
         Directory.CreateDirectory(Main.Services.ReportsDir);
         var path = Path.Combine(Main.Services.ReportsDir, $"report-{_session.Id}.html");
-        File.WriteAllText(path, BuildHtml(redactPersonalData: false));
+        File.WriteAllText(path, HtmlReport.Build(CreateReportData()));
         Main.Services.OpenPath(path);
     }
 
     [RelayCommand]
-    private void ExportRedactedHtml()
+    private async Task ExportRedactedHtmlAsync()
     {
+        if (_sharePreviewPending || !ReferenceEquals(Main.CurrentPage, this)) return;
+        _sharePreviewPending = true;
+        var sessionContext = Main.Session;
+        bool contextChanged = false, writing = false;
+        void ObserveContext(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                contextChanged = true;
+        }
+        Main.PropertyChanged += ObserveContext;
         try
         {
-            var path = ReportShareCopy.Save(Main.Services.ReportsDir, BuildHtml(redactPersonalData: true));
+            RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+            var preview = HtmlReport.BuildShortPreview(CreateReportData());
+            var message =
+                "В сокращённой копии будут эти поля (без показа значений):\n" + preview.IncludedFields +
+                "\n\nПути, ссылки, заметки и текст журнала не включены. Модели устройств и замеры могут остаться. Копия не анонимна." +
+                "\nСохранить HTML на этом компьютере? Ничего не отправится.";
+            if (!await Main.Services.ConfirmAsync("Предпросмотр сокращённой копии", message) ||
+                contextChanged || !ReferenceEquals(Main.CurrentPage, this)) return;
+
+            writing = true;
+            var path = ReportShareCopy.Save(Main.Services.ReportsDir, preview.Html);
+            _shareCopyContext = sessionContext;
             SetProperty(ref _shareCopyPath, path, nameof(RevealCopyText));
             Main.ShowMessage("Копия сохранена на компьютере. Ничего не отправлено.");
         }
         catch (Exception ex)
         {
-            SetProperty(ref _shareCopyPath, null, nameof(RevealCopyText));
-            Main.ShowMessage(ex is IOException or UnauthorizedAccessException
+            if (writing) SetProperty(ref _shareCopyPath, null, nameof(RevealCopyText));
+            Main.ShowMessage(writing && (ex is IOException or UnauthorizedAccessException)
                 ? "Не удалось записать копию. Проверьте доступ к папке отчётов и свободное место."
                 : "Не удалось подготовить сокращённый отчёт.", error: true);
         }
+        finally
+        {
+            Main.PropertyChanged -= ObserveContext;
+            _sharePreviewPending = false;
+            RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+        }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRevealRedactedCopy))]
     private void RevealRedactedCopy()
     {
-        if (_shareCopyPath is not { } path) return;
+        if (!CanRevealRedactedCopy() || _shareCopyPath is not { } path) return;
         if (File.Exists(path)) Main.Services.RevealFile(path);
         else
         {
             SetProperty(ref _shareCopyPath, null, nameof(RevealCopyText));
+            RevealRedactedCopyCommand.NotifyCanExecuteChanged();
             Main.ShowMessage("Копия не найдена. Сохраните её ещё раз.", error: true);
         }
     }

@@ -16,7 +16,8 @@ public sealed class SettingsPersistenceTests : IDisposable
 
         Assert.Equal(UserGoal.Smoothness, settings.DefaultGoal);
         Assert.Equal(3, settings.MeasureRuns);
-        Assert.True(settings.NetworkCheckInAnalysis);
+        Assert.False(settings.NetworkCheckInAnalysis);
+        Assert.False(new OptiSettings().NetworkCheckInAnalysis);
         Assert.False(settings.MaxIncludeDrivers);
         Assert.Empty(_dir.GetFileSystemInfos());
     }
@@ -30,8 +31,57 @@ public sealed class SettingsPersistenceTests : IDisposable
         var settings = OptiSettings.Load(Destination);
 
         Assert.Equal(3, settings.MeasureRuns);
+        Assert.False(settings.NetworkCheckInAnalysis);
         Assert.Equal(raw, File.ReadAllText(Destination));
         Assert.Single(_dir.GetFileSystemInfos());
+    }
+
+    [Fact]
+    public void LegacySettingsWithoutNetworkChoiceStayOfflineWithoutRewritingFile()
+    {
+        const string raw = """{"networkTarget":"settings-fixture.invalid","measureRuns":8,"checkForUpdates":false}""";
+        File.WriteAllText(Destination, raw);
+
+        var settings = OptiSettings.Load(Destination);
+
+        Assert.False(settings.NetworkCheckInAnalysis);
+        Assert.Equal("settings-fixture.invalid", settings.NetworkTarget);
+        Assert.Equal(8, settings.MeasureRuns);
+        Assert.False(settings.CheckForUpdates);
+        Assert.Equal(raw, File.ReadAllText(Destination));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PersistedNetworkChoiceIsPreservedAcrossLoadAndSave(bool enabled)
+    {
+        string raw = enabled
+            ? """{"networkTarget":"settings-fixture.invalid","networkCheckInAnalysis":true}"""
+            : """{"networkTarget":"settings-fixture.invalid","networkCheckInAnalysis":false}""";
+        File.WriteAllText(Destination, raw);
+
+        var settings = OptiSettings.Load(Destination);
+        Assert.Equal(enabled, settings.NetworkCheckInAnalysis);
+        Assert.Equal(raw, File.ReadAllText(Destination));
+
+        settings.Save(Destination);
+        var reloaded = OptiSettings.Load(Destination);
+        Assert.Equal(enabled, reloaded.NetworkCheckInAnalysis);
+        Assert.Equal("settings-fixture.invalid", reloaded.NetworkTarget);
+    }
+
+    [Fact]
+    public void LegacyNullTargetStillPreventsNetworkChecks()
+    {
+        const string raw = """{"networkTarget":null,"networkCheckInAnalysis":true}""";
+        File.WriteAllText(Destination, raw);
+
+        var settings = OptiSettings.Load(Destination);
+
+        Assert.False(settings.NetworkCheckInAnalysis);
+        Assert.Equal(new OptiSettings().NetworkTarget, settings.NetworkTarget);
+        Assert.Equal(raw, File.ReadAllText(Destination));
     }
 
     [Fact]

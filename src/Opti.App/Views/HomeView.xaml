@@ -32,18 +32,26 @@
         <Style x:Key="HomeActionLabel" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="TextAlignment" Value="Center"/>
-            <Setter Property="MaxWidth" Value="236"/>
-            <Setter Property="Margin" Value="0,0,0,5"/>
+            <Setter Property="MaxWidth" Value="216"/>
+            <Setter Property="Margin" Value="0,0,0,7"/>
+        </Style>
+        <Style x:Key="HomeLaunchKicker" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+        </Style>
+        <Style x:Key="HomeShortcutTitle" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
+            <Setter Property="FontSize" Value="15"/>
         </Style>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Focusable="False" KeyboardNavigation.TabNavigation="Continue">
         <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
-            <WrapPanel>
-                <TextBlock Text="Оптимизация ПК" Style="{StaticResource PageTitle}" VerticalAlignment="Center"
+            <WrapPanel Margin="0,0,0,4">
+                <TextBlock Text="Оптимизация ПК" Style="{StaticResource WorkspacePageTitle}" VerticalAlignment="Center"
                            Margin="0,0,18,4" AutomationProperties.HeadingLevel="Level1"/>
                 <!-- Не рисуем процент «здоровья» и скрываем индикатор, если диск прочитать не удалось. -->
-                <Border Style="{StaticResource Card}" Padding="12,6" Margin="0,2,0,4" VerticalAlignment="Center"
+                <Border Style="{StaticResource WorkspaceSurface}" Padding="12,7" Margin="0,2,0,4" VerticalAlignment="Center"
                         Visibility="{Binding Text, ElementName=SystemDiskLabel, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
                     <DockPanel>
                         <Path Style="{StaticResource HomeIconLine}" Margin="0,0,9,0"
@@ -113,7 +121,7 @@
 
             <!-- Исходный снимок сессии, не замер после настройки и не повод скрыть восстановление. -->
             <StackPanel Visibility="{Binding IsIdle, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="18,14"
+                <Border Style="{StaticResource WorkspaceSurface}" Margin="0,12,0,0"
                         AutomationProperties.AutomationId="HomeUniversalSummary"
                         Visibility="{Binding HasUniversalSummary, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                     <DockPanel>
@@ -121,7 +129,7 @@
                             <Path Style="{StaticResource HomeIconLine}" Data="M2,2 H22 V17 H2 Z M8,22 H16 M12,17 V22 M6,12 V10 M11,12 V6 M16,12 V8"/>
                         </Border>
                         <StackPanel>
-                            <TextBlock Text="Состояние ПК на момент проверки" Style="{StaticResource SectionTitle}" Margin="0"
+                            <TextBlock Text="Состояние ПК на момент проверки" Style="{StaticResource WorkspaceCardTitle}"
                                        AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>
                             <TextBlock Text="{Binding UniversalSummary, Mode=OneWay}" Style="{StaticResource Body}" Margin="0,6,0,0"
                                        TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Focusable="True"
@@ -140,7 +148,7 @@
                             <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="11"
                                        Margin="12,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="{Binding LastAnalysisText}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding LastAnalysisText}" Style="{StaticResource HomeShortcutTitle}" TextWrapping="Wrap"/>
                                 <TextBlock Text="{Binding LastAnalysisHint}" Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"
                                            Visibility="{Binding LastAnalysisHint, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                                 <TextBlock Text="Открыть отчёт диагностики" Style="{StaticResource HomeTileCaption}"
@@ -156,7 +164,7 @@
                             <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="11"
                                        Margin="12,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="{Binding ActiveChangesText}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding ActiveChangesText}" Style="{StaticResource HomeShortcutTitle}" TextWrapping="Wrap"/>
                                 <TextBlock Text="Число записей не показывает прирост скорости." Style="{StaticResource HomeTileCaption}"/>
                                 <TextBlock Text="История и варианты отката" Style="{StaticResource HomeTileCaption}"
                                            Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
@@ -173,47 +181,48 @@
                        Visibility="{Binding MaximumCommand.IsRunning, Converter={StaticResource BoolToVis}}"
                        Text="Проверка перед оптимизацией. Не блокируйте экран во время 3D-теста."/>
 
-            <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20,16"
+            <Border Style="{StaticResource WorkspaceSurface}" Margin="0,16,0,0"
                     AutomationProperties.AutomationId="HomeLaunch"
                     BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}"
                     Visibility="{Binding CanStartNewSession, Converter={StaticResource BoolToVis}}">
                 <StackPanel>
                     <Grid Margin="-20,-16,-20,0">
-                        <!-- Декоративная плата. Это не график загрузки и не шкала состояния ПК. -->
-                        <Border Background="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.13" IsHitTestVisible="False"
-                                CornerRadius="{StaticResource RadiusCard}">
+                        <Border Background="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.08" IsHitTestVisible="False"
+                                CornerRadius="15,15,0,0">
                             <Border.OpacityMask>
-                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0">
-                                    <GradientStop Color="Transparent" Offset="0"/>
-                                    <GradientStop Color="Black" Offset="1"/>
+                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                    <GradientStop Color="Black" Offset="0"/>
+                                    <GradientStop Color="Transparent" Offset="1"/>
                                 </LinearGradientBrush>
                             </Border.OpacityMask>
                         </Border>
-                        <DockPanel Margin="20,14,20,12">
-                            <Viewbox DockPanel.Dock="Right" Width="126" Height="42" Margin="14,0,0,0"
-                                     IsHitTestVisible="False" Focusable="False">
-                                <Canvas Width="138" Height="46">
-                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="1.5" Opacity="0.46"
-                                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M2,15 H23 L34,4 H59 L70,15 H88 M12,23 H88 M26,31 H46 L57,42 H72 L83,31 H88 M122,15 H135 M122,23 H131 M122,31 H135"/>
-                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="1.7"
-                                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M88,6 H122 V40 H88 Z M96,14 H114 V32 H96 Z M97,1 V6 M105,1 V6 M113,1 V6 M97,40 V45 M105,40 V45 M113,40 V45"/>
-                                    <Path Fill="{DynamicResource BrandGradientBrush}" Data="M96,14 H114 V32 H96 Z"/>
-                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="4"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M23,15 H23.1 M46,31 H46.1 M70,23 H70.1"/>
-                                </Canvas>
-                            </Viewbox>
+                        <Grid Margin="20,14,20,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="4*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
                             <!-- Цель нового запуска не описывает результат сессии выше. -->
-                            <WrapPanel VerticalAlignment="Center">
-                                <TextBlock Text="Для нового запуска" Style="{StaticResource Secondary}" Margin="0,2,12,2"
-                                           VerticalAlignment="Center" TextWrapping="Wrap"
+                            <WrapPanel Orientation="Vertical" VerticalAlignment="Center">
+                                <TextBlock Text="Для нового запуска" Style="{StaticResource HomeLaunchKicker}"
                                            Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}"/>
-                                <TextBlock Text="{Binding GoalText}" Style="{StaticResource SectionTitle}" Margin="0"
-                                           FontSize="20" VerticalAlignment="Center" TextWrapping="Wrap"
+                                <TextBlock Text="{Binding GoalText}" Style="{StaticResource WorkspaceCardTitle}"
+                                           FontSize="22" VerticalAlignment="Center" TextWrapping="Wrap"
                                            AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
                             </WrapPanel>
-                        </DockPanel>
+                            <!-- Фирменный орнамент, не данные. На узком месте сжимается, не резервирует ширину. -->
+                            <Viewbox Grid.Column="1" MaxWidth="88" MaxHeight="42" Margin="10,0,0,0"
+                                     HorizontalAlignment="Right" Stretch="Uniform" StretchDirection="DownOnly"
+                                     IsHitTestVisible="False" Focusable="False">
+                                <Canvas Width="88" Height="42">
+                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="1.2" Opacity="0.45"
+                                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M1,22 H15 L25,12 H41 M12,32 H27 L37,22 H41 M57,12 H66 L74,4 H87 M57,22 H87 M57,32 H68 L76,39 H87"/>
+                                    <Path Fill="{DynamicResource BrandGradientBrush}" Opacity="0.13" Data="M49,5 L66,21 L49,37 L32,21 Z"/>
+                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="1.6"
+                                          StrokeLineJoin="Round" Data="M49,5 L66,21 L49,37 L32,21 Z M49,13 L57,21 L49,29 L41,21 Z"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Grid>
                     </Grid>
                     <!-- Действующие проверки, не черновик из настроек и не результат сетевого запроса. -->
                     <Expander Margin="0,6,0,6" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
@@ -257,30 +266,10 @@
                     </DockPanel>
 
                     <!-- При переносе пояснение остаётся с кнопкой, к которой относится. -->
-                    <WrapPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Center">
-                        <StackPanel MinWidth="232" Margin="6,0,6,10">
-                            <TextBlock Text="Проверка и применение настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
-                            <Button Style="{StaticResource AccentButton}" Content="Оптимизировать ПК" Command="{Binding MaximumCommand}"
-                                    Padding="20,12" FontSize="16" MinHeight="50" Margin="0" FocusVisualStyle="{StaticResource FocusRing}"
-                                    AutomationProperties.Name="Оптимизировать ПК"
-                                    AutomationProperties.AutomationId="OptimizePc" AutomationProperties.ItemStatus="{Binding GoalText}"
-                                    AutomationProperties.HelpText="Только после успешного исходного 3D-замера Opti может применить подходящие обратимые настройки без дополнительного подтверждения. Если менять нечего, повторного замера не будет. Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения.">
-                                <Button.ContentTemplate>
-                                    <DataTemplate>
-                                        <DockPanel>
-                                            <Path Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}"
-                                                  StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
-                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                  Data="M3,12 L12,2 V9 H18 L8,20 V13 H3 Z" Margin="0,0,9,0"/>
-                                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
-                                        </DockPanel>
-                                    </DataTemplate>
-                                </Button.ContentTemplate>
-                            </Button>
-                        </StackPanel>
-                        <StackPanel MinWidth="208" Margin="6,0,6,10">
+                    <WrapPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Left">
+                        <StackPanel MinWidth="216" Margin="0,0,12,10">
                             <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
-                            <Button Content="Только проверить" Command="{Binding AnalyzeCommand}" Padding="18,10" MinHeight="50"
+                            <Button Style="{StaticResource AccentButton}" Content="Только проверить" Command="{Binding AnalyzeCommand}" Padding="18,10" MinHeight="50" Margin="0"
                                     FontSize="15" HorizontalContentAlignment="Center" AutomationProperties.Name="Только проверить"
                                     FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
                                     AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."
@@ -292,6 +281,26 @@
                                                   StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
                                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                   Data="M15,9 A6.5,6.5 0 1 1 2,9 A6.5,6.5 0 1 1 15,9 M13.5,14 L19,19" Margin="0,0,9,0"/>
+                                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </Button.ContentTemplate>
+                            </Button>
+                        </StackPanel>
+                        <StackPanel MinWidth="216" Margin="0,0,12,10">
+                            <TextBlock Text="Проверка и применение настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
+                            <Button Content="Оптимизировать ПК" Command="{Binding MaximumCommand}"
+                                    Padding="20,12" FontSize="16" MinHeight="50" Margin="0" HorizontalContentAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.Name="Оптимизировать ПК"
+                                    AutomationProperties.AutomationId="OptimizePc" AutomationProperties.ItemStatus="{Binding GoalText}"
+                                    AutomationProperties.HelpText="Только после успешного исходного 3D-замера Opti может применить подходящие обратимые настройки без дополнительного подтверждения. Если менять нечего, повторного замера не будет. Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения.">
+                                <Button.ContentTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <Path Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}"
+                                                  StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                  Data="M3,12 L12,2 V9 H18 L8,20 V13 H3 Z" Margin="0,0,9,0"/>
                                             <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
                                         </DockPanel>
                                     </DataTemplate>

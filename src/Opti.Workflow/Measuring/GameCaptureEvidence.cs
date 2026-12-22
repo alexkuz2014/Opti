@@ -75,8 +75,9 @@ internal static class GameCaptureEvidence
         if (data.Any(row => row != game && row.FrameTimesMs.Count > 0 &&
             gameName.Equals(Name(row.Application), StringComparison.OrdinalIgnoreCase)))
             run.Warnings.Add("PresentMon: для одного имени игры найдено несколько процессов или цепочек вывода. Показана одна последовательность кадров, только для справки.");
-        (run.PresentModes, run.IndependentFlipShare, run.AvgPcLatencyMs, run.AvgDisplayLatencyMs) =
-            game.MetadataFor(run.FrameTimesMs);
+        (run.PresentModes, run.IndependentFlipShare, run.AvgPcLatencyMs,
+            run.AvgFrameStartToDisplayMs, run.AvgPresentCallToDisplayMs) = game.MetadataFor(run.FrameTimesMs);
+        run.PresentMonDisplayColumns = game.DisplayColumns;
         return run;
     }
 

@@ -74,3 +74,60 @@ public class DevBundleTests
         finally { File.Delete(path); }
     }
 }
+
+public sealed class DevProbePlanTests
+{
+    private static readonly string[] LocalProbes =
+    [
+        "powercfg-list", "powercfg-processor", "bcdedit", "netsh-wlan", "ipconfig", "netsh-tcp-global",
+        "fsutil-trim", "registry-tuning", "netadapter", "netadapter-advanced", "netadapter-power",
+        "hotfix", "video", "processes", "services", "defender", "startup-commands", "physical-disk",
+        "nvidia-smi", "systeminfo",
+    ];
+
+    [Fact]
+    public void DefaultPlanOnlyListsLocalReadersEvenWithKnownGateway()
+    {
+        var plan = DevBundle.BuildProbePlan("192.0.2.1").ToArray();
+        Assert.Equal(LocalProbes, plan.Select(p => p.Name));
+    }
+
+    [Fact]
+    public void OnlyTheExactArgumentAllowsActiveProbesForThisLaunch()
+    {
+        Assert.False(DevBundle.NetworkProbesRequested([]));
+        Assert.False(DevBundle.NetworkProbesRequested(["--some-argument", "--dev-network-probes=true", "--DEV-NETWORK-PROBES"]));
+        Assert.True(DevBundle.NetworkProbesRequested(["--dev-network-probes"]));
+        Assert.False(DevBundle.NetworkProbesRequested([]));
+    }
+
+    [Theory]
+    [InlineData("192.0.2.1", "192.0.2.1")]
+    [InlineData("2001:0DB8:0:0::1", "2001:db8::1")]
+    public void OptedInPlanKeepsLocalReadersAndUsesOnlyCanonicalGateway(string gateway, string literal)
+    {
+        bool allow = DevBundle.NetworkProbesRequested(["--dev-network-probes"]);
+        var plan = DevBundle.BuildProbePlan(gateway, allowActiveNetwork: allow).ToArray();
+
+        Assert.Equal(LocalProbes, plan.Take(LocalProbes.Length).Select(p => p.Name));
+        Assert.Equal(new[] { "test-netconnection", "resolve-dns", "ping-internet", "ping-router", "tracert" },
+            plan.Skip(LocalProbes.Length).Select(p => p.Name));
+        Assert.Equal("ping -n 12 " + literal, Assert.Single(plan, p => p.Name == "ping-router").Command);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("gateway.example.invalid")]
+    [InlineData("192.000.002.001")]
+    [InlineData("fe80::1%12")]
+    [InlineData("127.0.0.1")]
+    public void MissingOrAmbiguousGatewayOmitsOnlyGatewayProbe(string? gateway)
+    {
+        var plan = DevBundle.BuildProbePlan(gateway, allowActiveNetwork: true).ToArray();
+
+        Assert.Equal(LocalProbes, plan.Take(LocalProbes.Length).Select(p => p.Name));
+        Assert.Equal(new[] { "test-netconnection", "resolve-dns", "ping-internet", "tracert" },
+            plan.Skip(LocalProbes.Length).Select(p => p.Name));
+    }
+}

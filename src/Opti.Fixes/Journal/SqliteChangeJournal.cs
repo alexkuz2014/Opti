@@ -5,11 +5,15 @@ using Microsoft.Data.Sqlite;
 
 namespace Opti.Fixes.Journal;
 
+internal enum ChangeReadbackEvidence { Unknown = 0, Verified = 1 }
+
 /// <summary>Журнал изменений в SQLite (C:\ProgramData\Opti\journal.db).</summary>
 public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
 {
     private readonly SqliteConnection _db;
     private const string Columns = "id,fix_id,type,target,before_json,after_json,ts,session_id,rolled_back,rolled_back_at,previous_json";
+    private const string ReadbackColumn = "readback_evidence";
+    private const string ReadbackDefinition = ReadbackColumn + " INTEGER NOT NULL DEFAULT 0";
     private sealed record Layer(StateValue Value, long? ParentId);
 
     public SqliteChangeJournal(string path)
@@ -19,7 +23,7 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
         _db.Open();
         Exec("PRAGMA journal_mode=WAL;");
         Exec("PRAGMA synchronous=FULL;");
-        Exec("""
+        Exec($"""
             CREATE TABLE IF NOT EXISTS changes(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               fix_id TEXT NOT NULL,
@@ -31,7 +35,8 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
               session_id TEXT NOT NULL,
               rolled_back INTEGER NOT NULL DEFAULT 0,
               rolled_back_at TEXT NULL,
-              previous_json TEXT NULL);
+              previous_json TEXT NULL,
+              {ReadbackDefinition});
             CREATE INDEX IF NOT EXISTS ix_changes_target ON changes(type, target);
             CREATE TABLE IF NOT EXISTS sessions(
               session_id TEXT PRIMARY KEY,
@@ -40,10 +45,29 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
               restore_point TEXT NULL,
               notes TEXT NULL);
             """);
+        EnsureChangeColumns();
+    }
+
+    private void EnsureChangeColumns()
+    {
+        if (HasChangeColumn("previous_json") && HasChangeColumn(ReadbackColumn)) return;
+
+        // Повторная проверка и ALTER идут под одним write lock для двух первых открытий старой БД.
+        using var tx = _db.BeginTransaction(deferred: false);
         // Старый before_json — исходное значение всей цепочки. Не выдаём его за снимок каждого шага.
+        if (!HasChangeColumn("previous_json", tx)) Exec("ALTER TABLE changes ADD COLUMN previous_json TEXT NULL", tx);
+        // Исторические и новые записи отражают намерение, но не подтверждённое чтение.
+        if (!HasChangeColumn(ReadbackColumn, tx)) Exec($"ALTER TABLE changes ADD COLUMN {ReadbackDefinition}", tx);
+        tx.Commit();
+    }
+
+    private bool HasChangeColumn(string name, SqliteTransaction? tx = null)
+    {
         using var check = _db.CreateCommand();
-        check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('changes') WHERE name = 'previous_json'";
-        if ((long)check.ExecuteScalar()! == 0) Exec("ALTER TABLE changes ADD COLUMN previous_json TEXT NULL");
+        check.Transaction = tx;
+        check.CommandText = "SELECT EXISTS(SELECT 1 FROM pragma_table_info('changes') WHERE name = $name)";
+        check.Parameters.AddWithValue("$name", name);
+        return (long)check.ExecuteScalar()! == 1;
     }
 
     public StateValue? GetActiveOriginal(ChangeType type, string target)
@@ -106,12 +130,79 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
     {
         if (insertedId is not long id || id <= 0 || saved is not { RolledBack: false, RolledBackAt: null } ||
             requested.RolledBack || requested.RolledBackAt is not null || saved.Id != id ||
-            saved.SessionId != requested.SessionId || saved.FixId != requested.FixId ||
-            saved.Type != requested.Type || saved.Target != requested.Target ||
-            !saved.Timestamp.EqualsExact(requested.Timestamp) || saved.Before != requested.Before ||
-            saved.Previous != requested.Previous || saved.ParentId != requested.ParentId || saved.After != requested.After)
+            !SameChangeContents(requested, saved))
             throw new InvalidDataException("Журнал не подтвердил новую запись изменения.");
         return id;
+    }
+
+    private static bool SameChangeContents(ChangeRecord expected, ChangeRecord saved) =>
+        saved.SessionId == expected.SessionId && saved.FixId == expected.FixId &&
+        saved.Type == expected.Type && saved.Target == expected.Target && saved.Timestamp.EqualsExact(expected.Timestamp) &&
+        saved.Before == expected.Before && saved.Previous == expected.Previous && saved.ParentId == expected.ParentId &&
+        saved.After == expected.After;
+
+    /// <summary>Исторический факт чтения для точного текущего слоя, а не проверка наличия значения сейчас.</summary>
+    internal ChangeReadbackEvidence? GetReadbackEvidence(ChangeRecord expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        return ReadCurrentEvidence(expected, null);
+    }
+
+    /// <summary>Заносит независимо прочитанное вызывающим кодом значение только для того же активного намерения.
+    /// При неизвестном, несопоставимом или устаревшем наблюдении никакие данные не меняются.</summary>
+    internal bool TryMarkVerifiedReadback(ChangeRecord expected, StateValue observed)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(observed);
+        return observed == expected.After && TryMarkCurrentReadback(expected);
+    }
+
+    /// <summary>Сохраняет подтверждение, полученное от существующего readback бэкенда (включая сравнение байтов файла).</summary>
+    internal bool TryMarkVerifiedReadback(VerifiedPostWriteReadback readback)
+    {
+        ArgumentNullException.ThrowIfNull(readback);
+        return TryMarkCurrentReadback(readback.CopyJournalIntent());
+    }
+
+    private bool TryMarkCurrentReadback(ChangeRecord expected)
+    {
+        if (expected.Id <= 0 || expected.RolledBack) return false;
+
+        using var tx = _db.BeginTransaction(deferred: false);
+        var previous = ReadCurrentEvidence(expected, tx);
+        if (previous is null) return false;
+        if (previous == ChangeReadbackEvidence.Verified) return true;
+
+        using var update = _db.CreateCommand();
+        update.Transaction = tx;
+        update.CommandText = $"UPDATE changes SET {ReadbackColumn}=$verified WHERE id=$id AND rolled_back=0 AND {ReadbackColumn}=$unknown";
+        update.Parameters.AddWithValue("$id", expected.Id);
+        update.Parameters.AddWithValue("$verified", (int)ChangeReadbackEvidence.Verified);
+        update.Parameters.AddWithValue("$unknown", (int)ChangeReadbackEvidence.Unknown);
+        if (update.ExecuteNonQuery() != 1 || ReadCurrentEvidence(expected, tx) != ChangeReadbackEvidence.Verified)
+            throw new InvalidDataException("Журнал не подтвердил отметку повторного чтения.");
+        tx.Commit();
+        return true;
+    }
+
+    private ChangeReadbackEvidence? ReadCurrentEvidence(ChangeRecord expected, SqliteTransaction? tx)
+    {
+        if (expected.Id <= 0 || expected.RolledBack) return null;
+        using var read = _db.CreateCommand();
+        read.Transaction = tx;
+        read.CommandText = $"SELECT {Columns},{ReadbackColumn} FROM changes WHERE type=$type AND target=$target AND rolled_back=0 ORDER BY id DESC LIMIT 1";
+        read.Parameters.AddWithValue("$type", expected.Type.ToString());
+        read.Parameters.AddWithValue("$target", expected.Target);
+        using var rd = read.ExecuteReader();
+        if (!rd.Read()) return null;
+        var saved = ReadRecord(rd);
+        if (saved.Id != expected.Id || !SameChangeContents(expected, saved)) return null;
+        return rd.GetValue(rd.GetOrdinal(ReadbackColumn)) switch
+        {
+            (long)ChangeReadbackEvidence.Unknown => ChangeReadbackEvidence.Unknown,
+            (long)ChangeReadbackEvidence.Verified => ChangeReadbackEvidence.Verified,
+            _ => throw new InvalidDataException("Неизвестная отметка повторного чтения в журнале."),
+        };
     }
 
     public void Remove(long recordId)
@@ -216,9 +307,10 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
         return list;
     }
 
-    private void Exec(string sql)
+    private void Exec(string sql, SqliteTransaction? tx = null)
     {
         using var cmd = _db.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
     }

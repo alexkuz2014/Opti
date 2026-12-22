@@ -1,7 +1,10 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Fixes;
+using Opti.Core.Json;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Sessions;
@@ -38,6 +41,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     private SessionOutcome _outcome;
     private HashSet<string> _exclusions = new(StringComparer.OrdinalIgnoreCase);
     private bool _confirming;
+    private string? _manualPlanInput;
 
     // Переход из бокового меню не проходит через «Анализ». Не теряем выбор, пока план тот же.
     public override void OnShown()
@@ -60,9 +64,11 @@ public sealed partial class StrategyViewModel : PageViewModel
         Fixes.Clear(); AutomaticFixes.Clear(); OptionalFixes.Clear(); AbFixes.Clear();
         Excluded.Clear(); Advice.Clear(); StartupChoices.Clear();
         Plan = null;
+        _manualPlanInput = null;
         Header = MeasurementText = null;
         if (s?.Profile is not { } profile) { UpdateExtras(); return; }
 
+        _manualPlanInput = ManualPlanInput(s);
         Plan = Main.Services.Workflow.BuildPlan(s);
         Header = $"Цель: {Plan.Goal.Ru()} · {Plan.Device.Describe()}";
         MeasurementText = s.SkipMeasure || s.Before.Count == 0
@@ -146,8 +152,106 @@ public sealed partial class StrategyViewModel : PageViewModel
         && (!ShowStartupChoices || StartupChoices.Any(c => c.IsChecked)) && (!NeedsBitLockerAck || BitLockerAcknowledged);
     private bool CanStartAb(FixItem? item) => item is { IsAb: true } && AbFixes.Contains(item) && CanAct();
 
-    private List<string> StartupNames() => ShowStartupChoices
-        ? StartupChoices.Where(c => c.IsChecked).Select(c => c.Name).ToList() : [];
+    private sealed record ManualOptions(string Key, IEqualityComparer<string> Comparer,
+        ImmutableArray<KeyValuePair<string, string>> Values)
+    {
+        public bool SameAs(ManualOptions other) =>
+            Key == other.Key && Comparer.Equals(other.Comparer) && Values.SequenceEqual(other.Values);
+    }
+
+    private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd, ManualOptions? Options);
+    private sealed record ManualApproval(TuneSession Session, StrategyPlan Plan, string Input,
+        (bool Automatic, bool Maximum, bool SkipMeasure) Mode, bool BitLockerConfirmed,
+        ImmutableArray<string> Startup, ImmutableArray<ManualFix> Fixes)
+    {
+        public bool SameAs(ManualApproval other) =>
+            ReferenceEquals(Session, other.Session) && ReferenceEquals(Plan, other.Plan) && Input == other.Input &&
+            Mode == other.Mode && BitLockerConfirmed == other.BitLockerConfirmed && Startup.SequenceEqual(other.Startup) &&
+            Fixes.Length == other.Fixes.Length && Fixes.Zip(other.Fixes).All(pair =>
+                ReferenceEquals(pair.First.Fix, pair.Second.Fix) && pair.First.Id == pair.Second.Id &&
+                pair.First.Title == pair.Second.Title && pair.First.RequiresReboot == pair.Second.RequiresReboot &&
+                pair.First.TouchesBcd == pair.Second.TouchesBcd &&
+                (pair.First.Options is { } before
+                    ? pair.Second.Options is { } after && before.SameAs(after)
+                    : pair.Second.Options is null));
+
+        public string ConfirmationText()
+        {
+            var lines = Fixes.Select(f =>
+            {
+                if (f.Options is not { Values.Length: > 0 } options || f.Id == FixIds.StartupDisable ||
+                    BitLockerConfirmed && f.TouchesBcd) return f.Title;
+                // Сохранённые параметры показываем как значения, а не как дополнительные строки диалога.
+                var values = options.Values.Select(pair =>
+                    $"{JsonSerializer.Serialize(pair.Key)} = {JsonSerializer.Serialize(pair.Value)}");
+                return f.Title + " (" + string.Join("; ", values) + ")";
+            });
+            return $"Исправления ({Fixes.Length}):\n• " + string.Join("\n• ", lines) +
+                   (Startup.Length > 0 ? "\n\nОтключить в автозагрузке:\n• " + string.Join("\n• ", Startup) : "") +
+                   (BitLockerConfirmed ? "\n\nКлюч восстановления BitLocker под рукой: подтверждено." : "") +
+                   "\n\nOpti попытается создать точку восстановления. Изменения записываются в журнал для отката." +
+                   (Fixes.Any(f => f.RequiresReboot) ? "\n\nПонадобится перезагрузка. Когда перезагрузить ПК, решаете вы." : "");
+        }
+
+        public void InstallOptions()
+        {
+            var copy = new Dictionary<string, Dictionary<string, string>>(Session.FixOptions, Session.FixOptions.Comparer);
+            foreach (var fix in Fixes)
+                if (fix.Options is { } options) copy[options.Key] = new(options.Values, options.Comparer);
+            Session.FixOptions = copy;
+        }
+    }
+
+    private static string? ManualPlanInput(TuneSession s)
+    {
+        try { return OptiJson.Serialize(new { s.Id, s.CreatedAt, s.Profile, s.Findings }); }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException) { return null; }
+    }
+
+    private ManualApproval? CaptureManualApproval(TuneSession s)
+    {
+        if (Plan is not { } plan || ManualPlanInput(s) is not { } input || input != _manualPlanInput ||
+            s.Profile is not { } profile || s.FixOptions is null) return null;
+        var selected = SelectedFixes();
+        var selectStartup = selected.Any(f => f.Id == FixIds.StartupDisable);
+        var startup = selectStartup ? StartupChoices.Where(c => c.IsChecked).Select(c => c.Name).ToImmutableArray() : [];
+        var needsBitLocker = profile.Security.BitLockerOnSystemDrive == true && selected.Any(f => f.TouchesBcd);
+        if (selected.Count == 0 || selectStartup && startup.IsEmpty || needsBitLocker && !BitLockerAcknowledged) return null;
+
+        // TuneWorkflow сопоставляет ID без учёта регистра. Не принимаем неоднозначную карту.
+        var existing = new Dictionary<string, (string Key, Dictionary<string, string> Values)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, values) in s.FixOptions)
+            if (values is null || !existing.TryAdd(key, (key, values))) return null;
+
+        var fixes = ImmutableArray.CreateBuilder<ManualFix>(selected.Count);
+        foreach (var fix in selected)
+        {
+            var found = existing.TryGetValue(fix.Id, out var saved);
+            var values = found ? saved.Values : null;
+            if (fix.Id == FixIds.StartupDisable)
+                values = new() { ["items"] = string.Join('\n', startup) };
+            else if (needsBitLocker && fix.TouchesBcd)
+                values = new() { ["bitlockerAcknowledged"] = "1" };
+            if (values?.Values.Any(v => v is null) == true) return null;
+            ManualOptions? options = values is null ? null : new(found ? saved.Key : fix.Id, values.Comparer,
+                values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToImmutableArray());
+            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options));
+        }
+        return new(s, plan, input, (s.AutoMode, s.Maximum, s.SkipMeasure), needsBitLocker, startup, fixes.MoveToImmutable());
+    }
+
+    private bool StillOwnsManualApproval(ManualApproval approval) =>
+        ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(_session, approval.Session) &&
+        !Main.History.IsBusy && BlockReason() is null &&
+        CaptureManualApproval(approval.Session) is { } current && approval.SameAs(current);
+
+    private string ManualApprovalChangeNotice(TuneSession s)
+    {
+        if (ReferenceEquals(_session, s) && ReferenceEquals(Main.Session, s) &&
+            (_manualPlanInput is null || ManualPlanInput(s) != _manualPlanInput))
+            return "План изменился: исходные данные устарели или не подтверждены. Запустите новый анализ, затем заново выберите исправления.";
+        return "План изменился. Проверьте выбор и подтвердите его заново.";
+    }
 
     private async Task<bool> ConfirmAsync(string title, string message)
     {
@@ -162,29 +266,31 @@ public sealed partial class StrategyViewModel : PageViewModel
     {
         if (!CanApply()) return;
         var s = _session!;
-        var fixes = SelectedFixes();
-        var startup = StartupNames();
-        var msg = $"Исправления ({fixes.Count}):\n• " + string.Join("\n• ", fixes.Select(f => f.Title)) +
-                  (startup.Count > 0 ? "\n\nОтключить в автозагрузке:\n• " + string.Join("\n• ", startup) : "") +
-                  "\n\nOpti попытается создать точку восстановления. Изменения записываются в журнал для отката." +
-                  (fixes.Any(f => f.RequiresReboot) ? "\n\nПонадобится перезагрузка. Когда перезагрузить ПК, решаете вы." : "");
         try
         {
-            if (!await ConfirmAsync("Применить выбранное?", msg)) return;
-            if (!ReferenceEquals(_session, s) || !CanApply() || !fixes.SequenceEqual(SelectedFixes()) || !startup.SequenceEqual(StartupNames()))
+            if (CaptureManualApproval(s) is not { } approval)
             {
-                Main.ShowMessage("План изменился. Проверьте выбор и подтвердите его заново.");
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
+                return;
+            }
+            if (!await ConfirmAsync("Применить выбранное?", approval.ConfirmationText())) return;
+            if (!CanApply() || !StillOwnsManualApproval(approval))
+            {
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
             using var hold = Main.HoldForApply();
             IsApplying = true;
             UpdateExtras();
-            if (startup.Count > 0) s.FixOptions[FixIds.StartupDisable] = new() { ["items"] = string.Join('\n', startup) };
-            if (NeedsBitLockerAck && BitLockerAcknowledged)
-                foreach (var fix in fixes.Where(f => f.TouchesBcd))
-                    s.FixOptions[fix.Id] = new() { ["bitlockerAcknowledged"] = "1" };
-
+            // Даже синхронные обновления привязок от IsApplying не меняют уже одобренный набор.
+            if (!StillOwnsManualApproval(approval))
+            {
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
+                return;
+            }
+            approval.InstallOptions();
             s.AutoMode = false;
+            var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
             var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);

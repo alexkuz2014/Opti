@@ -22,8 +22,8 @@ public sealed class OptiSettings
     public string? PresentMonPath { get; set; }
     private const string DefaultNetworkTarget = "1.1.1.1";
     public string NetworkTarget { get; set; } = DefaultNetworkTarget;
-    /// <summary>Во время анализа коротко пинговать роутер и NetworkTarget (несколько секунд, без нагрузки на канал).</summary>
-    public bool NetworkCheckInAnalysis { get; set; } = true;
+    /// <summary>Сетевые пробы анализа включаются только явным выбором.</summary>
+    public bool NetworkCheckInAnalysis { get; set; }
     /// <summary>Откатывать изменения, если замер не показал улучшения (принцип 2 ТЗ). Иначе — только пометка.</summary>
     public bool RollbackWhenNoEffect { get; set; }
     /// <summary>Проверять наличие новой версии на GitHub (только уведомление, ничего не скачивается).</summary>

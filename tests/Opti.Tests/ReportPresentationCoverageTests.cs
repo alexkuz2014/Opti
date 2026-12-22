@@ -20,7 +20,8 @@ public sealed class ReportPresentationCoverageTests
         FrameTimesMs = Enumerable.Repeat(10d, count).ToList(),
         PresentModes = mode is null ? new() : new() { [mode] = count },
         AvgPcLatencyMs = pc,
-        AvgDisplayLatencyMs = display,
+        AvgFrameStartToDisplayMs = display,
+        PresentMonDisplayColumns = display is null ? null : new(DisplayLatency: true, MsUntilDisplayed: false),
     };
 
     private static string Page(TuneSession session, bool share = false) =>
@@ -39,7 +40,7 @@ public sealed class ReportPresentationCoverageTests
         Assert.Contains($"<td>{Flip}</td><td>33,3 %</td><td>100 %</td>", html);
         Assert.Contains($"<td>{Composed}</td><td>66,7 %</td><td>0 %</td>", html);
         Assert.Contains("<td>Оценка задержки ПК</td><td>16 мс (2 из 2)</td><td>10 мс (2 из 2)</td>", html);
-        Assert.Contains("<td>До показа кадра</td><td>8 мс (2 из 2)</td><td>7 мс (2 из 2)</td>", html);
+        Assert.Contains("<td>С начала кадра на ЦП до показа</td><td>8 мс (2 из 2)</td><td>7 мс (2 из 2)</td>", html);
         Assert.Contains("нельзя определить задержку ввода", html);
         Assert.DoesNotContain("минимальная задержка", html);
         Assert.DoesNotContain("16 →", html);
@@ -59,7 +60,7 @@ public sealed class ReportPresentationCoverageTests
         Assert.Contains($"<td>{Flip}</td><td>100 %</td><td>0 %</td>", html);
         Assert.Contains($"<td>{Composed}</td><td>—</td><td>100 %</td>", html);
         Assert.Contains("<td>Оценка задержки ПК</td><td>— (1 из 2)</td><td>10 мс (2 из 2)</td>", html);
-        Assert.Contains("<td>До показа кадра</td><td>4 мс (2 из 2)</td><td>— (1 из 2)</td>", html);
+        Assert.Contains("<td>С начала кадра на ЦП до показа</td><td>4 мс (2 из 2)</td><td>— (1 из 2)</td>", html);
         Assert.DoesNotContain("75 мс", html);
         Assert.DoesNotContain("28 мс", html);
     }
@@ -75,7 +76,7 @@ public sealed class ReportPresentationCoverageTests
         string html = Page(session);
         Assert.DoesNotContain("Режим вывода кадров", html);
         Assert.Contains("<td>Оценка задержки ПК</td><td>— (1 из 2)</td><td>9 мс (1 из 1)</td>", html);
-        Assert.DoesNotContain("До показа кадра", html);
+        Assert.DoesNotContain("С начала кадра на ЦП до показа", html);
         Assert.DoesNotContain("NaN", html);
         Assert.DoesNotContain("Infinity", html);
     }
@@ -134,7 +135,7 @@ public sealed class ReportPresentationCoverageTests
     {
         static MeasurementRun Recorded(string last)
         {
-            const string header = "Application,ProcessID,MsBetweenPresents,PresentMode,MsPCLatency,MsDisplayLatency\n";
+            const string header = "Application,ProcessID,MsBetweenPresents,PresentMode,MsPCLatency,DisplayLatency\n";
             var csv = header + string.Concat(Enumerable.Repeat($"fixture.exe,42,10,{Composed},111,222\n", 100)) +
                 string.Concat(Enumerable.Repeat($"fixture.exe,42,10,{Flip},12,7\n", 399)) + $"fixture.exe,42,10,{last}\n";
             return GameCaptureEvidence.FromPresentMon(new MeasureRequest("тест", 4, 1, "fixture", "повтор"),
@@ -147,6 +148,6 @@ public sealed class ReportPresentationCoverageTests
         Assert.Contains($"<td>{Flip}</td><td>100 %</td><td>—</td>", html);
         Assert.DoesNotContain($"<td>{Composed}</td>", html);
         Assert.Contains("<td>Оценка задержки ПК</td><td>— (1 из 2)</td><td>—</td>", html);
-        Assert.Contains("<td>До показа кадра</td><td>7 мс (2 из 2)</td><td>—</td>", html);
+        Assert.Contains("<td>С начала кадра на ЦП до показа</td><td>7 мс (2 из 2)</td><td>—</td>", html);
     }
 }

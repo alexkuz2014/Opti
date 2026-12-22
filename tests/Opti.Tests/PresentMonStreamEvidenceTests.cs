@@ -7,7 +7,7 @@ namespace Opti.Tests;
 
 public sealed class PresentMonStreamEvidenceTests
 {
-    private const string Header = "Application,ProcessID,SwapChainAddress,MsBetweenPresents,PresentMode,MsPCLatency,MsDisplayLatency\n";
+    private const string Header = "Application,ProcessID,SwapChainAddress,MsBetweenPresents,PresentMode,MsPCLatency,DisplayLatency\n";
     private const string Target = "game.render";
     private const string First = "game.render.exe,42,0xABCDE,10,Hardware: Independent Flip,12,7\n";
     private const string Second = "game.render.exe,42,0xBEEF,20,Composed: Flip,80,40\n";
@@ -38,7 +38,7 @@ public sealed class PresentMonStreamEvidenceTests
         Assert.Equal(500, Assert.Single(run.PresentModes).Value);
         Assert.Equal(1, run.IndependentFlipShare);
         Assert.Equal(12, run.AvgPcLatencyMs);
-        Assert.Equal(7, run.AvgDisplayLatencyMs);
+        Assert.Equal(7, run.AvgFrameStartToDisplayMs);
     }
 
     [Theory]
@@ -58,7 +58,7 @@ public sealed class PresentMonStreamEvidenceTests
             Assert.Contains(run.Warnings, w => w.Contains("несколько") && w.Contains("PresentMon"));
             Assert.Equal(1, run.IndependentFlipShare);
             Assert.Equal(12, run.AvgPcLatencyMs);
-            Assert.Equal(7, run.AvgDisplayLatencyMs);
+            Assert.Equal(7, run.AvgFrameStartToDisplayMs);
             var json = OptiJson.Serialize(run);
             Assert.DoesNotContain("PrivateFixture", json);
             Assert.DoesNotContain("0xABCDE", json);
