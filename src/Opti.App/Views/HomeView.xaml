@@ -268,28 +268,8 @@
                     <!-- При переносе пояснение остаётся с кнопкой, к которой относится. -->
                     <WrapPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Left">
                         <StackPanel MinWidth="216" Margin="0,0,12,10">
-                            <TextBlock Text="Проверка и применение настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
-                            <Button Style="{StaticResource AccentButton}" Content="Оптимизировать ПК" Command="{Binding MaximumCommand}"
-                                    Padding="20,12" FontSize="16" MinHeight="50" Margin="0" FocusVisualStyle="{StaticResource FocusRing}"
-                                    AutomationProperties.Name="Оптимизировать ПК"
-                                    AutomationProperties.AutomationId="OptimizePc" AutomationProperties.ItemStatus="{Binding GoalText}"
-                                    AutomationProperties.HelpText="Только после успешного исходного 3D-замера Opti может применить подходящие обратимые настройки без дополнительного подтверждения. Если менять нечего, повторного замера не будет. Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения.">
-                                <Button.ContentTemplate>
-                                    <DataTemplate>
-                                        <DockPanel>
-                                            <Path Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}"
-                                                  StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
-                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                  Data="M3,12 L12,2 V9 H18 L8,20 V13 H3 Z" Margin="0,0,9,0"/>
-                                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
-                                        </DockPanel>
-                                    </DataTemplate>
-                                </Button.ContentTemplate>
-                            </Button>
-                        </StackPanel>
-                        <StackPanel MinWidth="216" Margin="0,0,12,10">
                             <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
-                            <Button Content="Только проверить" Command="{Binding AnalyzeCommand}" Padding="18,10" MinHeight="50"
+                            <Button Style="{StaticResource AccentButton}" Content="Только проверить" Command="{Binding AnalyzeCommand}" Padding="18,10" MinHeight="50" Margin="0"
                                     FontSize="15" HorizontalContentAlignment="Center" AutomationProperties.Name="Только проверить"
                                     FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
                                     AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."
@@ -301,6 +281,26 @@
                                                   StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
                                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                   Data="M15,9 A6.5,6.5 0 1 1 2,9 A6.5,6.5 0 1 1 15,9 M13.5,14 L19,19" Margin="0,0,9,0"/>
+                                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </Button.ContentTemplate>
+                            </Button>
+                        </StackPanel>
+                        <StackPanel MinWidth="216" Margin="0,0,12,10">
+                            <TextBlock Text="Проверка и применение настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
+                            <Button Content="Оптимизировать ПК" Command="{Binding MaximumCommand}"
+                                    Padding="20,12" FontSize="16" MinHeight="50" Margin="0" HorizontalContentAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.Name="Оптимизировать ПК"
+                                    AutomationProperties.AutomationId="OptimizePc" AutomationProperties.ItemStatus="{Binding GoalText}"
+                                    AutomationProperties.HelpText="Только после успешного исходного 3D-замера Opti может применить подходящие обратимые настройки без дополнительного подтверждения. Если менять нечего, повторного замера не будет. Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения.">
+                                <Button.ContentTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <Path Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}"
+                                                  StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                  Data="M3,12 L12,2 V9 H18 L8,20 V13 H3 Z" Margin="0,0,9,0"/>
                                             <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
                                         </DockPanel>
                                     </DataTemplate>
