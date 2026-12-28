@@ -328,6 +328,9 @@ public sealed partial class HistoryViewModel : PageViewModel
             try
             {
                 report = await Task.Run(() => session is null ? RollbackAll(selected, affected) : wf.RollbackSession(session));
+#if DEV
+                DevCompletion.Rollback(Main.Services, report);
+#endif
                 incomplete = report.Errors.Count > 0 || report.SkippedChangedExternally.Count > 0;
                 if (session is not null && !incomplete && report.Restored.Count + report.SkippedSupersededBy.Count > 0)
                     wf.Close(session);

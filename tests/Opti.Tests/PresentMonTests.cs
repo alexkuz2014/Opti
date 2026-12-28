@@ -5,10 +5,10 @@ namespace Opti.Tests;
 public class PresentMonTests
 {
     [Fact]
-    public void ParsesPresentMon2Csv()
+    public void ParsesSyntheticCsvWithPresentIntervalsAndCurrentDisplayColumn()
     {
         const string csv = """
-            Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,CPUStartTime,MsPCLatency,MsBetweenPresents,MsBetweenAppStart,MsInPresentAPI,MsDisplayLatency
+            Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,CPUStartTime,MsPCLatency,MsBetweenPresents,MsBetweenAppStart,MsInPresentAPI,DisplayLatency
             cs2.exe,4242,0x1,DXGI,0,512,1,Hardware: Independent Flip,Application,1.0,14.2,6.9,6.9,0.2,9.5
             cs2.exe,4242,0x1,DXGI,0,512,1,Hardware: Independent Flip,Application,1.007,13.8,7.1,7.1,0.2,9.1
             cs2.exe,4242,0x1,DXGI,0,512,1,Composed: Flip,Application,1.014,NA,7.0,7.0,0.2,NA
@@ -21,7 +21,8 @@ public class PresentMonTests
         Assert.Equal(2, game.PresentModes["Hardware: Independent Flip"]);
         Assert.Equal(2.0 / 3, game.IndependentFlipShare!.Value, 6);
         Assert.Equal(new[] { 14.2, 13.8 }, game.PcLatencyMs);
-        Assert.Equal(2, game.DisplayLatencyMs.Count);
+        Assert.Equal(2, game.FrameStartToDisplayMs.Count);
+        Assert.Empty(game.PresentCallToDisplayMs);
     }
 
     [Fact]
@@ -34,7 +35,8 @@ public class PresentMonTests
         Assert.Equal("Game, The.exe", game.Application);
         Assert.Equal(2, game.FrameTimesMs.Count);
         Assert.Equal(0, game.IndependentFlipShare);
-        Assert.Equal(20.0, game.DisplayLatencyMs.Average(), 6);
+        Assert.Equal(20.0, game.PresentCallToDisplayMs.Average(), 6);
+        Assert.Empty(game.FrameStartToDisplayMs);
         Assert.Empty(game.PcLatencyMs);
     }
 

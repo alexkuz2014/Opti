@@ -24,11 +24,12 @@ public sealed record StutterSource(string Title, string Reading, string Detail, 
             shortRun || info.CoverageNotes.Count > 0);
     }
 
-    public static StutterSource DriverTrace(DpcLatencyInfo? trace, int requested)
+    public static StutterSource DriverTrace(DpcLatencyInfo? trace, int requested, string? unavailableReason = null)
     {
-        const string title = "Длительность вызовов DPC/ISR";
+        const string title = "Отдельная запись длительности DPC/ISR";
         if (trace is null)
-            return new(title, "Отдельная запись недоступна", "Для записи могут потребоваться права администратора. Проценты времени ЦП не заменяют эти данные.", true);
+            return new(title, "Отдельная запись недоступна", (unavailableReason ?? "Для записи могут потребоваться права администратора.")
+                + " Проценты времени ЦП не заменяют эти данные.", true);
         if (trace.DurationSec <= 0 || !double.IsFinite(trace.DurationSec))
             return new(title, "Длительность записи неизвестна", "По такой записи нельзя оценить пики вызовов.", true);
         if (trace.Drivers is not { Count: > 0 } rows)
@@ -66,12 +67,26 @@ public sealed partial class StutterViewModel : PageViewModel
     private CancellationTokenSource? _cts;
     private PageViewModel? _shownOn;
 
+    public AntiStutterLabViewModel OfflineLab { get; }
+
     public StutterViewModel(MainViewModel main) : base(main)
     {
+        OfflineLab = new(() => ReferenceEquals(Main.CurrentPage, this) && !IsRunning && !IsImportingStuttometer);
+#if DEV
+        OfflineLab.DevDemoCompleted = result => DevCompletion.Demo(Main.Services, result);
+#endif
+        OfflineLab.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(AntiStutterLabViewModel.IsBusy)) return;
+            StartCommand.NotifyCanExecuteChanged();
+            OnPropertyChanged(nameof(CanImportStuttometerReport));
+        };
         main.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is not (nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))) return;
             if (IsRunning) Cancel();
+            OfflineLab.InvalidateContext();
+            InvalidateStuttometerImport();
             if (e.PropertyName == nameof(MainViewModel.Session)) ClearReport();
             StartCommand.NotifyCanExecuteChanged();
         };
@@ -83,7 +98,9 @@ public sealed partial class StutterViewModel : PageViewModel
     public ObservableCollection<FindingItem> Findings { get; } = new();
     public bool HasFindings => Findings.Count > 0;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(StartCommand))] private bool _isAvailable;
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(CancelCommand))] private bool _isRunning;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(CancelCommand)),
+        NotifyPropertyChangedFor(nameof(CanImportStuttometerReport))]
+    private bool _isRunning;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(CancelCommand))] private bool _isStopping;
     [ObservableProperty] private double _progress;
     [ObservableProperty] private string? _status;
@@ -103,7 +120,8 @@ public sealed partial class StutterViewModel : PageViewModel
     }
 
     public string? Summary => Headline is null ? null : string.Join(" ", Sources.Select(s => $"{s.Title}: {s.Reading}. {s.Detail}").Prepend(Headline));
-    public string StartText => (Headline is null ? "Начать проверку" : "Повторить проверку") + $" · {Seconds} с";
+    public string? DpcCaptureUnavailableReason => Main.Services.DpcCaptureUnavailableReason;
+    public string StartText => (Headline is null ? "Начать системный опрос" : "Повторить системный опрос") + $" · {Seconds} с";
 
     public override void OnShown()
     {
@@ -119,7 +137,10 @@ public sealed partial class StutterViewModel : PageViewModel
         StartCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanStart() => !IsRunning && _cts is null && IsAvailable && Seconds > 0 && ReferenceEquals(_shownOn, Main.CurrentPage);
+    partial void OnIsRunningChanged(bool value) => OfflineLab.NotifyOwnerAvailability();
+
+    private bool CanStart() => !IsRunning && !IsImportingStuttometer && !OfflineLab.IsBusy && _cts is null && IsAvailable && Seconds > 0
+        && ReferenceEquals(_shownOn, Main.CurrentPage);
     private bool CanCancel() => IsRunning && !IsStopping && _cts is not null;
 
     private void ClearReport()
@@ -146,7 +167,7 @@ public sealed partial class StutterViewModel : PageViewModel
         _cts = cts;
         IsRunning = true;
         ClearReport();
-        Status = "Начинаем опрос. Воспроизведите сцену с рывками.";
+        Status = "Начинаем системный опрос. Воспроизведите сцену с рывками.";
         var started = DateTimeOffset.Now;
         try
         {
@@ -160,9 +181,10 @@ public sealed partial class StutterViewModel : PageViewModel
                 if (!ReferenceEquals(_cts, cts) || token.IsCancellationRequested) return;
                 Progress = 100.0 * s / seconds;
                 Status = s < seconds ? $"Опросов: {s} из {seconds}. Продолжайте играть или работать как обычно."
-                    : "Опросы закончены. Дожидаемся завершения записи.";
+                    : "Счётчики опрошены. Дожидаемся завершения остальных источников.";
             });
-            var result = await StutterCheck.RunAsync(sampler, Main.Services.CaptureDpcAsync, seconds, games.Contains,
+            var result = await StutterCheck.RunAsync(sampler,
+                DpcCaptureUnavailableReason is null ? Main.Services.CaptureDpcAsync : null, seconds, games.Contains,
                 profile?.Memory.TotalMb ?? 0, progress, token, stallProbe: Main.Services.StallProbe, gameProcesses: Main.Services.Processes);
             if (token.IsCancellationRequested || !ReferenceEquals(profile, Main.Session?.Profile))
             {
@@ -170,12 +192,15 @@ public sealed partial class StutterViewModel : PageViewModel
                 return;
             }
             Show(result, seconds, started);
+#if DEV
+            DevCompletion.Observation(Main.Services, result);
+#endif
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { Stopped(); }
         catch (Exception)
         {
             ClearReport();
-            Headline = "Не удалось завершить проверку.";
+            Headline = "Не удалось завершить системный опрос.";
             NextStep = "Повторите проверку в той же сцене. Сбоем измерения нельзя объяснить рывки в игре.";
         }
         finally
@@ -192,7 +217,7 @@ public sealed partial class StutterViewModel : PageViewModel
         foreach (var f in result.Findings) Findings.Add(new FindingItem(f));
         OnPropertyChanged(nameof(HasFindings));
         var counters = StutterSource.Counters(result.Info, seconds);
-        var dpc = StutterSource.DriverTrace(result.Dpc, seconds);
+        var dpc = StutterSource.DriverTrace(result.Dpc, seconds, DpcCaptureUnavailableReason);
         var probe = StutterSource.Probe(result.Info.Stalls, seconds);
         Sources = [counters, dpc, probe];
         HasGamePressure = result.GameCpu is not null;
@@ -201,7 +226,7 @@ public sealed partial class StutterViewModel : PageViewModel
                 "Игра была на переднем плане при опросах. Это совпадение нагрузки, не доказательство причины фризов и не замер кадров.", false)];
         HasResult = HasGamePressure || HasFindings || !counters.Incomplete;
         Progress = 100;
-        CaptureText = $"Начало: {started:dd.MM.yyyy HH:mm:ss} · запрошено {seconds} с";
+        CaptureText = $"Системный опрос · начало: {started:dd.MM.yyyy HH:mm:ss} · запрошено {seconds} с";
         Headline = HasGamePressure ? "Во время игры замечена повторяющаяся нагрузка фона."
             : HasFindings ? $"Наблюдений: {Findings.Count}. Они не доказывают причину рывков."
             : counters.Incomplete ? "Данных для вывода по системным счётчикам недостаточно."
@@ -217,7 +242,7 @@ public sealed partial class StutterViewModel : PageViewModel
     private void Stopped()
     {
         ClearReport();
-        Headline = "Проверка остановлена.";
+        Headline = "Проверка системных счётчиков остановлена.";
         NextStep = "Незавершённые данные не учитываются. Начните новую проверку в момент рывков.";
     }
 
@@ -226,7 +251,7 @@ public sealed partial class StutterViewModel : PageViewModel
     {
         if (!CanCancel()) return;
         IsStopping = true;
-        Status = "Останавливаем запись. Новую проверку можно начать после завершения текущей.";
+        Status = "Останавливаем системный опрос. Новый опрос можно начать после завершения текущего.";
         _cts!.Cancel();
     }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Opti.Measure.Stats;
 
 namespace Opti.Measure.Capture;
 
@@ -9,7 +10,9 @@ public sealed class PresentMonProcessData
     public List<double> FrameTimesMs { get; } = new();
     public Dictionary<string, int> PresentModes { get; } = new();
     public List<double> PcLatencyMs { get; } = new();
-    public List<double> DisplayLatencyMs { get; } = new();
+    public List<double> FrameStartToDisplayMs { get; } = new();
+    public List<double> PresentCallToDisplayMs { get; } = new();
+    public PresentMonDisplayTimingColumns? DisplayColumns { get; internal init; }
 
     public double? IndependentFlipShare => FlipShare(PresentModes);
 
@@ -46,34 +49,35 @@ public sealed class PresentMonProcessData
 
     // Исходные списки выше пропускают пустые значения независимо друг от друга.
     // Для привязки к фреймтаймам сохраняем и строки с пропусками в отдельных столбцах.
-    private readonly List<(double FrameMs, string? Mode, double Pc, double Display)> _rows = new();
+    private readonly List<(double FrameMs, string? Mode, double Pc, double FrameStart, double PresentCall)> _rows = new();
 
-    internal void RecordMetadata(double frameMs, string? mode, double pc, double display) =>
-        _rows.Add((frameMs, mode, pc, display));
+    internal void RecordMetadata(double frameMs, string? mode, double pc, double frameStart, double presentCall) =>
+        _rows.Add((frameMs, mode, pc, frameStart, presentCall));
 
     /// <summary>
     /// Только хвост пригодных интервалов после прогрева. Для каждого показателя отдельно
     /// нужны данные всех кадров: иначе в отчёте нельзя отличить среднее по части кадров от полного.
     /// </summary>
-    public (Dictionary<string, int> Modes, double? IndependentFlipShare, double? AvgPcLatencyMs, double? AvgDisplayLatencyMs)
-        MetadataFor(IReadOnlyList<double> activeFrames)
+    public (Dictionary<string, int> Modes, double? IndependentFlipShare, double? AvgPcLatencyMs,
+        double? AvgFrameStartToDisplayMs, double? AvgPresentCallToDisplayMs) MetadataFor(IReadOnlyList<double> activeFrames)
     {
         int count = activeFrames.Count;
         int start = _rows.Count - count;
-        if (start < 0 || count == 0) return (new(), null, null, null);
+        if (start < 0 || count == 0) return (new(), null, null, null, null);
 
         var modes = new Dictionary<string, int>();
-        double? pc = 0, display = 0;
+        double? pc = 0, frameStart = 0, presentCall = 0;
         for (int i = 0; i < count; i++)
         {
             var row = _rows[start + i];
-            if (row.FrameMs != activeFrames[i]) return (new(), null, null, null);
+            if (row.FrameMs != activeFrames[i]) return (new(), null, null, null, null);
             if (row.Mode is { } mode) modes[mode] = modes.GetValueOrDefault(mode) + 1;
             pc += Latency(row.Pc);
-            display += Latency(row.Display);
+            frameStart += Latency(row.FrameStart);
+            presentCall += Latency(row.PresentCall);
         }
         if (modes.Values.Sum() != count) modes.Clear();
-        return (modes, FlipShare(modes), Mean(pc), Mean(display));
+        return (modes, FlipShare(modes), Mean(pc), Mean(frameStart), Mean(presentCall));
 
         static double? Latency(double ms) => ms is > 0 and < double.PositiveInfinity ? ms : null;
         double? Mean(double? sum) => sum is > 0 and < double.PositiveInfinity ? sum / count : null;
@@ -81,18 +85,14 @@ public sealed class PresentMonProcessData
 }
 
 /// <summary>
-/// Разбор CSV PresentMon 1.x и 2.x. Столбцы ищутся по имени без учёта регистра, поэтому
-/// поддерживаются обе версии формата («msBetweenPresents» / «MsBetweenPresents», «msUntilDisplayed» / «MsDisplayLatency»).
+/// Разбор CSV PresentMon с интервалами между вызовами Present() (MsBetweenPresents).
+/// DisplayLatency измеряется от начала кадра на ЦП, MsUntilDisplayed — от вызова Present().
+/// Эти показатели хранятся отдельно, даже если CSV содержит оба.
 /// </summary>
 public static class PresentMonCsv
 {
-    private static readonly string[] FrameCols = { "MsBetweenPresents" };
-    private static readonly string[] ModeCols = { "PresentMode" };
-    private static readonly string[] PcLatencyCols = { "MsPCLatency" };
-    private static readonly string[] DisplayLatencyCols = { "MsDisplayLatency", "MsUntilDisplayed" };
-    private static readonly string[] AppCols = { "Application" };
-    private static readonly string[] PidCols = { "ProcessID" };
-    private static readonly string[] ChainCols = { "SwapChainAddress" };
+    private const int MissingColumn = -1;
+    private const int DuplicateColumn = -2;
     private static readonly HashSet<string> MissingModes = new(StringComparer.OrdinalIgnoreCase)
         { "", "NA", "N/A", "Unknown", "?", "-" };
 
@@ -100,16 +100,50 @@ public static class PresentMonCsv
     public static List<PresentMonProcessData> Parse(TextReader reader)
     {
         var header = reader.ReadLine() ?? throw new InvalidDataException("Пустой CSV PresentMon");
-        var cols = SplitCsv(header).Select((name, i) => (name: name.Trim(), i)).ToList();
-        int Find(string[] names) => cols.FirstOrDefault(c => names.Any(n => n.Equals(c.name, StringComparison.OrdinalIgnoreCase)), (name: "", i: -1)).i;
-        int iFrame = Find(FrameCols), iMode = Find(ModeCols), iPc = Find(PcLatencyCols), iDisp = Find(DisplayLatencyCols),
-            iApp = Find(AppCols), iPid = Find(PidCols), iChain = Find(ChainCols);
-        if (iFrame < 0) throw new InvalidDataException("В CSV PresentMon нет столбца MsBetweenPresents");
+        var cols = SplitCsv(header).Select(name => name.Trim()).ToArray();
+        int FindColumn(string name)
+        {
+            int found = MissingColumn;
+            for (int i = 0; i < cols.Length; i++)
+            {
+                if (!name.Equals(cols[i], StringComparison.OrdinalIgnoreCase)) continue;
+                if (found != MissingColumn) return DuplicateColumn;
+                found = i;
+            }
+            return found;
+        }
+
+        int FindUnambiguousColumn(string name)
+        {
+            int index = FindColumn(name);
+            if (index == DuplicateColumn)
+                throw new InvalidDataException($"В CSV PresentMon повторяется столбец {name}. Нельзя однозначно определить интервалы или цепочки вывода.");
+            return index;
+        }
+
+        int iFrame = FindUnambiguousColumn("MsBetweenPresents");
+        if (iFrame == MissingColumn)
+        {
+            if (FindColumn("FrameTime") != MissingColumn)
+                throw new InvalidDataException("В CSV PresentMon есть FrameTime, но нет MsBetweenPresents. Opti пока не поддерживает этот формат CSV: время кадра на ЦП не заменяет интервалы между вызовами Present().");
+            throw new InvalidDataException("В CSV PresentMon нет столбца MsBetweenPresents");
+        }
+        // Missing identifiers retain the legacy grouping fallback. A duplicated identifier cannot
+        // supply a trustworthy grouping key; ambiguous optional evidence is simply unavailable.
+        int iApp = FindUnambiguousColumn("Application"), iPid = FindUnambiguousColumn("ProcessID"), iChain = FindUnambiguousColumn("SwapChainAddress");
+        int iMode = FindColumn("PresentMode"), iPc = FindColumn("MsPCLatency");
+        // В официальном CSV имя DisplayLatency. Старое имя Opti MsDisplayLatency
+        // само по себе не подтверждает начальную точку измерения.
+        int iFrameStart = FindColumn("DisplayLatency"), iPresentCall = FindColumn("MsUntilDisplayed");
+        int iDropped = FindColumn("Dropped");
+        bool hasDropped = iDropped != MissingColumn;
+        var displayColumns = iFrameStart >= 0 || iPresentCall >= 0
+            ? new PresentMonDisplayTimingColumns(iFrameStart >= 0, iPresentCall >= 0) : null;
 
         // Интервалы относятся к конкретной цепочке вывода, а не ко всем окнам процесса.
         // Если столбца нет, как и раньше группируем только по приложению и PID.
         var byProcess = new Dictionary<(string, int), Dictionary<string, PresentMonProcessData>>();
-        bool hasMetadata = iMode >= 0 || iPc >= 0 || iDisp >= 0;
+        bool hasMetadata = iMode >= 0 || iPc >= 0 || iFrameStart >= 0 || iPresentCall >= 0;
         var modeNames = new HashSet<string>(StringComparer.Ordinal);
         string? line;
         while ((line = reader.ReadLine()) is not null)
@@ -122,13 +156,25 @@ public static class PresentMonCsv
                 byProcess[(app, pid)] = chains = new(StringComparer.OrdinalIgnoreCase);
             string chain = iChain >= 0 && iChain < f.Count ? f[iChain].Trim() : "";
             if (!chains.TryGetValue(chain, out var data))
-                chains[chain] = data = new PresentMonProcessData { Application = app, ProcessId = pid };
+                chains[chain] = data = new PresentMonProcessData
+                    { Application = app, ProcessId = pid, DisplayColumns = displayColumns };
 
             data.RecordInterval(TryNum(f, iFrame, out var ft) ? ft : null);
             string? mode = iMode >= 0 && iMode < f.Count && f[iMode].Length > 0 && f[iMode] != "NA" ? f[iMode] : null;
             if (mode is not null) data.PresentModes[mode] = data.PresentModes.GetValueOrDefault(mode) + 1;
             if (TryNum(f, iPc, out var pc) && pc > 0) data.PcLatencyMs.Add(pc);
-            if (TryNum(f, iDisp, out var dl) && dl > 0) data.DisplayLatencyMs.Add(dl);
+            // В старом CSV с Dropped только однозначный 0 допускает данные о показе.
+            // Отсутствие/неясность показа не отменяет сам вызов Present().
+            bool mayHaveDisplayed = !hasDropped
+                || (iDropped >= 0 && iDropped < f.Count && f[iDropped].Trim() == "0");
+            double frameStart = 0, presentCall = 0;
+            if (mayHaveDisplayed)
+            {
+                if (TryNum(f, iFrameStart, out frameStart) && frameStart is > 0 and < double.PositiveInfinity)
+                    data.FrameStartToDisplayMs.Add(frameStart);
+                if (TryNum(f, iPresentCall, out presentCall) && presentCall is > 0 and < double.PositiveInfinity)
+                    data.PresentCallToDisplayMs.Add(presentCall);
+            }
 
             // Записываем в том же порядке, в каком пригодные интервалы попадают в замер.
             if (hasMetadata && ft is > 0 and < double.PositiveInfinity)
@@ -140,7 +186,7 @@ public static class PresentMonCsv
                     else if (modeNames.TryGetValue(mode, out var shared)) mode = shared;
                     else modeNames.Add(mode); // Не храним отдельную копию строки для каждого кадра.
                 }
-                data.RecordMetadata(ft, mode, pc, dl);
+                data.RecordMetadata(ft, mode, pc, frameStart, presentCall);
             }
         }
         // Для автоопределения сохраняем прежний порядок процессов по общему числу

@@ -2,6 +2,9 @@
   <PropertyGroup>
     <RootNamespace>Opti.ViewModels</RootNamespace>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(DevBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);DEV</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Opti.Workflow\Opti.Workflow.csproj" />
   </ItemGroup>

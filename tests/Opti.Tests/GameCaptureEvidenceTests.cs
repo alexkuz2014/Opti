@@ -110,7 +110,7 @@ public sealed class GameCaptureEvidenceTests
     [Fact]
     public void PresentMon_AutoIgnoresSystemProcessAndKeepsNumericMetadataSerializable()
     {
-        const string header = "Application,ProcessID,MsBetweenPresents,MsPCLatency,MsDisplayLatency\n";
+        const string header = "Application,ProcessID,MsBetweenPresents,MsPCLatency,DisplayLatency\n";
         var csv = header + string.Concat(Enumerable.Repeat("C:\\Windows\\dwm.exe,3,5,7,8\n", 2500))
             + string.Concat(Enumerable.Repeat("game.render.exe,2,10,1e500,8\n", 1200))
             + "game.render.exe,2,1e500,1e500,8\n";
@@ -118,7 +118,7 @@ public sealed class GameCaptureEvidenceTests
             PresentMonCsv.Parse(new StringReader(csv)), Conditions);
         Assert.Equal("game.render", run.Conditions.ProcessName);
         Assert.Null(run.AvgPcLatencyMs);
-        Assert.Equal(8, run.AvgDisplayLatencyMs);
+        Assert.Equal(8, run.AvgFrameStartToDisplayMs);
         Assert.Equal(10, run.DurationSec);
         Assert.False(run.IsReliable);
         Assert.Contains(run.Warnings, w => w.Contains("интервалы"));

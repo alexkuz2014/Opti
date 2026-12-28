@@ -296,9 +296,9 @@
                     <StackPanel>
                         <TextBlock Text="Копия для передачи" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
                         <TextBlock x:Name="CopyScope" Style="{StaticResource ComparisonReading}" Margin="0,4,0,8"
-                                   Text="В копии нет путей, ссылок, заметок и текста журнала. Она не анонимна: модели устройств и замеры остаются. Файл сохраняется на компьютере без отправки."/>
+                                   Text="В копии нет путей, ссылок, заметок и текста журнала. Она не анонимна: модели устройств и замеры могут остаться. Перед сохранением увидите список полей. Opti не отправляет файл."/>
                         <StackPanel Style="{StaticResource ComparisonActions}">
-                            <Button HorizontalAlignment="Left" Content="Сохранить сокращённый HTML" Command="{Binding ExportRedactedHtmlCommand}"
+                            <Button HorizontalAlignment="Left" Content="Предпросмотр сокращённой копии…" Command="{Binding ExportRedactedHtmlCommand}"
                                     AutomationProperties.HelpText="{Binding ElementName=CopyScope, Path=Text}" FocusVisualStyle="{StaticResource FocusRing}"/>
                             <Button Style="{StaticResource LinkButton}" Content="{Binding RevealCopyText}" Command="{Binding RevealRedactedCopyCommand}"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="{Binding RevealCopyText, Converter={StaticResource StrToVis}}"/>

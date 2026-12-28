@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Windows;
+using Microsoft.Win32;
 using Opti.Analysis;
 using Opti.Core.Fixes;
 using Opti.Fixes.Backends;
 using Opti.Fixes.Journal;
 using Opti.Fixes.Services;
+using Opti.Measure.Capture;
 using Opti.ViewModels;
 using Opti.Workflow;
 using Opti.Workflow.Cleanup;
@@ -15,7 +17,19 @@ namespace Opti.App.Services;
 
 /// <summary>Реализация сервисов для Windows: реальные коллекторы, реестр/BCD/powercfg, журнал SQLite, планировщик.</summary>
 public sealed class WindowsAppServices : IAppServices, IDisposable
+#if DEV
+    , IDevShareCompletionSink
+#endif
 {
+#if DEV
+    internal DevShareSession? DevShare { get; set; }
+    void IDevShareCompletionSink.AnalysisCompleted(AnalysisResult result) => DevShare?.AnalysisCompleted(result);
+    void IDevShareCompletionSink.MeasurementCompleted(IReadOnlyList<Opti.Measure.Stats.MeasurementRun> runs) => DevShare?.MeasurementCompleted(runs);
+    void IDevShareCompletionSink.ActionCompleted(ApplyReport result) => DevShare?.ActionCompleted(result);
+    void IDevShareCompletionSink.RollbackCompleted(RollbackReport result) => DevShare?.RollbackCompleted(result);
+    void IDevShareCompletionSink.SystemObservationCompleted(Opti.Workflow.Game.StutterResult result) => DevShare?.SystemObservationCompleted(result);
+    void IDevShareCompletionSink.SyntheticDemoCompleted(Opti.Workflow.Stutter.AntiStutterLabResult result) => DevShare?.SyntheticDemoCompleted(result);
+#endif
     private readonly SqliteChangeJournal _journal;
 
     public WindowsAppServices()
@@ -39,7 +53,9 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Opti.Native.CpuSetTopology? ReadCpuSetTopology() => Opti.Native.CpuSetTopologyNative.Read();
     public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; } = new Opti.Analysis.Collectors.WmiStutterSampler();
     public Opti.Core.Stutter.IStallProbe? StallProbe { get; } = new Opti.Measure.Capture.SpinStallProbe();
-    public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) => Task.Run<Opti.Core.Profile.DpcLatencyInfo?>(() =>
+    public string? DpcCaptureUnavailableReason => LegacyEtwPolicy.DpcUnavailableReason;
+    public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) =>
+        LegacyEtwPolicy.IsBlocked ? Task.FromResult<Opti.Core.Profile.DpcLatencyInfo?>(null) : Task.Run<Opti.Core.Profile.DpcLatencyInfo?>(() =>
     {
         try { return Opti.Measure.Capture.EtwDpcCapture.Run(duration, ct); }
         catch { return null; }   // нет прав администратора
@@ -58,7 +74,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public void KeepAwake(bool on) => SetThreadExecutionState(on ? 0x80000000u | 0x00000001u | 0x00000002u : 0x80000000u);
     public void CopyText(string text) => System.Windows.Clipboard.SetText(text);
     public Opti.Workflow.Game.IProcessControl? Processes { get; } = new Opti.Workflow.Game.SystemProcessControl();
-    public int AnalysisStepCount => SystemAnalyzer.DefaultCollectors(null, Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null).Count;
+    public int AnalysisStepCount => OrdinaryAnalysis.CreateCollectors(Settings).Count;
 
     public OptiSettings Settings { get; }
     public IChangeJournal Journal => _journal;
@@ -72,20 +88,19 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct) =>
         Task.Run(() =>
         {
-            var result = SystemAnalyzer.Collect(SystemAnalyzer.DefaultCollectors(Settings.ObsConfigDir,
-                Settings.NetworkCheckInAnalysis ? Settings.NetworkTarget : null), progress.Report, ct);
-#if DEV
-            Opti.App.Services.DevExport.OnAnalysis(result);
-#endif
+            var result = SystemAnalyzer.Collect(OrdinaryAnalysis.CreateCollectors(Settings), progress.Report, ct);
             return result;
         }, ct);
 
     public bool IsModeAvailable(MeasureMode mode) => mode switch
     {
         MeasureMode.Synthetic => SyntheticRunner.Locate() is not null,
-        MeasureMode.Game => true,
+        MeasureMode.Game => !LegacyEtwPolicy.IsBlocked,
         _ => false,
     };
+
+    public string? MeasureModeUnavailableReason(MeasureMode mode) =>
+        mode == MeasureMode.Game ? LegacyEtwPolicy.PresentUnavailableReason : null;
 
     public IMeasureRunner CreateRunner(MeasureMode mode) => MeasureRunnerFactory.Create(mode, Settings);
 
@@ -106,6 +121,21 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Task<bool> ConfirmAsync(string title, string message) =>
         Task.FromResult(MessageBox.Show(Application.Current.MainWindow, message, title,
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+
+    public string? ChooseStuttometerReport()
+    {
+        if (Application.Current?.MainWindow is not { IsLoaded: true } owner) return null;
+        var dialog = new OpenFileDialog
+        {
+            Title = "Открыть отчёт Stuttometer",
+            Filter = "Отчёты JSON (*.json)|*.json",
+            Multiselect = false,
+            CheckFileExists = true,
+            DereferenceLinks = false,
+            AddToRecent = false,
+        };
+        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+    }
 
     public Task<UpdateInfo?> CheckForUpdatesAsync() => UpdateChecker.CheckAsync(AppVersion);
 

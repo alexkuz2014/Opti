@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Opti.AntiStutterCapture.Experimental</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Opti.AntiStutterCapture.Experimental.Tests" />
+  </ItemGroup>
+</Project>

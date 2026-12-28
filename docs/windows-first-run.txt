@@ -4,24 +4,41 @@ Opti | Первый запуск в тестовой Windows
 Используйте одноразовую тестовую виртуальную машину (ВМ) с чистой Windows 10/11
 x64 без старых данных Opti. Сделайте снимок ВМ. Не запускайте на основном ПК.
 
-1. Берите архив только из доверенного источника. Если у вас есть отдельная
-контрольная сумма архива, сначала сверьте её. Хеш внутри архива помогает
-обнаружить повреждение файла, но не подтверждает издателя. Распакуйте архив
-в отдельную папку. Не открывайте Opti.exe двойным щелчком.
+1. Скачивайте файлы только из доверенного источника. Если у вас архив и
+для него опубликована отдельная контрольная сумма, сначала сверьте её,
+затем распакуйте архив в отдельную папку. Если файлы выложены отдельно,
+скачайте Opti.exe и соответствующий SHA256SUMS.txt из одного релиза в одну
+папку. Хеш помогает обнаружить повреждение файла, но не подтверждает
+издателя. Не открывайте Opti.exe двойным щелчком.
 
 2. В тестовой ВМ откройте PowerShell в папке с Opti.exe и SHA256SUMS.txt.
 Даже для скрытого запуска Opti нужны права администратора. Если вы отменили
 запрос UAC или Windows заблокировала запуск, остановитесь. Не обходите защиту.
 
-Вставьте в PowerShell блок целиком, от & { до последней }. Он сверит SHA-256
-файла и запустит только проверку интерфейса. После запуска ждёт до 30 секунд.
+Вставьте в PowerShell блок целиком, от & { до последней }. Он найдёт в
+SHA256SUMS.txt контрольную сумму именно Opti.exe, даже если в списке есть
+другие файлы. Если сумма отсутствует, повторяется или не совпадает, Opti
+не запустится. После сверки блок запустит только проверку интерфейса и
+будет ждать до 30 секунд.
 
 & {
     $ErrorActionPreference = 'Stop'
+    # SHA-256 verification begin
+    $seen = @{}
+    $expected = $null
+    foreach ($line in (Get-Content -LiteralPath '.\SHA256SUMS.txt' -Encoding UTF8)) {
+        $entry = [regex]::Match($line, '\A([0-9A-Fa-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])\z')
+        if (-not $entry.Success) { throw 'STOP: invalid SHA-256 manifest line' }
+        $name = $entry.Groups[2].Value
+        if ($seen.ContainsKey($name)) { throw 'STOP: duplicate SHA-256 filename' }
+        $seen[$name] = $true
+        if ($name -ceq 'Opti.exe') { $expected = $entry.Groups[1].Value }
+    }
+    if ($null -eq $expected) { throw 'STOP: missing Opti.exe checksum' }
     $exe = (Get-Item -LiteralPath '.\Opti.exe').FullName
     $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-    $line = (Get-Content -LiteralPath '.\SHA256SUMS.txt' -Raw).Trim()
-    if ($hash -notmatch '^[0-9a-f]{64}$' -or $line -ine "$hash  Opti.exe") { throw 'STOP: SHA-256' }
+    if ($hash -ine $expected) { throw 'STOP: SHA-256 mismatch (Opti.exe)' }
+    # SHA-256 verification end
     $p = Start-Process -FilePath $exe -ArgumentList '--smoke-ui' -PassThru
     try {
         if (-not $p.WaitForExit(30000)) { throw 'STOP: timeout' }

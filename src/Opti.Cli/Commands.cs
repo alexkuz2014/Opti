@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Opti.Analysis;
 using Opti.Analysis.Detectors;
 using Opti.Core.Fixes;
@@ -35,6 +36,11 @@ internal static class Commands
               plan     --goal <цель> [--profile profile.json]                План и точный список изменений (сухой прогон)
               measure  [--mode game|synthetic|presentmon] [--phase before|after] [--runs 3] [--duration 60] [--warmup 10]
                        [--process game.exe] [--out file.json]                Замер (в текущую сессию или в файл)
+              presentmon-evidence <file.csv>                                 Чтение CSV --v2_metrics в JSON, без замера и сравнения
+              stutter-import <report.json>                                   Краткая сводка Stuttometer, только чтение
+              stutter-demo <game|app|pc>                                     Синтетический пример диагностики, не замер
+              stutter-trial-demo <improved|unchanged|incomplete|conflict|cancelled>  Пробное изменение только в симуляции
+              stutter-events <report.ndjson>                                Краткая сводка событий v3, только чтение
               apply    [--goal <цель>] [--fix ID,ID] [--option ID:key=value] [--yes] [--reboot]
               compare  [before.json after.json] [--html out.html]           Сравнение (сессии или двух файлов)
                        [--require-evidence]                                  Код 3, если нельзя вынести вердикт (отчёт всё равно сохраняется)
@@ -52,6 +58,11 @@ internal static class Commands
             Цели: latency (мин. задержка), smooth (плавность), fps (макс. FPS), stream (стрим/запись), quiet (тихо и холодно).
             Данные: {OptiPaths.DataDir}
             """);
+        if (LegacyEtwPolicy.IsBlocked)
+        {
+            Console.WriteLine(LegacyEtwPolicy.DpcUnavailableReason);
+            Console.WriteLine(LegacyEtwPolicy.PresentUnavailableReason);
+        }
         return 0;
     }
 
@@ -77,6 +88,22 @@ internal static class Commands
         var x => throw new ArgumentException($"Неизвестный режим замера «{x}». Варианты: game, synthetic, presentmon."),
     };
 
+    // Known blocked CLI modes refuse before migration/host setup or prompts. Saved-session modes are checked again at the measurement boundary.
+    internal static void PreflightLegacyEtw(Args a)
+    {
+        if (!LegacyEtwPolicy.IsBlocked) return;
+        if (a.Command == "latency") LegacyEtwPolicy.RequireDpcAllowed();
+        if ((a.Command is "run" or "measure" or "ab") && a.Has("mode"))
+            RequireLegacyMeasureAllowed(ParseMode(a.Get("mode"), MeasureMode.Game));
+        if (a.Command == "measure" && !a.Has("mode") && a.Get("out") is not null)
+            RequireLegacyMeasureAllowed(MeasureMode.Game);
+    }
+
+    private static void RequireLegacyMeasureAllowed(MeasureMode mode)
+    {
+        if (mode == MeasureMode.Game) LegacyEtwPolicy.RequirePresentAllowed();
+    }
+
     private static void RequireWindows(string what)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(what + " возможно только в Windows.");
@@ -92,13 +119,21 @@ internal static class Commands
 
     private static MeasureMode AskMode(Args a)
     {
-        if (a.Get("mode") is { } m) return ParseMode(m, MeasureMode.Game);
+        if (a.Get("mode") is { } m)
+        {
+            var requested = ParseMode(m, MeasureMode.Game);
+            RequireLegacyMeasureAllowed(requested);
+            return requested;
+        }
         bool bench = OperatingSystem.IsWindows() && SyntheticRunner.Locate() is not null;
         Console.WriteLine("\nКак замерять:\n  1 — в реальной игре (вы запускаете игру, программа пишет кадры)" +
                           (bench ? "\n  2 — синтетический тест Opti (полностью воспроизводимо, без игры)" : "") +
                           "\n  3 — через PresentMon (если установлен: + режим вывода и задержка)");
-        Console.Write("Выберите [1–3, Enter — 1]: ");
-        return Console.ReadLine()?.Trim() switch { "2" when bench => MeasureMode.Synthetic, "3" => MeasureMode.PresentMon, _ => MeasureMode.Game };
+        if (LegacyEtwPolicy.PresentUnavailableReason is { } reason) Console.WriteLine(reason + " Автоматической замены теста не будет.");
+        Console.Write(LegacyEtwPolicy.IsBlocked ? "Выберите доступный источник: " : "Выберите [1–3, Enter — 1]: ");
+        var selected = Console.ReadLine()?.Trim() switch { "2" when bench => MeasureMode.Synthetic, "3" => MeasureMode.PresentMon, _ => MeasureMode.Game };
+        RequireLegacyMeasureAllowed(selected);
+        return selected;
     }
 
     // После перезагрузки resume не получает аргументы исходного запуска. Повторяем только
@@ -125,6 +160,7 @@ internal static class Commands
     internal static async Task<List<MeasurementRun>> MeasureSeries(OptiSettings settings, MeasureMode mode, string labelPrefix, Args a, string? process,
         IReadOnlyList<MeasurementRun>? baseline = null)
     {
+        RequireLegacyMeasureAllowed(mode);
         RequireWindows("Замер");
         var runner = MeasureRunnerFactory.Create(mode, settings);
         int runs = a.GetInt("runs", settings.MeasureRuns), duration = a.GetInt("duration", settings.MeasureDurationSec),
@@ -266,8 +302,10 @@ internal static class Commands
         var goal = AskGoal(a, host.Settings);
         var analysis = AnalysisLoader.LoadOrCollect(a);
         Output.PrintFindings(analysis.Findings);
+        // In the guarded build a refused source must not start a new optimization session.
+        MeasureMode? checkedMode = LegacyEtwPolicy.IsBlocked ? AskMode(a) : null;
         var s = wf.StartSession(analysis, goal);
-        s.MeasureMode = AskMode(a);
+        s.MeasureMode = checkedMode ?? AskMode(a);
         wf.Store.Save(s);
 
         Output.Header("Шаг 1. Замер «ДО»");
@@ -371,6 +409,7 @@ internal static class Commands
                 Console.WriteLine($"Отчёт: {WriteReport(host, s, null)}");
                 return 3;
             }
+            RequireLegacyMeasureAllowed(s.MeasureMode);
             Output.Header("Шаг 4. Замер «ПОСЛЕ» — повторите прежние условия");
             var recorded = await MeasureSeries(host.Settings, s.MeasureMode, "после", a, s.GameProcess, s.Before);
             if (recorded.Count == 0)
@@ -472,7 +511,9 @@ internal static class Commands
         using var host = new CliHost();
         var wf = host.Workflow;
         var s = SessionForWork(host, a);
-        s.MeasureMode = ParseMode(a.Get("mode"), SyntheticRunner.Locate() is not null ? MeasureMode.Synthetic : MeasureMode.Game);
+        var mode = ParseMode(a.Get("mode"), SyntheticRunner.Locate() is not null ? MeasureMode.Synthetic : MeasureMode.Game);
+        RequireLegacyMeasureAllowed(mode);
+        s.MeasureMode = mode;
         var ab = wf.StartAb(s, fixId, a.Get("variant"));
         Output.Header($"A/B: {ab.VariantB}");
         Console.WriteLine("Вариант A — текущее состояние, вариант B — с изменением. Останется тот, что достоверно лучше; при равенстве — исходный.");
@@ -495,6 +536,7 @@ internal static class Commands
     private static async Task<int> ContinueAb(CliHost host, TuneSession s, Args a)
     {
         if (s.ResumeSuppressedByRollback) return PauseForRollbackReview();
+        RequireLegacyMeasureAllowed(s.MeasureMode); // Do not advance an unfinished A/B into an unavailable capture.
         var wf = host.Workflow;
         int notesBeforeResume = s.Notes.Count;
         if (s.AbTests.Any(x => x.Phase == AbPhase.AwaitRebootB) && !wf.ResumeAbIfRebooted(s))
@@ -521,7 +563,14 @@ internal static class Commands
     public static int Analyze(Args a)
     {
         var result = AnalysisLoader.LoadOrCollect(a);
-        if (a.Get("dpc") is { } dpc && OperatingSystem.IsWindows())
+        if (a.Has("dpc") && LegacyEtwPolicy.DpcUnavailableReason is { } dpcReason)
+        {
+            // Preserve the ordinary analysis but never present an older DPC value as a fresh recording.
+            result.Profile.Dpc = null;
+            result.Profile.CollectorErrors.Add("Дополнительная запись DPC/ISR: " + dpcReason);
+            Console.WriteLine(dpcReason);
+        }
+        else if (a.Get("dpc") is { } dpc && OperatingSystem.IsWindows())
         {
             Console.WriteLine($"Тест DPC/ISR {dpc} с — не нагружайте компьютер…");
             result.Profile.Dpc = null;
@@ -725,12 +774,53 @@ internal static class Commands
         return map;
     }
 
+    public static int PresentMonEvidence(string[] argv)
+    {
+        if (argv.Length != 2 || argv[1].StartsWith("--", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("Использование: opti-cli presentmon-evidence <file.csv>");
+            return 2;
+        }
+
+        PresentMonV2Evidence evidence;
+        try
+        {
+            static bool Unc(string p) => p.StartsWith(@"\\", StringComparison.Ordinal)
+                || p.StartsWith("//", StringComparison.Ordinal);
+            if (Unc(argv[1]) || argv[1].Contains("://", StringComparison.Ordinal))
+                throw new InvalidDataException("Выберите локальный CSV, не сетевой путь или URL.");
+            var path = Path.GetFullPath(argv[1]);
+            if (Unc(path) || (OperatingSystem.IsWindows() && Path.GetPathRoot(path) is { } root
+                && new DriveInfo(root).DriveType == DriveType.Network))
+                throw new InvalidDataException("Выберите локальный CSV, не сетевой путь.");
+
+            using var input = File.OpenRead(path);
+            if (input.Length > PresentMonV2Csv.MaxFileBytes)
+                throw new InvalidDataException("CSV больше 32 МиБ. Выберите более короткую запись.");
+            using var reader = new StreamReader(input);
+            evidence = PresentMonV2Csv.Parse(reader);
+        }
+        catch (InvalidDataException ex)
+        {
+            Console.Error.WriteLine("Ошибка: " + ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Console.Error.WriteLine("Ошибка: не удалось прочитать локальный CSV.");
+            return 2;
+        }
+
+        Console.WriteLine(OptiJson.Serialize(evidence));
+        return 0;
+    }
+
     public static int Compare(Args a)
     {
         if (a.Positional.Count >= 2)
         {
-            var before = OptiJson.Deserialize<List<MeasurementRun>>(File.ReadAllText(a.Positional[0]));
-            var after = OptiJson.Deserialize<List<MeasurementRun>>(File.ReadAllText(a.Positional[1]));
+            var before = ReadComparisonRuns(a.Positional[0]);
+            var after = ReadComparisonRuns(a.Positional[1]);
             var result = new Comparer().Compare(before, after);
             Output.Header("Сравнение «до / после»");
             PrintComparison(result);
@@ -762,6 +852,15 @@ internal static class Commands
             if (rollback.RequiresReview) return 3;
         }
         return CompareExit(a, cmp.Result);
+    }
+
+    private static List<MeasurementRun> ReadComparisonRuns(string path)
+    {
+        try { return OptiJson.Deserialize<List<MeasurementRun>>(File.ReadAllText(path)); }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("Сравнение принимает JSON-массив замеров Opti. CSV и JSON presentmon-evidence для сравнения не подходят.", ex);
+        }
     }
 
     private static int CompareExit(Args a, ComparisonResult result) =>
@@ -919,6 +1018,7 @@ internal static class Commands
 
     public static int Latency(Args a)
     {
+        LegacyEtwPolicy.RequireDpcAllowed();
         RequireWindows("Тест DPC/ISR");
         int seconds = a.GetInt("seconds", 60);
         Console.WriteLine($"Тест задержки системы, {seconds} с. Не запускайте тяжёлые программы.");

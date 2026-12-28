@@ -95,6 +95,7 @@ public sealed class SettingsDraftTests : IDisposable
     public void DiscardResetsOnlyDraftAndDoesNotCreateOrWriteAFile()
     {
         var svc = Services();
+        svc.Settings.NetworkCheckInAnalysis = true;
         var form = new MainViewModel(svc).SettingsPage;
         var display = form.ExcludedFixes.Single(x => x.Name == FixIds.DisplayMaxHz);
         Assert.False(form.HasChanges);
@@ -127,6 +128,7 @@ public sealed class SettingsDraftTests : IDisposable
     public void InvalidFieldBlocksEntireSaveUntilCorrected(string field, string input, string hint)
     {
         var svc = Services();
+        svc.Settings.NetworkCheckInAnalysis = true;
         var form = new MainViewModel(svc).SettingsPage;
         form.NetworkCheckInAnalysis = false;
         if (field == "synthetic") form.SyntheticDurationText = input;
@@ -156,6 +158,7 @@ public sealed class SettingsDraftTests : IDisposable
     public async Task ManualUpdateIsIndependentOfDraftAndCommittedNetworkSettings()
     {
         var svc = Services();
+        svc.Settings.NetworkCheckInAnalysis = true;
         var main = new MainViewModel(svc);
         var form = main.SettingsPage;
         var active = form.ActiveChecks;

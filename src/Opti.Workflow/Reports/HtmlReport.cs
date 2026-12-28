@@ -24,6 +24,9 @@ public sealed class ReportData
     public bool RedactPersonalData { get; init; }
 }
 
+/// <summary>Один сокращённый HTML и список включённых полей из того же снимка, без значений.</summary>
+public sealed record ShortReportPreview(string Html, string IncludedFields);
+
 /// <summary>Самодостаточный HTML-отчёт (один файл, без внешних ресурсов), светлая и тёмная темы.</summary>
 public static class HtmlReport
 {
@@ -32,14 +35,23 @@ public static class HtmlReport
     private static string E(string? s) => WebUtility.HtmlEncode(s ?? "");
     private static string F(double v, string fmt = "0.#") => !double.IsFinite(v) ? "—" : v.ToString(fmt, CultureInfo.GetCultureInfo("ru-RU"));
 
-    public static string Build(ReportData d)
+    public static string Build(ReportData d) => Build(d, d.RedactPersonalData, null);
+
+    public static ShortReportPreview BuildShortPreview(ReportData d)
+    {
+        var fields = new List<string>();
+        var html = Build(d, true, fields);
+        return new(html, string.Join("\n", fields.Select(field => "• " + field)));
+    }
+
+    private static string Build(ReportData d, bool shortCopy, List<string>? previewFields)
     {
         var s = d.Session;
         var sb = new StringBuilder();
         sb.Append("<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
         sb.Append($"<title>Отчёт Opti</title><style>{Css}</style></head><body><main>");
 
-        if (d.RedactPersonalData) return BuildRedacted(d, sb);
+        if (shortCopy) return BuildRedacted(d, sb, previewFields);
 
         // ---------- Шапка ----------
         var (limit, intervals) = Evidence(d);
@@ -173,7 +185,7 @@ public static class HtmlReport
     /// Независимый список разрешённых полей. Не фильтруем готовый HTML: пути и имена
     /// встречаются также в ссылках, заголовках SVG, журнале и произвольном тексте.
     /// </summary>
-    private static string BuildRedacted(ReportData d, StringBuilder sb)
+    private static string BuildRedacted(ReportData d, StringBuilder sb, List<string>? previewFields)
     {
         var s = d.Session;
         sb.Append("<header><div><h1>Отчёт Opti · сокращённая версия</h1>");
@@ -182,9 +194,12 @@ public static class HtmlReport
         if (s.Profile is { } p)
         {
             sb.Append("<section><h2>Профиль ПК</h2><table class=\"kv\"><tbody>");
+            var profileFields = previewFields is null ? null : new List<string>();
             void Row(string key, string? value)
             {
-                if (!string.IsNullOrWhiteSpace(value)) sb.Append($"<tr><th>{E(key)}</th><td>{E(value)}</td></tr>");
+                if (string.IsNullOrWhiteSpace(value)) return;
+                sb.Append($"<tr><th>{E(key)}</th><td>{E(value)}</td></tr>");
+                profileFields?.Add(key);
             }
             Row("Устройство", $"{ShareProfileFields.Model(p.Device.Manufacturer, p.Label)} {ShareProfileFields.Model(p.Device.Model, p.Label)}".Trim());
             if (p.Os.Build > 0) Row("Windows", $"сборка {p.Os.Build}.{p.Os.Ubr}");
@@ -194,30 +209,53 @@ public static class HtmlReport
             foreach (var screen in p.Displays) Row("Экран", DisplayMode(screen));
             if (p.Memory.TotalMb > 0) Row("Память", $"{F(p.Memory.TotalMb / 1024.0)} ГБ");
             sb.Append("</tbody></table></section>");
+            if (profileFields is { Count: > 0 })
+                previewFields?.Add("Профиль ПК: " + string.Join(", ", profileFields.Distinct()));
         }
 
         sb.Append("<section><h2>Диагностика</h2>");
         AppendCoverage(sb, s);
+        var diagnosticFields = previewFields is null ? null : new List<string> { "полнота и число находок" };
         if (d.Changes.Count > 0)
+        {
             sb.Append($"<p>Записей об изменениях: {d.Changes.Count}. Снято с учёта: {d.Changes.Count(c => c.RolledBack)}.</p>");
-        if (s.FailedFixes.Count > 0) sb.Append($"<p class=\"warn\">Не подтверждено исправлений: {s.FailedFixes.Count}.</p>");
+            diagnosticFields?.Add("число записей журнала и снятых с учёта записей");
+        }
+        if (s.FailedFixes.Count > 0)
+        {
+            sb.Append($"<p class=\"warn\">Не подтверждено исправлений: {s.FailedFixes.Count}.</p>");
+            diagnosticFields?.Add("число неподтверждённых исправлений");
+        }
         if (s.PostReboot is { } pr)
+        {
             sb.Append($"<p>После перезагрузки подтверждено: {pr.Verified}, не применилось: {pr.NotApplied.Count}, ошибок проверки: {pr.ReadErrors.Count}, сбоев системы: {pr.Crashes.Count}.</p>");
+            diagnosticFields?.Add("счётчики проверки после перезапуска");
+        }
         sb.Append("</section>");
+        if (diagnosticFields is not null)
+            previewFields?.Add("Диагностика: " + string.Join(", ", diagnosticFields));
 
         var (limit, intervals) = Evidence(d);
+        int startOfEvidence = sb.Length;
         AppendEvidence(sb, d, limit, intervals);
+        if (sb.Length > startOfEvidence) previewFields?.Add("Статус проверки и ограничения выводов");
         if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
         {
             sb.Append("<section><h2>Сравнение «до / после»</h2>");
             sb.Append("<div class=\"cards\">");
+            var metricFields = previewFields is null ? null : new List<string>();
             foreach (var m in cmp.Metrics)
             {
                 // Имена и единицы из входного отчёта могут содержать произвольный текст.
                 if (Metrics.All.FirstOrDefault(item => item.Id == m.Metric.Id) is { } def)
+                {
                     AppendMetric(sb, m, def, limit is null, intervals);
+                    metricFields?.Add(def.Name);
+                }
             }
             sb.Append("</div></section>");
+            if (metricFields is { Count: > 0 })
+                previewFields?.Add("Показатели «до / после»: " + string.Join(", ", metricFields.Distinct()));
         }
 
         var series = new List<ChartSeries>();
@@ -235,11 +273,18 @@ public static class HtmlReport
             if (Representative(runs.Where(HasFrames).ToList()) is { } plot)
                 series.Add(new ChartSeries($"{label} · прогон №{runs.IndexOf(plot) + 1}", color, plot.FrameTimesMs));
         }
-        if (series.Count > 0) AppendCharts(sb, series);
+        if (s.Before.Count > 0 || s.After.Count > 0)
+            previewFields?.Add("Источники, число прогонов и кадров");
+        if (series.Count > 0)
+        {
+            AppendCharts(sb, series);
+            previewFields?.Add("Графики фреймтайма");
+        }
 
         if (s.AbTests.Count > 0)
         {
             sb.Append("<section><h2>A/B · наблюдения</h2>");
+            previewFields?.Add("A/B: статус, средний FPS и 1 % low");
             for (int i = 0; i < s.AbTests.Count; i++)
             {
                 var ab = s.AbTests[i];
@@ -499,10 +544,19 @@ public static class HtmlReport
 
     private static void AppendLatency(StringBuilder sb, TuneSession s)
     {
+        static bool FromPresentMon(MeasurementRun run) =>
+            string.Equals(run.Source?.Trim(), "PresentMon", StringComparison.OrdinalIgnoreCase);
+        static double? FrameStart(MeasurementRun run) =>
+            FromPresentMon(run) && run.PresentMonDisplayColumns is { DisplayLatency: true } ? run.AvgFrameStartToDisplayMs : null;
+        static double? PresentCall(MeasurementRun run) =>
+            FromPresentMon(run) && run.PresentMonDisplayColumns is { MsUntilDisplayed: true } ? run.AvgPresentCallToDisplayMs : null;
+
         var all = s.Before.Concat(s.After);
         bool pc = all.Any(r => r.AvgPcLatencyMs.HasValue);
-        bool display = all.Any(r => r.AvgDisplayLatencyMs.HasValue);
-        if (!pc && !display) return;
+        bool frameStart = all.Any(r => FrameStart(r).HasValue);
+        bool presentCall = all.Any(r => PresentCall(r).HasValue);
+        bool unclassified = all.Any(r => r.AvgDisplayLatencyMs.HasValue);
+        if (!pc && !frameStart && !presentCall && !unclassified) return;
 
         static string Cell(List<MeasurementRun> runs, Func<MeasurementRun, double?> read)
         {
@@ -514,12 +568,20 @@ public static class HtmlReport
             return $"{value} ({known.Count} из {runs.Count})";
         }
 
-        sb.Append("<section><h2>Оценки задержки</h2><table><thead><tr><th>Показатель</th><th>До</th><th>После</th></tr></thead><tbody>");
-        void Row(string label, Func<MeasurementRun, double?> read) =>
-            sb.Append($"<tr><td>{label}</td><td>{Cell(s.Before, read)}</td><td>{Cell(s.After, read)}</td></tr>");
-        if (pc) Row("Оценка задержки ПК", r => r.AvgPcLatencyMs);
-        if (display) Row("До показа кадра", r => r.AvgDisplayLatencyMs);
-        sb.Append("</tbody></table><p class=\"muted small\">В скобках указано, для скольких прогонов сохранена оценка. Среднее показано, только если она есть во всех прогонах серии. Это отдельные показатели, их нельзя складывать или считать полной задержкой ввода.</p></section>");
+        sb.Append("<section><h2>Оценки задержки</h2>");
+        if (pc || frameStart || presentCall)
+        {
+            sb.Append("<table><thead><tr><th>Показатель</th><th>До</th><th>После</th></tr></thead><tbody>");
+            void Row(string label, Func<MeasurementRun, double?> read) =>
+                sb.Append($"<tr><td>{label}</td><td>{Cell(s.Before, read)}</td><td>{Cell(s.After, read)}</td></tr>");
+            if (pc) Row("Оценка задержки ПК", r => r.AvgPcLatencyMs);
+            if (frameStart) Row("С начала кадра на ЦП до показа", FrameStart);
+            if (presentCall) Row("От вызова Present() до показа", PresentCall);
+            sb.Append("</tbody></table><p class=\"muted small\">В скобках указано, для скольких прогонов сохранена оценка. Среднее показано, только если она есть во всех прогонах серии. Это отдельные показатели, их нельзя складывать или считать полной задержкой ввода.</p>");
+        }
+        if (unclassified)
+            sb.Append("<p class=\"muted small\">В старых записях точка отсчёта неизвестна. Значения сохранены в данных сессии, но не включены в сравнение.</p>");
+        sb.Append("</section>");
     }
 
     private static string Title(ReportData d, string fixId) =>

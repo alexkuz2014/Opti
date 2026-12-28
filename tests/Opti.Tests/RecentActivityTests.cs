@@ -227,6 +227,38 @@ public sealed class RecentActivityTests : IDisposable
         ReadOnly();
     }
 
+    [Theory]
+    [InlineData(true, 0, true, true, "журнал защиты")]
+    [InlineData(false, 0, true, true, "историю Opti")]
+    [InlineData(false, 1, true, true, "знакомой программе")]
+    [InlineData(false, 0, false, false, "Часть данных недоступна")]
+    [InlineData(false, 0, false, true, "нет доступных записей")]
+    public async Task NextStepUsesOnlyObservedSourcesAndDoesNotRunANewAction(bool threats, int journalDayOffset,
+        bool ordinaryEvents, bool programsReadable, string expected)
+    {
+        var vm = Show();
+        if (ordinaryEvents)
+            Add(_clock.Now.AddDays(-journalDayOffset));
+        _services.Read = d => !programsReadable ? null : RecentSoftwareInventory.Inspect(d, d, false,
+            (_, _) => ordinaryEvents ? [new("20260308", "Game")] : []);
+        _services.ReadDefender = d => new(d, true, true, threats ? 1 : 0, 0);
+
+        Assert.Null(vm.NextStep);
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        Assert.True(vm.HasResult);
+        Assert.Contains(expected, vm.NextStep);
+        Assert.DoesNotContain("fixture-private", vm.NextStep);
+        Assert.Equal(1, _services.JournalReads);
+        Assert.Single(_services.Calls);
+        Assert.Single(_services.DefenderCalls);
+        vm.SelectedDay = vm.Days[1];
+        Assert.Null(vm.NextStep);
+        Assert.False(vm.HasResult);
+        Assert.Null(_main.Session);
+        ReadOnly();
+    }
+
     [Fact]
     public async Task ManyProgramsDoNotHideJournalAndDateChangeForgetsResults()
     {

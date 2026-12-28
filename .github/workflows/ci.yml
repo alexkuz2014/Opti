@@ -15,7 +15,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.405
+      - name: Проверка инструкции SHA-256 и привязки smoke к артефакту
+        shell: pwsh
+        run: |
+          ./tests/windows-first-run-checksum.ps1
+          ./tests/windows-smoke-artifact.ps1
       - name: Тесты
         run: dotnet test -c Release --nologo
       - name: Сборка интерфейса и командной строки
@@ -28,4 +33,132 @@ jobs:
           $smokeDir = Join-Path $env:RUNNER_TEMP 'opti-native-smoke'
           dotnet publish src/Opti.App -c Release -r win-x64 -o $smokeDir --nologo
           if ($LASTEXITCODE -ne 0) { throw 'Opti publish failed.' }
-          ./build/windows-ui-smoke.ps1 -Executable (Join-Path $smokeDir 'Opti.exe')
+          $candidate = Join-Path $smokeDir 'Opti.exe'
+          $candidateSha = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
+          ./build/windows-ui-smoke.ps1 -Executable $candidate -ExpectedSha256 $candidateSha
+          $checkoutSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not identify smoke checkout.' }
+          @(
+            '### Windows UI smoke (CI staging only)'
+            "- Checked-out commit: $checkoutSha"
+            "- Opti.exe SHA-256: $candidateSha"
+            "- Windows: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
+            '- Hidden WPF startup/layout. Not a signed release, optimizer run or manual accessibility check.'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+  preview-evidence:
+    # Preserve the existing merge CI above; this separate read-only stage checks actual same-repo PR HEAD.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Preview version selection
+        id: preview
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          "enabled=$($version -ceq '2.2.0-preview')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          python-version: '3.12'
+      - name: Exact PR-head preview (nonpublishing)
+        if: steps.preview.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: ./build/stage-preview.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-preview-stage')
+      - uses: actions/upload-artifact@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          name: opti-preview-evidence-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/opti-preview-stage/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  preview-framework-dependent-evidence:
+    # Only retain a notice-complete test artifact after the other exact acceptance jobs pass.
+    # Other same-repo PRs may produce evidence only; no naked binaries or release approval.
+    needs: [test, preview-evidence]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.test.result == 'success' && needs.preview-evidence.result == 'success'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Preview version selection
+        id: preview
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          "enabled=$($version -ceq '2.2.0-preview')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          python-version: '3.12'
+      - name: Exact PR-head framework-dependent preview (nonpublishing)
+        if: steps.preview.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: ./build/preview-fdd-evidence.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-preview-fdd')
+      - uses: actions/upload-artifact@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          name: opti-preview-fdd-evidence-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/opti-preview-fdd/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Retain the already-tested FDD candidate as notice-complete PR 11 test packages
+        id: retain-test
+        if: >-
+          steps.preview.outputs.enabled == 'true' &&
+          github.repository_id == '1449877776' &&
+          github.event.number == 11 &&
+          github.event.pull_request.head.repo.id == 1449877776 &&
+          github.event.pull_request.base.repo.id == 1449877776 &&
+          github.event.pull_request.head.ref == 'roadmap/2.2.0-preview' &&
+          github.event.pull_request.base.ref == 'main' &&
+          needs.test.result == 'success' && needs.preview-evidence.result == 'success'
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -B build/preview-fdd-release-gate.py retain-ci-test --commit $env:EXPECTED_COMMIT --ci-run $env:GITHUB_RUN_ID --ci-attempt $env:GITHUB_RUN_ATTEMPT --notice-source build/fdd-notice-materials --notice-dir (Join-Path $env:RUNNER_TEMP 'opti-fdd-ci-test-notices') --stage (Join-Path $env:RUNNER_TEMP 'opti-preview-fdd') --reviewed (Join-Path $env:RUNNER_TEMP 'opti-fdd-ci-test-pack')
+          if ($LASTEXITCODE -ne 0) { throw 'Exact notice-complete FDD PR test retention failed.' }
+          'retained=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        id: test-packs
+        if: steps.retain-test.outputs.retained == 'true'
+        with:
+          name: opti-preview-fdd-test-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/opti-fdd-ci-test-pack/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: false
+          retention-days: 7
+      - name: Report exact retained test artifact receipt (not a public release)
+        if: steps.retain-test.outputs.retained == 'true'
+        shell: pwsh
+        env:
+          ARTIFACT_ID: ${{ steps.test-packs.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.test-packs.outputs.artifact-digest }}
+        run: |
+          if ($env:ARTIFACT_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:ARTIFACT_DIGEST -cnotmatch '\A(?:sha256:)?[0-9a-f]{64}\z') { throw 'Missing immutable test artifact identity.' }
+          $receipt = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'opti-fdd-ci-test-pack/release.json') -Raw | ConvertFrom-Json
+          $digest = 'sha256:' + ($env:ARTIFACT_DIGEST -creplace '^sha256:', '')
+          @("Exact FDD test artifact ID: $env:ARTIFACT_ID", "Actions digest: $digest", "Primary ZIP SHA-256: $($receipt.archiveSha256)",
+            'Both actual same-source Windows smoke-tested EXEs are retained only in notice-complete archives. This is a test artifact, not release approval.') >> $env:GITHUB_STEP_SUMMARY

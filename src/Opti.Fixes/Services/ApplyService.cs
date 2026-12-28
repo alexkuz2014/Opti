@@ -2,6 +2,7 @@ using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
+using Opti.Fixes.Journal;
 
 namespace Opti.Fixes.Services;
 
@@ -29,6 +30,11 @@ public sealed class ApplyReport
     public string? RestorePointWarning { get; set; }
     public List<FixApplyResult> Results { get; } = new();
     public bool RebootRequired { get; set; }
+    /// <summary>Чтение подтвердило значение, но сохранение этого доказательства неизвестно.</summary>
+    public int UnrecordedReadbackCount { get; internal set; }
+    public string? ReadbackEvidenceWarning => UnrecordedReadbackCount == 0 ? null
+        : $"Журнал не подтвердил сохранение отметок повторного чтения: {UnrecordedReadbackCount}. "
+        + "Их статус в журнале неизвестен. Не применяйте настройки повторно ради отметки.";
 }
 
 /// <summary>
@@ -49,8 +55,11 @@ public sealed class ApplyService
     }
 
     public ApplyReport Apply(SystemProfile profile, IEnumerable<IFix> fixes, UserGoal goal,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options = null, string? sessionId = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options = null, string? sessionId = null,
+        bool recordReadbackEvidence = false)
     {
+        var evidenceJournal = recordReadbackEvidence && _backends is not Opti.Fixes.Backends.DryRunBackendRegistry
+            ? _journal as SqliteChangeJournal : null;
         var list = fixes.ToList();
         var report = new ApplyReport { SessionId = sessionId ?? DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6] };
         var session = new SessionInfo { SessionId = report.SessionId, Goal = goal.ToString() };
@@ -78,6 +87,7 @@ public sealed class ApplyService
         {
             var opts = options?.GetValueOrDefault(fix.Id);
             var ctx = new ChangeContext(_backends, _journal, report.SessionId, fix.Id, profile, opts);
+            var readbacks = evidenceJournal is null ? null : ctx.TrackVerifiedReadbacks();
             FixApplyResult result;
             try
             {
@@ -96,6 +106,10 @@ public sealed class ApplyService
             {
                 result = Compensate(ctx, ex);
             }
+            // Отметка чтения не часть первоначальной записи настройки и не повод для компенсации.
+            if (evidenceJournal is not null && readbacks is not null && result.Outcome is (FixOutcome.Applied or FixOutcome.Unverified))
+                foreach (var readback in readbacks)
+                    if (!TryRecordReadback(evidenceJournal, readback)) report.UnrecordedReadbackCount++;
             if (fix is PowerSchemePerfFix) powerSwitch = result;
             report.Results.Add(result);
             if (result.Changes.Count > 0 && fix.RequiresReboot) report.RebootRequired = true;
@@ -104,6 +118,7 @@ public sealed class ApplyService
         var notes = new List<string>();
         if (report.RebootRequired) notes.Add("pending-reboot");
         if (report.RestorePointWarning is not null) notes.Add(report.RestorePointWarning);
+        if (report.ReadbackEvidenceWarning is { } evidenceWarning) notes.Add(evidenceWarning);
         notes.AddRange(report.Results.Where(r => r.Outcome == FixOutcome.Unverified || r.CompensationIncomplete)
             .Select(r => $"{r.FixId}: {r.Error}"));
         session.Notes = notes.Count == 0 ? null : string.Join(Environment.NewLine, notes);
@@ -118,6 +133,12 @@ public sealed class ApplyService
                 + rollback + "Не повторяйте применение до проверки записей в «Истории».", ex);
         }
         return report;
+    }
+
+    private static bool TryRecordReadback(SqliteChangeJournal journal, VerifiedPostWriteReadback readback)
+    {
+        try { return journal.TryMarkVerifiedReadback(readback); }
+        catch { return false; } // Не повторяем сохранение или запись настройки и не выдаём отказ за успех.
     }
 
     private FixApplyResult Compensate(ChangeContext ctx, Exception failure)

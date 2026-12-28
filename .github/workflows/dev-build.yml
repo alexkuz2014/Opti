@@ -1,29 +1,30 @@
-name: Dev-сборка
-
-# Ручной запуск: собирает Opti.exe и Opti.Dev.exe (рядом с ним ведётся dev.zip с диагностикой) и кладёт их в артефакты запуска.
+name: Dev preview evidence (no binaries published)
 on:
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  build:
+  evidence:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
-      - name: Тесты
-        run: dotnet test -c Release --nologo
-      - name: Сборка
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact preview evidence
         shell: pwsh
         env:
-          DEV: '1'
-        run: ./build/publish.ps1
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: ./build/stage-preview.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-preview-stage')
       - uses: actions/upload-artifact@v4
         with:
-          name: opti-dev
-          path: |
-            artifacts/Opti.exe
-            artifacts/Opti.Dev.exe
-            artifacts/opti-cli.exe
-            artifacts/SHA256SUMS.txt
+          name: opti-preview-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/opti-preview-stage/evidence/
+          if-no-files-found: error
+          retention-days: 7

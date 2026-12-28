@@ -456,6 +456,9 @@ public sealed partial class HomeViewModel : PageViewModel
             _checkedSession = session;
             Main.Session = session;
             Main.Analysis.Load(session, result.Timings.Select(t => t.Error is null ? null : $"{t.Name}: {t.Error}").OfType<string>().ToList());
+#if DEV
+            DevCompletion.Analysis(Main.Services, result);
+#endif
             if (action == HomeAction.Analyze)
             {
                 Main.Navigate(Main.Analysis);

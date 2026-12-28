@@ -38,6 +38,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
     private TuneWorkflow.RecentPlan? _plan;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(ReviewPlanCommand))] private string? _planSummary;
     [ObservableProperty] private string? _planReceipt;
+    [ObservableProperty] private string? _nextStep;
     [ObservableProperty] private string? _softwareSummary;
     [ObservableProperty] private string? _journalSummary;
     [ObservableProperty] private string? _defenderStatus;
@@ -70,7 +71,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         PlanSummary = PlanReceipt = null;
         HasResult = HasHistory = false;
         Events = [];
-        SoftwareSummary = JournalSummary = DefenderStatus = DefenderSummary = null;
+        NextStep = SoftwareSummary = JournalSummary = DefenderStatus = DefenderSummary = null;
     }
 
     private bool CanHide => IsIdle && HasResult;
@@ -167,6 +168,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
             (DefenderStatus, DefenderSummary) = DescribeDefender(evidence);
             HasHistory = result.Journal.Rows.Count != 0;
             Events = result.Journal.Rows.Concat(result.Software.Rows).OrderByDescending(e => e.Day).ToArray();
+            NextStep = RecommendNextStep(choice.Day, result.Software, result.Journal, evidence);
             HasResult = true;
             _plan = result.Journal.Plan;
             if (_plan is { } plan)
@@ -203,7 +205,29 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         return (status, $"Активных типов угроз по данным Defender: {data.ActiveTypes}. {week} Проверьте журнал защиты.");
     }
 
-    private sealed record SourceResult(string Summary, IReadOnlyList<Event> Rows, TuneWorkflow.RecentPlan? Plan = null);
+    // A recommendation is text only. It never interprets a journal entry or calendar date as a diagnosis.
+    private static string RecommendNextStep(DateOnly selected, SourceResult software, SourceResult journal, DefenderEvidence? defender)
+    {
+        if (defender is { ActiveTypes: > 0 })
+            return "Проверьте журнал защиты в «Безопасности Windows». Opti только прочитал сводку Defender и не запускал сканирование.";
+
+        // Prefer evidence nearest the selected day. A journal entry is easier to inspect when dates tie.
+        var latestChange = journal.Rows.FirstOrDefault()?.Day;
+        var latestProgram = software.Rows.FirstOrDefault()?.Day;
+        if (latestChange is { } change && (latestProgram is null || change >= latestProgram.Value))
+            return "Загляните в историю Opti и посмотрите, какие настройки записаны рядом с выбранной датой. Открытие истории не запускает откат.";
+        if (latestProgram is { } program)
+            return program == selected
+                ? "Сверьте запись о знакомой программе за выбранный день. Если она открыта, сохраните работу, закройте её обычным способом и повторите тот же сценарий. Незнакомый файл не запускайте."
+                : "Сверьте ближайшие даты в списке программ. Дата может означать обновление, а не установку. Незнакомый файл для проверки не запускайте.";
+        if (software.Limited || journal.Limited || defender is null or { ActiveTypes: null or < 0 })
+            return "Часть данных недоступна или неполна. Посмотрите, какой источник не удалось проверить. Пустой список не повод менять настройки.";
+
+        return "За выбранную неделю нет доступных записей о программах и изменениях Opti. Уточните дату начала и повторите проверку, не меняя настройки.";
+    }
+
+    private sealed record SourceResult(string Summary, IReadOnlyList<Event> Rows,
+        TuneWorkflow.RecentPlan? Plan = null, bool Limited = false);
     private static string Shown(int total) => total > Limit ? $" Показано: {Limit} из {total}." : "";
 
     private SourceResult Programs(DateOnly day)
@@ -212,7 +236,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         try { data = _main.Services.ReadRecentSoftware(day); }
         catch { data = null; }
         if (data is null || data.Through != day)
-            return new("Программы: сведения о датах недоступны.", []);
+            return new("Программы: сведения о датах недоступны.", [], Limited: true);
 
         var summary = data.Entries.Count == 0 ? "Программы: нет доступных имён с датой за эту неделю."
             : $"Программы: записей с именем и датой за неделю — {data.Entries.Count}." + Shown(data.Entries.Count);
@@ -222,7 +246,8 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         return new(summary, data.Entries.Take(Limit).Select(e => new Event(e.Day,
             $"{e.Day:dd.MM.yyyy} · Программы", e.Name,
             e.Day == day ? "В день первых задержек. Точное время неизвестно."
-                : $"За {day.DayNumber - e.Day.DayNumber} дн. до выбранной даты.")).ToArray());
+                : $"За {day.DayNumber - e.Day.DayNumber} дн. до выбранной даты.")).ToArray(),
+            Limited: data.Incomplete || data.Undated > 0 || data.HiddenNames > 0);
     }
 
     private SourceResult Changes(DateOnly day, DateTimeOffset now)
@@ -262,8 +287,8 @@ public sealed partial class RecentActivityViewModel : ObservableObject
                 g.Count() == 1 && g.First().Time.EqualsExact(plan.When))) plan = null;
             return new(summary, groups.Take(Limit).Select(g => new Event(g.Key.Day,
                 $"{g.Key.Day:dd.MM.yyyy} · Журнал Opti", Title(g.Key.FixId),
-                $"Записей: {g.Count()}. Последняя в {g.First().Time:HH:mm}. Сейчас снято с учёта: {g.Count(x => x.Row.RolledBack)}.")).ToArray(), plan);
+                $"Записей: {g.Count()}. Последняя в {g.First().Time:HH:mm}. Сейчас снято с учёта: {g.Count(x => x.Row.RolledBack)}.")).ToArray(), plan, Limited: incomplete);
         }
-        catch { return new("Журнал Opti недоступен. Состав изменений неизвестен.", []); }
+        catch { return new("Журнал Opti недоступен. Состав изменений неизвестен.", [], Limited: true); }
     }
 }

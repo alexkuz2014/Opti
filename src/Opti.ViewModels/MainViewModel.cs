@@ -459,6 +459,9 @@ public sealed partial class MainViewModel : ObservableObject
             var fixes = AutoFixes(s);
             _guidedSelection = null;
             var report = await Task.Run(() => Services.Workflow.Apply(s, fixes, Services.ResumeExePath));
+#if DEV
+            DevCompletion.Action(Services, report);
+#endif
             Session = s;
             // Не продолжаем запись и не приписываем эффект неподтверждённым изменениям.
             if (report.Results.Any(ApplyViewModel.NeedsReview))

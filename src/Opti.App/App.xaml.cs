@@ -14,6 +14,9 @@ public partial class App : Application
     private WindowsAppServices? _services;
     private MainViewModel? _vm;
     private GuiInstanceGuard? _guiInstance;
+#if DEV
+    private DevShareSession? _devShare;
+#endif
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -22,6 +25,18 @@ public partial class App : Application
         if (e.Args.Length > 0 && e.Args[0] == "--smoke-ui")
         {
             Shutdown(e.Args.Length == 1 ? SmokeUi() : 2);
+            return;
+        }
+        // Fixture-free package smoke: no hardware, settings, profile, services or caller-supplied path.
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-dev-report")
+        {
+#if DEV
+            var smoke = e.Args.Length == 1 ? DevShareSession.Create(Environment.ProcessPath) : null;
+            smoke?.Startup();
+            Shutdown(smoke?.Saved == true ? 0 : 2);
+#else
+            Shutdown(2);
+#endif
             return;
         }
 
@@ -36,12 +51,27 @@ public partial class App : Application
                 Shutdown(0);
                 return;
             }
+#if DEV
+            _devShare = DevShareSession.Create(Environment.ProcessPath);
+            _devShare?.Startup();
+#endif
             _services = new WindowsAppServices();
+#if DEV
+            _services.DevShare = _devShare;
+#endif
         }
         catch (Exception ex)
         {
+#if DEV
+            _ = ex;
+            _devShare?.StartupFailed();
+            MessageBox.Show("Не удалось запустить Opti DEV. В отчёте используется только общая категория ошибки.\n"
+                + (_devShare?.StatusText ?? "Отчёт DEV недоступен."),
+                "Opti DEV", MessageBoxButton.OK, MessageBoxImage.Error);
+#else
             Log(ex);
             MessageBox.Show("Не удалось запустить Opti: " + ex.Message, "Opti", MessageBoxButton.OK, MessageBoxImage.Error);
+#endif
             Shutdown(1);
             return;
         }
@@ -56,12 +86,22 @@ public partial class App : Application
         var window = new MainWindow { DataContext = vm };
         MainWindow = window;
 #if DEV
-        window.Title = "Opti DEV";
-        Services.DevExport.Start(_services, text => Dispatcher.BeginInvoke(() => window.Title = "Opti DEV — " + text));
+        window.Title = "Opti DEV · " + _services.AppVersion;
+        window.EnableDevReport(_devShare);
 #endif
         window.Show();
         try { await vm.InitializeAsync(); }
-        catch (Exception ex) { Log(ex); vm.ShowMessage("Ошибка при запуске: " + ex.Message, error: true); }
+        catch (Exception ex)
+        {
+#if DEV
+            _ = ex;
+            _devShare?.StartupFailed();
+            vm.ShowMessage("Ошибка при запуске Opti DEV. В отчёте используется только общая категория ошибки.", error: true);
+#else
+            Log(ex);
+            vm.ShowMessage("Ошибка при запуске: " + ex.Message, error: true);
+#endif
+        }
     }
 
     private static int SmokeUi()
@@ -83,6 +123,11 @@ public partial class App : Application
                 element.UpdateLayout();
                 return element.ActualWidth > 0 && element.ActualHeight > 0;
             }
+#if DEV
+            // Render only the empty preview's content; no owner HWND, session, report, service or folder.
+            var preview = new DevSharePreviewWindow(null, null);
+            if (preview.Content is not FrameworkElement previewContent || !Layout(previewContent, viewport)) return 4;
+#endif
 
             return Layout(content, viewport)
                 && Layout(new Views.HomeView(), viewport)
@@ -150,9 +195,6 @@ public partial class App : Application
         try
         {
             _vm?.Game.Shutdown();
-#if DEV
-            Services.DevExport.Write("выход");
-#endif
             _services?.Dispose();
         }
         finally
@@ -164,15 +206,19 @@ public partial class App : Application
 
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        Log(e.Exception);
 #if DEV
-        Services.DevExport.Write("ошибка: " + e.Exception.GetType().Name);
-#endif
+        _devShare?.RuntimeFailed();
+        MessageBox.Show("Непредвиденная ошибка Opti DEV. Исходные данные ошибки не добавляются в отчёт.",
+            "Opti DEV", MessageBoxButton.OK, MessageBoxImage.Error);
+#else
+        Log(e.Exception);
         MessageBox.Show("Непредвиденная ошибка: " + e.Exception.Message + "\n\nПодробности записаны в журнал: " + OptiPaths.LogsDir,
             "Opti", MessageBoxButton.OK, MessageBoxImage.Error);
+#endif
         e.Handled = true;
     }
 
+#if !DEV
     private static void Log(Exception ex)
     {
         try
@@ -182,4 +228,5 @@ public partial class App : Application
         }
         catch { /* журнал недоступен */ }
     }
+#endif
 }

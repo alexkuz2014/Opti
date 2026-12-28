@@ -1,0 +1,2 @@
+# Preserve exact upstream license/NOTICE/manifest bytes across Linux and Windows checkouts.
+* -text -whitespace

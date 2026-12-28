@@ -1,0 +1,643 @@
+{
+  "distribution": "Opti framework-dependent Windows x64",
+  "documents": {
+    "licenses/package/communitytoolkit.mvvm/8.3.2/License.md": {
+      "archivePath": "License.md",
+      "bytes": 1158,
+      "kind": "license",
+      "packageArchiveSha256": "cd8fa2079463ffcaeed31a515b014b14ee8923750507f5c79f1f695a6ad9080b",
+      "sha256": "651997ef19dbb9ecb8dd660dbc86444a65af21f18cfe08daa69bf201cd5cfdfc",
+      "sourceRevision": "5320d4f621e145c60ef4180ea66fe57f12f0f58a",
+      "sourceUrl": "https://www.nuget.org/packages/CommunityToolkit.Mvvm/8.3.2"
+    },
+    "licenses/package/communitytoolkit.mvvm/8.3.2/ThirdPartyNotices.txt": {
+      "archivePath": "ThirdPartyNotices.txt",
+      "bytes": 8600,
+      "kind": "notice",
+      "packageArchiveSha256": "cd8fa2079463ffcaeed31a515b014b14ee8923750507f5c79f1f695a6ad9080b",
+      "sha256": "7774f8b0ab66bfb47ec154ce24a2d6d574febc44a74d940b8a037d1c56756163",
+      "sourceRevision": "5320d4f621e145c60ef4180ea66fe57f12f0f58a",
+      "sourceUrl": "https://www.nuget.org/packages/CommunityToolkit.Mvvm/8.3.2"
+    },
+    "licenses/package/microsoft.netcore.app.host.win-x64/10.0.16/LICENSE.TXT": {
+      "archivePath": "LICENSE.TXT",
+      "bytes": 1139,
+      "kind": "license",
+      "packageArchiveSha256": "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555",
+      "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b",
+      "sourceRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "sourceUrl": "https://www.nuget.org/packages/Microsoft.NETCore.App.Host.win-x64/10.0.16"
+    },
+    "licenses/package/microsoft.netcore.app.host.win-x64/10.0.16/THIRD-PARTY-NOTICES.TXT": {
+      "archivePath": "THIRD-PARTY-NOTICES.TXT",
+      "bytes": 83209,
+      "kind": "notice",
+      "packageArchiveSha256": "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555",
+      "sha256": "30223b42688d7bd349b4dcf0008ee14b4f2364a6a7fc504ee2e4276f873c7e20",
+      "sourceRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "sourceUrl": "https://www.nuget.org/packages/Microsoft.NETCore.App.Host.win-x64/10.0.16"
+    },
+    "licenses/package/sqlitepclraw.lib.e_sqlite3/2.1.14/SQLitePCLRaw.lib.e_sqlite3.nuspec": {
+      "archivePath": "SQLitePCLRaw.lib.e_sqlite3.nuspec",
+      "bytes": 1069,
+      "kind": "exact-package-license-and-copyright-metadata",
+      "packageArchiveSha256": "b7e9e18df72c812df2c4769b6ab685de0447f8080f39c5a28ab11145d79a36f0",
+      "sha256": "add3ac54e9de2712168cf2f35819c383b4c371c53888830e188581ab1a62fbde",
+      "sourceUrl": "https://www.nuget.org/packages/SQLitePCLRaw.lib.e_sqlite3/2.1.14"
+    },
+    "licenses/package/system.diagnostics.eventlog/10.0.0/THIRD-PARTY-NOTICES.TXT": {
+      "archivePath": "THIRD-PARTY-NOTICES.TXT",
+      "bytes": 78041,
+      "kind": "notice",
+      "packageArchiveSha256": "a4dded95df76e85a749f964d8e3cc826f89442bca794e001d2f85cd5aa2ca3a1",
+      "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "sourceUrl": "https://www.nuget.org/packages/System.Diagnostics.EventLog/10.0.0"
+    },
+    "licenses/package/system.management/10.0.0/THIRD-PARTY-NOTICES.TXT": {
+      "archivePath": "THIRD-PARTY-NOTICES.TXT",
+      "bytes": 78041,
+      "kind": "notice",
+      "packageArchiveSha256": "361dca3a5b2fe80c4692b5a21e1bae4db46e222dada75dcdadb07081080ab928",
+      "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "sourceUrl": "https://www.nuget.org/packages/System.Management/10.0.0"
+    },
+    "licenses/supplemental/SQLitePCL.raw/7ff8db4c1b32d74ec19781876915ea9a7937e653/NOTICE.TXT": {
+      "bytes": 1697,
+      "gitBlobSha1": "d728ea62485dc1f4a73fe54bbd73d23aa680d283",
+      "kind": "supplemental-notice",
+      "scope": "Supplemental upstream attribution; not identified as the exact 2.1.14 package notice.",
+      "sha256": "5a1ab2f670f86dd2f8d42e40a8459cc278ca6d5225a7e2a5fa3ea0184396a6d9",
+      "sourceRevision": "7ff8db4c1b32d74ec19781876915ea9a7937e653",
+      "sourceUrl": "https://github.com/ericsink/SQLitePCL.raw/blob/7ff8db4c1b32d74ec19781876915ea9a7937e653/NOTICE.TXT"
+    },
+    "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT": {
+      "bytes": 11358,
+      "gitBlobSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "identicalAdditionalSource": {
+        "gitBlobSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "sourceRevision": "cd2922b8867e4360f0976601414bd24a3ad613d8",
+        "sourceUrl": "https://github.com/ericsink/cb/blob/cd2922b8867e4360f0976601414bd24a3ad613d8/LICENSE.TXT"
+      },
+      "kind": "license",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "sourceRevision": "fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a",
+      "sourceUrl": "https://github.com/ericsink/SQLitePCL.raw/blob/fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a/LICENSE.TXT"
+    },
+    "licenses/upstream/SQLitePCL.raw/2.1.11/NOTICE.TXT": {
+      "bytes": 9756,
+      "gitBlobSha1": "9b4d10b6022750c492749e0b4bb22b0f0e70ef5b",
+      "kind": "notice",
+      "sha256": "485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b",
+      "sourceRevision": "fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a",
+      "sourceUrl": "https://github.com/ericsink/SQLitePCL.raw/blob/fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a/NOTICE.TXT"
+    },
+    "licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt": {
+      "bytes": 1101,
+      "gitBlobSha1": "79650e8328873caf2474c61b58409a8966e40b3f",
+      "kind": "license",
+      "sha256": "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30",
+      "sourceRevision": "33376aa5a460838c8f642d086cb04bf7226cca71",
+      "sourceUrl": "https://github.com/SharpGenTools/SharpGenTools/blob/33376aa5a460838c8f642d086cb04bf7226cca71/LICENSE.txt"
+    },
+    "licenses/upstream/amerkoleci.Vortice.Mathematics/1.7.8/LICENSE": {
+      "bytes": 1090,
+      "gitBlobSha1": "be64e3ef2e11e0663137d98e59cf1a229946b374",
+      "kind": "license",
+      "sha256": "cf72351fa2e9f2eb181af7fd508dd73da1d84ba43575cb98f7af22f26a81af5e",
+      "sourceRevision": "7a17c60476a9672de833b5e5da1f3911498a1b02",
+      "sourceUrl": "https://github.com/amerkoleci/Vortice.Mathematics/blob/7a17c60476a9672de833b5e5da1f3911498a1b02/LICENSE"
+    },
+    "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE": {
+      "bytes": 1090,
+      "gitBlobSha1": "15fd3b8dd0e0f4474555ad0d248ecb68a278b7d1",
+      "kind": "license",
+      "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0",
+      "sourceRevision": "dbf5939aad545cdac890ce6a8ff97f50afcccf6e",
+      "sourceUrl": "https://github.com/amerkoleci/Vortice.Windows/blob/dbf5939aad545cdac890ce6a8ff97f50afcccf6e/LICENSE"
+    },
+    "licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt": {
+      "bytes": 1115,
+      "gitBlobSha1": "a616ed188dfce68ee308f674350ad242d8588c2b",
+      "kind": "license",
+      "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "sourceUrl": "https://github.com/dotnet/dotnet/blob/b0f34d51fccc69fd334253924abd8d6853fad7aa/src/efcore/LICENSE.txt"
+    },
+    "licenses/upstream/dotnet-runtime/10.0.0/LICENSE.TXT": {
+      "bytes": 1116,
+      "gitBlobSha1": "984713a49622a96da110443c15477613bc12656b",
+      "kind": "license",
+      "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "sourceUrl": "https://github.com/dotnet/dotnet/blob/b0f34d51fccc69fd334253924abd8d6853fad7aa/src/runtime/LICENSE.TXT"
+    },
+    "licenses/upstream/dotnet-runtime/10.0.0/THIRD-PARTY-NOTICES.TXT": {
+      "bytes": 76623,
+      "gitBlobSha1": "1e194f3b353a4fa1b369e843975a1e94ba90addc",
+      "kind": "notice",
+      "sha256": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "sourceUrl": "https://github.com/dotnet/dotnet/blob/b0f34d51fccc69fd334253924abd8d6853fad7aa/src/runtime/THIRD-PARTY-NOTICES.TXT"
+    }
+  },
+  "frameworks": [
+    {
+      "name": "Microsoft.NETCore.App",
+      "version": "10.0.0"
+    },
+    {
+      "name": "Microsoft.WindowsDesktop.App",
+      "version": "10.0.0"
+    }
+  ],
+  "packages": [
+    {
+      "appHost": {
+        "archivePath": "runtimes/win-x64/native/apphost.exe",
+        "sha256": "ae8f9f4deaf8ccbcac32d7513062d3847d14a7b46cbd883bd2edd6afa5d49796"
+      },
+      "documents": [
+        {
+          "path": "licenses/package/microsoft.netcore.app.host.win-x64/10.0.16/LICENSE.TXT",
+          "role": "license",
+          "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b"
+        },
+        {
+          "path": "licenses/package/microsoft.netcore.app.host.win-x64/10.0.16/THIRD-PARTY-NOTICES.TXT",
+          "role": "notice",
+          "sha256": "30223b42688d7bd349b4dcf0008ee14b4f2364a6a7fc504ee2e4276f873c7e20"
+        }
+      ],
+      "includedMembers": [],
+      "license": "MIT",
+      "name": "Microsoft.NETCore.App.Host.win-x64",
+      "packageArchiveSha256": "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555",
+      "packageUrl": "https://www.nuget.org/packages/Microsoft.NETCore.App.Host.win-x64/10.0.16",
+      "repositoryUrl": "https://github.com/dotnet/dotnet",
+      "role": "Bundled application host (outside the single-file managed member table).",
+      "sourceRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "version": "10.0.16"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/package/communitytoolkit.mvvm/8.3.2/License.md",
+          "role": "license",
+          "sha256": "651997ef19dbb9ecb8dd660dbc86444a65af21f18cfe08daa69bf201cd5cfdfc"
+        },
+        {
+          "path": "licenses/package/communitytoolkit.mvvm/8.3.2/ThirdPartyNotices.txt",
+          "role": "notice",
+          "sha256": "7774f8b0ab66bfb47ec154ce24a2d6d574febc44a74d940b8a037d1c56756163"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/CommunityToolkit.Mvvm.dll"
+          ],
+          "name": "CommunityToolkit.Mvvm.dll",
+          "sha256": "f278b6cdf2aff2ffb27f01d83c88ab1af540d45b41129274f367eebc601ac00b"
+        }
+      ],
+      "license": "MIT",
+      "name": "CommunityToolkit.Mvvm",
+      "packageArchiveSha256": "cd8fa2079463ffcaeed31a515b014b14ee8923750507f5c79f1f695a6ad9080b",
+      "packageUrl": "https://www.nuget.org/packages/CommunityToolkit.Mvvm/8.3.2",
+      "repositoryUrl": "https://github.com/CommunityToolkit/dotnet",
+      "sourceRevision": "5320d4f621e145c60ef4180ea66fe57f12f0f58a",
+      "version": "8.3.2"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt",
+          "role": "license",
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ],
+      "includedMembers": [],
+      "license": "MIT",
+      "name": "Microsoft.Data.Sqlite",
+      "packageArchiveSha256": "a787e8342fe25835b0832133171755c9a360eb111ead34c8a2ec64ee0d86d5d3",
+      "packageUrl": "https://www.nuget.org/packages/Microsoft.Data.Sqlite/10.0.0",
+      "repositoryUrl": "https://github.com/dotnet/dotnet",
+      "role": "Metapackage dependency; the included Microsoft.Data.Sqlite.dll is from Microsoft.Data.Sqlite.Core.",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "version": "10.0.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt",
+          "role": "license",
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/Microsoft.Data.Sqlite.dll"
+          ],
+          "name": "Microsoft.Data.Sqlite.dll",
+          "sha256": "1dfbf0e7bc0ace8f9d411abdbc64362d5225bdf53ad68444b792af35ac611e29"
+        }
+      ],
+      "license": "MIT",
+      "name": "Microsoft.Data.Sqlite.Core",
+      "packageArchiveSha256": "d388d883d11bad073e2c7eb02a1dc048208d6aeeb06791aad2d0d877ca081c0b",
+      "packageUrl": "https://www.nuget.org/packages/Microsoft.Data.Sqlite.Core/10.0.0",
+      "repositoryUrl": "https://github.com/dotnet/dotnet",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "version": "10.0.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+          "role": "license",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/NOTICE.TXT",
+          "role": "notice",
+          "sha256": "485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/netstandard2.0/SQLitePCLRaw.batteries_v2.dll"
+          ],
+          "name": "SQLitePCLRaw.batteries_v2.dll",
+          "sha256": "94ac800c6b93ae50a025f247547781debe18391110667c5e242f51d8ac188ffb"
+        }
+      ],
+      "license": "Apache-2.0",
+      "name": "SQLitePCLRaw.bundle_e_sqlite3",
+      "packageArchiveSha256": "91645aa4c4d511f71cd03c6723d022d7e470000711dbe1d4bbe585f8e78b242b",
+      "packageUrl": "https://www.nuget.org/packages/SQLitePCLRaw.bundle_e_sqlite3/2.1.11",
+      "repositoryUrl": "https://github.com/ericsink/SQLitePCL.raw",
+      "version": "2.1.11",
+      "versionTagSourceRevision": "fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+          "role": "license",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/NOTICE.TXT",
+          "role": "notice",
+          "sha256": "485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/netstandard2.0/SQLitePCLRaw.core.dll"
+          ],
+          "name": "SQLitePCLRaw.core.dll",
+          "sha256": "3d2ed8e186f124f988ebdb45d0354185b424357be2433bba0033ab9ec31bd25b"
+        }
+      ],
+      "license": "Apache-2.0",
+      "name": "SQLitePCLRaw.core",
+      "packageArchiveSha256": "b3f7f112862535ff5cd82e0766e78cccf081be98958835654a983b7a90741976",
+      "packageUrl": "https://www.nuget.org/packages/SQLitePCLRaw.core/2.1.11",
+      "repositoryUrl": "https://github.com/ericsink/SQLitePCL.raw",
+      "version": "2.1.11",
+      "versionTagSourceRevision": "fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a"
+    },
+    {
+      "copyright": "Copyright 2014-2024 SourceGear, LLC",
+      "documents": [
+        {
+          "path": "licenses/package/sqlitepclraw.lib.e_sqlite3/2.1.14/SQLitePCLRaw.lib.e_sqlite3.nuspec",
+          "role": "exact-package-license-and-copyright-metadata",
+          "sha256": "add3ac54e9de2712168cf2f35819c383b4c371c53888830e188581ab1a62fbde"
+        },
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+          "role": "license",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/NOTICE.TXT",
+          "role": "supplemental-notice",
+          "sha256": "485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b"
+        },
+        {
+          "path": "licenses/supplemental/SQLitePCL.raw/7ff8db4c1b32d74ec19781876915ea9a7937e653/NOTICE.TXT",
+          "role": "supplemental-notice",
+          "sha256": "5a1ab2f670f86dd2f8d42e40a8459cc278ca6d5225a7e2a5fa3ea0184396a6d9"
+        }
+      ],
+      "engineSource": {
+        "copyright": "https://www.sqlite.org/copyright.html",
+        "release": "https://www.sqlite.org/releaselog/3_54_0.html"
+      },
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "runtimes/win-x64/native/e_sqlite3.dll"
+          ],
+          "name": "e_sqlite3.dll",
+          "sha256": "b082e8a72ad4ce908234eac970b09b7d328d16157cec34a3ebccfd9dfe2221c6"
+        }
+      ],
+      "license": "Apache-2.0",
+      "licenseTextSourceUrl": "https://github.com/ericsink/cb/blob/cd2922b8867e4360f0976601414bd24a3ad613d8/LICENSE.TXT",
+      "licenseUrl": "https://licenses.nuget.org/Apache-2.0",
+      "name": "SQLitePCLRaw.lib.e_sqlite3",
+      "packageArchiveSha256": "b7e9e18df72c812df2c4769b6ab685de0447f8080f39c5a28ab11145d79a36f0",
+      "packageUrl": "https://www.nuget.org/packages/SQLitePCLRaw.lib.e_sqlite3/2.1.14",
+      "repositoryUrl": "https://github.com/ericsink/SQLitePCL.raw",
+      "sourceNote": "Exact package identifies the SQLitePCL.raw repository without a commit. Official builder Apache-2.0 text is byte-identical to the included full license; supplemental NOTICE files are not identified as exact notices for 2.1.14.",
+      "version": "2.1.14"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+          "role": "license",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/upstream/SQLitePCL.raw/2.1.11/NOTICE.TXT",
+          "role": "notice",
+          "sha256": "485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net6.0-windows7.0/SQLitePCLRaw.provider.e_sqlite3.dll"
+          ],
+          "name": "SQLitePCLRaw.provider.e_sqlite3.dll",
+          "sha256": "60ab6cfa2f3cc907bcee4d0c1264d5c36de0a3da701dbebf5efc9d542ce69fa2"
+        }
+      ],
+      "license": "Apache-2.0",
+      "name": "SQLitePCLRaw.provider.e_sqlite3",
+      "packageArchiveSha256": "2dd7d5df6e409988013b09b03fb30d67130966434ee9bc2b1ef07a0b94b222d0",
+      "packageUrl": "https://www.nuget.org/packages/SQLitePCLRaw.provider.e_sqlite3/2.1.11",
+      "repositoryUrl": "https://github.com/ericsink/SQLitePCL.raw",
+      "version": "2.1.11",
+      "versionTagSourceRevision": "fe99a5c9ea3bdb07c431b3945eed5c3e4f548e1a"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt",
+          "role": "license",
+          "sha256": "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/SharpGen.Runtime.dll"
+          ],
+          "name": "SharpGen.Runtime.dll",
+          "sha256": "2e9cba36e67c4ea4f107427d2c7c33689f0d175ff23114e5280c6d6cf8cd9e7b"
+        }
+      ],
+      "license": "MIT",
+      "name": "SharpGen.Runtime",
+      "packageArchiveSha256": "c0cf29947a7d9bea6728f2b4beef4145bbab3cc20bda5c317519101448636c39",
+      "packageUrl": "https://www.nuget.org/packages/SharpGen.Runtime/2.1.2-beta",
+      "repositoryUrl": "https://github.com/SharpGenTools/SharpGenTools",
+      "sourceRevision": "33376aa5a460838c8f642d086cb04bf7226cca71",
+      "version": "2.1.2-beta"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt",
+          "role": "license",
+          "sha256": "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/SharpGen.Runtime.COM.dll"
+          ],
+          "name": "SharpGen.Runtime.COM.dll",
+          "sha256": "1e3eb1ce01aabf1b72eca7a78f6ebab7b99cd722188ab5f547b7e4f7148a2919"
+        }
+      ],
+      "license": "MIT",
+      "name": "SharpGen.Runtime.COM",
+      "packageArchiveSha256": "546996a5e2d5e2ff207eab4928a538deb51a77d08381d20efa599451aeb95c91",
+      "packageUrl": "https://www.nuget.org/packages/SharpGen.Runtime.COM/2.1.2-beta",
+      "repositoryUrl": "https://github.com/SharpGenTools/SharpGenTools",
+      "sourceRevision": "33376aa5a460838c8f642d086cb04bf7226cca71",
+      "version": "2.1.2-beta"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/package/system.diagnostics.eventlog/10.0.0/THIRD-PARTY-NOTICES.TXT",
+          "role": "notice",
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "path": "licenses/upstream/dotnet-runtime/10.0.0/LICENSE.TXT",
+          "role": "license",
+          "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310"
+        },
+        {
+          "path": "licenses/upstream/dotnet-runtime/10.0.0/THIRD-PARTY-NOTICES.TXT",
+          "role": "notice",
+          "sha256": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "runtimes/win/lib/net10.0/System.Diagnostics.EventLog.Messages.dll",
+            "runtimes/win/lib/net8.0/System.Diagnostics.EventLog.Messages.dll",
+            "runtimes/win/lib/net9.0/System.Diagnostics.EventLog.Messages.dll"
+          ],
+          "name": "System.Diagnostics.EventLog.Messages.dll",
+          "sha256": "b7b798826d1bbca2c8b05114874deadfc5b420778c8cc1ced1ea53f76b2b16e1"
+        }
+      ],
+      "license": "MIT",
+      "name": "System.Diagnostics.EventLog",
+      "packageArchiveSha256": "a4dded95df76e85a749f964d8e3cc826f89442bca794e001d2f85cd5aa2ca3a1",
+      "packageUrl": "https://www.nuget.org/packages/System.Diagnostics.EventLog/10.0.0",
+      "repositoryUrl": "https://github.com/dotnet/dotnet",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "version": "10.0.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/package/system.management/10.0.0/THIRD-PARTY-NOTICES.TXT",
+          "role": "notice",
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "path": "licenses/upstream/dotnet-runtime/10.0.0/LICENSE.TXT",
+          "role": "license",
+          "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310"
+        },
+        {
+          "path": "licenses/upstream/dotnet-runtime/10.0.0/THIRD-PARTY-NOTICES.TXT",
+          "role": "notice",
+          "sha256": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "runtimes/win/lib/net10.0/System.Management.dll"
+          ],
+          "name": "System.Management.dll",
+          "sha256": "9282fc156602b206e0d46a64b8acb465776dfb67ad1694a2df7237d9eece120a"
+        }
+      ],
+      "license": "MIT",
+      "name": "System.Management",
+      "packageArchiveSha256": "361dca3a5b2fe80c4692b5a21e1bae4db46e222dada75dcdadb07081080ab928",
+      "packageUrl": "https://www.nuget.org/packages/System.Management/10.0.0",
+      "repositoryUrl": "https://github.com/dotnet/dotnet",
+      "sourceRevision": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "version": "10.0.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+          "role": "license",
+          "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/Vortice.D3DCompiler.dll"
+          ],
+          "name": "Vortice.D3DCompiler.dll",
+          "sha256": "808c18b61eb84483bcf6e2a23d716d43cfea0c67bb2d772b75fa34e5e9a19791"
+        }
+      ],
+      "license": "MIT",
+      "name": "Vortice.D3DCompiler",
+      "packageArchiveSha256": "c51f8996be821b31a4f6cabbb857926f378da99ab7e43024bcc7e4d7420de4d9",
+      "packageUrl": "https://www.nuget.org/packages/Vortice.D3DCompiler/3.5.0",
+      "repositoryUrl": "https://github.com/amerkoleci/Vortice.Windows",
+      "sourceRevision": "dbf5939aad545cdac890ce6a8ff97f50afcccf6e",
+      "version": "3.5.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+          "role": "license",
+          "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/Vortice.DXGI.dll"
+          ],
+          "name": "Vortice.DXGI.dll",
+          "sha256": "8dd761c9396829c4fc6818efd7a98fdfe261dc45f6562b40234c41f343d52005"
+        }
+      ],
+      "license": "MIT",
+      "name": "Vortice.DXGI",
+      "packageArchiveSha256": "e226831cfe81341874f32cff4f575fd56f977e40d583eb23c31c7caa6d2e33ff",
+      "packageUrl": "https://www.nuget.org/packages/Vortice.DXGI/3.5.0",
+      "repositoryUrl": "https://github.com/amerkoleci/Vortice.Windows",
+      "sourceRevision": "dbf5939aad545cdac890ce6a8ff97f50afcccf6e",
+      "version": "3.5.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+          "role": "license",
+          "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/Vortice.Direct3D11.dll"
+          ],
+          "name": "Vortice.Direct3D11.dll",
+          "sha256": "997bf32ac35d8b17f3d9d212d8f459533ed754066980b941547c0263479b41ea"
+        }
+      ],
+      "license": "MIT",
+      "name": "Vortice.Direct3D11",
+      "packageArchiveSha256": "b0f82a384478f82ce746de0541d5e0c02ee42a670c490cd93746150bac04f32c",
+      "packageUrl": "https://www.nuget.org/packages/Vortice.Direct3D11/3.5.0",
+      "repositoryUrl": "https://github.com/amerkoleci/Vortice.Windows",
+      "sourceRevision": "dbf5939aad545cdac890ce6a8ff97f50afcccf6e",
+      "version": "3.5.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+          "role": "license",
+          "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/Vortice.DirectX.dll"
+          ],
+          "name": "Vortice.DirectX.dll",
+          "sha256": "dd9401d4213b91f337df7c5ab5ced9b7f36e6a787ad878af6aafcce991ba257d"
+        }
+      ],
+      "license": "MIT",
+      "name": "Vortice.DirectX",
+      "packageArchiveSha256": "707a18dbe73349d8f7c37a9c19e093374894da763dc5b32b7caf344461280f39",
+      "packageUrl": "https://www.nuget.org/packages/Vortice.DirectX/3.5.0",
+      "repositoryUrl": "https://github.com/amerkoleci/Vortice.Windows",
+      "sourceRevision": "dbf5939aad545cdac890ce6a8ff97f50afcccf6e",
+      "version": "3.5.0"
+    },
+    {
+      "documents": [
+        {
+          "path": "licenses/upstream/amerkoleci.Vortice.Mathematics/1.7.8/LICENSE",
+          "role": "license",
+          "sha256": "cf72351fa2e9f2eb181af7fd508dd73da1d84ba43575cb98f7af22f26a81af5e"
+        }
+      ],
+      "includedMembers": [
+        {
+          "archivePaths": [
+            "lib/net8.0/Vortice.Mathematics.dll"
+          ],
+          "name": "Vortice.Mathematics.dll",
+          "sha256": "ab639baf1f5d6a88e3c76c4ada40b67cc3e190e24e636aeaa0dcf2bbcc7c10f0"
+        }
+      ],
+      "license": "MIT",
+      "name": "Vortice.Mathematics",
+      "packageArchiveSha256": "f2d1e41c3bc7313de20ca0e45489acf6d667b2905ac349dbbd8c9752c506bfc0",
+      "packageUrl": "https://www.nuget.org/packages/Vortice.Mathematics/1.7.8",
+      "repositoryUrl": "https://github.com/amerkoleci/Vortice.Mathematics",
+      "sourceRevision": "7a17c60476a9672de833b5e5da1f3911498a1b02",
+      "version": "1.7.8"
+    }
+  ],
+  "schema": "opti.fdd.notices.v1"
+}

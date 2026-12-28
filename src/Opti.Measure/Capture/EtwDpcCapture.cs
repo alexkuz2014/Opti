@@ -1,9 +1,11 @@
-using System.Diagnostics;
 using System.Runtime.Versioning;
 using Opti.Core.Profile;
+#if !OPTI_BLOCK_UNSAFE_LEGACY_ETW
+using System.Diagnostics;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
 using Microsoft.Diagnostics.Tracing.Session;
+#endif
 
 namespace Opti.Measure.Capture;
 
@@ -13,6 +15,11 @@ public static class EtwDpcCapture
 {
     public static DpcLatencyInfo Run(TimeSpan duration, CancellationToken ct = default)
     {
+        LegacyEtwPolicy.RequireDpcAllowed();
+#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
+        // This artifact contains no TraceEvent acquisition code or TraceEvent package reference.
+        throw new InvalidOperationException(LegacyEtwPolicy.DpcUnavailableReason);
+#else
         ct.ThrowIfCancellationRequested();
         if (duration.TotalMilliseconds < 1 || duration.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(duration));
         if (!(TraceEventSession.IsElevated() ?? false))
@@ -41,6 +48,7 @@ public static class EtwDpcCapture
         var pump = Task.Run(() => session.Source.Process());
         return events.Complete(Task.Delay(duration, ct), pump, () => session.EventsLost, () => session.Stop(),
             () => clock.Elapsed, TimeSpan.FromSeconds(10), ct);
+#endif
     }
 }
 

@@ -6,6 +6,6 @@
     <ProjectReference Include="..\Opti.Core\Opti.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.16" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.16" Condition="'$(_OptiLegacyEtwBlocked)' != 'true'" />
   </ItemGroup>
 </Project>

@@ -9,7 +9,7 @@ public sealed class PresentMonWindowMetadataTests
 {
     private const string Flip = "Hardware: Independent Flip";
     private const string Composed = "Composed: Flip";
-    private const string Header = "Application,ProcessID,MsBetweenPresents,PresentMode,MsPCLatency,MsDisplayLatency\n";
+    private const string Header = "Application,ProcessID,MsBetweenPresents,PresentMode,MsPCLatency,DisplayLatency\n";
 
     private static string Rows(int count, string values) =>
         string.Concat(Enumerable.Repeat($"fixture.exe,42,{values}\n", count));
@@ -36,7 +36,7 @@ public sealed class PresentMonWindowMetadataTests
         Assert.Equal(100, run.PresentModes[Composed]);
         Assert.Equal(0.75, run.IndependentFlipShare);
         Assert.Equal(14, run.AvgPcLatencyMs);
-        Assert.Equal(7, run.AvgDisplayLatencyMs);
+        Assert.Equal(7, run.AvgFrameStartToDisplayMs);
 
         // Публичные исходные списки по-прежнему описывают весь CSV и не меняются вместе с результатом.
         run.PresentModes.Clear();
@@ -44,7 +44,7 @@ public sealed class PresentMonWindowMetadataTests
         Assert.Equal(200, whole.PresentModes[Composed]);
         Assert.Equal(0.6, whole.IndependentFlipShare);
         Assert.Equal(500, whole.PcLatencyMs.Count);
-        Assert.Equal(90, whole.DisplayLatencyMs[0]);
+        Assert.Equal(90, whole.FrameStartToDisplayMs[0]);
         Assert.Equal(0.75, Measure(raw).IndependentFlipShare);
     }
 
@@ -58,7 +58,8 @@ public sealed class PresentMonWindowMetadataTests
         Assert.Equal(400, Assert.Single(run.PresentModes).Value);
         Assert.Equal(0, run.IndependentFlipShare);
         Assert.Null(run.AvgPcLatencyMs);
-        Assert.Equal(8, run.AvgDisplayLatencyMs);
+        Assert.Equal(8, run.AvgPresentCallToDisplayMs);
+        Assert.Null(run.AvgFrameStartToDisplayMs);
     }
 
     [Theory]
@@ -73,7 +74,7 @@ public sealed class PresentMonWindowMetadataTests
         var run = FromRows(Rows(100, $"10,{Flip},6,9") + Rows(1, $"10,{Flip},{pc},9") + Rows(399, $"10,{Flip},7,9"));
         Assert.True(run.IsReliable);
         Assert.Null(run.AvgPcLatencyMs);
-        Assert.Equal(9, run.AvgDisplayLatencyMs);
+        Assert.Equal(9, run.AvgFrameStartToDisplayMs);
         Assert.Equal(1, run.IndependentFlipShare);
         Assert.DoesNotContain("Infinity", OptiJson.Serialize(run));
     }
@@ -91,14 +92,14 @@ public sealed class PresentMonWindowMetadataTests
         Assert.Empty(run.PresentModes);
         Assert.Null(run.IndependentFlipShare);
         Assert.Equal(10, run.AvgPcLatencyMs);
-        Assert.Equal(11, run.AvgDisplayLatencyMs);
+        Assert.Equal(11, run.AvgFrameStartToDisplayMs);
     }
 
     [Fact]
     public void TruncatedActiveRow_LosesOnlyTheMissingField()
     {
         var run = FromRows(Rows(100, "10,NA,NA,20") + Rows(399, $"10,{Flip},12,9") + Rows(1, $"10,{Flip},12"));
-        Assert.Null(run.AvgDisplayLatencyMs);
+        Assert.Null(run.AvgFrameStartToDisplayMs);
         Assert.Equal(12, run.AvgPcLatencyMs);
         Assert.Equal(1, run.IndependentFlipShare);
         Assert.Equal(400, run.PresentModes[Flip]);
@@ -115,7 +116,7 @@ public sealed class PresentMonWindowMetadataTests
         Assert.Equal(400, Assert.Single(run.PresentModes).Value);
         Assert.Equal(1, run.IndependentFlipShare);
         Assert.Equal(12, run.AvgPcLatencyMs);
-        Assert.Equal(8, run.AvgDisplayLatencyMs);
+        Assert.Equal(8, run.AvgFrameStartToDisplayMs);
     }
 
     [Fact]
@@ -127,6 +128,6 @@ public sealed class PresentMonWindowMetadataTests
         Assert.Empty(run.PresentModes);
         Assert.Null(run.IndependentFlipShare);
         Assert.Null(run.AvgPcLatencyMs);
-        Assert.Null(run.AvgDisplayLatencyMs);
+        Assert.Null(run.AvgFrameStartToDisplayMs);
     }
 }

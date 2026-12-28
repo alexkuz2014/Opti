@@ -43,6 +43,21 @@ public sealed class RecentActivityLayoutTests
     }
 
     [Fact]
+    public void SuggestedNextStepIsOneReadableResultBeforeDetailedSectionsAndCannotRunAnAction()
+    {
+        var activity = Page("RecentActivityPanel");
+        var steps = activity.Descendants().Where(e => (string?)e.Attribute("Text") == "{Binding NextStep}").ToList();
+        var next = Assert.Single(steps);
+        Assert.Equal("Polite", (string?)next.Attribute("AutomationProperties.LiveSetting"));
+        var result = next.Ancestors().First(e => (string?)e.Attribute("Visibility") ==
+            "{Binding HasResult, Converter={StaticResource BoolToVis}}");
+        Assert.Contains(result.Descendants(), e => (string?)e.Attribute("Text") == "Следующий шаг");
+        Assert.True(XNode.DocumentOrderComparer.Compare(next,
+            activity.Descendants().Single(e => (string?)e.Attribute("ItemsSource") == "{Binding Events}")) < 0);
+        Assert.DoesNotContain(next.Parent!.Descendants(), e => e.Attribute("Command") != null || e.Name.LocalName == "Hyperlink");
+    }
+
+    [Fact]
     public void EventsAreTextOnlyAndSourceLimitsAreVisibleWithoutExpandingAnything()
     {
         var panel = Page("RecentActivityPanel");

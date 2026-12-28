@@ -1,0 +1,101 @@
+name: FDD preview staging (review gate)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed same-repo green PR head commit
+        required: true
+        type: string
+      ci_run_id:
+        description: Exact green CI run of that head and approved evidence artifact
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require immutable reviewed same-head CI evidence
+        id: proof
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          CI_RUN: ${{ inputs.ci_run_id }}
+        run: |
+          $policy = 'control/build/preview-fdd-approval.json'
+          if (-not (Test-Path -LiteralPath $policy -PathType Leaf)) { throw 'No reviewed FDD distribution policy. No binaries retained or released.' }
+          $id = ./control/build/preview-fdd-ci-proof.ps1 -Policy $policy -ExpectedCommit $env:EXPECTED_COMMIT -CiRun $env:CI_RUN
+          if ($id -cnotmatch '\A[1-9][0-9]{0,18}\z') { throw 'No approved artifact identity.' }
+          "artifact-id=$id" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.proof.outputs.artifact-id }}
+          run-id: ${{ inputs.ci_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/opti-reviewed-ci-fdd
+          merge-multiple: true
+      - name: Preflight exact evidence and complete reviewed notices
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          CI_RUN: ${{ inputs.ci_run_id }}
+        run: |
+          $noticeDir = Join-Path $env:RUNNER_TEMP 'opti-selected-fdd-notices'
+          python -B control/build/preview-fdd-release-gate.py select-notices --notice-source control/build/fdd-notice-materials --inventory (Join-Path $env:RUNNER_TEMP 'opti-reviewed-ci-fdd/fdd-inventory.json') --notice-dir $noticeDir
+          if ($LASTEXITCODE -ne 0) { throw 'Prepared notice source does not match the exact runtime inventory.' }
+          python -B control/build/preview-fdd-release-gate.py check --notice-dir $noticeDir --policy control/build/preview-fdd-approval.json --commit $env:EXPECTED_COMMIT --ci-run $env:CI_RUN --ci-evidence (Join-Path $env:RUNNER_TEMP 'opti-reviewed-ci-fdd')
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed FDD distribution is not cleared for retention.' }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.expected_commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: One fresh trusted FDD retention candidate and actual Windows hidden smokes
+        shell: pwsh
+        working-directory: candidate
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: ./build/preview-fdd-evidence.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-fdd-retention')
+      - name: Require exact CI-reviewed hashes and produce three complete reviewed ZIPs
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          CI_RUN: ${{ inputs.ci_run_id }}
+        run: |
+          python -B control/build/preview-fdd-release-gate.py prepare --notice-dir (Join-Path $env:RUNNER_TEMP 'opti-selected-fdd-notices') --policy control/build/preview-fdd-approval.json --commit $env:EXPECTED_COMMIT --ci-run $env:CI_RUN --ci-evidence (Join-Path $env:RUNNER_TEMP 'opti-reviewed-ci-fdd') --stage (Join-Path $env:RUNNER_TEMP 'opti-fdd-retention') --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd') --stage-run $env:GITHUB_RUN_ID --stage-attempt $env:GITHUB_RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { throw 'This independently tested candidate does not match the reviewed bytes.' }
+          $receipt = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd/release.json') -Raw | ConvertFrom-Json
+          @("Reviewed full FDD ZIP SHA-256: $($receipt.archiveSha256)", "Approved public assets: $(@($receipt.publicAssets.PSObject.Properties).Count)") >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        id: retained
+        with:
+          name: opti-reviewed-fdd-${{ inputs.expected_commit }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/opti-reviewed-fdd/
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+      - name: Report immutable complete artifact identity (no release)
+        shell: pwsh
+        env:
+          ARTIFACT_ID: ${{ steps.retained.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.retained.outputs.artifact-digest }}
+        run: |
+          if ($env:ARTIFACT_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:ARTIFACT_DIGEST -cnotmatch '\A(?:sha256:)?[0-9a-f]{64}\z') { throw 'Missing retained artifact identity.' }
+          $digest = 'sha256:' + ($env:ARTIFACT_DIGEST -creplace '^sha256:', '')
+          @("Reviewed artifact ID: $env:ARTIFACT_ID", "Actions artifact digest: $digest", "No release yet. Promotion must reuse these exact complete archives and companion notices.") >> $env:GITHUB_STEP_SUMMARY

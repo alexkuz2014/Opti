@@ -19,6 +19,7 @@ public interface IAppServices
 
     Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct);
     bool IsModeAvailable(MeasureMode mode);
+    string? MeasureModeUnavailableReason(MeasureMode mode) => null;
     IMeasureRunner CreateRunner(MeasureMode mode);
     /// <summary>Путь и аргументы для продолжения после перезагрузки.</summary>
     string ResumeExePath { get; }
@@ -27,6 +28,8 @@ public interface IAppServices
     /// <summary>Показать файл в Проводнике (выделенным).</summary>
     void RevealFile(string path) => OpenPath(Path.GetDirectoryName(path) ?? path);
     Task<bool> ConfirmAsync(string title, string message);
+    /// <summary>Только выбор локального файла отчёта. Null при отмене или без интерфейса.</summary>
+    string? ChooseStuttometerReport() => null;
     Task<UpdateInfo?> CheckForUpdatesAsync();
     /// <summary>Категории бережной очистки.</summary>
     IReadOnlyList<Opti.Workflow.Cleanup.ICleanupTarget> CleanupTargets();
@@ -40,6 +43,8 @@ public interface IAppServices
     /// <summary>Один локальный замер памяти по явной команде. Ничего не освобождает и не настраивает.</summary>
     Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => null;
     Opti.Native.CpuSetTopology? ReadCpuSetTopology() => null;
+    /// <summary>Явный запрет дополнительной записи в этой сборке; обычные счётчики не затрагиваются.</summary>
+    string? DpcCaptureUnavailableReason => null;
     /// <summary>Запись DPC/ISR драйверов на время проверки; null — нет прав или недоступно.</summary>
     Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) => Task.FromResult<Opti.Core.Profile.DpcLatencyInfo?>(null);
     /// <summary>Автозагрузка сейчас (для раздела на странице «Игра»); пусто — недоступно.</summary>

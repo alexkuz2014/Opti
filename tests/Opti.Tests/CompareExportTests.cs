@@ -36,12 +36,13 @@ public sealed class CompareExportTests : IDisposable
     };
 
     [Fact]
-    public void SaveCreatesOnlyTheLimitedCopy_NoOpeningUntilExplicitReveal()
+    public async Task SaveCreatesOnlyTheLimitedCopy_NoOpeningUntilExplicitReveal()
     {
         var vm = CompareViewModel.ForSession(_main, Session());
+        _main.Navigate(vm);
         Assert.Null(vm.RevealCopyText);
         Assert.False(Directory.Exists(_services.ReportsDir));
-        vm.ExportRedactedHtmlCommand.Execute(null);
+        await vm.ExportRedactedHtmlCommand.ExecuteAsync(null);
 
         var copy = Assert.Single(Directory.GetFiles(_services.ReportsDir, "*", SearchOption.AllDirectories));
         Assert.Equal("Opti-summary.html", Path.GetFileName(copy));
@@ -65,10 +66,11 @@ public sealed class CompareExportTests : IDisposable
     }
 
     [Fact]
-    public void RepeatedSavesKeepEarlierCopiesFullReportAndRawCsvSeparate()
+    public async Task RepeatedSavesKeepEarlierCopiesFullReportAndRawCsvSeparate()
     {
         var session = Session();
         var vm = CompareViewModel.ForSession(_main, session);
+        _main.Navigate(vm);
         vm.ExportHtmlCommand.Execute(null);
         var fullPath = Assert.Single(_services.Opened);
         Assert.Equal($"report-{session.Id}.html", Path.GetFileName(fullPath));
@@ -78,11 +80,11 @@ public sealed class CompareExportTests : IDisposable
         var csvPath = Assert.Single(Directory.GetFiles(_services.ReportsDir, "*.csv"));
         var csv = File.ReadAllText(csvPath);
 
-        vm.ExportRedactedHtmlCommand.Execute(null);
+        await vm.ExportRedactedHtmlCommand.ExecuteAsync(null);
         var folder = Path.Combine(_services.ReportsDir, "share");
         var first = Assert.Single(Directory.GetFiles(folder));
         File.WriteAllText(first, "earlier copy");
-        vm.ExportRedactedHtmlCommand.Execute(null);
+        await vm.ExportRedactedHtmlCommand.ExecuteAsync(null);
 
         Assert.Equal(2, Directory.GetFiles(folder).Length);
         Assert.Equal("earlier copy", File.ReadAllText(first));
@@ -94,7 +96,7 @@ public sealed class CompareExportTests : IDisposable
     }
 
     [Fact]
-    public void AbCopyKeepsReadingsWithoutLabelsOrInventedSessionComparison()
+    public async Task AbCopyKeepsReadingsWithoutLabelsOrInventedSessionComparison()
     {
         var ab = new AbTestRecord
         {
@@ -104,8 +106,16 @@ public sealed class CompareExportTests : IDisposable
         var s = new TuneSession { Id = PrivateId, AbTests = [ab] };
         var result = new Comparer { BootstrapIterations = 10 }.Compare(ab.RunsA, ab.RunsB);
         var vm = CompareViewModel.ForAb(_main, s, ab, result);
-        vm.ExportRedactedHtmlCommand.Execute(null);
+        _main.Navigate(vm);
+        string? preview = null;
+        _services.Confirm = (_, message) => { preview = message; return Task.FromResult(true); };
+        await vm.ExportRedactedHtmlCommand.ExecuteAsync(null);
 
+        Assert.Contains("A/B: статус, средний FPS и 1 % low", preview);
+        Assert.DoesNotContain("Показатели «до / после»", preview);
+        Assert.DoesNotContain("Профиль ПК", preview);
+        Assert.DoesNotContain("Графики фреймтайма", preview);
+        Assert.DoesNotContain(PrivateId, preview);
         var html = File.ReadAllText(Assert.Single(Directory.GetFiles(_services.ReportsDir, "*", SearchOption.AllDirectories)));
         Assert.Contains("Средний FPS A → B: 50 → 100", html);
         Assert.DoesNotContain("Сравнение «до / после»", html);
@@ -114,15 +124,16 @@ public sealed class CompareExportTests : IDisposable
     }
 
     [Fact]
-    public void BlockedOutputNeverFallsBackToFullReportOrOffersAStaleLink()
+    public async Task BlockedOutputNeverFallsBackToFullReportOrOffersAStaleLink()
     {
         var vm = CompareViewModel.ForSession(_main, Session());
-        vm.ExportRedactedHtmlCommand.Execute(null);
+        _main.Navigate(vm);
+        await vm.ExportRedactedHtmlCommand.ExecuteAsync(null);
         Assert.NotNull(vm.RevealCopyText);
         Directory.Move(_services.ReportsDir, _services.ReportsDir + "-old");
         File.WriteAllText(_services.ReportsDir, "occupied");
 
-        vm.ExportRedactedHtmlCommand.Execute(null);
+        await vm.ExportRedactedHtmlCommand.ExecuteAsync(null);
 
         Assert.Equal(Palette.Bad, _main.ToastColor);
         Assert.Null(vm.RevealCopyText);

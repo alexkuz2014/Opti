@@ -164,6 +164,16 @@
                 </WrapPanel>
                 <TextBlock Text="{Binding UpdateStatus}" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"
                            Visibility="{Binding UpdateStatus, Converter={StaticResource StrToVis}}"/>
+                <TextBlock Text="Справка: первый запуск" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <Border Style="{StaticResource Row}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Text="Перед запуском новой копии скачайте Opti.exe и SHA256SUMS.txt из одного релиза. Сверьте SHA-256 файла со строкой именно для Opti.exe. Если такой строки нет, она повторяется или сумма не совпадает, не запускайте файл."/>
+                        <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                   Text="Хеш проверяет целостность файла, но не подтверждает издателя. Порядок проверки в тестовой Windows: FIRST-RUN.txt, если он есть в архиве, или docs/windows-first-run.txt в исходниках."/>
+                    </StackPanel>
+                </Border>
+
                 <TextBlock Text="Данные Opti" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,8">
                     <Run Text="Opti"/>

@@ -68,6 +68,38 @@ public sealed class ApplyNoWriteReceiptTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(1, false, true)]
+    [InlineData(1, true, false)]
+    public void StorageNoticeIsSeparateFromObservedApplyResult(int unrecorded, bool abMode, bool showsNotice)
+    {
+        var svc = new ViewModelTests.FakeServices(_dir.FullName, "desktop-rtx", _ => 8);
+        var session = new TuneSession();
+        var main = new MainViewModel(svc) { Session = session };
+        var report = new ApplyReport { SessionId = session.Id, UnrecordedReadbackCount = unrecorded };
+        var change = new ChangeRecord
+        {
+            SessionId = session.Id, FixId = FixIds.DisplayMaxHz, Target = "fixture",
+            Type = ChangeType.Display, Before = StateValue.Str("before"), After = StateValue.Str("after"),
+        };
+        report.Results.Add(new(FixIds.DisplayMaxHz, FixOutcome.Applied, [change]));
+
+        var page = new ApplyViewModel(main, report, abMode);
+
+        if (showsNotice)
+        {
+            Assert.Contains("отметок повторного чтения", page.ReadbackEvidenceNotice);
+            Assert.Contains("Не применяйте настройки повторно", page.ReadbackEvidenceNotice);
+        }
+        else Assert.Null(page.ReadbackEvidenceNotice);
+        Assert.Equal("Изменения записаны.", page.Headline);
+        Assert.Equal(Palette.Good, Assert.Single(page.Log).Color);
+        Assert.False(page.RebootRequired);
+        Assert.Empty(session.FailedFixes);
+        Assert.All(svc.Map.Values, backend => Assert.Empty(backend.Writes));
+    }
+
+    [Theory]
     [InlineData(FixIds.DisplayMaxHz, FixOutcome.Applied, Palette.Good, "Изменения записаны.")]
     [InlineData(FixIds.MpoReset, FixOutcome.Applied, Palette.Accent, "Изменения записаны.")]
     [InlineData(FixIds.MpoReset, FixOutcome.Unverified, Palette.Warn, "Не все изменения подтверждены. Проверьте подробности ниже.")]

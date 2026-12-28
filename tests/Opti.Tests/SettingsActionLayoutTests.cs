@@ -86,6 +86,33 @@ public sealed class SettingsActionLayoutTests
     }
 
     [Fact]
+    public void FirstRunHelpIsReadOnlyAndAvailableWithoutTheUpdateChannel()
+    {
+        var heading = View.Descendants().Single(e => e.Attribute("Text")?.Value == "Справка: первый запуск");
+        Assert.Equal("Level2", heading.Attribute("AutomationProperties.HeadingLevel")?.Value);
+        Assert.Contains(heading.Ancestors(), e => e.Name.LocalName == "ScrollViewer");
+        var panel = heading.ElementsAfterSelf().First();
+        Assert.Equal("Border", panel.Name.LocalName);
+        Assert.DoesNotContain(heading.AncestorsAndSelf().Concat(panel.DescendantsAndSelf()),
+            e => e.Attribute("Visibility") is not null || e.Attribute("IsEnabled") is not null);
+        Assert.DoesNotContain(panel.DescendantsAndSelf(), e => e.Attribute("Command") is not null
+            || e.Attribute("NavigateUri") is not null || e.Attribute("Focusable")?.Value == "True"
+            || e.Name.LocalName is "Button" or "Hyperlink");
+        var paragraphs = panel.Descendants().Where(e => e.Name.LocalName == "TextBlock").ToArray();
+        Assert.Equal(2, paragraphs.Length);
+        Assert.All(paragraphs, e => Assert.Equal("Wrap", e.Attribute("TextWrapping")?.Value));
+        var verify = paragraphs[0].Attribute("Text")!.Value;
+        Assert.Contains("Opti.exe и SHA256SUMS.txt из одного релиза", verify);
+        Assert.Contains("строкой именно для Opti.exe", verify);
+        Assert.Contains("она повторяется или сумма не совпадает, не запускайте файл", verify);
+        var limits = paragraphs[1].Attribute("Text")!.Value;
+        Assert.Contains("не подтверждает издателя", limits);
+        Assert.Contains("в тестовой Windows", limits);
+        Assert.Contains("FIRST-RUN.txt, если он есть в архиве", limits);
+        Assert.Contains("docs/windows-first-run.txt", limits);
+    }
+
+    [Fact]
     public void OneTimeRequestsRemainOutsideTheDraftToggleAndRespectTheUpdateChannel()
     {
         var check = Action("CheckUpdates");

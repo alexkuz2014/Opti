@@ -1,0 +1,72 @@
+name: Preview staging (review gate)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact 40-character preview source commit (no tag or branch)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Validate requested exact source
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          if ($env:EXPECTED_COMMIT -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Require full lowercase source SHA.' }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.expected_commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fresh exact source build and tests (nonpublishing)
+        shell: pwsh
+        working-directory: candidate
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: ./build/stage-preview.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-preview-stage')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opti-preview-evidence-${{ inputs.expected_commit }}
+          path: ${{ runner.temp }}/opti-preview-stage/evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify separately reviewed distribution rights and exact bytes
+        id: rights
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          # Policy is checked in on trusted main after a separate review, never supplied by dispatch inputs or the candidate.
+          $policy = 'control/build/preview-distribution-approval.json'
+          if (-not (Test-Path -LiteralPath $policy -PathType Leaf)) {
+            'approved=false' >> $env:GITHUB_OUTPUT
+            Write-Output 'No reviewed distribution rights policy. Static evidence only; no EXEs will be uploaded.'
+            return
+          }
+          python -B control/build/preview-release-gate.py prepare --policy $policy --commit $env:EXPECTED_COMMIT --stage (Join-Path $env:RUNNER_TEMP 'opti-preview-stage') --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed')
+          if ($LASTEXITCODE -ne 0) { throw 'Exact distribution approval is absent or mismatched.' }
+          'approved=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: steps.rights.outputs.approved == 'true'
+        with:
+          name: opti-reviewed-preview-${{ inputs.expected_commit }}
+          path: ${{ runner.temp }}/opti-reviewed/
+          if-no-files-found: error
+          retention-days: 7

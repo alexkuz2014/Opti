@@ -1,17 +1,41 @@
 <UserControl x:Class="Opti.App.Views.StutterView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:v="clr-namespace:Opti.App.Views">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Результат проверки и ручные шаги">
+                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Демонстрация Anti-Stutter, импорт и системный опрос">
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Фризы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
                 <TextBlock Style="{StaticResource Secondary}"
-                           Text="Проверка показывает нагрузку на систему и паузы тестового потока. Она не измеряет FPS и не устанавливает причину рывков. Настройки не меняются."/>
+                           Text="Системный опрос показывает нагрузку и паузы тестового потока. При доступности отдельно записывается DPC/ISR. Это не запись кадров выбранной цели: FPS и причина рывков не определяются. Настройки не меняются."/>
+
+                <v:AntiStutterLabPanel DataContext="{Binding OfflineLab}" Margin="0,14,0,0"/>
+
+                <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="14,10">
+                    <StackPanel>
+                        <TextBlock Text="Отчёт Stuttometer" Style="{StaticResource Strong}"
+                                   AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="Opti только читает выбранный файл. Настройки не меняются."
+                                   Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <WrapPanel Margin="0,6,0,0">
+                            <Button Content="Открыть отчёт JSON" Command="{Binding OpenStuttometerReportCommand}"
+                                    IsEnabled="{Binding CanImportStuttometerReport}" MinHeight="40"
+                                    Margin="0,0,8,4" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.HelpText="Выбрать локальный файл отчёта Stuttometer. Замер не запускается."/>
+                            <Button Content="Отменить чтение" Command="{Binding CancelStuttometerImportCommand}"
+                                    Visibility="{Binding IsImportingStuttometer, Converter={StaticResource BoolToVis}}"
+                                    MinHeight="40" Margin="0,0,0,4" FocusVisualStyle="{StaticResource FocusRing}"/>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding StuttometerReportText}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"
+                                   Visibility="{Binding StuttometerReportText, Converter={StaticResource StrToVis}}"/>
+                    </StackPanel>
+                </Border>
 
                 <!-- После отмены или сбоя может быть пояснение, но нет записи и показаний. -->
                 <StackPanel Margin="0,18,0,0" Visibility="{Binding Headline, Converter={StaticResource StrToVis}}">
@@ -114,9 +138,9 @@
                 </StackPanel>
                 <Border Style="{StaticResource Card}" Margin="0,18,0,0">
                     <StackPanel>
-                        <TextBlock Text="Как провести проверку" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="Как провести системный опрос" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
                         <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0"
-                                   Text="Запустите проверку перед сценой, в которой возникают рывки. Играйте как обычно и отметьте, в какой момент заметили паузу."/>
+                                   Text="Запустите системный опрос перед сценой, в которой возникают рывки. Играйте как обычно и отметьте, в какой момент заметили паузу."/>
                         <TextBlock Text="Для сравнения запишите показания до повтора. При новом запуске прошлые результаты исчезнут с экрана."
                                    Style="{StaticResource Secondary}" Margin="0,6,0,0"/>
                     </StackPanel>
@@ -132,20 +156,24 @@
                 <ProgressBar Value="{Binding Progress, Mode=OneWay}" Maximum="100" Height="5" Margin="0,0,0,8"
                              IsIndeterminate="{Binding IsStopping}" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
                              AutomationProperties.Name="Ход опроса системы"/>
-                <TextBlock Text="Источник системных показаний недоступен. Проверка не запущена." Style="{StaticResource Strong}"
+                <TextBlock Text="Источник системных счётчиков недоступен. Опрос не запущен." Style="{StaticResource Strong}"
                            Margin="0,0,0,8" Visibility="{Binding IsAvailable, Converter={StaticResource InvBoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="{Binding DpcCaptureUnavailableReason}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                           Margin="0,0,0,8" Visibility="{Binding DpcCaptureUnavailableReason, Converter={StaticResource StrToVis}}"
+                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
                 <WrapPanel HorizontalAlignment="Right">
-                    <Button Content="Остановить проверку" Command="{Binding CancelCommand}" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
+                    <Button Content="Остановить системный опрос" Command="{Binding CancelCommand}" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
                             MinHeight="40" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.HelpText="Отменить текущую проверку. Неполный результат не сохраняется."
-                            ToolTip="Остановка отменяет текущую проверку. Неполный результат не сохраняется."/>
-                    <Button Content="Проверить доступность" Command="{Binding CheckAvailabilityCommand}"
+                            AutomationProperties.HelpText="Отменить системный опрос. Дожидаемся завершения запущенных источников. Неполный результат не сохраняется."
+                            ToolTip="Отменить системный опрос. Дожидаемся завершения запущенных источников. Неполный результат не сохраняется."/>
+                    <Button Content="Доступность опроса" Command="{Binding CheckAvailabilityCommand}"
                             MinHeight="40" Margin="0,4,12,0" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.HelpText="Только проверка доступности источника, без запуска замера."
+                            AutomationProperties.HelpText="Проверить доступность источника системных счётчиков, без запуска опроса или записи DPC/ISR."
                             Visibility="{Binding IsAvailable, Converter={StaticResource InvBoolToVis}}"/>
                     <Button Style="{StaticResource AccentButton}" Content="{Binding StartText}" Command="{Binding StartCommand}"
                             Visibility="{Binding IsRunning, Converter={StaticResource InvBoolToVis}}" Margin="0,4,0,0" MinHeight="40"
-                            AutomationProperties.HelpText="Запишите нужные показания до повтора. Новый запуск очищает предыдущий результат на экране."/>
+                            AutomationProperties.HelpText="Системные счётчики и паузы тестового потока; при доступности — отдельная запись DPC/ISR. Кадры выбранной цели и FPS не измеряются. Запишите показания до повтора: новый запуск очищает результат."
+                            ToolTip="Системный опрос без замера FPS; DPC/ISR при доступности."/>
                 </WrapPanel>
             </StackPanel>
         </Border>

@@ -16,7 +16,7 @@ public sealed class AnalysisResult
 /// <summary>Анализ системы: сбор профиля всеми коллекторами + запуск детекторов.</summary>
 public static class SystemAnalyzer
 {
-    public static IReadOnlyList<ICollector> DefaultCollectors(string? obsConfigDir = null, string? networkTarget = "1.1.1.1")
+    public static IReadOnlyList<ICollector> DefaultCollectors(string? obsConfigDir = null, string? networkTarget = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Сбор профиля работает только в Windows. Для тестов используйте сохранённые профили (--profile).");
         var list = new List<ICollector>
@@ -25,10 +25,15 @@ public static class SystemAnalyzer
             new DiskCollector(), new PowerCollector(), new ThermalCollector(), new TimersAndSecurityCollector(),
             new GraphicsSettingsCollector(), new BackgroundCollector(), new ObsCollector(obsConfigDir), new NetworkCollector(), new GamesCollector(), new ExtrasCollector(), new DriversCollector(), new ResizableBarCollector(), new DiskActivityCollector(),
         };
-        // Быстрый пинг до роутера и интернета; networkTarget = null — проверка сети выключена в настройках
-        if (networkTarget is not null) { list.Add(new NetworkQualityCollector(networkTarget)); list.Add(new ServiceReachabilityCollector()); }
-        return list;
+        return AppendNetworkCollectors(list, networkTarget,
+            target => new NetworkQualityCollector(target), static () => OperatingSystem.IsWindows()
+                ? new ServiceReachabilityCollector() : throw new PlatformNotSupportedException());
     }
+
+    // Список локальных чтений сохраняется; никакая внешняя цель не подставляется неявно.
+    internal static IReadOnlyList<ICollector> AppendNetworkCollectors(IReadOnlyList<ICollector> local, string? networkTarget,
+        Func<string, ICollector> createQuality, Func<ICollector> createServiceReachability) =>
+        string.IsNullOrWhiteSpace(networkTarget) ? local : [.. local, createQuality(networkTarget.Trim()), createServiceReachability()];
 
     public static AnalysisResult Collect(IEnumerable<ICollector>? collectors = null, Action<string>? progress = null) =>
         Collect(collectors, progress, CancellationToken.None);
