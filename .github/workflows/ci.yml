@@ -226,6 +226,37 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: ./tests/windows-owned-etw-smoke.ps1 -ExpectedCommit $env:EXPECTED_HEAD -SdkAndMetadataOnly
 
+  framelab-own-render-engineering-proof:
+    # Deliberately only the separately authorized stacked engineering PR. Neither a
+    # product build nor a release workflow links or launches this isolated executable.
+    needs: [diagnostics-owned-etw-fixture, diagnostics-warp-sdk-metadata]
+    if: >-
+      github.event_name == 'pull_request' && github.repository_id == '1449877776' &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-framelab-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.0-engineering-20261228' &&
+      needs.diagnostics-owned-etw-fixture.result == 'success' &&
+      needs.diagnostics-warp-sdk-metadata.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Own WARP child Present-call proof (no ETW, no product activation)
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          OPTI_FRAME_LAB_OWN_RENDER_AUTHORIZED: '1'
+          OPTI_FRAME_LAB_VERIFIED_PREREQUISITES: owned-marker-and-sdk-exact-head
+          OPTI_FRAME_LAB_OWNED_HEAD: ${{ github.event.pull_request.head.sha }}
+          OPTI_FRAME_LAB_SDK_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./tests/windows-framelab-own-render-smoke.ps1 -ExpectedCommit $env:EXPECTED_HEAD
+
   diagnostics-23-preview-test:
     # Deliberately separate from the existing 2.2 release/promotion workflows. The exact
     # same-repository review branch can prove packaging even when ETW engineering fails;

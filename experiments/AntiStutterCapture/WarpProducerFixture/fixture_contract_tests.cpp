@@ -1,4 +1,6 @@
 #include "fixture_contract.hpp"
+#include "own_submission_receipt.hpp"
+#include "registration_receipt.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -81,6 +83,55 @@ void schema_cases() {
     s=manifest(); s.fields[0].length=8; CHECK(candidate_shape(s)); CHECK(!exact_schema(s,manifest()));
     s=manifest(); s.fields[1].raw_out_type++; CHECK(!exact_schema(s,manifest()));
 }
+void terminal_extent_cases() {
+    // Synthetic complete documented record, not a reconstruction of actual provider data.
+    std::array<unsigned char,81> buffer{};
+    constexpr std::size_t complete=16;
+    buffer[0]=0xAB; // documented record bytes are never examined by this trailing predicate
+    auto r=inspect_terminal_extent(0,buffer.data(),complete,complete);
+    CHECK(r.kind==TerminalExtent::Exact && r.tail_bytes==0 && r.tail_zero==1 && terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,buffer.data(),complete+8,complete);
+    CHECK(r.kind==TerminalExtent::ZeroTail && r.tail_bytes==8 && r.tail_zero==1 && terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,buffer.data(),complete+64,complete);
+    CHECK(r.kind==TerminalExtent::ZeroTail && r.tail_bytes==64 && r.tail_zero==1 && terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,buffer.data(),complete+65,complete);
+    CHECK(r.kind==TerminalExtent::OverBudget && r.tail_bytes==65 && r.tail_zero==2 && !terminal_extent_accepted(r));
+    r=inspect_terminal_extent(16,buffer.data(),complete+8,complete);
+    CHECK(r.kind==TerminalExtent::NonzeroNext && r.next==16 && r.tail_bytes==8 && r.tail_zero==2 && !terminal_extent_accepted(r));
+    buffer[complete+7]=0x01;
+    r=inspect_terminal_extent(0,buffer.data(),complete+8,complete);
+    CHECK(r.kind==TerminalExtent::NonzeroTail && r.tail_bytes==8 && r.tail_zero==0 && !terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,buffer.data(),complete-1,complete);
+    CHECK(r.kind==TerminalExtent::Malformed && r.tail_zero==2 && !terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,nullptr,complete+8,complete);
+    CHECK(r.kind==TerminalExtent::Malformed && r.tail_zero==2 && !terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,buffer.data(),65537,complete);
+    CHECK(r.kind==TerminalExtent::Malformed && r.tail_zero==2 && !terminal_extent_accepted(r));
+    r=inspect_terminal_extent(0,buffer.data(),complete,0);
+    CHECK(r.kind==TerminalExtent::Malformed && r.tail_zero==2 && !terminal_extent_accepted(r));
+    CHECK(!terminal_extent_accepted({}));
+    CHECK(!terminal_extent_accepted({TerminalExtent::ZeroTail,0,65,1}));
+}
+void own_submission_receipt_cases() {
+    Example e;
+    const auto first=e.producer.attempts.front().before_qpc-1;
+    const auto last=e.producer.attempts.back().after_qpc+1;
+    OwnSubmissionCadence result{};
+    CHECK(summarize_own_submissions(e.producer,e.frequency,first,last,result));
+    CHECK(result.count==16 && result.intervals==15 && result.low_us==30000 && result.high_us==70000);
+    CHECK(result.mean_us==(8*30000+7*70000)/15);
+    // Parent interval belongs to the exact held child, not merely a plausible sequence.
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first+2,last,result) && result.count==0);
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last-2,result) && result.count==0);
+    CHECK(!summarize_own_submissions(e.producer,e.frequency+1,first,last,result) && result.count==0);
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,first+16*e.frequency,result) && result.count==0);
+    --e.producer.calls;
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last,result) && result.count==0);
+    e=Example{};e.producer.attempts.back().result=1;
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last,result) && result.count==0);
+    e=Example{};e.producer.attempts[1].before_qpc=e.producer.attempts[0].after_qpc;
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last,result) && result.count==0);
+}
 void cadence_cases() {
     Example e;
     auto r=e.run();
@@ -123,7 +174,7 @@ void cadence_cases() {
 }
 int main() {
     try {
-        schema_cases(); cadence_cases();
+        schema_cases(); cadence_cases(); own_submission_receipt_cases(); terminal_extent_cases();
         std::cout << checks << " portable fixture assertions passed; no native capture, Windows or measured frames\n";
         return 0;
     } catch (const std::exception& e) {
