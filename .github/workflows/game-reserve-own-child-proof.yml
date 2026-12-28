@@ -1,0 +1,34 @@
+name: Game Reserve owned-child engineering proof
+
+on:
+  pull_request:
+    branches: [dots/opti-2.3.5-framelab-proof-20261228]
+
+permissions:
+  contents: read
+
+jobs:
+  disposable-own-child:
+    # Separate opted-in engineering PR, never a product or release workflow. The only process whose
+    # QoS is read/changed is the exact child this fixture itself creates into its anonymous job.
+    if: >-
+      github.event_name == 'pull_request' && github.repository_id == '1449877776' &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-reserve-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-framelab-proof-20261228' &&
+      github.event.pull_request.base.sha == '3bab992f2ceacfae00c67a5c2372aabb780b49cc'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact owned-child EcoQoS and memory-priority restoration proof
+        shell: pwsh
+        env:
+          OPTI_GAME_RESERVE_OWN_CHILD_AUTHORIZED: '1'
+          OPTI_GAME_RESERVE_APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./tests/windows-game-reserve-owned-child-smoke.ps1 -ExpectedCommit $env:EXPECTED_HEAD -ApproveHostedOwnChildProof
