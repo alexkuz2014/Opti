@@ -1,0 +1,37 @@
+name: PresentData private parser engineering proof
+on:
+  pull_request:
+    branches:
+      - dots/opti-2.3.5-framelab-proof-20261228
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  pinned-presentdata-synthetic-parser:
+    # Only the authorized stacked same-repository engineering PR. This workflow
+    # is not part of product, preview packaging, release or tag promotion.
+    if: >-
+      github.event_name == 'pull_request' && github.repository_id == '1449877776' &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-presentdata-parser-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-framelab-proof-20261228' &&
+      github.event.pull_request.base.sha == '3bab992f2ceacfae00c67a5c2372aabb780b49cc'
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      # actions/checkout v4.2.2, no persisted credential or broad repo setup.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Compile and link exact pinned source; static audit only (no fixture execution)
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          OPTI_PRESENTDATA_APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./tests/windows-presentdata-parser-proof.ps1 -ExpectedCommit $env:EXPECTED_HEAD
+      # No fixture execution, artifact publication, live ETW, package install or secrets.

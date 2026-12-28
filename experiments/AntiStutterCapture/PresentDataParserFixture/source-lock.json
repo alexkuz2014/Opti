@@ -1,0 +1,702 @@
+{
+  "repository": "GameTechDev/PresentMon",
+  "tag": "v2.6.1",
+  "commit": "95d0312ab564d89f4b98278a3501ba347259f6cb",
+  "tree": "88504671cba4be84da821bf0648c63b11f0366c1",
+  "source_selection": "Conservative direct include graph plus corresponding CommonUtilities .cpp, fixed list, not an actual link proof. No stock session or generated vendor reflection source; only MIT API header for enum declarations. Fail if missing symbol.",
+  "external_include_paths": [
+    "cereal/archives/binary.hpp",
+    "cereal/archives/json.hpp",
+    "cereal/cereal.hpp",
+    "cereal/types/chrono.hpp",
+    "cereal/types/memory.hpp",
+    "cereal/types/optional.hpp",
+    "cereal/types/string.hpp",
+    "cereal/types/variant.hpp",
+    "cereal/types/vector.hpp",
+    "concurrentqueue/moodycamel/blockingconcurrentqueue.h",
+    "objbase.h"
+  ],
+  "source_count": 32,
+  "files": [
+    {
+      "path": "IntelPresentMon/CommonUtilities/Exception.cpp",
+      "bytes": 3701,
+      "sha256": "a85f6091dc98dd5905fa665d66d686fe4daed9806dee4befe353b0127456dab5",
+      "git_blob": "a257e815c1b02fecb898283b3ff1dd881e32b36c",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Exception.h",
+      "bytes": 2162,
+      "sha256": "b2fdc05f51f87a20096294adfe8f6946313c81e307058a435a188a47324765ff",
+      "git_blob": "082e175232c9447406bbba38f9232acc0e91ec43",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Hash.cpp",
+      "bytes": 1145,
+      "sha256": "c2459eb5c151b676d9e0b6c83da10253e3dcd832b0028f905abe4d866a63495b",
+      "git_blob": "30b34f20d3d8b2b36e9735397829af59921fcab3",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Hash.h",
+      "bytes": 609,
+      "sha256": "5fe29b3b139c583042cd55f06fcbb067a3ec6e3ef14e59039cb8738e5ea64cf0",
+      "git_blob": "988cbb5420e460c809d77dfcdf0b7e1015f95430",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Macro.h",
+      "bytes": 155,
+      "sha256": "3c872ca55c77923fafc4ef35b9fe9285de36761f8598b65b0eafd3624a499169",
+      "git_blob": "ff405863720438944d6d2985c05554351f76425e",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Memory.cpp",
+      "bytes": 220,
+      "sha256": "28257a03355855778ed8a24f76433491978a3a5ff45a7e468b07aea6e9f8ceed",
+      "git_blob": "75a964a1bfcac51c0d479e4a6f0b394392fe4efc",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Memory.h",
+      "bytes": 3167,
+      "sha256": "a56fabaad6cf2195493df4097c76945a0d1448d18b314f9fbf917a3bc658768a",
+      "git_blob": "a2577d4f6ecb1ad6a953e673d5c93c6650c292a0",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/Meta.h",
+      "bytes": 6360,
+      "sha256": "8de0cf6f30247d931111142bfb199917e107336ac10faf44d4299ad4dababb55",
+      "git_blob": "8af96b6c95bd944dea1ae62ad122b0f66078cc7d",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Channel.cpp",
+      "bytes": 11625,
+      "sha256": "0353057489415ccff52062d48ba7416351bedc5bebdb0210ae2a8937912426da",
+      "git_blob": "8f9a3bdb2b8080bb2bd5ffd789250ce28d4a9c69",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Channel.h",
+      "bytes": 3220,
+      "sha256": "beca404a614c5a325531b74ddabee092eb79732a7b001cf765e4e1c6f4aebe64",
+      "git_blob": "6951145d3d7771ecd7a51e7b92d5b4e23a80da4e",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Entry.h",
+      "bytes": 1455,
+      "sha256": "96aafe716d596d15cf89c2d28cb3ae60271e9b5cfed0c870224da1307331e71d",
+      "git_blob": "d694a0aa8044d085386c3549bdcf8edf735499fb",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/EntryBuilder.cpp",
+      "bytes": 5261,
+      "sha256": "b4107b645de4eab3b5123a5a49004aed2b9cb3d9d86503b1bebdbbacaf378d19",
+      "git_blob": "7f97e3178e2531a1c2c0a90abfaf785d9f309567",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/EntryBuilder.h",
+      "bytes": 4402,
+      "sha256": "7894b8eb64eee90ec5d256cbbed07c7407a5ea7aec700d8cd80449c5c7a4caaf",
+      "git_blob": "4d69c36d42788ea6b62d5a6dd34d33b7fed71194",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/EntryCereal.h",
+      "bytes": 2090,
+      "sha256": "36d2b0deebcbd9fe1458894f53b6713e2f7f7c706e6392fbfffef901f9f75b4e",
+      "git_blob": "f75de1616904316dbb9922a778de3477dd18d61f",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/ErrorCode.cpp",
+      "bytes": 2779,
+      "sha256": "4e0d83c7d1b38efd4a8bf4b3d7ef02be9041f4760f54880f1e4d2a06e6154d5e",
+      "git_blob": "9920e5877e1f7ce63cf2f7fbfa6a386bbed7188c",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/ErrorCode.h",
+      "bytes": 2357,
+      "sha256": "74149b6a5701dcd629245a90908219e196334ea8072f73aa3e893adc767c5e58",
+      "git_blob": "ac2fd36ca5123db344b74018a2cd51cb8f98801c",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/GlobalPolicy.cpp",
+      "bytes": 2473,
+      "sha256": "ad74daac5bae62c022727c12c7bc41fb6ab5cd41f260af31b49427d3f6ec7bb6",
+      "git_blob": "ac32fb5168ca2c5730f0d01200916d9f6d92daae",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/GlobalPolicy.h",
+      "bytes": 1517,
+      "sha256": "09a0ac4807694b173504382dd17781322bdb6d9017b192b960357d56b1707975",
+      "git_blob": "3ee116fbbb2623f43e52a4df4d8043ddc538050f",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IChannel.h",
+      "bytes": 679,
+      "sha256": "33bab5541e2c35dbd91c560982442d34a2165cbc9cf1410f4669ae5b6d7e8b1a",
+      "git_blob": "91a650876da5148c79a0812a85f8df0e274c96cd",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IChannelComponent.h",
+      "bytes": 126,
+      "sha256": "ae8f0fea6dfc7502d847c9fddfb5c3824dd28ebac177ae7e79e60a8fea7ce89e",
+      "git_blob": "18e7d8ccc37cdffa58c1d4d1f8fd18b0c45f0d3c",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IChannelObject.h",
+      "bytes": 217,
+      "sha256": "8b405d1db9978dc010488231f89c1e1575e2aff2177ab5f9b72f78cdcf21a299",
+      "git_blob": "5f9d62b185b8fe13e0c3a89507662df83ff2e3c9",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IDriver.h",
+      "bytes": 445,
+      "sha256": "5d0341bc2ff0ebb0efcde180a114139e14dcacc43fad5ed5c445ae7d7c973c2b",
+      "git_blob": "fc634dd3ebb57f96ab3aae42b0d53f6beb7b3e4f",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IErrorCodeProvider.h",
+      "bytes": 309,
+      "sha256": "cc2c846d0160dbb93cb155bea799163b5ad7493f138b2c684bbec94689816fad",
+      "git_blob": "424875dae4371457d9f7da957b6acae6cd0bc859",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IErrorCodeResolver.h",
+      "bytes": 479,
+      "sha256": "a9a391d12ca8f48d4f3a9a7965c34301aeb548454a711d545b741b61636e1465",
+      "git_blob": "094371cb9035900c1936a4d61b2cf436484e605c",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IPolicy.h",
+      "bytes": 193,
+      "sha256": "80c35b235b687e188f8eef8ce74fa35dc95fa8494b14eb3dc98e1d1e4ab965a5",
+      "git_blob": "1df79f0c1734431dfca3ea386359a0ee52c26670",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/ITextFormatter.h",
+      "bytes": 209,
+      "sha256": "e569726deb7864afd9ff8a0f55a8d107cac1b6703b485637e5c62e436aa0c92f",
+      "git_blob": "06f6bbce9f100185f512ca5256b82166e6eae401",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IdentificationTable.cpp",
+      "bytes": 3934,
+      "sha256": "161a7ac6b09c2de0762abe4f63793638c995c19238bf8bbc774729b8b7e4f6db",
+      "git_blob": "7cc896cc757a22a907934d38446e4ed1881fea2a",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/IdentificationTable.h",
+      "bytes": 2317,
+      "sha256": "5a76572d948c52197fd9d1e4353f73776368b1d6622590f233251167fe72880a",
+      "git_blob": "1a0b7ab6b41381bf7793ca477d0be061e00c6de4",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Level.cpp",
+      "bytes": 576,
+      "sha256": "f06dbc96b26fe9247b6cac9061e04ac1a99476fd799dc85042823b18b9660113",
+      "git_blob": "16472880e278009bc6643190ea70d1f93f246a2b",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Level.h",
+      "bytes": 352,
+      "sha256": "1d2aaf8e843c0fa5ee9358036ec2238829db8ba5ea39b25e5a567854aab0dfcc",
+      "git_blob": "f68c24cb3b645baf3095d3ea3d771efc7c8066f1",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/LinePolicy.cpp",
+      "bytes": 1980,
+      "sha256": "58dc8055e038a18cf79233bc32437d15914e85cfe0c73aa4aa695313e882d930",
+      "git_blob": "cf8327ffebd0431d5c83611ee9aef1fb397a4ce6",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/LinePolicy.h",
+      "bytes": 220,
+      "sha256": "5c717f62ad705862d5208215177a083199e72311b5ec478a6b2904e71fdcfb69",
+      "git_blob": "f9658ce32ff526ab738131aae2d7ef1697b81055",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/LineTable.cpp",
+      "bytes": 4181,
+      "sha256": "e1248cb6fd410164618ffc0abbcf5da105b6668513f49f4b607daa05a29fb8fb",
+      "git_blob": "9abe76f4913b74a6d684d68acb1420047e9513ad",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/LineTable.h",
+      "bytes": 3142,
+      "sha256": "01117f500d639e12c975c1852d5a87fe58f92329d7e252776569ac9c9166d148",
+      "git_blob": "cf61f0e7ad9bd2f1337d2c8274f5a9260b8ca396",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Log.cpp",
+      "bytes": 3045,
+      "sha256": "97ecf01814acb18159f89251703884f3217f1acfaf3b5f3e60bd2d19c04bf92f",
+      "git_blob": "36034b58f5fa13656c290c69da6eb739020025e4",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Log.h",
+      "bytes": 2263,
+      "sha256": "ec615528afd8724d3bbaccdaf41a9433c2a6a62ad19de49a6a5e81b69198d67c",
+      "git_blob": "e93e57d094352149518469ac833e70871eac61a0",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/MsvcDebugDriver.cpp",
+      "bytes": 740,
+      "sha256": "81fe11462a8a0bc4e75adf949ae471d9fe8a9878183769a3f65a3a0ac05f232a",
+      "git_blob": "c9362a0ee88cbde1d6e5211d8e25fa234cb438e7",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/MsvcDebugDriver.h",
+      "bytes": 494,
+      "sha256": "13915fffc5c4070bb574f4455752c8f1be4a60f5b34a1c4a79646ddc95d08e20",
+      "git_blob": "0b5849ed9d846ffd0c66dbadd813d903980eaf50",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/PanicLogger.cpp",
+      "bytes": 1809,
+      "sha256": "ab12f4b8da6b64433b4460ac0ad9a76f59959c685cb57543acfd3be095b11f62",
+      "git_blob": "cf6028bc6beeaae8dd7919590b661f0611312db4",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/PanicLogger.h",
+      "bytes": 349,
+      "sha256": "5e4c87556c55acd2806e2c1cc852bce98088e26b773f69f98584e65f0958959e",
+      "git_blob": "d3b5e484eb26ab124b5a10c2aacfe5d8de73f23a",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/StackTrace.cpp",
+      "bytes": 1726,
+      "sha256": "3555f5147b24ffe5e1df80348639afbd6725bd6c1d34a46fe43e574a98d75b28",
+      "git_blob": "178ff6df7dad3399da8b6400048f11c1d93f8f96",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/StackTrace.h",
+      "bytes": 792,
+      "sha256": "48286ac049c4f497cfa8e107dd2f0b310437b2467e2302a7dcaab40018ad2fb4",
+      "git_blob": "e4bcd75c18d3a12432e8b0a593524e495e6ee624",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/StackTraceCereal.h",
+      "bytes": 536,
+      "sha256": "2a4e23db2a1c3047511c8b46f42935f9a23a744a519869132cb75ddd6576635f",
+      "git_blob": "8c10941c8171f3caa571f75d1ad37f502709deed",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Subsystem.cpp",
+      "bytes": 616,
+      "sha256": "7614fbfb4617270ec64e097424313ece45bf949dacc17db3f755a4dee40af58c",
+      "git_blob": "e99a85a67cfdd44cd8bf43e2a0cb3bdf0b45b45f",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Subsystem.h",
+      "bytes": 267,
+      "sha256": "78ed54feb8534f879939447533aa556bcf793baa478b4d55dda08a71ce28893a",
+      "git_blob": "400d784c8d91cece8f23c89e6cf0c4f3189a3ba5",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/TextFormatter.cpp",
+      "bytes": 2557,
+      "sha256": "a324f64db0f76d6ed486584ae831caa8c859994d63ca3b91f6d754de723070a3",
+      "git_blob": "eb0ad2870104160ecfa38afaf75e4ba633aa272e",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/TextFormatter.h",
+      "bytes": 263,
+      "sha256": "2c85f5917f93af67bd91cfb1b10fc19dc84ee790bf5fa6ba66037a11d0c71693",
+      "git_blob": "c81d1847783c5a4d9dba9b7802892a26e0547d4c",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/TimePoint.cpp",
+      "bytes": 255,
+      "sha256": "f927bd1e5ddf5020fff648f5335dd5b3e3da32309a2d067726596cc21717f7d3",
+      "git_blob": "a93a69f6a1ec82bf9fed95478ddb6fcd6ac6553d",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/TimePoint.h",
+      "bytes": 166,
+      "sha256": "8556e0fc24f81dc5785bc15fc5768b515b93fcf77bd0662bbc6e739d79126982",
+      "git_blob": "ef2fc8ef161721f92936b33164965cb03415db46",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Verbose.cpp",
+      "bytes": 494,
+      "sha256": "4c10e1b10d5b4953273d7ca652dfd3622ce9b44cf38e99c7c4f4f568721d88c1",
+      "git_blob": "426b1707f5f23ce68165ae5382ec36ca26904910",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/log/Verbose.h",
+      "bytes": 381,
+      "sha256": "fcb53f58ce42ed66d628e8c2f80e2acacf233269b0dd6d5d10bdb3629077a253",
+      "git_blob": "3c7c8f2b6b01744cdd19a7d97c79acd67918123c",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/mt/Thread.cpp",
+      "bytes": 193,
+      "sha256": "2b61b69aefa80d31ecb7557721d099d6de288271b33b3c44b94a8307961470c6",
+      "git_blob": "f36ba00850f34a11dac98adfd50320fe6be12bd3",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/mt/Thread.h",
+      "bytes": 1259,
+      "sha256": "33a720bf50f0e66312f030fb0dfcdee885dad7f46edd57895d943a4c3cf6ad91",
+      "git_blob": "e7fba337ae63da3d1a804052be06c125be5ff963",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/ref/WrapReflect.h",
+      "bytes": 58,
+      "sha256": "a5d3db79b9193f8cf26e1909abedadf22a536414f610723b559db113db44ead2",
+      "git_blob": "fa1634308cbf545fdb7671f08ea95c66d8921a64",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/str/String.cpp",
+      "bytes": 4107,
+      "sha256": "47513d7d0f767894b07bfd1b881c365f7607cf8683c036fd9d14f30e4e5d820a",
+      "git_blob": "884581905a908dc58cb203644cf2aff27cc193f7",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/str/String.h",
+      "bytes": 607,
+      "sha256": "9dbd31b616e930ffaec851647442893451e39dc0b01c95ca8ef5d87e82954de9",
+      "git_blob": "f00340fa56a4ffb4aaf81592cd931abbbfabd9d0",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/third/reflect.hpp",
+      "bytes": 119898,
+      "sha256": "884090731f5605d654d31e86ff9b616a082de6fda112b0098402657d7e49effd",
+      "git_blob": "353948fdcd15b1229b8e9da3da7cd1a8b1b56596",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/Handle.cpp",
+      "bytes": 2179,
+      "sha256": "a8c53ef00f2c47dcb7739dea597f8b5c3ef73be5ac7cc1bb3766f488142e3be3",
+      "git_blob": "ad56129219fefc4ecc866e47ece3f65ba43969f3",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/Handle.h",
+      "bytes": 1007,
+      "sha256": "50cd220e896efa17693828dd553bc2140660c6402c21e55e9ee6bf3188bf084d",
+      "git_blob": "6a496289fb9f5298d2f8fc79579bb8c807b3aeb8",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/HrError.cpp",
+      "bytes": 1032,
+      "sha256": "03b559574443723d7fa0f19a3db6e0d27e4705f9ffac33b0b6a701fe65218783",
+      "git_blob": "692b4b3f7983f3cb981e1f388e22bf79db280237",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/HrError.h",
+      "bytes": 496,
+      "sha256": "bb510a377d0e096a5199ef6f88677cebe6d6e1034108d7716f88be0d56475222",
+      "git_blob": "e7fbb2c5627ec10a00e9294e404f4e97b72a3443",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/HrErrorCodeProvider.cpp",
+      "bytes": 576,
+      "sha256": "0daa992d479258ffe949dbc1a00bd2388d4cd6d13b76f6d14a96d6f64c89864b",
+      "git_blob": "b08f34e637ff961ad8c59b034ce2e88d3429e98f",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/HrErrorCodeProvider.h",
+      "bytes": 415,
+      "sha256": "7967d259f42be671737741d8b79e3a89509989605bd52553e6dc9cb8d1ad062d",
+      "git_blob": "60736cbec7dd78f204a5b82facc72b535805de33",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/Utilities.cpp",
+      "bytes": 6079,
+      "sha256": "68a0e550c0bc538ce04bafe06fd3a34784a1e1441c89f4791dcb2b7fac877343",
+      "git_blob": "20a814c70690760a8fd33a7ca085f8ac79bc6d52",
+      "role": "translation-unit"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/Utilities.h",
+      "bytes": 1247,
+      "sha256": "19fb59a6d559827820cccd02d38013ae3845848b48b0664fbe062b22b10797bb",
+      "git_blob": "a86fc2acc34a59b6f03f675a6ffe6507e4292cae",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/CommonUtilities/win/WinAPI.h",
+      "bytes": 242,
+      "sha256": "ddced5d785d18da11694450d1ce30bf3632bd1113c987f3396fa3da26ec3a37b",
+      "git_blob": "b9888c02a37b97cb5b80341f9aa8327cc2c9b23a",
+      "role": "header"
+    },
+    {
+      "path": "IntelPresentMon/PresentMonAPI2/PresentMonAPI.h",
+      "bytes": 14616,
+      "sha256": "bbe00dde96bb55b74c59ad16dcf69133c6b9a55785340004b5812504ba089c69",
+      "git_blob": "e60a71a12f44ce36d5c109bb636309936fdaece7",
+      "role": "header"
+    },
+    {
+      "path": "LICENSE.txt",
+      "bytes": 1067,
+      "sha256": "4c949341b1893c8c6ad82f7fb4eedf622cd1fd9c22a9af8f19b2dac19d1947b6",
+      "git_blob": "7ddce0e2636d1f6e0c21cfc0151e552c88062ccb",
+      "role": "notice"
+    },
+    {
+      "path": "PresentData/Debug.cpp",
+      "bytes": 40399,
+      "sha256": "0f298a6ef97989c0f4b27902933c2dccddb979672be4fb95074f345988329b33",
+      "git_blob": "398cf258f75f42d8a2331534b3abd4409f4dac1c",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/Debug.hpp",
+      "bytes": 2282,
+      "sha256": "44960a3f981a00196ed8d0a2cbb2780d33009f4f513412795f665aca4ce90fc5",
+      "git_blob": "24fca1e8eb7d62dafea64ff210ad72e458a9e758",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Intel_PresentMon.h",
+      "bytes": 4203,
+      "sha256": "13000da34a52fbbb8f8db084f7f0dbdb795d5326faecee9d38d2e466c7afa190",
+      "git_blob": "33f35cffa444e30e5bc18bddbe2f655c64dd21a4",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_D3D9.h",
+      "bytes": 1734,
+      "sha256": "e67acde8c52f7bb2b3df281d9ce58557a099de76e86fff014af8a1d812ccd629",
+      "git_blob": "fd0f2cc5a4ec29dad93002457fb4ca3073d8797f",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_DXGI.h",
+      "bytes": 2697,
+      "sha256": "02b7f8950bb6bfc01ad4903323bc8a230ac712c28276d8eea8fd2830cc08c129",
+      "git_blob": "21e41a25decc55ae894f23ab0958a5b80eae1d9d",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_Direct3D12.h",
+      "bytes": 1464,
+      "sha256": "b610aadb1cd7ad6d2a04dbaf011a4beeeba7ebb0cb3612bc33b2379359ef1b56",
+      "git_blob": "304138e325d8d6aff194f0a3214680f6a3681031",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_Dwm_Core.h",
+      "bytes": 3348,
+      "sha256": "96be0a679620d18c62e1dfbc9a1c7bc19f10b10938461b55d0975cefd31a193a",
+      "git_blob": "ac2a2158bfc6315c328b43e91c62002d40de78bb",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_Dwm_Core_Win7.h",
+      "bytes": 280,
+      "sha256": "69479af8aa83045be774aae6a11721fa6e837bc46505b7f45ca15e12a4dacd76",
+      "git_blob": "56338916723717d34c3d504247f7e1d29321b121",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_DxgKrnl.h",
+      "bytes": 17398,
+      "sha256": "596e1ba5103783ceef068f85a8b12392a0eabeff59ff3b8ed6942c57c1c457ad",
+      "git_blob": "3b1a61944156e3ab1430c230a77c1b06cad213b0",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_DxgKrnl_Win7.h",
+      "bytes": 4936,
+      "sha256": "f9d36bd80e4ae75a08073133c93bb6d240fd12421f43a124b2fa4b5808238417",
+      "git_blob": "0084882c0a883fbb28e9fcac8cb70e7e162f66e9",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_EventMetadata.h",
+      "bytes": 854,
+      "sha256": "c94ede2c4fad0af1e2fab2fc4eadaf093f83dc321ffa7148d979859c66ba05ba",
+      "git_blob": "b784e5dcd7f1966ba854ab13c80bc875252084a5",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_Kernel_Process.h",
+      "bytes": 2346,
+      "sha256": "3ad542302ef9198c17bf82c34c837b46392e3af63f9a4f5dd7feaee2cc0c5092",
+      "git_blob": "5a7b9a1f82eecb63af247b2425666290f7f3a133",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Microsoft_Windows_Win32k.h",
+      "bytes": 4836,
+      "sha256": "e4c6c3ea42734792ff5e72ac175113aa7b9fffbf22ceffc6b942a7adfdf1e786",
+      "git_blob": "f0405b8c477053fb0e6dcabcdb7cdfbbee852fa4",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/NT_Process.h",
+      "bytes": 305,
+      "sha256": "fab56bb811ea465b8af35f41e7697415fef0f1c75066487180a39c51b9292625",
+      "git_blob": "b033bbe0b33f4806dd4d7216e4023369b7c42aaf",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/ETW/Nvidia_PCL.h",
+      "bytes": 691,
+      "sha256": "ed5c7ff7b05ac5c3df2c55b89ed962b58fbe8e1a9fa37dc9df24103fe365cd3f",
+      "git_blob": "149a16d5c7a4a0561b68a4bee05b44c46348dd19",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/GpuTrace.cpp",
+      "bytes": 22864,
+      "sha256": "6226b0cc6b4d9c80f9e55f5159af83e7309a41585de01a59ae18bbbbb17bbed3",
+      "git_blob": "bcfc0f17d8e04a445f70138d4a8dc9ba29b6a06c",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/GpuTrace.hpp",
+      "bytes": 4595,
+      "sha256": "91991fd84df4df838d822859edc7e99bf8c54f9482f4a959b4acc59eca3248bb",
+      "git_blob": "766ee41d8d4ad04688c83256a7a1c9b67e318631",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/InterPresentActivity.cpp",
+      "bytes": 8345,
+      "sha256": "8308de27d416ef9fa146cb221f37f802e9c7d921914634114e5d4960abb78d90",
+      "git_blob": "cd53a02e95876ea0991356e5a6439d19ad6d9fcb",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/InterPresentActivity.hpp",
+      "bytes": 6084,
+      "sha256": "f11cffba7878e31d95d3637be30edabebbd318935fe5f637e6deb4324596e89d",
+      "git_blob": "32d5c1b31fec8325320a69d66f3f7c838a174008",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/NvidiaTraceConsumer.cpp",
+      "bytes": 2503,
+      "sha256": "a3451042f39e55aa3bbd29e8e57b50a2b76088836310f99902c130668b2e05b0",
+      "git_blob": "cd535d022ad4bf6b502f39bb9d53884a7f11778a",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/NvidiaTraceConsumer.hpp",
+      "bytes": 1063,
+      "sha256": "4653dfcccdfab8b8c8ae9a9e4f9df4ad4c0ae7ce75b7e129e499c3c12cbd75af",
+      "git_blob": "3760d8d2d7c94a2affa74c0c663bf1160886ff09",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/PresentEventEnums.hpp",
+      "bytes": 845,
+      "sha256": "63d4354a678bb2a7688bebb31b9b3746e43e067dba8b341c65efaf16edb08f29",
+      "git_blob": "ff808f5900aa03b52b868a5973de1815a661f0e0",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/PresentMonTraceConsumer.cpp",
+      "bytes": 168219,
+      "sha256": "992382692a7a83f824235ad9395c4b6305c8bd6e0af87e72c58a42d473f011ed",
+      "git_blob": "c49df7b2d1b16b0763c94364e72f4976b64792a9",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/PresentMonTraceConsumer.hpp",
+      "bytes": 36438,
+      "sha256": "74f039cc8a2095f0aca155651f4b5a15de4b5efee13cc75ad6de4e0570a05dbe",
+      "git_blob": "052b7b42342f928ead235bcd503c817444473dfd",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/TraceConsumer.cpp",
+      "bytes": 11758,
+      "sha256": "393277bf7f9ba51504f96ea66cc4e82ac9d5f00cdaecc96b8fad0bf7247ac4e9",
+      "git_blob": "737c5c46a5eeea19407d74a2c3a505adef09c11e",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/TraceConsumer.hpp",
+      "bytes": 2924,
+      "sha256": "8f7583fe261d1c16a6f5e141ff332bf6817dbe77411f8c0634f74d40d785e071",
+      "git_blob": "e9755b01a91153c3c9c6307786225a10edb5473a",
+      "role": "header"
+    },
+    {
+      "path": "PresentData/TraceLogging.cpp",
+      "bytes": 4382,
+      "sha256": "47f08924e6579a4033876a30bac7383789da13b831e3e87762ddbecd48d22fda",
+      "git_blob": "167870e227104b279c4f8f23af5faaba17ea18b1",
+      "role": "translation-unit"
+    },
+    {
+      "path": "PresentData/TraceLogging.h",
+      "bytes": 6996,
+      "sha256": "f329543a5e09dc425256e8a6381c6e921adab91c0e4ccd1d4a24698ea2b3cce8",
+      "git_blob": "f304fff9902ca96a9a48ba07881c9129418bc03a",
+      "role": "header"
+    },
+    {
+      "path": "THIRD_PARTY.txt",
+      "bytes": 6471,
+      "sha256": "e039937f1a2fc2eb8f24a25b4229551a5a8056026d2da878507e20269eb56267",
+      "git_blob": "bd76fc834b15c77e1d182704ea9d2644c363cd15",
+      "role": "notice"
+    }
+  ]
+}

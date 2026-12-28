@@ -165,7 +165,10 @@ jobs:
 
   diagnostics-native-smoke:
     # Exact same-repo PR head only. An isolated Windows runner executes passive diagnostics; never a release trigger.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # The separately authorized #19 ref is compiler/static-audit only: no inherited native activity.
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      !(github.repository_id == '1449877776' && github.event.pull_request.head.ref == 'dots/opti-2.3.5-presentdata-parser-proof-20261228')
     runs-on: windows-latest
     timeout-minutes: 18
     permissions:
@@ -189,7 +192,10 @@ jobs:
 
   diagnostics-owned-etw-fixture:
     # Native engineering proof only. The ordinary and DEV builds remain hard-off for live ETW.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # The separately authorized #19 ref is compiler/static-audit only: no inherited native activity.
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      !(github.repository_id == '1449877776' && github.event.pull_request.head.ref == 'dots/opti-2.3.5-presentdata-parser-proof-20261228')
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -209,7 +215,10 @@ jobs:
   diagnostics-warp-sdk-metadata:
     # Separate hosted runner: never follow an unconfirmed cleanup on the owned marker runner.
     # Compile dormant native source; read installed provider descriptors only, no frame capture.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # The separately authorized #19 ref is compiler/static-audit only: no inherited native activity.
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      !(github.repository_id == '1449877776' && github.event.pull_request.head.ref == 'dots/opti-2.3.5-presentdata-parser-proof-20261228')
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:

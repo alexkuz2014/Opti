@@ -1,0 +1,592 @@
+{
+  "vcpkg_baseline": "120deac3062162151622ca4860575a33844ba10b",
+  "selection": "vcpkg portfiles used only for source archive pins, no port/build/installer execution; header files extracted individually by hash and exact name; no CLI11/Boost binaries or headers needed in current source selection.",
+  "headers": [
+    {
+      "name": "cereal",
+      "version": "1.3.2",
+      "port_version": 1,
+      "repository": "USCiLab/cereal",
+      "ref": "v1.3.2",
+      "archive": "cereal-v1.3.2.tar.gz",
+      "root": "cereal-1.3.2",
+      "sha512": "98d306d6292789129675f1c5c5aedcb90cfcc1029c4482893a8f9b23f3c9755e5ed4762d7a528f215345cae6392e87cd8d89467115b6f031b41c8673d6b4b109",
+      "license": "BSD-3-Clause plus nested notices",
+      "bytes": 385903,
+      "sha256": "16a7ad9b31ba5880dac55d62b5d6f243c3ebc8d46a3514149e56b5e7ea81f85f",
+      "url": "https://github.com/USCiLab/cereal/archive/v1.3.2.tar.gz",
+      "portfile": "https://github.com/microsoft/vcpkg/blob/120deac3062162151622ca4860575a33844ba10b/ports/cereal/portfile.cmake",
+      "members": [
+        {
+          "member": "cereal-1.3.2/include/cereal/access.hpp",
+          "include_path": "cereal/access.hpp",
+          "bytes": 14838,
+          "sha256": "84f8e157ab247dddaf4ace33602d0b2d152bb922e5c614d0b359b7242bd5255e"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/archives/adapters.hpp",
+          "include_path": "cereal/archives/adapters.hpp",
+          "bytes": 6052,
+          "sha256": "920019e4682edb7db3c20470a17b74d28eb1749491ee94d805e5df8443d7bb1b"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/archives/binary.hpp",
+          "include_path": "cereal/archives/binary.hpp",
+          "bytes": 6778,
+          "sha256": "23c3b0956594b49820ec91a5296539ac2e25a41270299874a00e099395fd6ba1"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/archives/json.hpp",
+          "include_path": "cereal/archives/json.hpp",
+          "bytes": 43989,
+          "sha256": "f31a678dcc961ee741b4eec9b83c694ef908762ae763310df9b68420dda8d9a5"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/archives/portable_binary.hpp",
+          "include_path": "cereal/archives/portable_binary.hpp",
+          "bytes": 14798,
+          "sha256": "aa01f981eac16a23de9718064fa9bbb8feedac296ee17fdc1601ae43c99dd366"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/archives/xml.hpp",
+          "include_path": "cereal/archives/xml.hpp",
+          "bytes": 39089,
+          "sha256": "55f8bfb6ab516e8b6eb7462ad71b2007e19e44c6f9b488b95ded46fdd49b6013"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/cereal.hpp",
+          "include_path": "cereal/cereal.hpp",
+          "bytes": 47239,
+          "sha256": "036d721d6fc8b84cfc8056b7b24d237431a17822a3f7e5b137789cae7e424a27"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/details/helpers.hpp",
+          "include_path": "cereal/details/helpers.hpp",
+          "bytes": 15948,
+          "sha256": "159e79148bdc5c63a01d0769161b2c46ac54a9ce1d16206566753ce7ac46b0b9"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/details/polymorphic_impl.hpp",
+          "include_path": "cereal/details/polymorphic_impl.hpp",
+          "bytes": 38789,
+          "sha256": "19f77498793137218172c22b670dda993d9c27cf11ca75aeff6f411c1f38e0db"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/details/polymorphic_impl_fwd.hpp",
+          "include_path": "cereal/details/polymorphic_impl_fwd.hpp",
+          "bytes": 2920,
+          "sha256": "0423ead989c6ab472e4c7473376d95ca7be46771695706ff7a290e0054aa1ad1"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/details/static_object.hpp",
+          "include_path": "cereal/details/static_object.hpp",
+          "bytes": 5001,
+          "sha256": "a0c20289499e3c6db3476c8013f34a92887ad575c2d7bed5a8bda3fd152e4069"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/details/traits.hpp",
+          "include_path": "cereal/details/traits.hpp",
+          "bytes": 96686,
+          "sha256": "89ec46a466a0d21be3df9b72367ba18f24c44477996e494a674c5024549ad29c"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/details/util.hpp",
+          "include_path": "cereal/details/util.hpp",
+          "bytes": 2949,
+          "sha256": "463063f82172a5c96858998fa708e43c34adf226817c9e765ed439cb821994b6"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/LICENSE",
+          "include_path": "cereal/external/LICENSE",
+          "bytes": 921,
+          "sha256": "642e7003561473f4f1f3dd09e053ee2a6ecfb0563e961a3392e914295f9d350c"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/base64.hpp",
+          "include_path": "cereal/external/base64.hpp",
+          "bytes": 4446,
+          "sha256": "d9e523e8736ac0c68064c7ad312a222f285e82bf6c96a1b1c2cadaffff9fc64f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/LICENSE",
+          "include_path": "cereal/external/rapidjson/LICENSE",
+          "bytes": 678,
+          "sha256": "dc2ef044e52a4c0ea784f9b54229775ce5275505cc09f21283dfa301e9c962fa"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/allocators.h",
+          "include_path": "cereal/external/rapidjson/allocators.h",
+          "bytes": 10815,
+          "sha256": "eb14a98d27a20e9381b07a0bc86aeb0845f079f2f896085a673eca6d8e3dd0d9"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/cursorstreamwrapper.h",
+          "include_path": "cereal/external/rapidjson/cursorstreamwrapper.h",
+          "bytes": 2365,
+          "sha256": "793a239a7841ad102b77526af87d5c37e6ea6e338a5c5bd31dfb7adedea40ce3"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/document.h",
+          "include_path": "cereal/external/rapidjson/document.h",
+          "bytes": 120119,
+          "sha256": "8b8701b7a383cd6f41711fc91b007e52a05aaee5ff0f76a43d8fa93397995078"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/encodedstream.h",
+          "include_path": "cereal/external/rapidjson/encodedstream.h",
+          "bytes": 10989,
+          "sha256": "410c0fe9f778b5181f9e00ca4f77a107421e7ca2ae443335a153cf7929acb619"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/encodings.h",
+          "include_path": "cereal/external/rapidjson/encodings.h",
+          "bytes": 30191,
+          "sha256": "f753db0a026aa3450dc2c1e9dded09a69fc24d2f2bfd704b40cc316912ca8114"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/error/en.h",
+          "include_path": "cereal/external/rapidjson/error/en.h",
+          "bytes": 4080,
+          "sha256": "8f657ee931628041ef48e9dd293570f9159a0730ad60da9dee21474a5caf7329"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/error/error.h",
+          "include_path": "cereal/external/rapidjson/error/error.h",
+          "bytes": 6374,
+          "sha256": "4ac2adbd9c73b797a8e559dd7ba950c90b2de6296e7d9e84c3b69b4bd0877a25"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/filereadstream.h",
+          "include_path": "cereal/external/rapidjson/filereadstream.h",
+          "bytes": 3113,
+          "sha256": "d2bf436769cb26408022bbedc78b7ca3a0ab96c5246ee480f96f64a44f581695"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/filewritestream.h",
+          "include_path": "cereal/external/rapidjson/filewritestream.h",
+          "bytes": 3244,
+          "sha256": "f5da171cec98e3f5e3d8ce37aee268ec56a6cb46ffca21dc2d758a5f9ce5ff27"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/fwd.h",
+          "include_path": "cereal/external/rapidjson/fwd.h",
+          "bytes": 4070,
+          "sha256": "fe1bace06c3940c8797163d0be9ad62ce4f90e8a14dcd2a6cbc3eba0dc703020"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/biginteger.h",
+          "include_path": "cereal/external/rapidjson/internal/biginteger.h",
+          "bytes": 9218,
+          "sha256": "6125cc192f0794c489544063d26984b94ec994893057c0042695b185fbfc2449"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/diyfp.h",
+          "include_path": "cereal/external/rapidjson/internal/diyfp.h",
+          "bytes": 12730,
+          "sha256": "1e6db0146303f9bfe5491206c836168b7cd02c8e0cbe36fcdcb8f8c8be9e20d0"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/dtoa.h",
+          "include_path": "cereal/external/rapidjson/internal/dtoa.h",
+          "bytes": 8195,
+          "sha256": "5163fd73db7baef87775d6291a8621896716f9bca7ac3abc216f5244923399e1"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/ieee754.h",
+          "include_path": "cereal/external/rapidjson/internal/ieee754.h",
+          "bytes": 3064,
+          "sha256": "bef58c98f4afebb4a0698100cd9382fa4f11ad70d5a30c9caf261834be9bd517"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/itoa.h",
+          "include_path": "cereal/external/rapidjson/internal/itoa.h",
+          "bytes": 10194,
+          "sha256": "a75c5124883c2b1fcd9cd22fe26018dd1f87562861375e38d12dfa2d4564c153"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/meta.h",
+          "include_path": "cereal/external/rapidjson/internal/meta.h",
+          "bytes": 6879,
+          "sha256": "a4d54e394c8a0a60b78847561d8d1870ff4f6d9937d3244868e75d385d6cc76e"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/pow10.h",
+          "include_path": "cereal/external/rapidjson/internal/pow10.h",
+          "bytes": 3637,
+          "sha256": "519cb36fe6d814bb547d296790d3be05de93f2c20436fd106c29da47faa19140"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/regex.h",
+          "include_path": "cereal/external/rapidjson/internal/regex.h",
+          "bytes": 26328,
+          "sha256": "f6060164f0211eb4b26f60323d2c90aaa188c5c4557b10c66f6e5f3eceee34bf"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/stack.h",
+          "include_path": "cereal/external/rapidjson/internal/stack.h",
+          "bytes": 7345,
+          "sha256": "2fb94522d0d92c0e3f73a37d6a6ff5d3b15af4f47c8712dd8d1ce9c10c0c6497"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/strfunc.h",
+          "include_path": "cereal/external/rapidjson/internal/strfunc.h",
+          "bytes": 2255,
+          "sha256": "868e6f116d24d64f7c32f6d1c757dd9f13789987c2f490306b95d1930c292f7b"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/strtod.h",
+          "include_path": "cereal/external/rapidjson/internal/strtod.h",
+          "bytes": 9155,
+          "sha256": "de2fab5037ef80a11ee2d705f3d9dbd2595d5dffc10a776a7e00d5a7b3a67238"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/internal/swap.h",
+          "include_path": "cereal/external/rapidjson/internal/swap.h",
+          "bytes": 1482,
+          "sha256": "8820d72c714950ece7f2ceea046b93a246701bd87a45e4ba87f2f484f5b7c4f8"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/istreamwrapper.h",
+          "include_path": "cereal/external/rapidjson/istreamwrapper.h",
+          "bytes": 4187,
+          "sha256": "75c60a5a0921adcc50cd41f21475a278769f7ad600dddaa62fdcf634b855eed1"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/memorybuffer.h",
+          "include_path": "cereal/external/rapidjson/memorybuffer.h",
+          "bytes": 2595,
+          "sha256": "bf9f69b1cc71e1691c0a0a35b88678f915b30dca3d2a1e59459cfa8d4a90344f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/memorystream.h",
+          "include_path": "cereal/external/rapidjson/memorystream.h",
+          "bytes": 2772,
+          "sha256": "4e749970cab7a05b3b0b08865bece11dcb320afa2c8340ca5d8c300cf708ebce"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/msinttypes/LICENSE",
+          "include_path": "cereal/external/rapidjson/msinttypes/LICENSE",
+          "bytes": 1569,
+          "sha256": "bf3c9bf6a176c890c7387c71f9ae5bcaf9d33324b9d4a5f8524a6f8bf3063097"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/msinttypes/inttypes.h",
+          "include_path": "cereal/external/rapidjson/msinttypes/inttypes.h",
+          "bytes": 8372,
+          "sha256": "78ee41fd99bcbe59ca93f6a870a83c0a90f4b179af571f6e684f2600491bbae7"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/msinttypes/stdint.h",
+          "include_path": "cereal/external/rapidjson/msinttypes/stdint.h",
+          "bytes": 9386,
+          "sha256": "bf2d1bc4885bc1e0720ec9af8f399477c7e105ae1e70e2863c31a8123cae1c17"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/ostreamwrapper.h",
+          "include_path": "cereal/external/rapidjson/ostreamwrapper.h",
+          "bytes": 2422,
+          "sha256": "63007f4cd68260f2b70438a1b9840f1ef250570537d0db457e67b9c5d96c97e3"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/pointer.h",
+          "include_path": "cereal/external/rapidjson/pointer.h",
+          "bytes": 61159,
+          "sha256": "158b95272ae25a49d51e23a473090ba14f87e27fabe629e624e98e6df588a93f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/prettywriter.h",
+          "include_path": "cereal/external/rapidjson/prettywriter.h",
+          "bytes": 10703,
+          "sha256": "4a61f6bd5d0c4f8ee2bf8c31d978c4e648e665be66ad353312c0dbbaa1710599"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/rapidjson.h",
+          "include_path": "cereal/external/rapidjson/rapidjson.h",
+          "bytes": 25306,
+          "sha256": "7fb69c707f0ed3a8b59b8f949f0928a9cc06d67bc15d599094693703ff70ea26"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/reader.h",
+          "include_path": "cereal/external/rapidjson/reader.h",
+          "bytes": 95072,
+          "sha256": "6132690caf458c9090464cd73dbc722a29b4c71376d5cdbe2e08c57bc4cc1a76"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/schema.h",
+          "include_path": "cereal/external/rapidjson/schema.h",
+          "bytes": 105031,
+          "sha256": "b41191ead411ccfe7eb92ab4b66eaf977a04fa84754bc587d33a1186040f1c5e"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/stream.h",
+          "include_path": "cereal/external/rapidjson/stream.h",
+          "bytes": 6851,
+          "sha256": "6d1db24b952df2c93bf1c435df21450c1c59f42741dafed50141a95eda8dbe77"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/stringbuffer.h",
+          "include_path": "cereal/external/rapidjson/stringbuffer.h",
+          "bytes": 4063,
+          "sha256": "ae4940dcdd29aedbe3447bc81f41b588be9881d348826f643bb78ad9e0e72fbd"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidjson/writer.h",
+          "include_path": "cereal/external/rapidjson/writer.h",
+          "bytes": 27313,
+          "sha256": "535a55d135725981228b72c63e3afcd5f792a07d7b3eb7940298473d763c0019"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidxml/license.txt",
+          "include_path": "cereal/external/rapidxml/license.txt",
+          "bytes": 2804,
+          "sha256": "794bf3b2ecf5cf0c740ac6c524d66ce6284c4b1de1f983d21a242b8abbeb9720"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidxml/rapidxml.hpp",
+          "include_path": "cereal/external/rapidxml/rapidxml.hpp",
+          "bytes": 119560,
+          "sha256": "20611c23efc929e0794fcd54437b24cdce5902cb172c472262c911db3ae495e2"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidxml/rapidxml_iterators.hpp",
+          "include_path": "cereal/external/rapidxml/rapidxml_iterators.hpp",
+          "bytes": 3862,
+          "sha256": "74bef669d62a59c0141fe768c8f0394eb8c37b420b2a9cd7b043ca1bbf26ddd4"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidxml/rapidxml_print.hpp",
+          "include_path": "cereal/external/rapidxml/rapidxml_print.hpp",
+          "bytes": 15689,
+          "sha256": "e7d1d27cf94ff243ec120f881f76ceae4c8998d3036410acbadb6adef1328eee"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/external/rapidxml/rapidxml_utils.hpp",
+          "include_path": "cereal/external/rapidxml/rapidxml_utils.hpp",
+          "bytes": 3324,
+          "sha256": "eec25cd76a5a39e98467e5441d9e7bd84a373c7420f0b5149374743fbf7a634c"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/macros.hpp",
+          "include_path": "cereal/macros.hpp",
+          "bytes": 6713,
+          "sha256": "675f9f17f55b2af6245410317dc3add11a6f84bd935e549d4c2419b7a11b9d30"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/specialize.hpp",
+          "include_path": "cereal/specialize.hpp",
+          "bytes": 6614,
+          "sha256": "768135f2bb12eee8053f02cc1aa8d18e7b611764257dc28a56e1781c193dc96f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/array.hpp",
+          "include_path": "cereal/types/array.hpp",
+          "bytes": 3519,
+          "sha256": "cc739bbc199a7bce951d9ef862b772976bcd9c2ae2cb99ea436d12cb2f9030b0"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/atomic.hpp",
+          "include_path": "cereal/types/atomic.hpp",
+          "bytes": 2327,
+          "sha256": "1f60d6304767f6783f265d49634a866c6334123e9ab7777f282ecee49d56044e"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/base_class.hpp",
+          "include_path": "cereal/types/base_class.hpp",
+          "bytes": 7571,
+          "sha256": "c292e890fd712a14d9e8a917c715b7a6b654dbe23b272ae1fbffa4f36574109b"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/bitset.hpp",
+          "include_path": "cereal/types/bitset.hpp",
+          "bytes": 5473,
+          "sha256": "79e4a87d7a8301ca1166a5027db7079c8510499cb73cc182038d04f475bdde36"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/boost_variant.hpp",
+          "include_path": "cereal/types/boost_variant.hpp",
+          "bytes": 5563,
+          "sha256": "d224529813dbc141cee2ee8164a811eae1b5864df657ec1152df9b61ef5cfe21"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/chrono.hpp",
+          "include_path": "cereal/types/chrono.hpp",
+          "bytes": 2917,
+          "sha256": "496099bf0db6591e94feee6efd507fbee9df1a590a18e034ee137b4da1a97fc8"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/common.hpp",
+          "include_path": "cereal/types/common.hpp",
+          "bytes": 5394,
+          "sha256": "092612375d40b8e1bf7995b360b7e7660f276605958fe819abed82a6ca654db8"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/complex.hpp",
+          "include_path": "cereal/types/complex.hpp",
+          "bytes": 2393,
+          "sha256": "d562f9728f17dc682067185b4222e41b87c3309c436169444d191649369c58cf"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/concepts/pair_associative_container.hpp",
+          "include_path": "cereal/types/concepts/pair_associative_container.hpp",
+          "bytes": 3228,
+          "sha256": "b7b625f739dbf2068c76d264fa52daa1922cf1423d50f2e867f1e1510ff217fa"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/deque.hpp",
+          "include_path": "cereal/types/deque.hpp",
+          "bytes": 2466,
+          "sha256": "c08285dcb404c881f1c94ee475e62f7f25da8590c659b6b155c3f3f568aace05"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/forward_list.hpp",
+          "include_path": "cereal/types/forward_list.hpp",
+          "bytes": 2904,
+          "sha256": "977a07fb199e2ac28979a903d648962dfd2b5a853e304919156c6ce3346e171f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/functional.hpp",
+          "include_path": "cereal/types/functional.hpp",
+          "bytes": 1993,
+          "sha256": "f1d748ded8612b93d2d0ac7fc6fb249ec8e8062c42a59c2587a753edf0adaefc"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/list.hpp",
+          "include_path": "cereal/types/list.hpp",
+          "bytes": 2450,
+          "sha256": "62f5d62bbe5c93548b845b6972da9fd02cf087a66fddbddfee4c26d6a91a721f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/map.hpp",
+          "include_path": "cereal/types/map.hpp",
+          "bytes": 1851,
+          "sha256": "85a7183f897f0c1697223e95a47eacf287a7cecb5ff15a1f6edddb909ec85b2b"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/memory.hpp",
+          "include_path": "cereal/types/memory.hpp",
+          "bytes": 16858,
+          "sha256": "8c66bfbafd7866897748515ca96f3926d8a1b4f0a3aaf04eafdcc94d6e7cb7e6"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/optional.hpp",
+          "include_path": "cereal/types/optional.hpp",
+          "bytes": 2553,
+          "sha256": "cc3842be869eae114bf921ef47f5365326d337ad40c6a950f2d6fa6f846ae164"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/polymorphic.hpp",
+          "include_path": "cereal/types/polymorphic.hpp",
+          "bytes": 22354,
+          "sha256": "caa1f76bad93fd0782cd5a6de57c6b562d767dccef815be0f1582d8003fbeeb1"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/queue.hpp",
+          "include_path": "cereal/types/queue.hpp",
+          "bytes": 4779,
+          "sha256": "8e418478b4fa64411474df32f73780d9cecc1d73c6f461a1aa95e48a953e7b5d"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/set.hpp",
+          "include_path": "cereal/types/set.hpp",
+          "bytes": 3566,
+          "sha256": "10e03c04ce8da2a7d915a9e42e698c01d844766b836ba5ff1d5203d505b5549a"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/stack.hpp",
+          "include_path": "cereal/types/stack.hpp",
+          "bytes": 2898,
+          "sha256": "c8e62e2474a8834780be757017a3d104307f7aca2ed46fcc2f4523ea6f6a43a5"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/string.hpp",
+          "include_path": "cereal/types/string.hpp",
+          "bytes": 2953,
+          "sha256": "473ff82531599b7df54c368a884ec1b388262cdb59b68e3325bfd19a64a72e7f"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/tuple.hpp",
+          "include_path": "cereal/types/tuple.hpp",
+          "bytes": 4651,
+          "sha256": "d1e0741be9e9f911dffb1a17f01113502373b0bbdb00f35ffcc053452c510e85"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/unordered_map.hpp",
+          "include_path": "cereal/types/unordered_map.hpp",
+          "bytes": 1911,
+          "sha256": "682bbddfdd7b7ebfc6c57f70eac0a3179cb897762b0c9f182c8b0fd6362339ce"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/unordered_set.hpp",
+          "include_path": "cereal/types/unordered_set.hpp",
+          "bytes": 3736,
+          "sha256": "af92b5abab55d6d075e6aa5ef5b628f4107c7b320e53be3942c33396dd6917df"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/utility.hpp",
+          "include_path": "cereal/types/utility.hpp",
+          "bytes": 2145,
+          "sha256": "c6075328aa79795a7412a131c51b960fe131cf688dab123586e1fed26b48e0d1"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/valarray.hpp",
+          "include_path": "cereal/types/valarray.hpp",
+          "bytes": 3946,
+          "sha256": "3787ac86bc058de0f038d5c92ab1d96073bbf53bcdcba96b937cac3ffa4d823b"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/variant.hpp",
+          "include_path": "cereal/types/variant.hpp",
+          "bytes": 4123,
+          "sha256": "281be6bbaf44ae3c9792849b5ff909747b04b03a917bb08f09314da92604a9a2"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/types/vector.hpp",
+          "include_path": "cereal/types/vector.hpp",
+          "bytes": 4866,
+          "sha256": "2d4de56deff7c5f4c17e5a95239fdca389e95a53f524b5da82e366181239601d"
+        },
+        {
+          "member": "cereal-1.3.2/include/cereal/version.hpp",
+          "include_path": "cereal/version.hpp",
+          "bytes": 2360,
+          "sha256": "5a6959e7c2a3e54589826af1db079ad72258e5a77cd353658b7d232f7fa5b9f7"
+        }
+      ]
+    },
+    {
+      "name": "concurrentqueue",
+      "version": "1.0.4",
+      "port_version": 1,
+      "repository": "cameron314/concurrentqueue",
+      "ref": "v1.0.4",
+      "archive": "concurrentqueue-v1.0.4.tar.gz",
+      "root": "concurrentqueue-1.0.4",
+      "sha512": "a27306d1a7ad725daf5155a8e33a93efd29839708b2147ba703d036c4a92e04cbd8a505d804d2596ccb4dd797e88aca030b1cb34a4eaf09c45abb0ab55e604ea",
+      "license": "BSD-2-Clause OR BSL-1.0 plus semaphore zlib",
+      "bytes": 1566231,
+      "sha256": "87fbc9884d60d0d4bf3462c18f4c0ee0a9311d0519341cac7cbd361c885e5281",
+      "url": "https://github.com/cameron314/concurrentqueue/archive/v1.0.4.tar.gz",
+      "portfile": "https://github.com/microsoft/vcpkg/blob/120deac3062162151622ca4860575a33844ba10b/ports/concurrentqueue/portfile.cmake",
+      "members": [
+        {
+          "member": "concurrentqueue-1.0.4/blockingconcurrentqueue.h",
+          "include_path": "concurrentqueue/moodycamel/blockingconcurrentqueue.h",
+          "bytes": 21516,
+          "sha256": "27ce49dfbfe01f0db9e505e55772418afb90ac2466caa99bde8b3fe63ea2f936"
+        },
+        {
+          "member": "concurrentqueue-1.0.4/concurrentqueue.h",
+          "include_path": "concurrentqueue/moodycamel/concurrentqueue.h",
+          "bytes": 152879,
+          "sha256": "524bc2de581ecc95e632ee6aac2676d6a1029a692a9c1b4a32e4a80608abad5e"
+        },
+        {
+          "member": "concurrentqueue-1.0.4/lightweightsemaphore.h",
+          "include_path": "concurrentqueue/moodycamel/lightweightsemaphore.h",
+          "bytes": 11831,
+          "sha256": "0b78024f079a6b43fd9373b9402be3bc18291bf6b5bc391acf35d1ef89d324ae"
+        }
+      ]
+    }
+  ]
+}
