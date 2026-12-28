@@ -1,0 +1,31 @@
+{
+  "distributionPolicySha256": "cb259c56cc6de46381ae1f3b2e8f9a2f4837e5f427c950b76383e478d769be5c",
+  "primaryZipSha256": "9a27c11247c41fb0ebc302f11070b67a22babcaf99ffdd30fdf6035e5b92791e",
+  "publicAssets": {
+    "LICENSES.zip": "e84bce90b1db9204b2acd6cdbbac6b677bd4514f43ebafcf8619957ac46b80b0",
+    "NOTICE-MANIFEST.json": "250d481cc891170159cb6d4611aef0fd96c5cad788b547587f3139cd591f579b",
+    "Opti-2.2.0-preview-dev-win-x64.zip": "f45fbb8a6b9109d3b4af9b68381418833963d2228d1f021eeefc9e1251c2e32c",
+    "Opti-2.2.0-preview-ordinary-win-x64.zip": "b0d124b7fcf5e7e5ffab6a0229e3f559f5c384bf21fe295ad2e62c8970362888",
+    "Opti-2.2.0-preview-win-x64-desktop-runtime.zip": "9a27c11247c41fb0ebc302f11070b67a22babcaf99ffdd30fdf6035e5b92791e",
+    "PRIVACY-NOTICE.txt": "ce7f79992e4c4f758e32ff3ed0c55ed35bf93ad875b105725f5fca3409f1af78",
+    "RELEASE-NOTES.md": "39c123ab7ae9a4b3216b7cfb0259ddef3fdc21a795ce0daa7d5dcb5c120ae3a2",
+    "RELEASE-SHA256SUMS.txt": "c6c2f6e7c1661fecbb048fd6214a862a88224079fb78e7aa5760d544d2bbb9b9",
+    "SHA256SUMS.txt": "b7bbd02cfc0ee363bef651f8f85b245a14931c07a4a3cd5c4650305b30e7619e",
+    "THIRD-PARTY-NOTICES.md": "96253f2499588fddad7b61911ee6d804c02f66c85a68e07dd602594dcfb86487",
+    "ZIP-SHA256SUMS.txt": "cd224bf3d54ecb78d9297bbee2c88d8067f04bfee826a28b447fd617ffc4748d"
+  },
+  "retentionControlCommit": "8e381030eb884741780ed80cb30302efe22472a8",
+  "schema": 1,
+  "source": {
+    "commit": "b99b7d6a9631da255b0ef3e8de6de446dd4761d9",
+    "sdk": "10.0.405",
+    "tree": "d97ab1fcc3d91eff5cdc91ea530a2183e1e45a82",
+    "version": "2.2.0-preview"
+  },
+  "stageArtifactDigest": "sha256:63e5980d54db3481f7e4a521eccf76438c29a8db56b0fbe8f5be31fa3d374235",
+  "stageArtifactId": "18011954394",
+  "stageAttempt": "1",
+  "stageEvent": "pull_request",
+  "stageRunId": "52203291574",
+  "status": "APPROVED_EXACT_FDD_PROMOTION"
+}
