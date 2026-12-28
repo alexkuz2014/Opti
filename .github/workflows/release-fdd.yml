@@ -1,0 +1,137 @@
+name: Promote reviewed FDD preview (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed source commit
+        required: true
+        type: string
+      staging_run_id:
+        description: Successful trusted FDD retention run
+        required: true
+        type: string
+      staging_artifact_id:
+        description: Immutable reviewed complete Actions artifact ID
+        required: true
+        type: string
+      staging_artifact_digest:
+        description: Exact Actions artifact digest (sha256:...)
+        required: true
+        type: string
+      expected_zip_sha256:
+        description: Exact separately reviewed inner FDD ZIP SHA-256
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify approved exact successful retention and immutable artifact identity
+        id: proof
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          STAGING_RUN: ${{ inputs.staging_run_id }}
+          STAGING_ARTIFACT: ${{ inputs.staging_artifact_id }}
+          STAGING_DIGEST: ${{ inputs.staging_artifact_digest }}
+          ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+        run: |
+          if ($env:EXPECTED_COMMIT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:STAGING_RUN -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:STAGING_ARTIFACT -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:STAGING_DIGEST -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or $env:ZIP_SHA -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Exact SHA, run, artifact and digest required.' }
+          $policy = 'build/preview-fdd-approval.json'
+          if (-not (Test-Path -LiteralPath $policy -PathType Leaf)) { throw 'No reviewed FDD distribution policy.' }
+          $p = Get-Content -LiteralPath $policy -Raw | ConvertFrom-Json
+          ./build/preview-fdd-ci-proof.ps1 -Policy $policy -ExpectedCommit $env:EXPECTED_COMMIT -CiRun $p.ci.runId | Out-Null
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:STAGING_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or [string]$run.id -cne $env:STAGING_RUN -or $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'main' -or $run.path -cnotmatch '^\.github/workflows/preview-fdd-stage\.yml(?:@.*)?$' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.head_sha -cne $env:GITHUB_SHA -or $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY) { throw 'Exact trusted retention workflow did not succeed on this control commit.' }
+          $artifact = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:STAGING_ARTIFACT" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or [string]$artifact.id -cne $env:STAGING_ARTIFACT -or [string]$artifact.workflow_run.id -cne $env:STAGING_RUN -or $artifact.name -cne "opti-reviewed-fdd-$env:EXPECTED_COMMIT-a$($run.run_attempt)" -or $artifact.expired -or $artifact.digest -cne $env:STAGING_DIGEST) { throw 'Retained reviewed artifact differs.' }
+          "stage-attempt=$($run.run_attempt)" >> $env:GITHUB_OUTPUT
+          "ci-run=$($p.ci.runId)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ inputs.staging_artifact_id }}
+          run-id: ${{ inputs.staging_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/opti-reviewed-fdd
+          merge-multiple: true
+      - name: Verify exact ZIP, reviewed notices, source and tested bytes without building
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          STAGING_RUN: ${{ inputs.staging_run_id }}
+          STAGING_ATTEMPT: ${{ steps.proof.outputs.stage-attempt }}
+          CI_RUN: ${{ steps.proof.outputs.ci-run }}
+          ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+        run: |
+          python -B build/preview-fdd-release-gate.py verify --policy build/preview-fdd-approval.json --commit $env:EXPECTED_COMMIT --ci-run $env:CI_RUN --stage-run $env:STAGING_RUN --stage-attempt $env:STAGING_ATTEMPT --zip-sha $env:ZIP_SHA --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd')
+          if ($LASTEXITCODE -ne 0) { throw 'FDD promotion gate failed.' }
+      - name: Create-only exact prerelease (complete reviewed ZIP, no rebuild)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+        run: |
+          $tag = 'v2.2.0-preview'
+          $name = 'Opti-2.2.0-preview-win-x64-desktop-runtime.zip'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          function RequireAbsent([string]$Uri) {
+            try { Invoke-RestMethod -Uri $Uri -Headers $headers -ErrorAction Stop | Out-Null }
+            catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return }; throw }
+            throw 'Tag or release already exists; no replacement performed.'
+          }
+          RequireAbsent "$api/git/ref/tags/$tag"
+          RequireAbsent "$api/releases/tags/$tag"
+          $payload = Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd'
+          # All companion files and every ZIP were already staged, verified and retained.
+          # The fixed allowlist prevents publishing naked executable assets or private evidence.
+          $names = @($name, 'Opti-2.2.0-preview-ordinary-win-x64.zip', 'Opti-2.2.0-preview-dev-win-x64.zip',
+            'LICENSES.zip', 'NOTICE-MANIFEST.json', 'THIRD-PARTY-NOTICES.md', 'PRIVACY-NOTICE.txt', 'RELEASE-NOTES.md',
+            'SHA256SUMS.txt', 'ZIP-SHA256SUMS.txt', 'RELEASE-SHA256SUMS.txt')
+          $receipt = Get-Content -LiteralPath (Join-Path $payload 'release.json') -Raw | ConvertFrom-Json -AsHashtable
+          if (@(Compare-Object @($receipt.publicAssets.Keys) $names -CaseSensitive).Count -ne 0 -or $receipt.publicAssets[$name] -cne $env:ZIP_SHA) { throw 'Reviewed public asset set differs.' }
+          $assets = @()
+          foreach ($n in $names) {
+            $file = Join-Path $payload $n
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.publicAssets[$n]) { throw 'Reviewed asset changed.' }
+            $assets += $file
+          }
+          $ref = Invoke-RestMethod -Uri "$api/git/refs" -Method Post -Headers $headers -ContentType 'application/json' -Body (@{ref="refs/tags/$tag";sha=$env:EXPECTED_COMMIT} | ConvertTo-Json -Compress)
+          if ($ref.object.sha -cne $env:EXPECTED_COMMIT) { throw 'Tag did not identify expected source.' }
+          $notes = Join-Path $env:RUNNER_TEMP 'opti-preview-fdd-release-notes.md'
+          @('Unsigned framework-dependent Windows x64 preview. Requires supported Microsoft .NET 10 Desktop Runtime x64.', '',
+            'Choose the complete package (both EXEs), or the ordinary and DEV packages separately. Every ZIP with an executable includes its exact licenses and notices; unpack the complete archive. No standalone executable links.', '',
+            'Native experimental capture is unavailable. See RELEASE-NOTES.md, PRIVACY-NOTICE.txt and the checksums in the assets.') | Set-Content -LiteralPath $notes -Encoding utf8
+          gh release create $tag --verify-tag --prerelease --latest=false --title 'Opti 2.2.0-preview (unsigned, Desktop Runtime required)' --notes-file $notes @assets
+          if ($LASTEXITCODE -ne 0) { throw 'Release was not verified. Do not retry blindly or modify the tag.' }
+          $published = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers
+          $verifiedRef = Invoke-RestMethod -Uri "$api/git/ref/tags/$tag" -Headers $headers
+          if ($published.draft -or -not $published.prerelease -or $published.tag_name -cne $tag -or $verifiedRef.object.sha -cne $env:EXPECTED_COMMIT -or
+              @(Compare-Object @($published.assets | ForEach-Object { $_.name }) $names -CaseSensitive).Count -ne 0) { throw 'Release confirmation differs.' }
+          $download = Join-Path $env:RUNNER_TEMP 'opti-published-fdd-check'
+          if (Test-Path -LiteralPath $download) { throw 'Unexpected verification directory.' }
+          New-Item -ItemType Directory -Path $download | Out-Null
+          $patterns = @()
+          foreach ($n in $names) { $patterns += '--pattern'; $patterns += $n }
+          gh release download $tag --dir $download @patterns
+          if ($LASTEXITCODE -ne 0) { throw 'Published assets could not be verified.' }
+          if (@(Compare-Object @((Get-ChildItem -LiteralPath $download -File).Name) $names -CaseSensitive).Count -ne 0) { throw 'Downloaded asset set differs.' }
+          foreach ($n in $names) {
+            if ((Get-FileHash -LiteralPath (Join-Path $download $n) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.publicAssets[$n]) { throw 'Published asset bytes differ.' }
+          }

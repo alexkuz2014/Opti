@@ -28,7 +28,7 @@ class PreviewGateTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve(strict=True)
         self.stage, self.policy, self.out = self.root / "stage", self.root / "control/preview-distribution-approval.json", self.root / "reviewed"
         self.evidence = self.stage / "evidence"
         self.evidence.mkdir(parents=True)
@@ -133,13 +133,29 @@ class PreviewGateTests(unittest.TestCase):
         member = source / "src/fixture.dll"; member.parent.mkdir(parents=True); member.write_bytes(b"not an assembly fixture")
         sdk.mkdir()
         p = self.root / "inputs.txt"
-        p.write_text(f"host|{host}|{G.sha(host)}\nmember|fixture.dll|{member}|{G.sha(member)}\n", encoding="utf-8")
-        roots = {"source": source, "nuget": package, "sdk": sdk}
+        record = f"host|{host}|{G.sha(host)}\nmember|fixture.dll|{member}|{G.sha(member)}\n"
+        p.write_text(record, encoding="utf-8")
+        # Match production prepare(): safe_source resolves the input, so every
+        # allowed root must already be canonical (including Windows short/temp paths).
+        roots = {key: root.resolve(strict=True) for key, root in
+                 {"source": source, "nuget": package, "sdk": sdk}.items()}
         host_row, members = E.parse_records(p, roots)
         self.assertEqual(host_row["packName"], "Microsoft.NETCore.App.Host.win-x64")
         self.assertEqual(host_row["packVersion"], "10.0.16")
+        self.assertEqual(host_row["sha256"], G.sha(host))
+        self.assertEqual(host_row["source"], {"root": "nuget", "relativePath": host.relative_to(package).as_posix()})
         self.assertEqual(members["fixture.dll"]["source"], {"root": "source", "relativePath": "src/fixture.dll"})
-        self.assertNotIn(str(self.root), json.dumps([host_row, members]))
+        self.assertEqual(members["fixture.dll"]["sha256"], G.sha(member))
+        encoded = json.dumps([host_row, members])
+        self.assertNotIn(json.dumps(str(self.root))[1:-1], encoded)
+        self.assertNotIn(self.root.as_posix(), encoded)
+        # A real fixture with a correct hash is still rejected outside allowed roots.
+        outside = self.root / "outside.dll"
+        outside.write_bytes(b"outside synthetic fixture")
+        p.write_text(f"host|{host}|{G.sha(host)}\nmember|fixture.dll|{outside}|{G.sha(outside)}\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "outside the isolated source/package/SDK roots"):
+            E.parse_records(p, roots)
+        p.write_text(record, encoding="utf-8")
         member.write_bytes(b"changed fixture")
         with self.assertRaises(ValueError): E.parse_records(p, roots)
 

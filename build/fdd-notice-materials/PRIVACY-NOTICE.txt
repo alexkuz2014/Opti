@@ -1,0 +1,22 @@
+Opti 2.2.0-preview • privacy information for the proposed framework-dependent Windows x64 package
+
+Opti is a local Windows diagnostics and optimization application. It may read local hardware,
+Windows settings, performance data and local history to provide the functions you request.
+Application history, change records and measurements may be stored locally as part of normal use.
+Individually confirmed settings changes and rollback are separate from read-only diagnostics.
+
+The DEV edition can create a limited local Opti.Dev-report folder beside Opti.Dev.exe.
+These reports use a bounded explicitly selected diagnostic schema; normal edition does not
+create that DEV report folder. Preview/check reports before sharing; optional sharing is your
+choice. Older dev.zip files are not the same format and may contain private data.
+The candidate disables the old raw DEV export and public update channel, and the proposed
+native experimental capture is not available. The feature set does not automatically upload DEV
+reports. Active network probes are separate optional functions; local diagnostics need not imply
+network transmission.
+
+The .NET Desktop Runtime is a separate Microsoft prerequisite, not supplied by Opti.
+Microsoft Windows and its runtime may have their own data collection/settings; see
+https://privacy.microsoft.com/privacystatement and applicable Microsoft documentation.
+
+This source notice describes the intended preview configuration. Exact binary metadata,
+Windows smoke and distribution review must confirm the staged release before publication.
