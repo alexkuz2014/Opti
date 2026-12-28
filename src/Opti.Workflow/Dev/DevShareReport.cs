@@ -21,8 +21,8 @@ namespace Opti.Workflow.Dev;
 public enum DevShareSections
 {
     None=0, Hardware=1, CollectorStatus=2, Diagnostics=4, Measurements=8,
-    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512,
-    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory,
+    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512, Adaptive=1024,
+    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory|Adaptive,
 }
 
 public enum DevShareStage
@@ -58,7 +58,7 @@ public sealed class DevShareReport
         DateTimeOffset? collectedAt=null, DevShareSections sections=DevShareSections.All,
         DevShareStage stage=DevShareStage.ManualPreview, IReadOnlyList<MeasurementRun>? measurements=null,
         ApplyReport? applyReport=null, RollbackReport? rollbackReport=null, AntiStutterLabResult? demo=null,
-        StutterResult? observation=null, MonitoringResult? monitoring=null, ReliabilityResult? reliability=null)
+        StutterResult? observation=null, MonitoringResult? monitoring=null, ReliabilityResult? reliability=null, AdaptiveFeedbackReport? adaptive=null, BrainMonitoringReport? brain=null)
     {
         sections &= DevShareSections.All;
         bool Include(DevShareSections s) => (sections & s)==s;
@@ -81,7 +81,11 @@ public sealed class DevShareReport
             Include(DevShareSections.ReliabilityEvidence) && monitoring is not null && reliability is not null
                 ? DevShareReliability.Project(reliability, monitoring, creation) : null,
             Include(DevShareSections.BrowserMemory) && analysis?.Profile?.Memory?.ProcessMemory is { } browserMemory
-                ? BrowserMemoryReportProjection.Project(browserMemory, creation) : null));
+                ? BrowserMemoryReportProjection.Project(browserMemory, creation) : null,
+            Include(DevShareSections.Adaptive) && stage == DevShareStage.ActionCompleted && applyReport is not null && adaptive is not null
+                ? DevShareAdaptive.Project(adaptive,creation,applyReport) : null,
+            Include(DevShareSections.Monitoring) && stage == DevShareStage.MonitoringCompleted && monitoring is not null && brain is not null
+                ? DevShareBrain.Project(brain, monitoring, reliability, creation, Include(DevShareSections.ReliabilityEvidence)) : null));
     }
     private sealed record ReportDto(string Schema, DateTimeOffset? CreatedAtUtc, DateTimeOffset? AnalysisCollectedAtUtc,
         DevShareStage Stage, DevShareBuildIdentity Build, DevShareSections IncludedSections, SafeHardware? Hardware,
@@ -89,7 +93,9 @@ public sealed class DevShareReport
         ActionSummary? Actions, SyntheticSummary? SyntheticDemo, ObservationSummary? SystemObservation,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareMonitoring.Summary? Monitoring,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareReliability.Summary? ReliabilityEvidence,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BrowserMemoryReportProjection.Summary? BrowserMemory);
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BrowserMemoryReportProjection.Summary? BrowserMemory,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareAdaptive.Summary? Adaptive,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareBrain.Summary? BrainObservation);
 
     private static DateTimeOffset? Utc(DateTimeOffset? value) => value is { } v && v.UtcDateTime.Year is >=2000 and <=2100 ? v.ToUniversalTime() : null;
     private static int? Count(int? n, int max=MaxCount) => n is >=0 && n<=max ? n : null;

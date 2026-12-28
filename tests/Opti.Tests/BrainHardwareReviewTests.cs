@@ -1,0 +1,129 @@
+using System.Text.Json;
+using Opti.Analysis;
+using Opti.Analysis.Collectors;
+using Opti.Analysis.Detectors;
+using Opti.Core.Profile;
+using Opti.Core.Strategy;
+using Opti.Workflow.Monitoring;
+
+namespace Opti.Tests;
+
+/// <summary>Invented local profiles/receipts only. No collector, settings page or Windows API is executed.</summary>
+public sealed class BrainHardwareReviewTests
+{
+    private static readonly DateTimeOffset End=new(2031,3,4,0,0,0,TimeSpan.Zero);
+    private static readonly DateTimeOffset Now=End.AddSeconds(40);
+    private static MonitoringMetricSummary Row(MonitoringMetric m,double value,int valid=60)=>new(m,
+        valid==60?MonitoringAvailability.Available:MonitoringAvailability.Partial,valid,0,60-valid,0,value,value,value,100d*valid/60);
+    private static DiagnosticDecisionInput Input()
+    {
+        var w=new MonitoringResult(MonitoringDuration.Minutes5,End.AddMinutes(-5),End,TimeSpan.FromMinutes(5),TimeSpan.FromSeconds(5),60,60,0,false,
+            Enum.GetValues<MonitoringMetric>().Select(m=>m==MonitoringMetric.GpuUtilizationPercent?
+                new(m,MonitoringAvailability.Unavailable,0,60,0,0,null,null,null,0):Row(m,m switch
+                {MonitoringMetric.CpuPercent=>70,MonitoringMetric.CommitUsedPercent=>92,MonitoringMetric.MemoryUsedPercent=>85,_=>0})).ToArray());
+        var p=new SystemProfile {Label="PRIVATE-MACHINE",CollectedAt=End.AddSeconds(5),Os=new(){Build=22621},
+            Device=new(){HasBattery=true,IsLaptop=true},Power=new(){OnAcPower=true,PowerModeOverlay="Balanced",ActiveSchemeGuid=PowerSchemes.Balanced},
+            Gpus=[new(){Name="PRIVATE-INTEGRATED",Vendor=GpuVendor.Intel,IsIntegrated=true,Luid="0000000000000041",DrivesDisplay=true,DedicatedVramMb=128},
+                new(){Name="PRIVATE-DISCRETE",Vendor=GpuVendor.Nvidia,Luid="0000000000000042",DedicatedVramMb=8192}],Hybrid=new(){IsHybrid=true},
+            Memory=new(){Pressure=new(End.AddSeconds(6),16L<<30,2L<<30,30L<<30,32L<<30)},
+            Games=[new(){Name="PRIVATE-GAME",Executables=[@"C:\private\game.exe"],ExeGpuPreferences=new(){[@"C:\private\game.exe"]=1}}],
+            Obs=new(){Installed=true}};
+        var a=new AnalysisResult {Profile=p,Findings=[],Timings=new[]{"Windows","Видеокарты и экраны","Игры","Температуры","Питание","Память","Устройство"}
+            .Select(name=>new CollectorTiming(name,TimeSpan.FromSeconds(1),null)).ToList()};
+        var plan=new StrategyEngine([]).Build(p,[],UserGoal.MaxFps);
+        var events=new ReliabilityResult(End,w.StartedUtc,End,Enum.GetValues<ReliabilitySource>().Select(s=>new ReliabilitySourceSummary(s,ReliabilityQueryState.CompleteRetained,[])).ToArray());
+        return new(w,events,p,Now,DiagnosticDecisionScope.CurrentLocalConfigurationReview,new(a,plan,End.AddSeconds(20)));
+    }
+    private static BrainHardwareReviewResult Review(DiagnosticDecisionInput i)=>BrainHardwareReview.Evaluate(i,DiagnosticDecisionEngine.Evaluate(i));
+    private static void NoClaims(BrainHardwareReviewResult r)
+    {
+        Assert.False(r.CanAuthorizeAction||r.CanClaimPerformanceEffect||r.HasNativeTargetFrameEvidence||r.HasVerifiedRenderAdapter||r.HasVerifiedObsActivity);
+        Assert.Null(r.TargetVramBudgetMiB);Assert.Null(r.TargetVramUsedMiB);
+    }
+    [Fact]
+    public void HybridInventoryAndExactStoredPreferencesLeadToInspectionNotWrongGpuClaim()
+    {
+        var r=Review(Input());
+        Assert.True(r.AcceptedCurrentContext);Assert.Equal(BrainGraphicsInventory.ReportedHybridPair,r.Context.Graphics);
+        Assert.Equal(2,r.Context.ReportedHardwareAdapters);Assert.Equal(8192,r.Context.DiscreteCapacityMiB);
+        Assert.Equal(BrainGraphicsControl.RecordedPerAppPreferences,r.Context.GraphicsControl);
+        Assert.Equal(1,r.Context.ObservedPowerSavingPreferences);Assert.Equal(BrainHardwareNextStep.InspectPerAppGraphicsPreference,r.NextStep);
+        Assert.Equal("ms-settings:display",r.SettingsUri);Assert.Contains("не означает",r.Instruction);
+        Assert.Equal(2048,r.Context.CommitHeadroomMiB);Assert.Equal(2048,r.Context.AvailablePhysicalMiB);
+        Assert.Equal(92,r.Context.ObservedMeanCommitPercent);Assert.Equal(93.75,r.Context.SnapshotCommitUsedPercent);
+        NoClaims(r);var json=JsonSerializer.Serialize(r); Assert.DoesNotContain("PRIVATE-",json);Assert.DoesNotContain("private",json);Assert.DoesNotContain("0000000000000042",json);
+    }
+    [Fact]
+    public void AbsenceOfExactRecordedPreferenceAndOldOsDoNotProveControlAvailable()
+    {
+        var i=Input();i.CurrentProfile!.Games[0].ExeGpuPreferences=new(){[@"C:\different\game.exe"]=1};i.CurrentProfile.Os.Build=19045;
+        var r=Review(i);Assert.Equal(BrainGraphicsControl.Unknown,r.Context.GraphicsControl);Assert.Null(r.Context.ObservedGamePreferences);
+        Assert.Null(r.SettingsUri);Assert.Equal(BrainHardwareNextStep.InspectPerAppGraphicsPreference,r.NextStep);NoClaims(r);
+    }
+    [Fact]
+    public void KnownAcPreferenceGetsPowerNavigationButUnknownOrConflictingPowerIsNotAnAction()
+    {
+        var i=Input();i.CurrentProfile!.Power.PowerModeOverlay="BetterBattery";
+        var r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewAcPowerConfiguration,r.NextStep);Assert.Equal("ms-settings:powersleep",r.SettingsUri);
+        Assert.Equal(BrainPowerMode.BetterBattery,r.Context.PowerMode);Assert.Equal(BrainPowerControl.ObservedWindowsPowerMode,r.Context.PowerControl);NoClaims(r);
+        i.CurrentProfile.Power.ActiveSchemeGuid=PowerSchemes.PowerSaver;
+        r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewAcPowerConfiguration,r.NextStep);Assert.Null(r.SettingsUri);
+        i.CurrentProfile.Power.OnAcPower=false;
+        r=Review(i);Assert.Equal(BrainHardwareNextStep.CompareWithKnownPowerSource,r.NextStep);Assert.Null(r.SettingsUri);
+        i.CurrentProfile.Power.OnAcPower=null;
+        r=Review(i);Assert.NotEqual(BrainHardwareNextStep.ReviewAcPowerConfiguration,r.NextStep);Assert.Null(r.Context.AcProcessorMaximumPercent);
+    }
+    [Fact]
+    public void ThermalAndRetainedStabilityOverridePowerReview()
+    {
+        var i=Input();i.CurrentProfile!.Power.PowerModeOverlay="BetterBattery";
+        i.CurrentProfile.Thermals=new(){Source="nvidia-smi",ThrottleObserved=true,GpuTempC=85};
+        var r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewCooling,r.NextStep);Assert.Equal(BrainThermalReading.NvidiaThermalLimitObserved,r.Context.Thermal);Assert.Null(r.SettingsUri);
+        i=i with{Reliability=i.Reliability! with{Sources=i.Reliability.Sources.Select(s=>s.Source==ReliabilitySource.Hardware?
+            s with{Events=[new(17,1,1,1,End.AddSeconds(-1))]}:s).ToArray()}};
+        r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewStability,r.NextStep);Assert.Null(r.SettingsUri);
+        // Independent source checks also catch the positive record with a stale decision object.
+        r=BrainHardwareReview.Evaluate(i,new(false,[],[]));Assert.Equal(BrainHardwareNextStep.ReviewStability,r.NextStep);
+    }
+    [Fact]
+    public void MissingTemperaturesAndRetainedCoverageAreNotSafeOrNoThrottle()
+    {
+        var i=Input();i.CurrentProfile!.Power.PowerModeOverlay="BetterBattery";i.CurrentProfile.Thermals=new(){ThrottleObserved=false,GpuTempC=double.NaN};
+        i=i with{Reliability=null};var r=Review(i);Assert.Equal(BrainHardwareNextStep.CompleteRetainedStabilitySources,r.NextStep);
+        Assert.Equal(BrainThermalReading.Unknown,r.Context.Thermal);Assert.Null(r.SettingsUri);NoClaims(r);
+    }
+    [Fact]
+    public void AcpiSnapshotIsNotCpuThrottleAndMissingOrAmbiguousGpuIdentityIsUnknown()
+    {
+        var i=Input();i.CurrentProfile!.Thermals=new(){Source="ACPI thermal zone (приблизительно)",CpuTempC=97};
+        i.CurrentProfile.Gpus[1].Luid=i.CurrentProfile.Gpus[0].Luid;
+        var r=Review(i);Assert.Equal(BrainGraphicsInventory.Unknown,r.Context.Graphics);Assert.Null(r.Context.ReportedHardwareAdapters);
+        Assert.Equal(BrainThermalReading.HighSnapshotReading,r.Context.Thermal);Assert.Equal(97,r.Context.WarmestAcpiZoneC);
+        Assert.Equal(BrainHardwareNextStep.ReviewCooling,r.NextStep);Assert.Contains("ACPI",r.Instruction);NoClaims(r);
+    }
+    [Theory]
+    [InlineData("import")][InlineData("stale")][InlineData("wrong-instance")][InlineData("cancelled")][InlineData("partial")][InlineData("malformed-core")]
+    public void CurrentContextMustBeFreshAcceptedAndCovered(string scenario)
+    {
+        var i=Input();i=scenario switch
+        {
+            "import"=>i with{Scope=DiagnosticDecisionScope.ImportedReport},
+            "stale"=>i with{EvaluatedAtUtc=Now.AddMinutes(6)},
+            "wrong-instance"=>i with{CurrentProfile=new(){CollectedAt=i.CurrentProfile!.CollectedAt}},
+            "cancelled"=>i with{Observation=i.Observation! with{Cancelled=true}},
+            "partial"=>i with{Observation=i.Observation! with{Elapsed=TimeSpan.FromMinutes(4)}},
+            _=>i with{Observation=i.Observation! with{Metrics=i.Observation.Metrics.Select(m=>m.Metric==MonitoringMetric.CommitUsedPercent?Row(m.Metric,95,20):m).ToArray()}},
+        };
+        var r=Review(i);Assert.False(r.AcceptedCurrentContext);Assert.Equal(BrainHardwareNextStep.RefreshAcceptedLocalObservation,r.NextStep);
+        Assert.Null(r.SettingsUri);NoClaims(r);
+    }
+    [Fact]
+    public void FailedSpecificCollectorDoesNotInvalidateOtherFactsOrExposeItsText()
+    {
+        var i=Input();i.CurrentProfile!.CollectorErrors.Add("Видеокарты и экраны: PRIVATE-ERROR");
+        i.CurrentProfile.CollectorErrors.Add("Память: PRIVATE-ERROR");i.CurrentProfile.Power.AcMaxProcessorState=80;
+        var r=Review(i);Assert.Null(r.Context.ReportedHardwareAdapters);Assert.Null(r.Context.CommitHeadroomMiB);
+        Assert.Equal(92,r.Context.ObservedMeanCommitPercent);Assert.Equal(80,r.Context.AcProcessorMaximumPercent);
+        Assert.Equal(BrainHardwareNextStep.ReviewAcPowerConfiguration,r.NextStep);Assert.DoesNotContain("PRIVATE",JsonSerializer.Serialize(r));
+    }
+}

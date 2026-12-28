@@ -17,6 +17,8 @@ SPEC.loader.exec_module(C)
 VERSION, SDK, HOST_VERSION = "2.2.0-preview", "10.0.405", "10.0.16"
 PRIVATE_TEST_VERSION = "2.3.0-preview"
 PRIVATE_TEST_EVIDENCE_STATUS = "PRIVATE_2_3_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_235 = "2.3.5-preview"
+PRIVATE_TEST_EVIDENCE_STATUS_235 = "PRIVATE_2_3_5_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
 HOST_NAME = "Microsoft.NETCore.App.Host.win-x64"
 HOST_ARCHIVE = f"{HOST_NAME.lower()}.{HOST_VERSION}.nupkg"
 HOST_SHA = "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555"
@@ -117,10 +119,17 @@ def read_inputs(path, roots):
 
 
 def checked_version(expected_version):
-    # The old CLI/default and its promotion gate remain pinned to 2.2. Only the distinct
-    # nonpublishing 2.3 test entry point opts into the second exact literal.
-    require(expected_version in (VERSION, PRIVATE_TEST_VERSION), "Unexpected preview version")
+    # The old CLI/default and its promotion gate remain pinned to 2.2. Only separate
+    # nonpublishing version-specific entry points opt into the additional exact literals.
+    require(expected_version in (VERSION, PRIVATE_TEST_VERSION, PRIVATE_TEST_VERSION_235), "Unexpected preview version")
     return expected_version
+
+
+def evidence_status(expected_version):
+    checked_version(expected_version)
+    return {VERSION:"PRIVATE_EVIDENCE_ONLY_RIGHTS_REVIEW_REQUIRED",
+            PRIVATE_TEST_VERSION:PRIVATE_TEST_EVIDENCE_STATUS,
+            PRIVATE_TEST_VERSION_235:PRIVATE_TEST_EVIDENCE_STATUS_235}[expected_version]
 
 
 def framework_contract(files, deps, config, expected_version=VERSION):
@@ -273,7 +282,7 @@ def finalize(root, expected_version=VERSION):
     require(all(sm[k] is True for k in ("ordinaryHiddenUiPassed","devHiddenUiPassed","devSyntheticReportPassed","ordinaryDevReportRefused","desktopRuntimeVerified"))
             and sm["nativeCaptureRan"] is False, "Missing isolated FDD acceptance evidence")
     files={p.relative_to(evidence).as_posix():sha(p) for p in sorted(evidence.rglob("*")) if p.is_file()}
-    write(evidence/"candidate.json",{"status":PRIVATE_TEST_EVIDENCE_STATUS if expected_version==PRIVATE_TEST_VERSION else "PRIVATE_EVIDENCE_ONLY_RIGHTS_REVIEW_REQUIRED","source":inv["source"],"evidenceFiles":files,
+    write(evidence/"candidate.json",{"status":evidence_status(expected_version),"source":inv["source"],"evidenceFiles":files,
          "artifacts":{v:inv["variants"][v]["sha256"] for v in VARIANTS},"signature":"unsigned","nativeAcceptance":"not-executed"})
 
 

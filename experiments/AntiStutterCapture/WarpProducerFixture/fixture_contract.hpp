@@ -28,17 +28,37 @@ constexpr bool same_provider(const ProviderGuid& a, const ProviderGuid& b) noexc
 }
 inline constexpr ProviderGuid candidate_dxgi{0xca11c036, 0x0102, 0x4a2d, {0xa6,0xad,0xf0,0x3c,0xfe,0xd5,0xd3,0xc9}};
 struct Descriptor { std::uint16_t id; std::uint8_t version, channel, level, opcode; std::uint16_t task; std::uint64_t keyword; };
-// Existing Opti ID/GUID plus independently observed public PresentMon descriptor metadata.
-// This is a CANDIDATE only until the actual installed TDH result is reviewed.
+// Exact installed descriptor observed on the hosted Windows SDK runner (CI 293dc964).
+// Runtime event decoding/payload and map identity remain separate, unverified gates.
 inline constexpr Descriptor candidate_start{42, 0, 0x10, 0, 1, 9, 0x8000000000000002ULL};
 constexpr bool same_descriptor(const Descriptor& a, const Descriptor& b) noexcept {
     return a.id == b.id && a.version == b.version && a.channel == b.channel && a.level == b.level &&
         a.opcode == b.opcode && a.task == b.task && a.keyword == b.keyword;
 }
 
-enum class Field { Unknown, SwapChainOpaque, Flags, SyncInterval };
+enum class Field { Unknown, SwapChainOpaque, Flags, SyncInterval, DirtyRects, ScrollRects };
 enum class ScalarEncoding { Unsupported, Pointer64, Unsigned64, Hex64, Unsigned32, Signed32, Hex32 };
 enum class OutputEncoding { Unsupported, DefaultNumeric, HexNumeric, SignedNumeric, UnsignedNumeric };
+using MapIdentifier = std::array<char,81>;
+constexpr bool map_identifier_letter(char c) noexcept {
+    return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_';
+}
+constexpr bool map_identifier_character(char c) noexcept {
+    return map_identifier_letter(c)||c=='.'||c=='-'||c==':';
+}
+constexpr bool valid_map_identifier(const MapIdentifier& id) noexcept {
+    if(!map_identifier_letter(id[0]))return false;
+    bool ended=false;
+    for(char c:id) {
+        if(!c)ended=true;
+        else if(ended||!map_identifier_character(c))return false;
+    }
+    return ended;
+}
+constexpr bool same_map_identifier(const MapIdentifier& a,const MapIdentifier& b) noexcept {
+    for(std::size_t i=0;i<a.size();++i)if(a[i]!=b[i])return false;
+    return true;
+}
 struct ManifestField {
     Field name = Field::Unknown;
     ScalarEncoding encoding = ScalarEncoding::Unsupported;
@@ -47,57 +67,48 @@ struct ManifestField {
     std::uint32_t flags = 0;
     std::uint16_t count = 0, length = 0;
     bool has_map = false;
+    MapIdentifier map_name{}; // actual bounded schema identity, never map values or an address
 };
+inline constexpr std::size_t candidate_property_count = 5;
 struct ManifestReceipt {
     ProviderGuid provider{};
     Descriptor descriptor{};
     bool manifest_xml = false, regular_event_template = false;
     std::uint32_t raw_template_flags = 0;
     std::size_t property_count = 0, top_level_count = 0;
-    std::array<ManifestField, 3> fields{};
+    std::array<ManifestField, candidate_property_count> fields{};
 };
 constexpr Field named_field(std::string_view name) noexcept {
     return name == "pIDXGISwapChain" ? Field::SwapChainOpaque : name == "Flags" ? Field::Flags :
-        name == "SyncInterval" ? Field::SyncInterval : Field::Unknown;
-}
-constexpr std::size_t width(Field field) noexcept {
-    return field == Field::SwapChainOpaque ? 8 : field == Field::Flags || field == Field::SyncInterval ? 4 : 0;
+        name == "SyncInterval" ? Field::SyncInterval : name == "DirtyRects" ? Field::DirtyRects :
+        name == "ScrollRects" ? Field::ScrollRects : Field::Unknown;
 }
 constexpr bool candidate_property(const ManifestField& f) noexcept {
-    // Intentionally restrictive; no arrays, structures, tags, custom schema, dynamic lengths, map interpretation or unknown field.
-    if (f.flags != 0 || f.count != 1 || f.has_map || f.raw_in_type == 0 || f.output == OutputEncoding::Unsupported ||
-        (f.length != 0 && f.length != width(f.name))) return false;
-    switch (f.name) {
-        case Field::SwapChainOpaque:
-            return f.encoding == ScalarEncoding::Pointer64 || f.encoding == ScalarEncoding::Unsigned64 || f.encoding == ScalarEncoding::Hex64;
-        case Field::Flags:
-            return f.encoding == ScalarEncoding::Unsigned32 || f.encoding == ScalarEncoding::Hex32;
-        case Field::SyncInterval:
-            return f.encoding == ScalarEncoding::Unsigned32 || f.encoding == ScalarEncoding::Signed32;
-        default: return false;
-    }
+    // Exact five ordered scalars observed by installed TDH in Windows CI 293dc964.
+    // Map presence was observed only for Flags; the actual map identifier must be read
+    // and matched across installed/event metadata, not guessed or interpreted.
+    if(f.flags!=0||f.count!=1)return false;
+    if(f.name==Field::SwapChainOpaque)return f.encoding==ScalarEncoding::Pointer64&&f.output==OutputEncoding::HexNumeric&&
+        f.raw_in_type==16&&f.raw_out_type==19&&f.length==8&&!f.has_map&&same_map_identifier(f.map_name,{});
+    if(f.name!=Field::Flags&&f.name!=Field::SyncInterval&&f.name!=Field::DirtyRects&&f.name!=Field::ScrollRects)return false;
+    if(f.encoding!=ScalarEncoding::Unsigned32||f.output!=OutputEncoding::UnsignedNumeric||f.raw_in_type!=8||f.raw_out_type!=8||f.length!=4)return false;
+    return f.name==Field::Flags ? f.has_map&&valid_map_identifier(f.map_name)
+        : !f.has_map&&same_map_identifier(f.map_name,{});
 }
 constexpr bool candidate_shape(const ManifestReceipt& s) noexcept {
     if (!same_provider(s.provider, candidate_dxgi) || !same_descriptor(s.descriptor, candidate_start) || !s.manifest_xml ||
-        !s.regular_event_template || s.raw_template_flags != 1 || s.property_count != 3 || s.top_level_count != 3) return false;
-    bool swap = false, flags = false, sync = false;
-    for (const auto& f : s.fields) {
-        if (!candidate_property(f)) return false;
-        switch (f.name) {
-            case Field::SwapChainOpaque: if (swap) return false; swap = true; break;
-            case Field::Flags: if (flags) return false; flags = true; break;
-            case Field::SyncInterval: if (sync) return false; sync = true; break;
-            default: return false;
-        }
-    }
-    return swap && flags && sync;
+        !s.regular_event_template || s.raw_template_flags != 1 || s.property_count != candidate_property_count ||
+        s.top_level_count != candidate_property_count) return false;
+    constexpr std::array<Field,candidate_property_count> observed{Field::SwapChainOpaque,Field::Flags,Field::SyncInterval,Field::DirtyRects,Field::ScrollRects};
+    for(std::size_t i=0;i<observed.size();++i)if(s.fields[i].name!=observed[i]||!candidate_property(s.fields[i]))return false;
+    return true;
 }
 constexpr bool exact_schema(const ManifestReceipt& a, const ManifestReceipt& b) noexcept {
     if (!candidate_shape(a) || !candidate_shape(b)) return false;
     for (std::size_t i = 0; i < a.fields.size(); ++i) {
         const auto& x = a.fields[i]; const auto& y = b.fields[i];
-        if (x.name != y.name || x.encoding != y.encoding || x.output != y.output || x.raw_in_type != y.raw_in_type ||
-            x.raw_out_type != y.raw_out_type || x.flags != y.flags || x.count != y.count || x.length != y.length || x.has_map != y.has_map)
+        if (x.name != y.name || x.encoding != y.encoding || x.output != y.output || x.raw_in_type != y.raw_in_type || x.raw_out_type != y.raw_out_type ||
+            x.flags != y.flags || x.count != y.count || x.length != y.length || x.has_map != y.has_map || !same_map_identifier(x.map_name,y.map_name))
             return false;
     }
     return true;

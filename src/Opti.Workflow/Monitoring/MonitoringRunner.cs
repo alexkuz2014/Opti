@@ -5,26 +5,36 @@ using System.Runtime.InteropServices;
 namespace Opti.Workflow.Monitoring;
 
 /// <summary>One explicitly started, passive x64 Windows monitoring session at a time.</summary>
-public sealed class WindowsMonitoringService : IMonitoringService
+public sealed class WindowsMonitoringService : IBrainMonitoringService
 {
     private static int _active;
 
-    public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
+    public Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         MonitoringRunner.Validate(duration);
+        return WithWorker(worker => new MonitoringRunner(TimeProvider.System).RunAsync(duration, worker.TryStart, progress, cancellationToken));
+    }
+
+    public Task<BrainObservationResult> RunBrainAsync(BrainObservationBudget budget,
+        IProgress<BrainObservationProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(budget);
+        var clock = TimeProvider.System;
+        return WithWorker(worker => new BrainObservationRunner(clock).RunAsync(budget,
+            (windowProgress, token) => new MonitoringRunner(clock).RunAsync(MonitoringDuration.Minutes5, worker.TryStart, windowProgress, token),
+            progress, cancellationToken));
+    }
+
+    private static async Task<T> WithWorker<T>(Func<MonitoringWorker, Task<T>> run)
+    {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Windows x64 monitoring is not available on this platform.");
         if (Interlocked.CompareExchange(ref _active, 1, 0) != 0)
             throw new InvalidOperationException("A monitoring session or its previous native read is still active.");
-        // No native IO in constructors. The worker holds the process-wide lease through actual provider cleanup,
-        // including a query abandoned by a timed-out/cancelled UI. Never close its handle concurrently.
+        // One process-wide lease through the real provider's completion, even if an observer times out.
         var worker = new MonitoringWorker(new WindowsMonitoringProbe(), () => Volatile.Write(ref _active, 0));
-        try
-        {
-            return await new MonitoringRunner(TimeProvider.System).RunAsync(duration, worker.TryStart, progress, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        try { return await run(worker).ConfigureAwait(false); }
         finally { worker.Finish(); }
     }
 }
@@ -94,6 +104,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         bool cancelled = cancellationToken.IsCancellationRequested;
         var accumulators = Enum.GetValues<MonitoringMetric>().Select(m => new MetricAccumulator(m)).ToArray();
         var memoryReadSlots = new MemoryReadSlotAccumulator();
+        var radar = new CongestionRadarAccumulator(expected);
         TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
         async Task WaitUntil(TimeSpan due)
         {
@@ -112,10 +123,11 @@ internal sealed class MonitoringRunner(TimeProvider clock,
             try { progress?.Report(new(duration, Elapsed(), expected, attempted, skipped, Snapshot())); }
             catch (Exception) { /* a faulty observer cannot alter or restart the session */ }
         }
-        void Record(MonitoringSample sample)
+        void Record(int acceptedSlot, MonitoringSample sample)
         {
             foreach (var accumulator in accumulators) accumulator.Add(sample[accumulator.Metric]);
             memoryReadSlots.Record(sample);
+            radar.Record(acceptedSlot, sample);
         }
 
         try
@@ -152,7 +164,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 { sample = MonitoringSample.Unknown(); cancelled = true; }
                 catch (Exception) { sample = MonitoringSample.Failed(); }
-                Record(sample);
+                Record(currentSlot, sample);
                 Report();
                 if (cancelled) break;
             }
@@ -167,7 +179,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         if (!cancelled) skipped = expected - attempted;
         Report();
         return new(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot())
-        { MemoryReadSlots = memoryReadSlots.Snapshot() };
+        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot() };
     }
 }
 

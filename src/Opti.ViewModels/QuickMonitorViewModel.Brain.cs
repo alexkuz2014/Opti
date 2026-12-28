@@ -1,0 +1,269 @@
+using CommunityToolkit.Mvvm.Input;
+using Opti.Workflow.Adaptive;
+using Opti.Core.Profile;
+using Opti.Workflow.Sessions;
+using Opti.Workflow.Monitoring;
+using Opti.Workflow.Reports;
+
+namespace Opti.ViewModels;
+
+public sealed partial class QuickMonitorViewModel
+{
+    private bool _brainConsentPending, _brainMode;
+    private BrainObservationResult? _brainObservation;
+    private BrainReliabilitySummary? _brainOverallReliability;
+    private AdaptiveCandidateEvaluation? _brainEvaluation;
+    private BrainHardwareReviewResult? _brainHardwareReview;
+    private GameReserveReview? _brainReserveReview;
+    private BrainAdviceReceipt? _brainAdviceReceipt;
+    private CancellationTokenSource? _brainAdviceExpiry;
+    private sealed record BrainAdviceReceipt(TuneSession Owner, SystemProfile Profile, TimeProvider Clock,
+        DateTimeOffset AcceptedAtUtc, long Timestamp);
+
+
+    /// <summary>Actual local bounded outcome; null before a Brain observation. No native frame or action claim.</summary>
+    public BrainObservationResult? BrainObservation => _brainObservation;
+    public string? BrainObservationText => _brainObservation?.Summary;
+    public BrainReliabilitySummary? BrainOverallReliability => _brainOverallReliability;
+    public DiagnosticDecisionResult? LastBrainDecision => _brainMode ? _lastDecision : null;
+    // These are current bounded, actionable read-only choices, never an inferred process diagnosis or permission.
+    public IReadOnlyList<PracticalResolutionCard> BrainResolutionCards
+    {
+        get
+        {
+            if (!_brainMode || _lastDecision is null || _lastMonitoring is not { } observation) return [];
+            if (_brainOverallReliability?.HasEarlierStabilityCue == true)
+                return [new("Сначала стабильность", "До начала последнего окна есть записи Windows об оборудовании или накопителе.",
+                    "Сверьте время рывка с записью в журнале. Проверьте соответствующее оборудование и накопитель до смены настроек.",
+                    "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")];
+            var basic = PracticalMonitoringResolution.Project(observation, _lastReliability);
+            if (_lastDecision.StabilityStop || _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid) return basic;
+            var cards = new List<PracticalResolutionCard>(4);
+            var hardware = _brainHardwareReview;
+            var strongHardware = hardware is { AcceptedCurrentContext: true, NextStep: BrainHardwareNextStep.ReviewStability or
+                BrainHardwareNextStep.ReviewCooling or BrainHardwareNextStep.CompleteRetainedStabilitySources or
+                BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
+            if (strongHardware) cards.Add(HardwareCard(hardware!));
+            if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
+            // App-specific guidance is conditional on a recognized name *and* current covered system evidence,
+            // never a claim that the observed app caused contention. Preserve any measured generic findings.
+            if (_brainReserveReview is { } reserve)
+            {
+                foreach (var advice in reserve.Advice.Where(a => a.BasedOnNameMatch && a.Kind != GameReserveAdviceKind.PreserveAudio))
+                {
+                    var (title, compare) = advice.Kind switch
+                    {
+                        GameReserveAdviceKind.ChromeInactiveTabsOnly => ("Память при работающем Chrome", "Сравните частную резидентную память, commit и чтение страниц."),
+                        GameReserveAdviceKind.ObsEncoderAndRenderHeadroom => ("Игра и запись OBS", "Сравните загрузку CPU и ошибки рендера и кодирования OBS отдельно от FPS."),
+                        GameReserveAdviceKind.RustDeskInteractiveQuality => ("Удалённая работа RustDesk", "Сравните отзывчивость и качество соединения при той же игровой сцене."),
+                        GameReserveAdviceKind.SteamDownloadControls => ("Загрузки Steam", "Сравните очередь и задержку диска при той же сцене и активной записи."),
+                        _ => ("", ""),
+                    };
+                    if (title.Length == 0) continue;
+                    cards.Add(new(title, "В позднем снимке совпало известное имя процесса; есть относящиеся общесистемные показания. Нагрузка приложения не установлена.",
+                        advice.Instruction, compare, "Параметры самого приложения меняются только по вашему выбору. Активная работа, звук и запись сохраняются."));
+                    if (cards.Count >= 3) break;
+                }
+            }
+            if (!strongHardware && hardware is { AcceptedCurrentContext: true, NextStep: BrainHardwareNextStep.InspectPerAppGraphicsPreference })
+                cards.Add(HardwareCard(hardware));
+            foreach (var card in basic)
+            {
+                if (cards.Count >= 4) break;
+                if (cards.Any(c => c.Title == card.Title)) continue;
+                cards.Add(card);
+            }
+            if (cards.Count == 0 && hardware is { AcceptedCurrentContext: true }) cards.Add(HardwareCard(hardware));
+            return cards.AsReadOnly();
+        }
+    }
+
+    private static PracticalResolutionCard HardwareCard(BrainHardwareReviewResult review) => new(review.Title,
+        "Приняты свежие локальные сведения об оборудовании и текущем наблюдении; причина рывка не установлена.",
+        review.Instruction, "Сравните ту же сцену, питание и рабочие приложения; время кадров игры пока недоступно.",
+        "Opti не меняет параметры питания, графики или драйверов по этому совету.");
+
+    private void BindBrainAdvice(DiagnosticDecisionInput input, DiagnosticDecisionResult decision, TuneSession owner,
+        SystemProfile profile, TimeProvider clock, DateTimeOffset now)
+    {
+        ClearBrainAdvice();
+        _brainReserveReview = GameReservePolicy.ReviewObservedContext(decision, profile, now);
+        _brainHardwareReview = BrainHardwareReview.Evaluate(input, decision);
+        _brainAdviceReceipt = new(owner, profile, clock, now, clock.GetTimestamp());
+    }
+
+    private void ClearBrainAdvice()
+    {
+        _brainAdviceReceipt = null;
+        _brainReserveReview = null;
+        _brainHardwareReview = null;
+        var timer = Interlocked.Exchange(ref _brainAdviceExpiry, null);
+        try { timer?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private bool CanOpenBrainHardwareSettings() => BrainHardwareSettingsUri() is not null;
+    public bool HasBrainHardwareSettings => CanOpenBrainHardwareSettings();
+
+    private string? BrainHardwareSettingsUri()
+    {
+        if (!_brainMode || _shutdown || IsRunning || !HasResult || _brainAdviceReceipt is not { } r ||
+            _brainHardwareReview is not { AcceptedCurrentContext: true } review ||
+            !ReferenceEquals(main.Session, r.Owner) || !ReferenceEquals(_planSession, r.Owner) ||
+            !ReferenceEquals(r.Owner.Profile, r.Profile) || r.Owner.Stage >= SessionStage.Applied ||
+            r.Owner.Outcome == SessionOutcome.RolledBack) return null;
+        try
+        {
+            var clock = main.Services.MonitoringClock;
+            if (!ReferenceEquals(clock, r.Clock)) return null;
+            var utcAge = clock.GetUtcNow() - r.AcceptedAtUtc;
+            var monotonicAge = r.Clock.GetElapsedTime(r.Timestamp, r.Clock.GetTimestamp());
+            if (utcAge < TimeSpan.Zero || utcAge > ReviewAge || monotonicAge < TimeSpan.Zero || monotonicAge > ReviewAge ||
+                (utcAge - monotonicAge).Duration() > ClockTolerance) return null;
+            return review.SettingsUri is "ms-settings:display" or "ms-settings:powersleep" ? review.SettingsUri : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException) { return null; }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanOpenBrainHardwareSettings))]
+    private void OpenBrainHardwareSettings()
+    {
+        // Never auto-open or accept input URI/command parameters; recheck current owner and freshness at the click.
+        if (BrainHardwareSettingsUri() is not { } uri) { NotifyBrainOutcome(); return; }
+        try { main.Services.OpenPath(uri); }
+        catch (Exception) { main.ShowMessage("Не удалось открыть параметры Windows. Совет остаётся в подробностях проверки.", error: true); }
+    }
+
+    private void RefreshBrainAdviceOwnership()
+    {
+        if (_brainAdviceReceipt is { } receipt && (_shutdown || !ReferenceEquals(main.Session, receipt.Owner) ||
+            !ReferenceEquals(_planSession, receipt.Owner) || !ReferenceEquals(receipt.Owner.Profile, receipt.Profile))) ClearBrainAdvice();
+        NotifyBrainOutcome();
+    }
+
+    private void StartBrainAdviceExpiry()
+    {
+        if (!HasBrainHardwareSettings || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
+        var cts = new CancellationTokenSource();
+        _brainAdviceExpiry = cts;
+        _ = ExpireBrainAdviceAsync(receipt, cts);
+    }
+
+    private async Task ExpireBrainAdviceAsync(BrainAdviceReceipt receipt, CancellationTokenSource cts)
+    {
+        try
+        {
+            while (!_shutdown && ReferenceEquals(_brainAdviceExpiry, cts) && ReferenceEquals(_brainAdviceReceipt, receipt))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
+                if (_shutdown || !ReferenceEquals(_brainAdviceExpiry, cts)) return;
+                if (!HasBrainHardwareSettings) { NotifyBrainOutcome(); return; }
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_brainAdviceExpiry, cts)) _brainAdviceExpiry = null;
+            cts.Dispose();
+        }
+    }
+
+    private bool CanStartBrain() => CanStart && !_brainConsentPending;
+
+    [RelayCommand(CanExecute = nameof(CanStartBrain))]
+    private async Task StartBrainAsync()
+    {
+        if (!CanStartBrain() || !main.CanBeginMonitoring()) return;
+        var owner = main.Session;
+        var page = main.CurrentPage;
+        var service = main.Services.SystemMonitoring;
+        bool extension = service is IBrainMonitoringService;
+        _brainConsentPending = true;
+        NotifyBrainConsent();
+        bool agreed;
+        try
+        {
+            agreed = await main.Services.ConfirmAsync("Начать умную проверку Opti?",
+                "Начнём с пяти минут системного наблюдения без изменения настроек. " +
+                (extension ? "Подтвердите также разрешение продлить наблюдение в фоне, только если нужны дополнительные опросы, максимум до 60 минут. " :
+                    "Этот источник не поддерживает продление; проверка займёт около пяти минут. ") +
+                "Можно продолжать играть и работать, свернуть окно или остановить проверку. Активные браузер, удалённое соединение, звук и запись не будут приостановлены. " +
+                "Кадры выбранной игры эта проверка не записывает. Любое изменение настроек потребует отдельного подтверждения.");
+        }
+        catch (Exception) { agreed = false; }
+        finally
+        {
+            _brainConsentPending = false;
+            NotifyBrainConsent();
+        }
+        if (!agreed || _shutdown || !ReferenceEquals(main.Session, owner) || !ReferenceEquals(main.CurrentPage, page) ||
+            !ReferenceEquals(main.Services.SystemMonitoring, service) || !CanStart || !main.CanBeginMonitoring()) return;
+        await RunAsync(MonitoringDuration.Minutes5, new BrainObservationBudget(extension));
+    }
+
+    private void NotifyBrainConsent()
+    {
+        OnPropertyChanged(nameof(CanStart));
+        StartBrainCommand.NotifyCanExecuteChanged();
+        StartQuickCommand.NotifyCanExecuteChanged();
+        StartBackgroundCommand.NotifyCanExecuteChanged();
+    }
+
+    private void NotifyBrainOutcome()
+    {
+        OnPropertyChanged(nameof(BrainObservation));
+        OnPropertyChanged(nameof(BrainObservationText));
+        OnPropertyChanged(nameof(BrainOverallReliability));
+        OnPropertyChanged(nameof(LastBrainDecision));
+        OnPropertyChanged(nameof(BrainResolutionCards));
+        OnPropertyChanged(nameof(HasBrainHardwareSettings));
+        OpenBrainHardwareSettingsCommand.NotifyCanExecuteChanged();
+    }
+
+    private DiagnosticDecisionResult BrainRestrictedDecision(AdaptiveCandidateEvaluation evaluation)
+    {
+        var ids = evaluation.ConfigurationCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal);
+        var decision = evaluation.Decision;
+        var candidates = decision.ReviewCandidates.Where(c => ids.Contains(c.FixId)).ToArray();
+        // Keep ordinary diagnostic and manual advice, but never present an unqualified
+        // ordinary DEC suggestion as an Adaptive-reviewed configuration correction.
+        var steps = decision.NextSteps.Where(s => s.Step != DiagnosticDecisionStep.ReviewVerifiedConfiguration || candidates.Length != 0)
+            .Select(s => s.Step == DiagnosticDecisionStep.ReviewVerifiedConfiguration
+                ? s with { Evidence = Array.AsReadOnly(candidates.Select(c => c.Evidence).ToArray()) } : s).ToArray();
+        return new(decision.StabilityStop, Array.AsReadOnly(steps), Array.AsReadOnly(candidates));
+    }
+
+    private IEnumerable<string> BrainDetails()
+    {
+        if (!_brainMode) yield break;
+        if (_brainObservation is { } observation)
+        {
+            yield return observation.Summary;
+            if (!observation.ExtensionApproved) yield return "Выполнено только одно разрешённое окно, без продления.";
+            if (observation.CompletedWindows > 1)
+            {
+                var overall = _brainOverallReliability ?? BrainReliabilitySummary.Project(observation, null, main.Services.MonitoringClock.GetUtcNow());
+                foreach (var line in overall.DetailLines()) yield return line;
+            }
+        }
+        else yield return "Текущий источник не поддерживает продление наблюдения.";
+        if (_brainReserveReview is { } reserve)
+        {
+            yield return reserve.ObservedContextText;
+            foreach (var advice in reserve.Advice.Take(7)) yield return advice.Instruction;
+        }
+        if (_brainHardwareReview is { AcceptedCurrentContext: true } hardware)
+            yield return hardware.Title + ". " + hardware.Instruction;
+        if (_brainEvaluation is not { } review) yield break;
+        yield return review.ConfigurationState switch
+        {
+            AdaptiveConfigurationState.QualifiedForReview => "Подтверждённые различия настроек можно лишь просмотреть и отдельно подтвердить.",
+            AdaptiveConfigurationState.StabilityReviewRequired => "Сначала проверка стабильности; адаптивные исправления не предложены.",
+            AdaptiveConfigurationState.RestartPending => "Ожидается перезагрузка; адаптивные исправления отложены.",
+            AdaptiveConfigurationState.ThermalReviewRequired => "Нужна проверка температур и охлаждения; адаптивные исправления отложены.",
+            _ => "Нет подтверждённых адаптивных настроек для просмотра; отдельный ручной анализ остаётся доступен.",
+        };
+        foreach (var candidate in review.ConfigurationCandidates) yield return candidate.Title + ". " + candidate.Explanation;
+        foreach (var withheld in review.WithheldConfiguration) yield return "Не включено в адаптивный просмотр: " + withheld.Explanation;
+        yield return review.TrialUnavailableText;
+    }
+}

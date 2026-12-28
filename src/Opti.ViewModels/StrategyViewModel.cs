@@ -148,6 +148,11 @@ public sealed partial class StrategyViewModel : PageViewModel
         return null;
     }
 
+    internal void RefreshAdaptiveRecheckStatus()
+    {
+        if (IsApplying) UpdateExtras();
+    }
+
     private void UpdateExtras()
     {
         var selected = SelectedFixes();
@@ -156,7 +161,7 @@ public sealed partial class StrategyViewModel : PageViewModel
         Notice = BlockReason() ?? (Fixes.Count + AbFixes.Count == 0 ? "Подходящих исправлений нет." : null);
         CanEdit = !_confirming && !IsApplying && Notice is null;
         ShowBatch = Fixes.Count > 0 && Notice is null;
-        SelectionText = IsApplying ? "Применяю выбранные исправления…"
+        SelectionText = IsApplying ? Main.QuickMonitor.IsAdaptiveRechecking ? "Проверяю значения после записи…" : "Применяю выбранные исправления…"
             : _confirming ? "Ожидаю подтверждения…"
             : ShowStartupChoices && !StartupChoices.Any(c => c.IsChecked) ? "Отметьте программы или снимите выбор с автозагрузки."
             : NeedsBitLockerAck && !BitLockerAcknowledged ? "Подтвердите, что ключ восстановления BitLocker под рукой."
@@ -314,10 +319,13 @@ public sealed partial class StrategyViewModel : PageViewModel
             approval.InstallOptions();
             s.AutoMode = false;
             var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
+            var adaptiveApproval = Main.QuickMonitor.CaptureAdaptiveApproval(s, fixes);
             var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
             Main.QuickMonitor.CaptureReviewedApply(s, report);
+            await Main.QuickMonitor.CompleteAdaptiveRecheckAsync(s, adaptiveApproval, report);
 #if DEV
-            DevCompletion.Action(Main.Services, report);
+            DevCompletion.Action(Main.Services, report,
+                Opti.Workflow.Reports.AdaptiveFeedbackReport.Capture(Main.QuickMonitor.AdaptiveRecheckForCurrentOwner()));
 #endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);

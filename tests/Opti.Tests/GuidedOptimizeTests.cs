@@ -23,7 +23,8 @@ public sealed class GuidedOptimizeTests : IDisposable
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var startStyle = Assert.Single(view.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeNextObservationButton");
         Assert.Equal("Ускорить", (string?)Assert.Single(startStyle.Elements(), e => (string?)e.Attribute("Property") == "Content").Attribute("Value"));
-        Assert.Equal("{Binding Main.QuickMonitor.StartQuickCommand}", (string?)primary.Attribute("Command"));
+        Assert.Equal("{Binding Main.QuickMonitor.StartBrainCommand}", (string?)primary.Attribute("Command"));
+        Assert.DoesNotContain(buttons,b=>(string?)b.Attribute("Command") is "{Binding Main.QuickMonitor.StartQuickCommand}" or "{Binding Main.QuickMonitor.StartBackgroundCommand}");
         var review = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
         Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
         Assert.Contains("HasReviewPlan", (string?)review.Attribute("Visibility"));

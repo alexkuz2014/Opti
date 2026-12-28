@@ -26,10 +26,12 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     void IDevShareCompletionSink.AnalysisCompleted(AnalysisResult result) => DevShare?.AnalysisCompleted(result);
     void IDevShareCompletionSink.MeasurementCompleted(IReadOnlyList<Opti.Measure.Stats.MeasurementRun> runs) => DevShare?.MeasurementCompleted(runs);
     void IDevShareCompletionSink.ActionCompleted(ApplyReport result) => DevShare?.ActionCompleted(result);
+    void IDevShareCompletionSink.ActionCompleted(ApplyReport result, Opti.Workflow.Reports.AdaptiveFeedbackReport? adaptive) => DevShare?.ActionCompleted(result, adaptive);
     void IDevShareCompletionSink.RollbackCompleted(RollbackReport result) => DevShare?.RollbackCompleted(result);
     void IDevShareCompletionSink.SystemObservationCompleted(Opti.Workflow.Game.StutterResult result) => DevShare?.SystemObservationCompleted(result);
     void IDevShareCompletionSink.SyntheticDemoCompleted(Opti.Workflow.Stutter.AntiStutterLabResult result) => DevShare?.SyntheticDemoCompleted(result);
     void IDevShareCompletionSink.MonitoringCompleted(Opti.Workflow.Monitoring.MonitoringResult result, Opti.Workflow.Monitoring.ReliabilityResult? reliability, AnalysisResult? analysis) => DevShare?.MonitoringCompleted(result, reliability, analysis);
+    void IDevShareCompletionSink.MonitoringCompleted(Opti.Workflow.Monitoring.MonitoringResult result, Opti.Workflow.Monitoring.ReliabilityResult? reliability, AnalysisResult? analysis, Opti.Workflow.Reports.BrainMonitoringReport? brain) => DevShare?.MonitoringCompleted(result, reliability, analysis, brain);
 #endif
     private readonly SqliteChangeJournal _journal;
 

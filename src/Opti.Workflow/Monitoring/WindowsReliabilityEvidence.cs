@@ -15,8 +15,19 @@ public interface IReliabilityEvidenceService
     Task<ReliabilityResult> ReadAsync(DateTimeOffset startedUtc, DateTimeOffset endedUtc, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Two overlapping exact-time scopes built from the same bounded retained-record read.
+/// Only LastWindow participates in the existing DEC. Overall is separate context, not a second query.</summary>
+public sealed record BrainReliabilityResult(ReliabilityResult LastWindow, ReliabilityResult? Overall);
+
+public interface IBrainReliabilityEvidenceService : IReliabilityEvidenceService
+{
+    Task<BrainReliabilityResult> ReadBrainAsync(DateTimeOffset overallStartedUtc, DateTimeOffset lastWindowStartedUtc,
+        DateTimeOffset endedUtc, CancellationToken cancellationToken = default);
+}
+
+
 /// <summary>Only fixed local System/Application provider + ID selectors. No payload, message, app name, remote query or writes.</summary>
-public sealed class WindowsReliabilityEvidence : IReliabilityEvidenceService
+public sealed class WindowsReliabilityEvidence : IBrainReliabilityEvidenceService
 {
     internal const int MaximumRecordsPerSource = 128;
     private static readonly TimeSpan ReadBudget = TimeSpan.FromSeconds(7);
@@ -46,33 +57,49 @@ public sealed class WindowsReliabilityEvidence : IReliabilityEvidenceService
     internal static IReadOnlyList<string> Queries => Rules.Select(r => r.Query).ToArray();
     internal static IReadOnlyList<ReliabilitySource> KnownSources => Rules.Select(r => r.Source).ToArray();
 
-    public async Task<ReliabilityResult> ReadAsync(DateTimeOffset startedUtc, DateTimeOffset endedUtc, CancellationToken cancellationToken = default)
+    public async Task<ReliabilityResult> ReadAsync(DateTimeOffset startedUtc, DateTimeOffset endedUtc, CancellationToken cancellationToken = default) =>
+        (await ReadScopesAsync(startedUtc, endedUtc, null, cancellationToken).ConfigureAwait(false)).LastWindow;
+
+    public Task<BrainReliabilityResult> ReadBrainAsync(DateTimeOffset overallStartedUtc, DateTimeOffset lastWindowStartedUtc,
+        DateTimeOffset endedUtc, CancellationToken cancellationToken = default) =>
+        ReadScopesAsync(lastWindowStartedUtc, endedUtc, overallStartedUtc, cancellationToken);
+
+    private async Task<BrainReliabilityResult> ReadScopesAsync(DateTimeOffset startedUtc, DateTimeOffset endedUtc,
+        DateTimeOffset? overallStartedUtc, CancellationToken cancellationToken)
     {
         var through = endedUtc.ToUniversalTime();
         var start = startedUtc.ToUniversalTime();
+        var overall = overallStartedUtc?.ToUniversalTime();
+        BrainReliabilityResult NoData(ReliabilityQueryState state) => new(Unavailable(start, through, state),
+            overall is { } first ? Unavailable(first, through, state) : null);
+
         // Time windows come from the already completed observation. Do not query arbitrary historic dates.
         var now = DateTimeOffset.UtcNow;
-        if (start > through || through - start > TimeSpan.FromHours(2) || through > now.AddSeconds(1) || now - through > TimeSpan.FromMinutes(2))
-            return Unavailable(start, through, ReliabilityQueryState.Unavailable);
-        if (cancellationToken.IsCancellationRequested) return Unavailable(start, through, ReliabilityQueryState.Cancelled);
-        if (!OperatingSystem.IsWindows()) return Unavailable(start, through, ReliabilityQueryState.Unavailable);
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return Unavailable(start, through, ReliabilityQueryState.BudgetExceeded);
+        if (start > through || through - start > TimeSpan.FromHours(2) || through > now.AddSeconds(1) ||
+            now - through > TimeSpan.FromMinutes(2) ||
+            overall is { } first && (first >= start || through - first > TimeSpan.FromMinutes(60).Add(TimeSpan.FromSeconds(5)) ||
+                through - start < TimeSpan.FromMinutes(5).Subtract(TimeSpan.FromSeconds(5)) ||
+                through - start > TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(10))))
+            return NoData(ReliabilityQueryState.Unavailable);
+        if (cancellationToken.IsCancellationRequested) return NoData(ReliabilityQueryState.Cancelled);
+        if (!OperatingSystem.IsWindows()) return NoData(ReliabilityQueryState.Unavailable);
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return NoData(ReliabilityQueryState.BudgetExceeded);
 
-        // ReadEvent has an OS timeout, but the constructor/query itself need not. Retain the single process-wide
-        // lease until actual worker completion rather than spawning new jobs or disposing an in-use handle.
+        // Same fixed bound and process-wide lease, including native cleanup. The optional wider
+        // counter is in managed memory only and observes exactly the same accepted metadata rows.
         var workerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var worker = Task.Run(() => OperatingSystem.IsWindows()
-            ? ReadWindows(start, through, workerCts.Token)
-            : Unavailable(start, through, ReliabilityQueryState.Unavailable));
+            ? ReadWindows(start, through, overall, workerCts.Token)
+            : NoData(ReliabilityQueryState.Unavailable));
         try { return await worker.WaitAsync(ReadBudget + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false); }
-        catch (TimeoutException) { workerCts.Cancel(); return Unavailable(start, through, ReliabilityQueryState.BudgetExceeded); }
-        catch (OperationCanceledException) { workerCts.Cancel(); return Unavailable(start, through, ReliabilityQueryState.Cancelled); }
-        catch (Exception) { return Unavailable(start, through, ReliabilityQueryState.Failed); }
+        catch (TimeoutException) { workerCts.Cancel(); return NoData(ReliabilityQueryState.BudgetExceeded); }
+        catch (OperationCanceledException) { workerCts.Cancel(); return NoData(ReliabilityQueryState.Cancelled); }
+        catch (Exception) { workerCts.Cancel(); return NoData(ReliabilityQueryState.Failed); }
         finally
         {
             _ = worker.ContinueWith(task =>
             {
-                _ = task.Exception; // observe any late fault; it contains no exported payload
+                _ = task.Exception;
                 workerCts.Dispose();
                 Interlocked.Exchange(ref _busy, 0);
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -83,18 +110,23 @@ public sealed class WindowsReliabilityEvidence : IReliabilityEvidenceService
         new(through, start, through, Rules.Select(r => new ReliabilitySourceSummary(r.Source, state, [])).ToArray());
 
     [SupportedOSPlatform("windows")]
-    private static ReliabilityResult ReadWindows(DateTimeOffset start, DateTimeOffset through, CancellationToken ct)
+    private static BrainReliabilityResult ReadWindows(DateTimeOffset start, DateTimeOffset through, DateTimeOffset? overall, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
         var rows = new List<ReliabilitySourceSummary>(Rules.Length);
+        List<ReliabilitySourceSummary>? overallRows = overall.HasValue ? new(Rules.Length) : null;
         foreach (var rule in Rules)
         {
             if (ct.IsCancellationRequested || stopwatch.Elapsed >= ReadBudget)
             {
-                rows.Add(new(rule.Source, ct.IsCancellationRequested ? ReliabilityQueryState.Cancelled : ReliabilityQueryState.BudgetExceeded, []));
+                var unavailable = new ReliabilitySourceSummary(rule.Source,
+                    ct.IsCancellationRequested ? ReliabilityQueryState.Cancelled : ReliabilityQueryState.BudgetExceeded, []);
+                rows.Add(unavailable);
+                overallRows?.Add(unavailable);
                 continue;
             }
             var accumulator = new ReliabilityCounts(rule.Source, start, through);
+            var overallAccumulator = overall is { } first ? new ReliabilityCounts(rule.Source, first, through) : null;
             var state = ReliabilityQueryState.CompleteRetained;
             int read = 0;
             try
@@ -118,7 +150,9 @@ public sealed class WindowsReliabilityEvidence : IReliabilityEvidenceService
                         state = ReliabilityQueryState.PartialLimit;
                         continue;
                     }
-                    accumulator.Accept(record.Id, new DateTimeOffset(at.ToUniversalTime()));
+                    var timestamp = new DateTimeOffset(at.ToUniversalTime());
+                    accumulator.Accept(record.Id, timestamp);
+                    overallAccumulator?.Accept(record.Id, timestamp);
                 }
                 if (state == ReliabilityQueryState.CompleteRetained && reader.LogStatus.Any(status => status.StatusCode != 0))
                     state = ReliabilityQueryState.Failed;
@@ -128,8 +162,11 @@ public sealed class WindowsReliabilityEvidence : IReliabilityEvidenceService
             catch (EventLogException ex) { state = ex.HResult == unchecked((int)0x80070005) ? ReliabilityQueryState.AccessDenied : ReliabilityQueryState.Failed; }
             catch (Exception) { state = ReliabilityQueryState.Failed; }
             rows.Add(new(rule.Source, state, accumulator.Finish()));
+            if (overallAccumulator is not null) overallRows!.Add(new(rule.Source, state, overallAccumulator.Finish()));
         }
-        return new(through, start, through, rows);
+        return new(new(through, start, through, Array.AsReadOnly(rows.ToArray())),
+            overall is { } firstStart && overallRows is not null
+                ? new(through, firstStart, through, Array.AsReadOnly(overallRows.ToArray())) : null);
     }
 }
 

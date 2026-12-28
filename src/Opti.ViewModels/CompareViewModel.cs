@@ -144,6 +144,14 @@ public sealed partial class CompareViewModel : PageViewModel
     public string MeasuredSummary { get; }
     public string? UniversalSummary { get; }
     public bool HasUniversalSummary => UniversalSummary is not null;
+    private AdaptiveFeedbackReport? CurrentAdaptiveFeedback => !IsAb && ReferenceEquals(Main.Session,_session)
+        ? AdaptiveFeedbackReport.Capture(Main.QuickMonitor.AdaptiveRecheckForCurrentOwner()) : null;
+    public bool HasAdaptiveFeedback => CurrentAdaptiveFeedback is not null;
+    public string? AdaptiveHeadline => CurrentAdaptiveFeedback?.Headline;
+    public string? AdaptiveActionText => CurrentAdaptiveFeedback?.ActionText;
+    public string? AdaptiveMemoryText => CurrentAdaptiveFeedback?.MemoryText;
+    public string? AdaptiveSettingsText => CurrentAdaptiveFeedback?.SettingsText;
+    public string? AdaptiveNextStep => CurrentAdaptiveFeedback?.NextStep;
 
     private (string Reason, string Next)? CheckCoverage(List<MeasurementRun> before, List<MeasurementRun> after)
     {
@@ -242,6 +250,7 @@ public sealed partial class CompareViewModel : PageViewModel
         FixedSummary = total == 0 ? "В журнале этой сессии нет записей об изменениях."
             : $"Настроек в журнале сессии: {total}. Не снято с учёта: {active}.";
         OnPropertyChanged(nameof(FixedSummary));
+        RefreshAdaptiveFeedback();
     }
 
     private bool _rollbackReviewPending;
@@ -357,15 +366,39 @@ public sealed partial class CompareViewModel : PageViewModel
     public override void OnShown()
     {
         Main.PropertyChanged -= OnShareRevealContextChanged;
-        if (ReferenceEquals(Main.CurrentPage, this)) Main.PropertyChanged += OnShareRevealContextChanged;
+        Main.QuickMonitor.PropertyChanged -= OnAdaptiveFeedbackChanged;
+        if (ReferenceEquals(Main.CurrentPage, this))
+        {
+            Main.PropertyChanged += OnShareRevealContextChanged;
+            Main.QuickMonitor.PropertyChanged += OnAdaptiveFeedbackChanged;
+        }
         RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+        RefreshAdaptiveFeedback();
     }
 
     private void OnShareRevealContextChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is not (nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))) return;
-        if (!ReferenceEquals(Main.CurrentPage, this)) Main.PropertyChanged -= OnShareRevealContextChanged;
+        if (!ReferenceEquals(Main.CurrentPage, this))
+        {
+            Main.PropertyChanged -= OnShareRevealContextChanged;
+            Main.QuickMonitor.PropertyChanged -= OnAdaptiveFeedbackChanged;
+        }
         RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+        RefreshAdaptiveFeedback();
+    }
+
+    private void OnAdaptiveFeedbackChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(QuickMonitorViewModel.AdaptiveRecheckText) or nameof(QuickMonitorViewModel.PostActionText))
+            RefreshAdaptiveFeedback();
+    }
+
+    private void RefreshAdaptiveFeedback()
+    {
+        OnPropertyChanged(nameof(HasAdaptiveFeedback)); OnPropertyChanged(nameof(AdaptiveHeadline));
+        OnPropertyChanged(nameof(AdaptiveActionText)); OnPropertyChanged(nameof(AdaptiveMemoryText));
+        OnPropertyChanged(nameof(AdaptiveSettingsText)); OnPropertyChanged(nameof(AdaptiveNextStep));
     }
 
     private bool CanRevealRedactedCopy() => !_sharePreviewPending && _shareCopyPath is not null
@@ -376,6 +409,7 @@ public sealed partial class CompareViewModel : PageViewModel
         Session = _session,
         Comparison = _ab is null ? Result : (_session.Before.Count > 0 && _session.After.Count > 0 ? TuneWorkflow.CompareMeasurements(_session) : null),
         CompareMessage = _ab is null ? Message : null,
+        Adaptive = CurrentAdaptiveFeedback,
         Changes = Main.Services.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(_session, r)).ToList(),
         Catalog = Main.Services.Workflow.Catalog,
         AppVersion = Main.Services.AppVersion,

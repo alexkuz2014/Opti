@@ -58,6 +58,16 @@
                                    Margin="0,4,0,0" AutomationProperties.HelpText="{Binding MeasuredSummary}" AutomationProperties.LiveSetting="Polite"/>
                         <TextBlock Text="{Binding MeasuredSummary}" Style="{StaticResource ComparisonReading}" Margin="0,8,0,0"
                                    AutomationProperties.ItemStatus="Условия сравнения"/>
+                        <StackPanel Margin="0,10,0,0" Visibility="{Binding HasAdaptiveFeedback, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{Binding AdaptiveHeadline}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                            <TextBlock Text="{Binding AdaptiveActionText}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"/>
+                            <TextBlock Text="{Binding AdaptiveMemoryText}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"/>
+                            <TextBlock Text="{Binding AdaptiveNextStep}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"/>
+                            <Expander Header="Подробности повторной проверки" IsExpanded="False" Margin="0,6,0,0"
+                                      Visibility="{Binding AdaptiveSettingsText, Converter={StaticResource StrToVis}}">
+                                <TextBlock Text="{Binding AdaptiveSettingsText}" Style="{StaticResource ComparisonReading}"/>
+                            </Expander>
+                        </StackPanel>
                         <Border Margin="0,8,0,0" Padding="0" Visibility="{Binding NextStep, Converter={StaticResource StrToVis}}">
                             <StackPanel>
                                 <TextBlock Text="Что требует внимания" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>

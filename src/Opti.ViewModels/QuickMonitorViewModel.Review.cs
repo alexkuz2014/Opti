@@ -5,6 +5,7 @@ using Opti.Analysis;
 using Opti.Core.Json;
 using Opti.Core.Strategy;
 using Opti.Workflow.Monitoring;
+using Opti.Workflow.Adaptive;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -18,7 +19,7 @@ public sealed partial class QuickMonitorViewModel
     private CancellationTokenSource? _reviewExpiry;
     private DiagnosticDecisionResult? _lastDecision;
     private sealed record ReviewReceipt(TuneSession Owner, AnalysisResult Analysis, TimeProvider Clock,
-        DateTimeOffset ReviewedAtUtc, long Timestamp, byte[] InputDigest, IReadOnlySet<string> InitialIds);
+        DateTimeOffset ReviewedAtUtc, long Timestamp, byte[] InputDigest, IReadOnlySet<string> InitialIds, bool BrainMode);
 
     /// <summary>Null only for an ordinary session; empty for monitoring-owned sessions without a
     /// valid current review receipt. Returned IDs are immutable, local review defaults, never action permission.</summary>
@@ -53,10 +54,11 @@ public sealed partial class QuickMonitorViewModel
             }
             // Rebuild using current catalog, exclusion policy and current immutable analysis input.
             var plan = main.Services.Workflow.BuildPlan(session);
-            var evaluated = DiagnosticDecisionEngine.Evaluate(new(_lastMonitoring, _lastReliability, session.Profile,
-                now, DiagnosticDecisionScope.CurrentLocalConfigurationReview,
-                new(receipt.Analysis, plan, receipt.ReviewedAtUtc)));
-            var current = evaluated.ReviewCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal);
+            var input = new DiagnosticDecisionInput(_lastMonitoring, _lastReliability, session.Profile,
+                now, DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(receipt.Analysis, plan, receipt.ReviewedAtUtc));
+            var current = receipt.BrainMode
+                ? AdaptiveCandidatePolicy.Evaluate(input).ConfigurationCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal)
+                : DiagnosticDecisionEngine.Evaluate(input).ReviewCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal);
             var ids = plan.Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix.Id)
                 .Where(id => receipt.InitialIds.Contains(id) && current.Contains(id)).ToFrozenSet(StringComparer.Ordinal);
             if (ids.Count == 0) _reviewReceipt = null;
@@ -95,19 +97,34 @@ public sealed partial class QuickMonitorViewModel
             try
             {
                 var plan = main.Services.Workflow.BuildPlan(owner);
-                var decision = DiagnosticDecisionEngine.Evaluate(new(result, reliability, owner.Profile, now,
-                    DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(analysis, plan, now), prior));
+                var input = new DiagnosticDecisionInput(result, reliability, owner.Profile, now,
+                    DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(analysis, plan, now), prior);
+                DiagnosticDecisionResult decision;
+                if (_brainMode)
+                {
+                    _brainEvaluation = AdaptiveCandidatePolicy.Evaluate(input);
+                    BindBrainAdvice(input, _brainEvaluation.Decision, owner, analysis.Profile, clock, now);
+                    decision = BrainRestrictedDecision(_brainEvaluation);
+                }
+                else decision = DiagnosticDecisionEngine.Evaluate(input);
                 var ids = decision.ReviewCandidates.Select(c => c.FixId).ToFrozenSet(StringComparer.Ordinal);
                 if (ids.Count != 0)
-                    _reviewReceipt = new(owner, analysis, clock, now, clock.GetTimestamp(), InputDigest(owner), ids);
+                    _reviewReceipt = new(owner, analysis, clock, now, clock.GetTimestamp(), InputDigest(owner), ids, _brainMode);
                 return decision;
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NullReferenceException
                 or System.Text.Json.JsonException or NotSupportedException or OverflowException)
             { ClearReviewReceipt(); }
         }
-        return DiagnosticDecisionEngine.Evaluate(new(result, reliability, analysis?.Profile, now,
-            DiagnosticDecisionScope.SystemMonitorAll, IndependentPriorWindows: prior));
+        var fallback = new DiagnosticDecisionInput(result, reliability, analysis?.Profile, now,
+            DiagnosticDecisionScope.SystemMonitorAll, IndependentPriorWindows: prior);
+        if (_brainMode)
+        {
+            ClearBrainAdvice();
+            _brainEvaluation = AdaptiveCandidatePolicy.Evaluate(fallback);
+            return BrainRestrictedDecision(_brainEvaluation);
+        }
+        return DiagnosticDecisionEngine.Evaluate(fallback);
     }
 
     private void ClearReviewReceipt()

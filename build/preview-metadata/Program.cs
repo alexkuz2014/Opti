@@ -5,13 +5,18 @@ using System.Text.RegularExpressions;
 
 // Read metadata without Assembly.Load, reflection invocation, or executing product binaries.
 // Three arguments retain the old 2.2 checker contract. The distinct nonpublishing
-// 2.3 FDD stage may supply only its exact fourth version literal, for the two GUI editions.
+// private FDD stages may supply only their exact fourth version literal, for the two GUI editions.
 if (args.Length is not (3 or 4) || !Regex.IsMatch(args[1], "^[0-9a-f]{40}$") || args[2] is not ("ordinary" or "dev" or "cli") ||
-    (args.Length == 4 && (args[3] != "2.3.0-preview" || args[2] == "cli"))) return 2;
+    (args.Length == 4 && (args[3] is not ("2.3.0-preview" or "2.3.5-preview") || args[2] == "cli"))) return 2;
 try
 {
-    string version = args.Length == 4 ? "2.3.0-preview" : "2.2.0-preview";
-    var assemblyVersion = args.Length == 4 ? new Version(2, 3, 0, 0) : new Version(2, 2, 0, 0);
+    string version = args.Length == 4 ? args[3] : "2.2.0-preview";
+    var assemblyVersion = version switch
+    {
+        "2.3.5-preview" => new Version(2, 3, 5, 0),
+        "2.3.0-preview" => new Version(2, 3, 0, 0),
+        _ => new Version(2, 2, 0, 0),
+    };
     var expected = version + "+" + args[1];
     var entry = args[2] == "cli" ? "opti-cli" : "Opti";
     var requested = new[] { entry, "Opti.Workflow", "Opti.Measure", "Opti.AntiStutterCapture.Experimental" };

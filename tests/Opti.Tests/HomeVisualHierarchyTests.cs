@@ -43,7 +43,7 @@ public sealed class HomeVisualHierarchyTests
                 or "AutomationProperties.HeadingLevel" or "TextWrapping");
         }
 
-        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Home, "Text", "Сделаем ПК быстрее?").Attribute("Style"));
+        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Home, "Text", "Opti Brain").Attribute("Style"));
         Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Analysis, "Text", "Результаты анализа").Attribute("Style"));
         Assert.Equal("{StaticResource WorkspaceCardTitle}", (string?)By(Analysis, "Text", "Снимок ПК и цель отчёта").Attribute("Style"));
     }
@@ -56,7 +56,7 @@ public sealed class HomeVisualHierarchyTests
         var next = By(Home, X + "Key", "HomeNextObservationButton");
         Assert.Equal("Ускорить", Setter(next, "Content"));
         Assert.Equal("Ускорить", Setter(next, "AutomationProperties.Name"));
-        Assert.Equal("{Binding Main.QuickMonitor.StartQuickCommand}", (string?)primary.Attribute("Command"));
+        Assert.Equal("{Binding Main.QuickMonitor.StartBrainCommand}", (string?)primary.Attribute("Command"));
         Assert.Equal("{StaticResource HomeNextObservationButton}", (string?)primary.Attribute("Style"));
         Assert.Equal("{StaticResource HomePrimaryButton}", (string?)next.Attribute("BasedOn"));
         Assert.Equal("48", Setter(By(Home, X + "Key", "HomePrimaryButton"), "MinHeight"));
@@ -83,7 +83,7 @@ public sealed class HomeVisualHierarchyTests
         var next = By(Home, X + "Key", "HomeNextObservationButton");
         var repeat = Assert.Single(next.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
             (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasResult}" && (string?)e.Attribute("Value") == "True");
-        Assert.Equal("Повторить наблюдение (5 мин)", Setter(repeat, "Content"));
+        Assert.Equal("Повторить проверку", Setter(repeat, "Content"));
         Assert.Equal(Setter(repeat, "Content"), Setter(repeat, "AutomationProperties.Name"));
         Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(repeat, "Background"));
         Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(repeat, "Foreground"));
@@ -93,7 +93,7 @@ public sealed class HomeVisualHierarchyTests
         var notice = By(launch, "AutomationProperties.AutomationId", "MonitorRepeatNotice");
         Assert.Contains("HasResult", (string?)notice.Attribute("Visibility"));
         Assert.True(XNode.DocumentOrderComparer.Compare(notice, By(launch, "AutomationProperties.AutomationId", "StartQuickMonitor")) < 0);
-        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.StartQuickCommand}");
+        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.StartBrainCommand}");
         Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.ReviewPlanCommand}");
         Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("IsDefault") == "True");
     }

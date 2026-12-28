@@ -45,6 +45,8 @@ public sealed class DevShareCompoundMonitoringTests
         Assert.Contains("if (analysis is not null) AcceptAnalysisContext(analysis);", compound);
         Assert.Contains("result.AttemptedSamples <= 0 && analysis is null", compound);
         Assert.Contains("includeContext: analysis is not null", compound);
+        Assert.Contains("brain: brain", compound);
+        Assert.Contains("brain: brain", publish);
         Assert.DoesNotContain("AnalysisCompleted(", compound);
         Assert.Single(Regex.Matches(compound, @"\bPublish\("));
         Assert.Single(Regex.Matches(publish, @"\bSavePortableSnapshot\("));

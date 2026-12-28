@@ -19,6 +19,7 @@ public sealed partial class QuickMonitorViewModel
 
     private void ResetPostActionReceipts()
     {
+        ResetAdaptiveRecheck();
         _reviewedApply = null;
         _reviewedRollback = null;
         _reviewedCompare = null;
@@ -50,6 +51,7 @@ public sealed partial class QuickMonitorViewModel
     internal void CaptureReviewedRollback(TuneSession session, RollbackReport rollback)
     {
         if (!OwnsReviewReceipt(session) || _reviewedApply is null) return;
+        ResetAdaptiveRecheck(); // A prior verification is not evidence that the post-rollback values remain.
         // Multiple or mixed-owner rollback receipts cannot be summarized as a single receipt.
         var approvedRecords = _reviewedApply.Results.SelectMany(result => result.Changes).ToArray();
         if (_reviewedRollback is not null || rollback.Restored.Concat(rollback.SkippedSupersededBy)
@@ -68,6 +70,7 @@ public sealed partial class QuickMonitorViewModel
     internal void InvalidateReviewedReceipts(TuneSession session)
     {
         if (!OwnsReviewReceipt(session) || _reviewedApply is null) return;
+        ResetAdaptiveRecheck();
         _receiptScopeChanged = true;
         _reviewedCompare = null;
         OnPropertyChanged(nameof(PostActionText));
@@ -79,5 +82,7 @@ public sealed partial class QuickMonitorViewModel
 
     public string? PostActionText => _planSession is { } owner && OwnsReviewReceipt(owner) && _receiptScopeChanged
         ? "Состав изменений или отката изменился. Текущий эффект не подтверждён; сведения об отдельных действиях доступны в «Истории»."
-        : PostActionForCurrentOwner()?.SummaryText;
+        : PostActionForCurrentOwner()?.SummaryText is { } summary
+            ? AdaptiveRecheckText is { } recheck ? summary + "\n" + recheck : summary
+            : null;
 }

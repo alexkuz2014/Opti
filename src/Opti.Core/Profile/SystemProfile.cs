@@ -400,6 +400,8 @@ public sealed class ProcessUsage
 
 public sealed class BackgroundInfo
 {
+    /// <summary>Local monitoring follow-up only; never persisted, imported or shared in a profile.</summary>
+    [JsonIgnore] public ObservedWorkloadSnapshot? ObservedWorkload { get; set; }
     public List<StartupItem> StartupItems { get; set; } = new();
     /// <summary>Запущенные оверлеи (Discord, Steam, RTSS, Overwolf, NVIDIA App…).</summary>
     public List<string> RunningOverlays { get; set; } = new();

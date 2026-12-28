@@ -14,18 +14,21 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     private bool _shutdown;
     private MonitoringResult? _lastMonitoring;
     private ReliabilityResult? _lastReliability;
+    private BrainMonitoringReport? _lastBrainReport;
     private MonitoringFindingsCounts? _lastFindings;
     private ProcessMemorySnapshot? _lastBrowserMemory;
     private TuneSession? _planSession;
     private readonly List<MonitoringResult> _priorWindows = new();
     public IReadOnlyList<int> BackgroundMinutes { get; } = Array.AsReadOnly(new[] { 20, 30, 60 });
-    public bool CanStart => !_shutdown && !IsRunning && main.Services.SystemMonitoring is not null;
+    public bool CanStart => !_shutdown && !_brainConsentPending && !IsRunning && main.Services.SystemMonitoring is not null;
     public bool HasResult => !string.IsNullOrEmpty(ResultText);
     public bool Available => main.Services.SystemMonitoring is not null;
     public bool HasReviewPlan => HasResult && !IsRunning && !_shutdown && ReferenceEquals(main.Session, _planSession) &&
         ReviewedDefaultFixIds is { Count: > 0 };
     internal void RefreshPlanState()
     {
+        RefreshAdaptiveRecheckOwnership();
+        RefreshBrainAdviceOwnership();
         if (_reviewReceipt is { } receipt && !ReferenceEquals(main.Session, receipt.Owner)) ClearReviewReceipt();
         RefreshReviewPlanText();
         OnPropertyChanged(nameof(HasReviewPlan));
@@ -38,7 +41,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public event EventHandler? ResultRequested;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(StartBackgroundCommand))] private int? _selectedBackgroundMinutes;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanStart)),
-        NotifyCanExecuteChangedFor(nameof(StartQuickCommand), nameof(StartBackgroundCommand), nameof(StopCommand))]
+        NotifyCanExecuteChangedFor(nameof(StartQuickCommand), nameof(StartBackgroundCommand), nameof(StartBrainCommand), nameof(StopCommand))]
     private bool _isRunning;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(StopCommand))] private bool _isStopping;
     [ObservableProperty] private double _progressPercent;
@@ -99,13 +102,15 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     {
         if (!CanOpenHtml() || _lastMonitoring is not { } observation) return;
         var reliability = _lastReliability;
+        var brainReport = _lastBrainReport;
         var findings = _lastFindings;
         var browserMemory = _lastBrowserMemory;
         var postAction = PostActionForCurrentOwner();
+        var adaptive = AdaptiveFeedbackReport.Capture(AdaptiveRecheckForCurrentOwner());
         string path;
         try
         {
-            path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory, postAction: postAction));
+            path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory, postAction: postAction, adaptive: adaptive, brain: brainReport));
         }
         catch (Exception)
         {
@@ -126,15 +131,17 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public void Shutdown()
     {
         _shutdown = true;
+        ResetAdaptiveRecheck();
         ClearReviewReceipt();
         _active?.Cancel();
         RefreshPlanState();
         OnPropertyChanged(nameof(CanStart));
         StartQuickCommand.NotifyCanExecuteChanged();
         StartBackgroundCommand.NotifyCanExecuteChanged();
+        StartBrainCommand.NotifyCanExecuteChanged();
     }
 
-    private async Task RunAsync(MonitoringDuration duration)
+    private async Task RunAsync(MonitoringDuration duration, BrainObservationBudget? brain = null)
     {
         if (!CanStart || _active is not null || main.Services.SystemMonitoring is not { } service) return;
         if (!main.CanBeginMonitoring())
@@ -148,11 +155,18 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         var originalSession = main.Session;
         ClearReviewReceipt();
         _lastDecision = null;
+        _brainMode = brain is not null;
+        _brainObservation = null;
+        _brainOverallReliability = null;
+        _brainEvaluation = null;
+        ClearBrainAdvice();
+        NotifyBrainOutcome();
         IsRunning = true;
         IsStopping = false;
         ResultText = DetailText = PlanText = null;
         _lastMonitoring = null;
         _lastReliability = null;
+        _lastBrainReport = null;
         _lastFindings = null;
         _lastBrowserMemory = null;
         _planSession = null;
@@ -175,26 +189,76 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         try
         {
             // A provider can invoke native, blocking counter APIs before yielding. Keep them off the dispatcher.
-            var result = await Task.Run(() => service.RunAsync(duration, progress, cts.Token));
+            MonitoringResult result;
+            if (brain is not null)
+            {
+                int phase = 0;
+                var brainProgress = new Progress<BrainObservationProgress>(value =>
+                {
+                    if (_shutdown || !ReferenceEquals(_active, cts) || IsStopping || samplingComplete ||
+                        value.WindowIndex < phase || value.WindowIndex < 1 || value.WindowIndex > brain.MaximumWindows) return;
+                    if (value.WindowIndex != phase) { phase = value.WindowIndex; ProgressPercent = 0; }
+                    StatusText = value.WindowIndex == 1 ? "Первичное наблюдение. Продолжайте играть и работать."
+                        : $"Дополнительное окно {value.WindowIndex}. {BrainObservationPlanner.ReasonText(value.Reason)}";
+                    if (value.WindowProgress is { } p)
+                    {
+                        var percent = Math.Clamp(p.Elapsed.TotalMinutes / 5 * 100, 0, 100);
+                        if (percent >= ProgressPercent) ProgressPercent = percent;
+                        RemainingText = $"Окно {phase} · " + Remaining(MonitoringDuration.Minutes5, p.Elapsed);
+                    }
+                });
+                var observed = await Task.Run(() => service is IBrainMonitoringService adaptive
+                    ? adaptive.RunBrainAsync(brain, brainProgress, cts.Token)
+                    : BrainObservationFallback.RunSingleAsync(service, main.Services.MonitoringClock, brainProgress, cts.Token));
+                if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                _brainObservation = observed;
+                NotifyBrainOutcome();
+                if (observed.LastWindow is not { } localResult)
+                {
+                    samplingComplete = true;
+                    StatusText = observed.Summary;
+                    return; // Do not invent a result or offer a configuration review when nothing completed.
+                }
+                result = localResult;
+            }
+            else result = await Task.Run(() => service.RunAsync(duration, progress, cts.Token));
             samplingComplete = true;
             if (_shutdown || !ReferenceEquals(_active, cts)) return;
-            var stopped = result.Cancelled || cts.IsCancellationRequested;
+            var stopped = result.Cancelled || cts.IsCancellationRequested || _brainObservation?.Reason is
+                BrainObservationReason.Cancelled or BrainObservationReason.TimedOut or BrainObservationReason.ProviderUnavailable or BrainObservationReason.InvalidWindow;
+            bool brainAllowsReview = !_brainMode || _brainObservation?.AllowsCurrentConfigurationReview == true;
             ReliabilityResult? reliability = null;
             if (!stopped && main.Services.ReliabilityEvidence is { } evidence)
             {
                 ProgressPercent = 100;
                 StatusText = "Наблюдение завершено. Проверяю журнал событий Windows…";
                 RemainingText = "";
-                // A fixed local metadata query after sampling avoids adding log enumeration to the measurement.
-                try { reliability = await evidence.ReadAsync(result.StartedUtc, result.EndedUtc, cts.Token); }
+                // One fixed bounded metadata read after sampling. For a qualified extended run,
+                // the same read counts exact last-window and wider interval scopes independently.
+                try
+                {
+                    if (_brainObservation is { CompletedWindows: > 1, OverallStartedUtc: DateTimeOffset overall,
+                        OverallEndedUtc: DateTimeOffset overallEnd } brainCompleted && overallEnd == result.EndedUtc &&
+                        evidence is IBrainReliabilityEvidenceService dual)
+                    {
+                        var paired = await dual.ReadBrainAsync(overall, result.StartedUtc, result.EndedUtc, cts.Token);
+                        if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                        reliability = paired.LastWindow;
+                        _brainOverallReliability = BrainReliabilitySummary.Project(brainCompleted, paired, main.Services.MonitoringClock.GetUtcNow());
+                        if (_brainOverallReliability.Coverage == BrainReliabilityCoverage.Invalid || _brainOverallReliability.HasEarlierStabilityCue)
+                            brainAllowsReview = false;
+                    }
+                    else reliability = await evidence.ReadAsync(result.StartedUtc, result.EndedUtc, cts.Token);
+                }
                 catch (Exception) { /* unavailable; monitoring still yields its independent result */ }
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 stopped = cts.IsCancellationRequested;
             }
             _lastMonitoring = result;
             _lastReliability = reliability;
+            _lastBrainReport = BrainMonitoringReport.Capture(_brainObservation, _brainOverallReliability, result, reliability, main.Services.MonitoringClock.GetUtcNow());
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
-            if (!stopped && main.CanPrepareMonitoringPlan(originalSession))
+            if (!stopped && brainAllowsReview && main.CanPrepareMonitoringPlan(originalSession))
             {
                 StatusText = "Проверяю текущие настройки ПК…";
                 RemainingText = "";
@@ -209,10 +273,19 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 }
             }
 
-            var prior = _priorWindows.ToArray();
+            var brainPrior = _brainObservation?.PriorWindows ?? [];
+            var prior = _priorWindows.Concat(brainPrior).OrderBy(w => w.EndedUtc).TakeLast(3).ToArray();
             _lastDecision = PrepareDecision(result, reliability, _planSession, acceptedAnalysis, stopped, prior);
             var (summary, details) = MonitoringPresentation.Build(result, reliability, _lastDecision, main.Services.MonitoringClock.GetUtcNow());
             DetailText = details;
+            if (_brainMode)
+            {
+                DetailText += "\n\n" + string.Join("\n", BrainDetails());
+                if (_brainObservation is { } brainOutcome) summary = brainOutcome.Summary + "\n" + summary;
+                if (_brainOverallReliability?.HasEarlierStabilityCue == true)
+                    summary = "До начала последнего окна есть записи об оборудовании или накопителе. Сначала проверьте стабильность.\n" + summary;
+                NotifyBrainOutcome();
+            }
             if (acceptedAnalysis is not null)
             {
                 var processDetails = _lastDecision.NextSteps.SelectMany(s => s.Evidence).Any(e => e.Strength == DiagnosticEvidenceStrength.ObservedStaticSnapshot)
@@ -226,17 +299,19 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             // Recent local summaries only; duplicates/overlap and incomplete windows are rejected by DEC.
             if (!stopped && !result.Cancelled && result.Metrics is { Count: <= 18 })
             {
-                _priorWindows.Add(result with { Metrics = Array.AsReadOnly(result.Metrics.ToArray()) });
-                if (_priorWindows.Count > 3) _priorWindows.RemoveAt(0);
+                foreach (var candidate in brainPrior.Append(result))
+                    if (candidate.Metrics is { Count: <= 18 } && !_priorWindows.Any(w => w.StartedUtc == candidate.StartedUtc && w.EndedUtc == candidate.EndedUtc))
+                        _priorWindows.Add(candidate with { Metrics = Array.AsReadOnly(candidate.Metrics.ToArray()) });
+                while (_priorWindows.Count > 3) _priorWindows.RemoveAt(0);
             }
             ResultText = summary;
             bool hasReadings = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, main.Services.MonitoringClock.GetUtcNow()).Metrics.Any(m => m.ValidSamples > 0);
-            StatusText = stopped ? result.Cancelled ? "Проверка остановлена." : "Системный опрос завершён; проверка остановлена."
-                : hasReadings ? "Проверка завершена. Посмотрите результат."
-                : "Не удалось получить показания системы.";
+            StatusText = _brainObservation is { } completedBrain && !cts.IsCancellationRequested ? completedBrain.Summary
+                : stopped ? result.Cancelled ? "Проверка остановлена." : "Системный опрос завершён; проверка остановлена."
+                : hasReadings ? "Проверка завершена. Посмотрите результат." : "Не удалось получить показания системы.";
             if (!stopped) ProgressPercent = 100;
 #if DEV
-            if (result.AttemptedSamples > 0 || acceptedAnalysis is not null) DevCompletion.Monitoring(main.Services, result, reliability, acceptedAnalysis);
+            if (result.AttemptedSamples > 0 || acceptedAnalysis is not null) DevCompletion.Monitoring(main.Services, result, reliability, acceptedAnalysis, _lastBrainReport);
 #endif
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -254,7 +329,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             RemainingText = "";
             IsStopping = false;
             IsRunning = false;
-            if (!_shutdown) StartReviewExpiry();
+            if (!_shutdown) { StartReviewExpiry(); StartBrainAdviceExpiry(); }
         }
     }
 
@@ -338,6 +413,9 @@ internal static class MonitoringPresentation
         all.Add("");
         all.Add("Совместные опросы памяти и чтения диска:");
         all.AddRange(MemoryReadEvidence.DetailLines(MemoryReadEvidence.Assess(result, now)));
+        all.Add("");
+        all.Add("Тенденция нагрузки по минутам:");
+        all.AddRange(CongestionRadar.DetailLines(CongestionRadar.Evaluate(result, now)));
         all.Add("");
         all.Add("Журналы Windows (только системные коды; записи за 7 дней, 24 часа и время опроса). Записи могут быть связаны между собой. Сохранность всего периода неизвестна.");
         foreach (var source in Enum.GetValues<ReliabilitySource>())

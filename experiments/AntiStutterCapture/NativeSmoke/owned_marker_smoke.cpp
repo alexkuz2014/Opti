@@ -541,6 +541,23 @@ bool print_field_name(const std::vector<uint64_t>& buffer,ULONG used,ULONG offse
     for(auto at=name;at!=end;++at)std::putchar(static_cast<char>(*at));
     return true;
 }
+bool print_map_identity(const std::vector<uint64_t>& buffer,ULONG used,ULONG first_string,ULONG offset) {
+    if(!offset){std::puts(" mapName=-");return true;}
+    if(offset<first_string||offset%alignof(wchar_t)!=0||offset>=used)return false;
+    const auto* name=reinterpret_cast<const wchar_t*>(reinterpret_cast<const unsigned char*>(buffer.data())+offset);
+    const auto count=(used-offset)/sizeof(wchar_t);
+    const auto* end=std::wmemchr(name,L'\0',count);
+    if(!end||end==name||end-name>80)return false;
+    for(auto at=name;at!=end;++at) {
+        const wchar_t c=*at;
+        const bool base=(c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'_';
+        if(!base&&(at==name||(c!=L'.'&&c!=L'-'&&c!=L':')))return false;
+    }
+    std::printf(" mapName=");
+    for(auto at=name;at!=end;++at)std::putchar(static_cast<char>(*at));
+    std::putchar('\n');
+    return true; // bounded fixed-provider identifier, never map values or payload
+}
 int describe_dxgi_manifest_only() {
     // Existing Opti NativeDxgiProviderPlan constants; no arbitrary provider/event selection.
     GUID provider{0xca11c036,0x0102,0x4a2d,{0xa6,0xad,0xf0,0x3c,0xfe,0xd5,0xd3,0xc9}};
@@ -599,10 +616,13 @@ int describe_dxgi_manifest_only() {
                 if(first>info->PropertyCount || n>info->PropertyCount-first)return fail;
                 std::printf(" flags=%lu structStart=%lu members=%lu\n",static_cast<ULONG>(property.Flags),first,n);
             } else {
-                std::printf(" flags=%lu inputType=%u outputType=%u countOrIndex=%u lengthOrIndex=%u mapPresent=%u\n",
+                std::printf(" flags=%lu inputType=%u outputType=%u countOrIndex=%u lengthOrIndex=%u mapPresent=%u",
                     static_cast<ULONG>(property.Flags),static_cast<unsigned>(property.nonStructType.InType),
                     static_cast<unsigned>(property.nonStructType.OutType),static_cast<unsigned>(property.count),
                     static_cast<unsigned>(property.length),property.nonStructType.MapNameOffset?1u:0u);
+                const auto first_string=static_cast<ULONG>(offsetof(TRACE_EVENT_INFO,EventPropertyInfoArray)+
+                    info->PropertyCount*sizeof(EVENT_PROPERTY_INFO));
+                if(!print_map_identity(buffer,metadata_size,first_string,property.nonStructType.MapNameOffset))return fail;
             }
         }
     }

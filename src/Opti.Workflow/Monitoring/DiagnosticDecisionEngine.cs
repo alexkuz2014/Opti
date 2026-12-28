@@ -533,12 +533,26 @@ public static class DiagnosticDecisionEngine
         return candidates.Reverse().ToArray();
     }
 
-    private static ReliabilityView ValidateReliability(ReliabilityResult? result, Window? window, DateTimeOffset now)
+    private static ReliabilityView ValidateReliability(ReliabilityResult? result, Window? window, DateTimeOffset now) =>
+        window is { Ledger: true, Clock: true }
+            ? ValidateReliabilityScope(result, window.Result.StartedUtc, window.Result.EndedUtc, now)
+            : new(false, new Dictionary<ReliabilitySource, ReliabilitySourceSummary>());
+
+    // Shared exact-time metadata validation, also used by the separate whole Brain retained-event receipt.
+    // The DEC monitoring window still has to pass its own ledger and clock checks above.
+    internal static (bool Aligned, IReadOnlyDictionary<ReliabilitySource, ReliabilitySourceSummary> Sources) ValidatedReliabilityScope(
+        ReliabilityResult? result, DateTimeOffset start, DateTimeOffset end, DateTimeOffset now)
+    {
+        var validated = ValidateReliabilityScope(result, start, end, now);
+        return (validated.Aligned, validated.Sources);
+    }
+
+    private static ReliabilityView ValidateReliabilityScope(ReliabilityResult? result, DateTimeOffset start, DateTimeOffset end, DateTimeOffset now)
     {
         var rows = new Dictionary<ReliabilitySource, ReliabilitySourceSummary>();
-        if (result is null || window is not { Ledger: true, Clock: true } ||
+        if (result is null || !SafeDate(start) || !SafeDate(end) || start > end ||
             !SafeDate(now) || !SafeDate(result.ReadThroughUtc) || result.ReadThroughUtc > now || result.ReadThroughUtc != result.MonitoringEndedUtc ||
-            result.MonitoringStartedUtc != window.Result.StartedUtc || result.MonitoringEndedUtc != window.Result.EndedUtc ||
+            result.MonitoringStartedUtc != start || result.MonitoringEndedUtc != end ||
             result.Sources is null || result.Sources.Count > Enum.GetValues<ReliabilitySource>().Length) return new(false, rows);
         var seen = new HashSet<ReliabilitySource>();
         foreach (var row in result.Sources)

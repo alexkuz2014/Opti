@@ -52,7 +52,7 @@ public static class MonitoringHtmlReport
 
     public static string Build(MonitoringResult result, ReliabilityResult? reliability = null,
         MonitoringFindingsCounts? findings = null, MonitoringReviewedActionCounts? reviewedActions = null,
-        ProcessMemorySnapshot? browserMemory = null, MonitoringPostActionReport? postAction = null)
+        ProcessMemorySnapshot? browserMemory = null, MonitoringPostActionReport? postAction = null, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         var validated = ValidateSession(result);
@@ -64,6 +64,8 @@ public static class MonitoringHtmlReport
             .Append("<title>Opti — отчёт наблюдения</title><style>").Append(Css).Append("</style></head><body><main>")
             .Append("<header><p class=\"brand\">Opti</p><h1>Отчёт наблюдения за ПК</h1><p class=\"lead\">Локальная диагностика по измеренным системным счётчикам Windows и выбранным событиям. Это не замер FPS, не доказательство причины фризов и не гарантия прироста производительности.</p></header>")
             .Append("<section aria-labelledby=\"summary-title\"><h2 id=\"summary-title\">Кратко</h2>");
+        if (brain is not null && brain.Matches(result, reliability))
+            html.Append("<p class=\"note\">Ниже — отдельная сводка последнего возвращённого окна, не всей проверки Opti Brain.</p>");
         if (validated.LedgerValid)
         {
             html.Append("<p>"); Text(html, result.Cancelled ? "Наблюдение остановлено. Отчёт содержит только полученную часть данных." : "Наблюдение завершено. Отчёт отражает полученные данные, а не непрерывную трассу.");
@@ -107,12 +109,11 @@ public static class MonitoringHtmlReport
         foreach (var line in MemoryReadEvidence.DetailLines(MemoryReadEvidence.Assess(result)))
         { html.Append("<li>"); Text(html, line); html.Append("</li>"); }
         html.Append("</ul>");
-        if (result.MemoryReadSlots is not null)
+        // Historical report: evaluate a strictly bounded snapshot of this completed source window, not today's clock.
+        // Reuse the same decision for joint evidence and practical resolutions.
+        var decision = PracticalMonitoringResolution.EvaluateSnapshot(result,reliability);
+        if (result.MemoryReadSlots is not null && decision is not null)
         {
-            // Historical report: evaluate this exact completed source window, not today's clock or
-            // any current configuration. No change candidates or claims of comparable improvement.
-            var decision = DiagnosticDecisionEngine.Evaluate(new(result, reliability, null, result.EndedUtc,
-                DiagnosticDecisionScope.SystemMonitorAll));
             if (decision.StabilityStop)
                 html.Append("<p class=\"note\">Сначала проверьте стабильность по событиям Windows. Рекомендации ниже не являются планом изменений.</p>");
             foreach (var step in decision.NextSteps.Where(s => s.Evidence.Any(e => e.Source == DiagnosticEvidenceSource.JointPollingReceipt)))
@@ -122,9 +123,12 @@ public static class MonitoringHtmlReport
             }
         }
         html.Append("</section>");
+        if (brain is not null && brain.Matches(result, reliability)) AppendBrain(html, brain);
         AppendReliability(html, result, reliability, validated);
         if (browserMemory is not null) AppendBrowserMemory(html, BrowserMemoryReportProjection.Project(browserMemory));
         AppendReview(html, findings, reviewedActions, postAction);
+        if (adaptive is not null) AdaptiveFeedbackHtml.Append(html, adaptive);
+        PracticalMonitoringResolution.AppendHtml(html, PracticalMonitoringResolution.FromDecision(decision));
         html.Append("<section aria-labelledby=\"limits-title\"><h2 id=\"limits-title\">Что означает этот отчёт</h2><ul><li>Отдельные показатели характеризуют наблюдаемые системные ресурсы; совпадение по времени не устанавливает причину проблемы.</li><li>Недоступные, ошибочные и пропущенные измерения не заменены нулями.</li><li>");
         Text(html, postAction?.Effect.State is ReportEffectState.ComparableBetter or ReportEffectState.ComparableWithinNoise or ReportEffectState.ComparableWorse
             ? "Выше приведена отдельная сопоставимая серия измерений. Она не доказывает причину или прирост FPS в других условиях."
@@ -134,6 +138,62 @@ public static class MonitoringHtmlReport
         if (Encoding.UTF8.GetByteCount(output) > MaximumUtf8Bytes)
             throw new InvalidOperationException("Monitoring HTML exceeded its fixed UTF-8 output limit.");
         return output;
+    }
+
+    private static void AppendBrain(StringBuilder html, BrainMonitoringReport report)
+    {
+        html.Append("<section aria-labelledby=\"brain-title\"><h2 id=\"brain-title\">Opti Brain: весь сеанс наблюдения</h2>");
+        if (report.Reason is { } reason)
+        {
+            html.Append("<p>"); Text(html, BrainObservationPlanner.ReasonText(reason)); html.Append("</p>");
+        }
+        if (report.Quality != BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds)
+        {
+            html.Append("<p class=\"note\">Длительность и границы завершённых окон не подтверждены. Сведения о последнем возвращённом окне остаются отдельно.</p></section>");
+            return;
+        }
+        html.Append("<dl class=\"summary\">");
+        Field(html, "Завершено пятиминутных окон", Int(report.CompletedWindows!.Value));
+        Field(html, "Фактическое время наблюдения", DurationText(TimeSpan.FromSeconds(report.ElapsedSeconds!.Value)));
+        Field(html, "Согласованная граница", Int(report.BudgetSeconds!.Value) + " с");
+        Field(html, "Продление разрешено", report.ExtensionApproved == true ? "Да" : "Нет");
+        Field(html, "Начало завершённых окон (UTC)", Utc(report.OverallStartedUtc!.Value));
+        Field(html, "Начало последнего окна (UTC)", Utc(report.FinalWindowStartedUtc!.Value));
+        Field(html, "Конец завершённых окон (UTC)", Utc(report.OverallEndedUtc!.Value));
+        html.Append("</dl><p>Общий интервал включает промежутки между окнами. Он не означает непрерывное покрытие счётчиков. Таблицы системных показателей и событий последнего окна не суммируются по всему сеансу.</p>");
+        if (report.RetainedEvents is { } events)
+        {
+            html.Append("<h3>События до последнего окна</h3>");
+            if (events.Coverage is BrainReliabilityCoverage.NotRecorded or BrainReliabilityCoverage.Invalid)
+            {
+                html.Append("<p class=\"note\">");
+                Text(html, events.Coverage == BrainReliabilityCoverage.NotRecorded
+                    ? "Раздельная сводка всего интервала недоступна."
+                    : "Раздельная сводка всего интервала и последнего окна не подтверждена.");
+                html.Append("</p>");
+            }
+            else
+            {
+                html.Append("<p>");
+                Text(html, "Источники с чтением доступных записей: " + Int(events.CompleteSources!.Value) + " из 11. Сохранность всего периода неизвестна.");
+                html.Append("</p>");
+                if (events.Earlier!.Count == 0)
+                    html.Append("<p>В полученных записях не найдено подходящих событий до начала последнего окна внутри общего интервала; это не подтверждает отсутствие сбоев.</p>");
+                if (events.Earlier.Any(r => r.Source is ReliabilitySource.Hardware or ReliabilitySource.Disk or ReliabilitySource.StorageController or ReliabilitySource.FileSystem))
+                    html.Append("<p class=\"note\">До начала последнего окна есть записи об оборудовании или накопителе. Сначала проверьте стабильность. Это не доказанная причина.</p>");
+                foreach (var row in events.Earlier)
+                {
+                    var label = SourceRows.Single(s => s.Source == row.Source).Label;
+                    html.Append("<p>");
+                    Text(html, label + ", код " + row.EventId.ToString(CultureInfo.InvariantCulture) + ": до последнего окна " + Int(row.EarlierRecords)
+                        + ", в последнем " + Int(row.FinalWindowRecords) + ", во всём интервале " + Int(row.OverallRecords) + "."
+                        + (row.State == ReliabilityQueryState.CompleteRetained ? "" : " Источник прочитан неполностью."));
+                    html.Append("</p>");
+                }
+                html.Append("<p>Это записи, не отдельные сбои и не доказательство причины. Они могут описывать одно событие.</p>");
+            }
+        }
+        html.Append("</section>");
     }
 
     private readonly record struct SessionValidation(bool LedgerValid, bool UtcValid, bool ElapsedValid);

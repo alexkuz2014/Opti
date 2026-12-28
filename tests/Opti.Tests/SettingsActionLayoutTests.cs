@@ -88,10 +88,12 @@ public sealed class SettingsActionLayoutTests
     [Fact]
     public void MonitoringOnboardingUsesCurrentActionsAndKeepsNetworkPolicyExplicit()
     {
-        var intro = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value.StartsWith("«Ускорить» наблюдает", StringComparison.Ordinal) == true);
+        var intro = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value.StartsWith("«Ускорить» запускает Opti Brain", StringComparison.Ordinal) == true);
         var introduction = intro.Attribute("Text")!.Value;
         Assert.Contains("5 минут", introduction);
-        Assert.Contains("«Наблюдать дольше» — 20, 30 или 60 минут", introduction);
+        Assert.Contains("с разрешения в начале", introduction);
+        Assert.Contains("до 60 минут, если источник поддерживает",introduction);
+        Assert.DoesNotContain("Наблюдать дольше",introduction);
         Assert.Contains("Наблюдение и проверка после него не меняют настройки ПК", introduction);
         Assert.Contains("«Проверить настройки» — отдельный отчёт без изменений", introduction);
         Assert.Contains("Сохранение параметров здесь не запускает проверку", introduction);
@@ -101,7 +103,7 @@ public sealed class SettingsActionLayoutTests
         var scope = heading.ElementsAfterSelf().First().Attribute("Text")!.Value;
         Assert.Contains("После сохранения", scope);
         Assert.Contains("«Проверить настройки», повторного анализа и «Оптимизировать ПК»", scope);
-        Assert.Contains("«Ускорить», длительное наблюдение и автоматическая проверка после них не запускают активные сетевые тесты", scope);
+        Assert.Contains("Opti Brain («Ускорить»), дополнительные опросы и проверка после них не запускают активные сетевые тесты", scope);
         var network = Bound("IsChecked", "NetworkCheckInAnalysis");
         Assert.Equal("Проверять сеть при отдельной проверке настроек", network.Attribute("AutomationProperties.Name")?.Value);
         Assert.Equal("Проверять сеть при отдельной проверке настроек", network.Element(network.Name.Namespace + "TextBlock")!.Attribute("Text")?.Value);

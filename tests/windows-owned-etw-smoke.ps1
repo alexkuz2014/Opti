@@ -131,7 +131,7 @@ function Publish-DxgiReceipt([string]$Path, [string]$ErrorPath) {
     $stderr = Read-BoundedNativeReceipt $ErrorPath 65536 0
     $headerPattern = '^DXGI manifest event=42 version=[0-9]{1,3} channel=[0-9]{1,3} level=[0-9]{1,3} opcode=[0-9]{1,3} task=[0-9]{1,5} keyword=0x[0-9a-f]{1,16} properties=(?<properties>[0-9]{1,3}) topLevel=(?<top>[0-9]{1,3}) templateFlags=[0-9]{1,10}$'
     $fieldPatterns = @(
-        '^ field=[a-zA-Z0-9_]{1,80} flags=[0-9]{1,10} inputType=[0-9]{1,5} outputType=[0-9]{1,5} countOrIndex=[0-9]{1,5} lengthOrIndex=[0-9]{1,5} mapPresent=[01]$',
+        '^ field=[a-zA-Z0-9_]{1,80} flags=[0-9]{1,10} inputType=[0-9]{1,5} outputType=[0-9]{1,5} countOrIndex=[0-9]{1,5} lengthOrIndex=[0-9]{1,5} (?:mapPresent=0 mapName=-|mapPresent=1 mapName=[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,79})$',
         '^ field=[a-zA-Z0-9_]{1,80} flags=[0-9]{1,10} structStart=[0-9]{1,10} members=[0-9]{1,10}$'
     )
     # TDH documents exactly FILE_NOT_FOUND(2), NOT_FOUND(1168), EMPTY(4306)

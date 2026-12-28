@@ -20,7 +20,7 @@
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Настройки" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
                 <TextBlock Style="{StaticResource Secondary}"
-                           Text="«Ускорить» наблюдает за ПК 5 минут; «Наблюдать дольше» — 20, 30 или 60 минут. Наблюдение и проверка после него не меняют настройки ПК. «Проверить настройки» — отдельный отчёт без изменений. Сохранение параметров здесь не запускает проверку."/>
+                           Text="«Ускорить» запускает Opti Brain: первые 5 минут; с разрешения в начале и при необходимости — дополнительные опросы (общая длительность до 60 минут, если источник поддерживает). Наблюдение и проверка после него не меняют настройки ПК. «Проверить настройки» — отдельный отчёт без изменений. Сохранение параметров здесь не запускает проверку."/>
 
                 <TextBlock Text="Цель оптимизации ПК по умолчанию" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
                 <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Goals}" SelectedItem="{Binding DefaultGoal}"
@@ -115,7 +115,7 @@
                 </Expander>
 
                 <TextBlock Text="Сетевые тесты при отдельной проверке" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
-                <TextBlock Text="После сохранения эти параметры действуют для «Проверить настройки», повторного анализа и «Оптимизировать ПК». «Ускорить», длительное наблюдение и автоматическая проверка после них не запускают активные сетевые тесты. Не влияет на поиск обновлений."
+                <TextBlock Text="После сохранения эти параметры действуют для «Проверить настройки», повторного анализа и «Оптимизировать ПК». Opti Brain («Ускорить»), дополнительные опросы и проверка после них не запускают активные сетевые тесты. Не влияет на поиск обновлений."
                            Style="{StaticResource Secondary}" Margin="0,0,0,10"/>
                 <Border Style="{StaticResource Row}">
                     <StackPanel>

@@ -6,7 +6,8 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
-#include "fixture_contract.hpp"
+#include "warp_producer_native.hpp"
+#include <cstring>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -18,11 +19,6 @@ static_assert(sizeof(void*) == 8, "Own x64 producer only");
 static_assert(DXGI_PRESENT_DO_NOT_WAIT == present_flags);
 static_assert((present_flags & DXGI_PRESENT_TEST) == 0);
 
-enum class ChildStatus : int { Complete = 0, GateClosed = 77, InvalidSignals = 80, NoUsableWindow = 81,
-    NoWarpDevice = 82, PresentRejected = 83, Cancelled = 84, WaitUnconfirmed = 85, ClockInvalid = 86 };
-// Only a future independently reviewed parent may supply its own unnamed inherited event handles and a fixed receipt mapping.
-// No handle parsing, named-event opening, CreateProcess, CLI selection or IPC runner in this source-only slice.
-struct ChildSignals { HANDLE ready{}, begin{}, done{}, retire{}, cancel{}; };
 
 namespace {
 constexpr wchar_t window_class[] = L"OptiIsolatedWarpPresentProducer";
@@ -157,7 +153,11 @@ bool signals_distinct(const ChildSignals& signals) noexcept {
     return true;
 }
 
-ChildStatus render_own_fixture_child(const ChildSignals& signals, ProducerReceipt& receipt) {
+ChildStatus render_own_fixture_child(const ChildSignals& signals, ProducerReceipt& receipt
+#if defined(OPTI_FRAME_LAB_RENDER_TEST)
+    , void* completed_receipt = nullptr
+#endif
+) {
     if (!signals_distinct(signals)) return ChildStatus::InvalidSignals;
     if (WaitForSingleObject(signals.cancel, 0) != WAIT_TIMEOUT) return ChildStatus::Cancelled;
     OwnWindow window;
@@ -194,6 +194,12 @@ ChildStatus render_own_fixture_child(const ChildSignals& signals, ProducerReceip
     }
     // Even on cancelled/failed production phase, keep own window, swapchain and process alive until explicit retire.
     // The future controller must stop/drain its exact owned trace before signalling retire. Timeout cannot count as proof.
+#if defined(OPTI_FRAME_LAB_RENDER_TEST)
+    if (completed_receipt) {
+        const CompletedRenderReceipt result{1, status, receipt};
+        std::memcpy(completed_receipt, &result, sizeof(result)); // publish before own done event
+    }
+#endif
     if (!SetEvent(signals.done)) return ChildStatus::WaitUnconfirmed;
     if (wait_own_events(signals.retire, nullptr, retire_wait_ms) != WaitResult::Signal) return ChildStatus::WaitUnconfirmed;
     return status;
@@ -207,7 +213,18 @@ ChildStatus run_own_warp_child(const ChildSignals& signals, ProducerReceipt& rec
     return render_own_fixture_child(signals, receipt);
 }
 
+#if defined(OPTI_FRAME_LAB_RENDER_TEST)
+ChildStatus run_own_render_child(const ChildSignals& signals, void* owned_receipt_view) {
+    // Only the separate, guarded own-render supervisor invokes this test entry.
+    // Existing run_own_warp_child and candidate_tdh_decoder remain hard-off.
+    if (!owned_receipt_view) return ChildStatus::InvalidSignals;
+    ProducerReceipt receipt{};
+    return render_own_fixture_child(signals, receipt, owned_receipt_view);
+}
+#endif
 } // namespace opti::warp_fixture
 
-// Compilable standalone SDK entrypoint; no args, handles, gate override, child launch or real work.
+#if !defined(OPTI_FRAME_LAB_RENDER_TEST)
+// Ordinary dormant SDK entrypoint is unchanged; no args, handles, override or real work.
 int wmain() { return static_cast<int>(opti::warp_fixture::ChildStatus::GateClosed); }
+#endif

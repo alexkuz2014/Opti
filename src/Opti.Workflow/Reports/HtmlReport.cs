@@ -16,6 +16,7 @@ public sealed class ReportData
     public required TuneSession Session { get; init; }
     public ComparisonResult? Comparison { get; init; }
     public string? CompareMessage { get; init; }
+    public AdaptiveFeedbackReport? Adaptive { get; init; }
     public IReadOnlyList<ChangeRecord> Changes { get; init; } = Array.Empty<ChangeRecord>();
     public IReadOnlyList<IFix> Catalog { get; init; } = Array.Empty<IFix>();
     public string AppVersion { get; init; } = "";
@@ -79,6 +80,7 @@ public static class HtmlReport
 
         // ---------- Сравнение ----------
         AppendEvidence(sb, d, limit, intervals);
+        if(d.Adaptive is { } adaptive) AdaptiveFeedbackHtml.Append(sb,adaptive);
         if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
         {
             sb.Append("<section><h2>Сравнение «до / после»</h2><div class=\"cards\">");
@@ -239,6 +241,11 @@ public static class HtmlReport
         int startOfEvidence = sb.Length;
         AppendEvidence(sb, d, limit, intervals);
         if (sb.Length > startOfEvidence) previewFields?.Add("Статус проверки и ограничения выводов");
+        if (d.Adaptive is { } adaptive)
+        {
+            AdaptiveFeedbackHtml.Append(sb,adaptive);
+            previewFields?.Add("Повторная проверка: фиксированные виды настроек, значения до/ожидаемое/прочитанное, статус и ограничения эффекта");
+        }
         if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
         {
             sb.Append("<section><h2>Сравнение «до / после»</h2>");

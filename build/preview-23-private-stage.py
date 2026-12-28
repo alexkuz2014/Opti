@@ -84,10 +84,16 @@ def safe_tree(root, exclude=()):
     return out
 
 
-def source_identity(commit, tree):
+def checked_private_version(expected_version):
+    require(expected_version in (VERSION, I.PRIVATE_TEST_VERSION_235), "Unexpected private test version")
+    return expected_version
+
+
+def source_identity(commit, tree, expected_version=VERSION):
+    checked_private_version(expected_version)
     require(COMMIT.fullmatch(commit) and COMMIT.fullmatch(tree) and int(commit, 16) != 0 and int(tree, 16) != 0,
             "Exact source commit/tree required")
-    return {"commit": commit, "tree": tree, "version": VERSION, "sdk": I.SDK}
+    return {"commit": commit, "tree": tree, "version": expected_version, "sdk": I.SDK}
 
 
 def ci_identity(run, attempt):
@@ -96,7 +102,8 @@ def ci_identity(run, attempt):
             "headRef":"dots/opti-2.3.0-engineering-20261228", "baseRef":"main"}
 
 
-def verify_dev_report(path, commit):
+def verify_dev_report(path, commit, expected_version=VERSION):
+    checked_private_version(expected_version)
     require(COMMIT.fullmatch(commit) and int(commit,16)!=0, "Invalid source identity")
     require(0 < ordinary(path).st_size <= 64 * 1024, "Missing/oversized startup report")
     value = read_json(path)
@@ -106,7 +113,7 @@ def verify_dev_report(path, commit):
             and value["stage"] == "startup" and value["includedSections"] == "all", "Startup report not strictly bounded synthetic shape")
     created = datetime.fromisoformat(value["createdAtUtc"].replace("Z", "+00:00"))
     require(created.utcoffset() == timezone.utc.utcoffset(created) and 2000 <= created.year <= 2100, "Report UTC timestamp required")
-    require(value["build"] == {"appVersion": VERSION, "sourceRevisionId": commit, "devBuild": True,
+    require(value["build"] == {"appVersion": expected_version, "sourceRevisionId": commit, "devBuild": True,
             "legacyDevRawExportEnabled": False, "legacyEtwBlocked": True, "experimentalNativeControlCompiledIn": True,
             "includeExperimentalCapture": True, "nativeCaptureAvailable": False, "publicUpdateChannel": False}, "DEV startup metadata mismatch")
 
@@ -123,11 +130,11 @@ def require_origin(origin):
     C.safe_path(origin["relativePath"])
 
 
-def verify_evidence(evidence, commit, tree):
-    expected_source = source_identity(commit,tree)
+def verify_evidence(evidence, commit, tree, expected_version=VERSION):
+    expected_source = source_identity(commit,tree,expected_version)
     candidate = read_json(evidence/"candidate.json")
     require(set(candidate)=={"status","source","evidenceFiles","artifacts","signature","nativeAcceptance"}
-            and candidate["status"]==I.PRIVATE_TEST_EVIDENCE_STATUS and candidate["source"]==expected_source
+            and candidate["status"]==I.evidence_status(expected_version) and candidate["source"]==expected_source
             and candidate["signature"]=="unsigned" and candidate["nativeAcceptance"]=="not-executed", "Wrong private 2.3 candidate, version or claims")
     artifacts=candidate["artifacts"]
     require(set(artifacts)==set(I.VARIANTS) and all(SHA.fullmatch(h) for h in artifacts.values()), "Wrong variant hashes")
@@ -190,9 +197,9 @@ def verify_evidence(evidence, commit, tree):
                 for match in matches:C.safe_path(match["archivePath"])
         metadata=read_json(evidence/f"metadata-{v}.json")
         assemblies=metadata["assemblies"]
-        require(metadata["variant"]==v and metadata["version"]==VERSION and metadata["sourceRevisionId"]==commit
+        require(metadata["variant"]==v and metadata["version"]==expected_version and metadata["sourceRevisionId"]==commit
                 and set(assemblies)=={"Opti","Opti.Workflow","Opti.Measure","Opti.AntiStutterCapture.Experimental"}
-                and all(a.get("InformationalVersion")==VERSION+"+"+commit for a in assemblies.values())
+                and all(a.get("InformationalVersion")==expected_version+"+"+commit for a in assemblies.values())
                 and all(assemblies["Opti"].get(k)==value for k,value in metadata_flags(commit,v).items())
                 and assemblies["Opti.Workflow"].get("OptiIncludeExperimentalCapture")=="true"
                 and assemblies["Opti.Workflow"].get("OptiPublicUpdateChannel")=="false", "Wrong exact embedded version or guards")
@@ -215,13 +222,15 @@ def notice_materials(source,selected,inventory,create=False):
     return files,hashes
 
 
-def test_docs(source):
+def test_docs(source, expected_version=VERSION):
+    checked_private_version(expected_version)
     require(set(safe_tree(source))==TEST_DOCS, "Unexpected/missing version-specific test documents")
     result={name:source/name for name in TEST_DOCS}
     for file in result.values():
         require(0<ordinary(file).st_size<=64*1024,"Invalid test note size")
         raw=file.read_bytes();N.G.text_document(raw)
-        require(VERSION.encode() in raw and b"2.2.0-preview" not in raw,"Wrong test-document version")
+        require(expected_version.encode() in raw and b"2.2.0-preview" not in raw
+                and (expected_version==VERSION or VERSION.encode() not in raw),"Wrong test-document version")
     return result
 
 

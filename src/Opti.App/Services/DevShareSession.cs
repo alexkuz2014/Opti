@@ -7,6 +7,7 @@ using Opti.Workflow.Dev;
 using Opti.Workflow.Game;
 using Opti.Workflow.Monitoring;
 using Opti.Workflow.Stutter;
+using Opti.Workflow.Reports;
 
 namespace Opti.App.Services;
 
@@ -83,10 +84,10 @@ internal sealed class DevShareSession
         Publish(DevShareStage.MeasurementCompleted);
     }
 
-    public void ActionCompleted(ApplyReport result)
+    public void ActionCompleted(ApplyReport result, AdaptiveFeedbackReport? adaptive = null)
     {
         _apply = result;
-        Publish(DevShareStage.ActionCompleted);
+        Publish(DevShareStage.ActionCompleted, adaptive: adaptive);
     }
 
     public void RollbackCompleted(RollbackReport result)
@@ -111,15 +112,15 @@ internal sealed class DevShareSession
     // The compound operation adopts a fresh analysis context but never consumes a separate Analysis slot.
     // With no accepted follow-up, publish the independently timed monitor only; other ordinary operations
     // may still use the previously retained analysis context, but it does not describe this monitoring run.
-    public void MonitoringCompleted(MonitoringResult result, ReliabilityResult? reliability = null, AnalysisResult? analysis = null)
+    public void MonitoringCompleted(MonitoringResult result, ReliabilityResult? reliability = null, AnalysisResult? analysis = null, BrainMonitoringReport? brain = null)
     {
         if (result is null || (result.AttemptedSamples <= 0 && analysis is null)) return;
         if (analysis is not null) AcceptAnalysisContext(analysis);
-        Publish(DevShareStage.MonitoringCompleted, monitoring: result, reliability: reliability, includeContext: analysis is not null);
+        Publish(DevShareStage.MonitoringCompleted, monitoring: result, reliability: reliability, includeContext: analysis is not null, brain: brain);
     }
 
     private void Publish(DevShareStage stage, MonitoringResult? monitoring = null, ReliabilityResult? reliability = null,
-        bool includeContext = true)
+        bool includeContext = true, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null)
     {
         Saved = false;
         PreviewText = null;
@@ -130,7 +131,7 @@ internal sealed class DevShareSession
                 includeContext ? _collectedAt : null, stage: stage, measurements: includeContext ? _measurements : null,
                 applyReport: includeContext ? _apply : null, rollbackReport: includeContext ? _rollback : null,
                 demo: includeContext ? _demo : null, observation: includeContext ? _observation : null,
-                monitoring: monitoring, reliability: reliability);
+                monitoring: monitoring, reliability: reliability, adaptive: adaptive, brain: brain);
             var prepared = DevShareReportFile.Prepare(report);
             if (prepared.IsReady) PreviewText = prepared.PreviewText;
             var result = prepared.SavePortableSnapshot(_executablePath);

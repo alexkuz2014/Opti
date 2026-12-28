@@ -13,6 +13,23 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The distinct stacked Brain test branch must exercise its exact HEAD, not a synthetic merge.
+          # All other branches retain existing checkout behavior (github.sha).
+          ref: ${{ github.event_name == 'pull_request' && github.repository_id == '1449877776' && github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.head.ref == 'dots/opti-2.3.5-brain-preview-20261228' && github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact stacked Brain test source
+        if: github.event_name == 'pull_request' && github.repository_id == '1449877776' && github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.head.ref == 'dots/opti-2.3.5-brain-preview-20261228'
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_HEAD: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD -or $env:BASE_REF -cne 'dots/opti-2.3.0-engineering-20261228' -or $env:BASE_HEAD -cne '293dc9640bb1a1e2ac819947d9b775eb9940431a') { throw 'Brain exact stacked source or base changed.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Could not verify Brain tree.' }
+          @("Exact Brain product test HEAD: $actual", "Exact Brain product test tree: $tree") >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.405
@@ -179,9 +196,24 @@ jobs:
         with:
           dotnet-version: 10.0.405
       - name: Actual read-only five-minute diagnostics on isolated Windows
+        if: github.event.pull_request.head.ref != 'dots/opti-2.3.5-brain-preview-20261228' || github.repository_id != '1449877776'
         env:
           OPTI_MONITORING_WINDOWS_FULL: '1'
         run: dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --filter 'FullyQualifiedName~WindowsDiagnosticsNativeSmokeTests' --logger 'console;verbosity=detailed'
+      - name: Actual first Brain observation window on isolated Windows
+        if: github.event.pull_request.head.ref == 'dots/opti-2.3.5-brain-preview-20261228' && github.repository_id == '1449877776'
+        shell: pwsh
+        env:
+          OPTI_BRAIN_WINDOWS_FULL: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD) { throw 'Wrong Brain native test source.' }
+          $log = Join-Path $env:RUNNER_TEMP 'opti-brain-native-receipt.log'
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --filter 'FullyQualifiedName~WindowsBrainNativeSmokeTests' --logger 'console;verbosity=detailed' | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'Actual native Brain observation failed.' }
+          $marker = 'PASS: actual Brain first-window native receipt, held lease refusal, exact local reliability and process/workload projections, and short accepted-poll cancellation. No optimizer action, native frame capture, raw export, or forced provider stall.'
+          if (@(Select-String -LiteralPath $log -SimpleMatch -Pattern $marker).Count -ne 1) { throw 'No exact positive native Brain receipt; disabled or unavailable test is not accepted.' }
       - name: Actual Windows counter smoke and bounded local log query
         env:
           OPTI_MONITORING_WINDOWS_SMOKE: '1'
@@ -269,6 +301,58 @@ jobs:
         with:
           name: opti-23-preview-private-test-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/opti-23-preview-private/test-artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: false
+          retention-days: 7
+
+
+  diagnostics-235-brain-preview-test:
+    # Separate test-only archives; never consumes PR14/PR11 release approval or publishes.
+    # The generic test job above pins this branch's exact HEAD and immutable stacked base.
+    needs: [test, diagnostics-native-smoke, diagnostics-owned-etw-fixture, diagnostics-warp-sdk-metadata]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-brain-preview-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.0-engineering-20261228' &&
+      github.event.pull_request.base.sha == '293dc9640bb1a1e2ac819947d9b775eb9940431a' &&
+      needs.test.result == 'success' && needs.diagnostics-native-smoke.result == 'success' &&
+      needs.diagnostics-owned-etw-fixture.result == 'success' && needs.diagnostics-warp-sdk-metadata.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact 2.3.5 guarded Windows test package (no publication)
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.number }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_COMMIT -or $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Unexpected exact Brain PR head.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Could not verify exact Brain tree.' }
+          ./build/stage-235-preview-fdd.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -ExpectedTree $tree -ExpectedHeadRef 'dots/opti-2.3.5-brain-preview-20261228' -ExpectedBaseCommit '293dc9640bb1a1e2ac819947d9b775eb9940431a' -ExpectedPrNumber ([int]$env:EXPECTED_PR) -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-235-preview-private')
+      - name: Retain verified Brain ordinary and DEV packages after exact gates only
+        uses: actions/upload-artifact@v4
+        if: success() && needs.test.result == 'success' && needs.diagnostics-native-smoke.result == 'success' && needs.diagnostics-owned-etw-fixture.result == 'success' && needs.diagnostics-warp-sdk-metadata.result == 'success'
+        with:
+          name: opti-235-preview-private-test-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/opti-235-preview-private/test-artifacts/
           if-no-files-found: error
           compression-level: 0
           overwrite: false

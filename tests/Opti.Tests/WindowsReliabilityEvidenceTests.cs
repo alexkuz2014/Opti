@@ -44,6 +44,42 @@ public sealed class WindowsReliabilityEvidenceTests
         Assert.All(stopped.Sources, s => Assert.Equal(ReliabilityQueryState.Cancelled, s.State));
     }
     [Fact]
+    public void TwoExactScopesCountSameRetainedMetadataWithoutAttributionToLaterWindow()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var overallStart = now.AddMinutes(-10);
+        var lastStart = now.AddMinutes(-5);
+        var full = new ReliabilityCounts(ReliabilitySource.Hardware, overallStart, now);
+        var last = new ReliabilityCounts(ReliabilitySource.Hardware, lastStart, now);
+        foreach (var time in new[] { now.AddDays(-2), now.AddMinutes(-8), lastStart, now })
+        { Assert.True(full.Accept(17, time)); Assert.True(last.Accept(17, time)); }
+        var a = Assert.Single(full.Finish()); var b = Assert.Single(last.Finish());
+        Assert.Equal(a.Count7d, b.Count7d);
+        Assert.Equal(a.Count24h, b.Count24h);
+        Assert.Equal(a.LatestUtc, b.LatestUtc);
+        Assert.Equal(3, a.CountDuring);
+        Assert.Equal(2, b.CountDuring);
+        Assert.Equal(1, a.CountDuring - b.CountDuring);
+    }
+
+    [Fact]
+    public async Task InvalidOrCancelledBrainScopesReturnBothExactUnavailableReceipts()
+    {
+        var service = new WindowsReliabilityEvidence();
+        var now = DateTimeOffset.UtcNow;
+        var invalid = await service.ReadBrainAsync(now.AddMinutes(-61), now.AddMinutes(-5), now);
+        Assert.NotNull(invalid.Overall);
+        Assert.Equal(now.AddMinutes(-61), invalid.Overall.MonitoringStartedUtc);
+        Assert.Equal(now.AddMinutes(-5), invalid.LastWindow.MonitoringStartedUtc);
+        Assert.All(invalid.Overall.Sources.Concat(invalid.LastWindow.Sources), row =>
+        { Assert.Equal(ReliabilityQueryState.Unavailable, row.State); Assert.Empty(row.Events); });
+        // Early cancellation, no real log read even on Windows.
+        var cancelled = await service.ReadBrainAsync(now.AddMinutes(-10), now.AddMinutes(-5), now, new CancellationToken(true));
+        Assert.All(cancelled.Overall!.Sources.Concat(cancelled.LastWindow.Sources), row =>
+        { Assert.Equal(ReliabilityQueryState.Cancelled, row.State); Assert.Empty(row.Events); });
+    }
+
+    [Fact]
     public async Task NativeLocalLogRead_ReportsOnlyBoundedKnownIds()
     {
         // Native host access only on explicitly authorized disposable Windows CI/VM.

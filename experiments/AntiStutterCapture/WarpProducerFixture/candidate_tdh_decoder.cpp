@@ -19,6 +19,7 @@ namespace opti::warp_fixture {
 static_assert(sizeof(void*) == 8, "Fixture is intentionally x64 only");
 static_assert(sizeof(wchar_t) == 2);
 static_assert(TEMPLATE_EVENT_DATA == 1);
+static_assert(TDH_INTYPE_POINTER==16 && TDH_OUTTYPE_HEXINT64==19 && TDH_INTYPE_UINT32==8 && TDH_OUTTYPE_UNSIGNEDINT==8);
 
 namespace {
 constexpr GUID native_provider() noexcept {
@@ -37,7 +38,7 @@ Descriptor portable_descriptor(const EVENT_DESCRIPTOR& e) noexcept {
 }
 
 constexpr std::size_t metadata_header = offsetof(TRACE_EVENT_INFO, EventPropertyInfoArray);
-constexpr std::size_t metadata_minimum = metadata_header + 3 * sizeof(EVENT_PROPERTY_INFO);
+constexpr std::size_t metadata_minimum = metadata_header + candidate_property_count * sizeof(EVENT_PROPERTY_INFO);
 
 Field bounded_field_name(const std::uint8_t* data, std::size_t bytes, ULONG offset) noexcept {
     // Whitelist only; do not retain or print names from an unverified metadata buffer.
@@ -53,6 +54,19 @@ Field bounded_field_name(const std::uint8_t* data, std::size_t bytes, ULONG offs
         name[i] = static_cast<char>(character);
     }
     return Field::Unknown;
+}
+bool bounded_map_identifier(const std::uint8_t* data,std::size_t bytes,ULONG offset,MapIdentifier& out) noexcept {
+    out={};
+    if(offset<metadata_minimum||offset>=bytes||offset%sizeof(wchar_t)!=0)return false;
+    for(std::size_t i=0;i<out.size();++i) {
+        const auto start=static_cast<std::size_t>(offset)+i*sizeof(wchar_t);
+        if(start>bytes||bytes-start<sizeof(wchar_t))return false;
+        wchar_t c{};std::memcpy(&c,data+start,sizeof(c));
+        if(!c)return valid_map_identifier(out);
+        if(c>0x7f||!map_identifier_character(static_cast<char>(c)))return false;
+        out[i]=static_cast<char>(c);
+    }
+    return false;
 }
 ScalarEncoding input_encoding(USHORT type) noexcept {
     switch (type) {
@@ -77,7 +91,7 @@ OutputEncoding output_encoding(USHORT type) noexcept {
 bool read_metadata_receipt(const TRACE_EVENT_INFO* info, std::size_t bytes, ManifestReceipt& out) noexcept {
     out = {};
     if (!info || bytes < metadata_minimum || bytes > maximum_metadata_bytes ||
-        info->PropertyCount != 3 || info->TopLevelPropertyCount != 3) return false;
+        info->PropertyCount != candidate_property_count || info->TopLevelPropertyCount != candidate_property_count) return false;
     ManifestReceipt receipt{};
     receipt.provider = portable_provider(info->ProviderGuid);
     receipt.descriptor = portable_descriptor(info->EventDescriptor);
@@ -92,7 +106,7 @@ bool read_metadata_receipt(const TRACE_EVENT_INFO* info, std::size_t bytes, Mani
     for (std::size_t i = 0; i < receipt.fields.size(); ++i) {
         const auto& property = info->EventPropertyInfoArray[i];
         // Do not interpret the nonStructType union for custom or variable-length data.
-        if (property.Flags != 0 || property.count != 1 || property.nonStructType.MapNameOffset != 0) return false;
+        if (property.Flags != 0 || property.count != 1) return false;
         auto& f = receipt.fields[i];
         f.name = bounded_field_name(raw,bytes,property.NameOffset);
         f.raw_in_type = property.nonStructType.InType;
@@ -103,6 +117,7 @@ bool read_metadata_receipt(const TRACE_EVENT_INFO* info, std::size_t bytes, Mani
         f.count = property.count;
         f.length = property.length;
         f.has_map = property.nonStructType.MapNameOffset != 0;
+        if(f.has_map && (f.name!=Field::Flags || !bounded_map_identifier(raw,bytes,property.nonStructType.MapNameOffset,f.map_name)))return false;
     }
     if (!candidate_shape(receipt)) return false;
     out = receipt;
@@ -128,6 +143,12 @@ NativeDecodeStatus query_metadata(ReadMetadata read, ManifestReceipt& out) {
     }
 }
 
+bool fixed_scalar_size(EVENT_RECORD& record,const wchar_t* name,ULONG width) {
+    PROPERTY_DATA_DESCRIPTOR property{};
+    property.PropertyName=reinterpret_cast<ULONGLONG>(name);property.ArrayIndex=static_cast<ULONG>(-1);
+    ULONG actual{};
+    return (width==4||width==8)&&TdhGetPropertySize(&record,0,nullptr,1,&property,&actual)==ERROR_SUCCESS&&actual==width;
+}
 bool read_fixed_scalar(EVENT_RECORD& record, const wchar_t* name, ULONG width, std::uint64_t& value) {
     value = 0;
     PROPERTY_DATA_DESCRIPTOR property{};
@@ -152,7 +173,9 @@ bool exact_record_header(const EVENT_RECORD& record, std::uint32_t pid, std::int
         same_provider(portable_provider(h.ProviderId),candidate_dxgi) &&
         same_descriptor(portable_descriptor(h.EventDescriptor),candidate_start) &&
         (h.Flags & EVENT_HEADER_FLAG_64_BIT_HEADER) != 0 && (h.Flags & reject) == 0 &&
-        record.UserData != nullptr && record.UserDataLength == 16;
+        // The five observed fixed metadata widths suggest a 24-byte x64 payload;
+        // actual event length is still unverified. Any other length is no proof.
+        record.UserData != nullptr && record.UserDataLength == 24;
 }
 } // namespace
 
@@ -181,7 +204,9 @@ NativeDecodeStatus decode_candidate_event(EVENT_RECORD& record, const ManifestRe
         return TdhGetEventInformation(&record,0,nullptr,info,bytes);
     },actual);
     if (status != NativeDecodeStatus::CandidateOnly) return status;
-    if (!exact_schema(reviewed,actual)) return NativeDecodeStatus::Invalid;
+    if (!exact_schema(reviewed,actual) || !fixed_scalar_size(record,L"DirtyRects",4) ||
+        !fixed_scalar_size(record,L"ScrollRects",4)) return NativeDecodeStatus::Invalid;
+    // Do not fetch or interpret the two extra scalar values or Flags map values.
     std::uint64_t stream = 0, flags = 0, sync = 0;
     if (!read_fixed_scalar(record,L"pIDXGISwapChain",8,stream) ||
         !read_fixed_scalar(record,L"Flags",4,flags) || !read_fixed_scalar(record,L"SyncInterval",4,sync) ||

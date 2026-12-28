@@ -154,8 +154,17 @@
                 <StackPanel AutomationProperties.AutomationId="WorkspaceHeader">
                     <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                             BorderThickness="0,0,0,1" Padding="24,8"
-                            Visibility="{Binding QuickMonitor.StatusText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
                             KeyboardNavigation.ControlTabNavigation="None" AutomationProperties.AutomationId="GlobalMonitorStatus">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="{Binding QuickMonitor.StatusText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding QuickMonitor.IsAdaptiveRechecking}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -165,9 +174,17 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="MonitorStatus" Text="{Binding QuickMonitor.StatusText, NotifyOnTargetUpdated=True}"
-                                       TargetUpdated="OnMonitorStatusUpdated" Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
-                                       AutomationProperties.LiveSetting="Polite"/>
+                            <StackPanel>
+                                <TextBlock x:Name="MonitorStatus" Text="{Binding QuickMonitor.StatusText, NotifyOnTargetUpdated=True}"
+                                           TargetUpdated="OnMonitorStatusUpdated" Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           AutomationProperties.LiveSetting="Polite"
+                                           Visibility="{Binding QuickMonitor.IsAdaptiveRechecking, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"/>
+                                <!-- This is the actual independent readback phase after a separately approved action, not another write. -->
+                                <TextBlock x:Name="BrainRecheckStatus" Text="{Binding QuickMonitor.AdaptiveRecheckText, NotifyOnTargetUpdated=True}"
+                                           TargetUpdated="OnMonitorStatusUpdated" Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="GlobalAdaptiveRecheck"
+                                           Visibility="{Binding QuickMonitor.IsAdaptiveRechecking, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                            </StackPanel>
                             <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,4,0,0" Visibility="{Binding QuickMonitor.IsRunning, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -177,12 +194,12 @@
                                     <StackPanel Visibility="{Binding QuickMonitor.RemainingText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
                                         <TextBlock Text="{Binding QuickMonitor.RemainingText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
                                         <ProgressBar Value="{Binding QuickMonitor.ProgressPercent, Mode=OneWay}" Maximum="100" Height="5" Margin="0,4,0,0"
-                                                     AutomationProperties.Name="Ход наблюдения"/>
+                                                     AutomationProperties.Name="Ход текущего окна наблюдения" AutomationProperties.HelpText="Прогресс отдельного окна, не всей умной проверки."/>
                                     </StackPanel>
                                 </Grid>
                                 <Button Grid.Column="1" Content="Остановить" Command="{Binding QuickMonitor.StopCommand}" MinHeight="36"
                                         VerticalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="StopMonitor"
-                                        AutomationProperties.HelpText="Остановить наблюдение и его текущую проверку."/>
+                                        AutomationProperties.HelpText="Остановить Opti Brain и его текущую проверку. Можно свернуть окно; наблюдение продолжится до остановки или закрытия программы."/>
                             </Grid>
                             <Button Grid.Column="1" Content="Посмотреть результат" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.OpenResultCommand}"
                                     HorizontalAlignment="Right" Margin="12,0,0,0" FocusVisualStyle="{StaticResource FocusRing}"
@@ -200,6 +217,9 @@
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Main.History.IsBusy}" Value="True">
                                             <Setter TargetName="Step" Property="Text" Value="Запрошен откат…"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Main.QuickMonitor.IsAdaptiveRechecking}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value=""/>
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>

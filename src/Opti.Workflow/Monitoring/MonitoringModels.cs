@@ -27,6 +27,7 @@ public sealed record MonitoringResult(MonitoringDuration Duration, DateTimeOffse
 {
     // Optional for compatibility with prior reports/fixture producers. Never infer this from means.
     public MemoryReadSlotSummary? MemoryReadSlots { get; init; }
+    public CongestionRadarSummary? CongestionRadar { get; init; }
 }
 
 public sealed record MonitoringProgress(MonitoringDuration Duration, TimeSpan Elapsed, int ExpectedSamples,
