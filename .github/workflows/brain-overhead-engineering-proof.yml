@@ -1,0 +1,141 @@
+name: Brain passive collection overhead engineering proof
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: ['dots/opti-2.3.5-feedback-preview-20261228']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opti-brain-overhead-proof-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  brain-passive-overhead-engineering-proof:
+    # Separate, explicitly reviewed engineering draft. No ordinary preview retention,
+    # fork, self-hosted runner, push, dispatch, or rerun is authorized here.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_id == '1449877776' &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-brain-overhead-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-feedback-preview-20261228' &&
+      github.event.pull_request.base.sha == '7cf263f174696bbfb78397c5e8413934f66921ac' &&
+      github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify reviewed disposable runner and exact engineering-only source
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr = $event.pull_request
+          $base = '7cf263f174696bbfb78397c5e8413934f66921ac'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+              $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $event.action -cnotin @('opened', 'synchronize') -or $pr.draft -ne $true -or
+              $pr.head.repo.id -ne 1449877776 -or $pr.base.repo.id -ne 1449877776 -or
+              $pr.head.ref -cne 'dots/opti-2.3.5-brain-overhead-proof-20261228' -or
+              $pr.base.ref -cne 'dots/opti-2.3.5-feedback-preview-20261228' -or $pr.base.sha -cne $base -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture).ToString() -cne 'X64') {
+            throw 'Not the explicitly approved same-repository draft or isolated Windows x64 hosted runner.'
+          }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD) { throw 'Wrong immutable PR head.' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Verified base is not an ancestor.' }
+          $baseTree = git rev-parse "$base^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $baseTree -cne 'c9ec11cb6004d05b83b35ba6decd6ddee442c96b') {
+            throw 'Feedback base tree changed.'
+          }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Cannot verify source tree.' }
+          $expectedChanges = @(
+            "A`t.github/workflows/brain-overhead-engineering-proof.yml",
+            "A`tdocs/engineering/brain-collection-overhead-proof.md",
+            "A`ttests/Opti.Tests/WindowsBrainOverheadEngineeringTests.cs"
+          )
+          $actualChanges = @(git diff --name-status $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actualChanges.Count -ne $expectedChanges.Count -or
+              @(Compare-Object $actualChanges $expectedChanges -CaseSensitive).Count -ne 0) {
+            throw 'Engineering draft contains changes outside the reviewed test, documentation and dedicated workflow.'
+          }
+          $reviewed = @{
+            'src/Opti.Workflow/Monitoring/MonitoringRunner.cs' = '8d1b5bc682eb7cb5568b9bf1b324764701d33d84'
+            'src/Opti.Workflow/Monitoring/BrainObservation.cs' = '7ce609eba4a199b65172a2421fd69f43efd8ed0e'
+            'src/Opti.Workflow/Monitoring/WindowsMonitoringProbe.cs' = '8d52679525596178b7ab2aabcaecfddc0ab21464'
+            'src/Opti.Workflow/Monitoring/BrainPressureCapture.cs' = 'c5ed27a2ce58bb60c7f8cc1f52ba72b534dd722c'
+            'src/Opti.Workflow/Monitoring/WorkloadResourceObservationService.cs' = '85bfdeac579a9b69cc5b7ba58fc6da36102dbe19'
+            'src/Opti.Native/WorkloadResourceNative.cs' = '604e5001deae9b795ffcc23fc8243481dec1201e'
+            'src/Opti.Native/WorkloadResourceCollector.cs' = 'befda0f16da0eb7f194127afcdb04b7f27e7afea'
+            'src/Opti.Native/ProcessMemoryNative.cs' = 'ed64339f87265a8e94c0c8638112657f91e78fae'
+            'tests/Opti.Tests/BrainPressureCaptureTests.cs' = '5e9da227dadc75734b6ed28bdcb3d2c9e75c67e0'
+            'tests/Opti.Tests/WindowsBrainOverheadEngineeringTests.cs' = '54a555db7274479c2e39c52893f7fbc3622e4168'
+          }
+          foreach ($path in $reviewed.Keys) {
+            $blob = git rev-parse "HEAD:$path"
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $reviewed[$path]) { throw 'Reviewed native/core/test source changed.' }
+          }
+          $dirty = git status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Checkout is not clean.' }
+          @("Exact overhead proof HEAD: $actual", "Exact source tree: $tree",
+            'Dedicated disposable Windows x64 runner; no product modification, active game, load generation or publication.') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Compile exact fixture and test synchronous optional-read nonblocking invariant
+        shell: pwsh
+        run: |
+          Remove-Item Env:OPTI_BRAIN_OVERHEAD_WINDOWS -ErrorAction SilentlyContinue
+          dotnet build tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture compile failed.' }
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo --filter 'FullyQualifiedName=Opti.Tests.WindowsBrainOverheadEngineeringTests.SyntheticSynchronousPressureCallbackCannotHoldActualCorePollPath' --logger 'console;verbosity=detailed'
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic callback dispatch invariant failed.' }
+
+      - name: Actual one bounded passive-monitor and cohort overhead receipt
+        timeout-minutes: 4
+        shell: pwsh
+        env:
+          OPTI_BRAIN_OVERHEAD_WINDOWS: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          $dirty = git status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD -or $dirty -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Exact isolated native fixture context changed.'
+          }
+          $log = Join-Path $env:RUNNER_TEMP 'opti-brain-overhead-proof.log'
+          # One actual invocation, no arbitrary load or unrelated native operation.
+          # The test cancels/drains its own passive worker and single cohort; timeout
+          # or unconfirmed cleanup fails engineering proof, never causes a retry.
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo --filter 'FullyQualifiedName=Opti.Tests.WindowsBrainOverheadEngineeringTests.OptInActualInstrumentedBrainCoreWithSinglePassiveCohortOverlap' --logger 'console;verbosity=detailed' | Tee-Object -FilePath $log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) { throw 'Actual passive overhead fixture failed or cleanup unconfirmed.' }
+          $marker = 'PASS: actual instrumented passive Brain core/worker cancellation and bounded single engineering cohort read; own aggregate overhead reported. No game, natural pressure, causal QoS, frame or optimizer claim.'
+          if (@(Get-Content -LiteralPath $log | Where-Object { $_.Trim() -ceq $marker }).Count -ne 1) {
+            throw 'Actual positive overhead receipt missing; a disabled/no-op test is not a pass.'
+          }
+          @('Actual instrumented Brain passive collection lifecycle: PASS.',
+            'Descriptive process aggregate + measured read cadence and latency; separate engineering cohort, including empty/unavailable coverage as N/A.',
+            'No natural pressure, user QoS, game/FPS, hardware or optimizer action claim; no publication.') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
