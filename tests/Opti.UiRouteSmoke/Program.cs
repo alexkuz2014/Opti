@@ -71,44 +71,62 @@ internal static class Program
         }
     }
 
-    private sealed class SmokeFailure(string checkpoint) : Exception(checkpoint);
+    private enum FixtureStage
+    {
+        RunnerDirectory, FakeServices, ApplicationConstruction, ResourceSourceRead, ResourceTransform,
+        ResourceXamlLoad, ApplicationConfiguration, DispatcherStartup, ViewModelConstruction,
+        WindowConstruction, WindowShow, ColdHome, DeclineConsent, AcceptConsentAndRun, PublishResult,
+        ExpandDetails, OpenHtml, NavigateHistory, ReturnResult, SeedRecovery, NavigateRecovery,
+        DeferRecovery, CloseFixture, DeleteSyntheticData
+    }
+
+    private sealed class SmokeFailure(string checkpoint) : Exception
+    {
+        internal string Checkpoint { get; } = checkpoint;
+    }
 
     private static void Require(bool condition, string fixedCheckpoint)
     {
         if (!condition) throw new SmokeFailure(fixedCheckpoint);
     }
 
-    private static ResourceDictionary FixtureResources()
+    private static string FailureCode(Exception error) => error switch
     {
-        // Product Application.LoadComponent requires the BAML component's runtime
-        // assembly to match the resource assembly. More importantly, constructing
-        // the product Application can dispatch its real Startup unexpectedly.
-        // Extract only the exact root ResourceDictionary, never the Application
-        // class or startup properties. Qualify its local converter namespace
-        // explicitly because this fixture has a different entry assembly.
-        var settings = new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null,
-            MaxCharactersInDocument = 512 * 1024
-        };
+        SmokeFailure failure => failure.Checkpoint,
+        System.Windows.Markup.XamlParseException => "xaml-parse",
+        XmlException => "xml-parse",
+        InvalidDataException => "invalid-resource-source",
+        UnauthorizedAccessException => "access-denied",
+        IOException => "io",
+        COMException => "interop",
+        InvalidOperationException => "invalid-operation",
+        ArgumentException => "argument",
+        TimeoutException => "timeout",
+        NotSupportedException => "unsupported",
+        _ => "unexpected-framework-or-fixture-error"
+    };
+
+    private static void ReportFailure(FixtureStage stage, Exception error)
+    {
+        // Closed stage and category codes only. No raw exception messages,
+        // paths, stack traces, inner exceptions, environment or user data.
+        Console.Error.WriteLine($"FAILED WPF synthetic [{stage}] [{FailureCode(error)}]");
+    }
+
+    private static ResourceDictionary FixtureResources(Action<FixtureStage> setStage)
+    {
+        // Do not construct or initialize the product Application. Load only the
+        // source-exact root ResourceDictionary, with expanded converter QNames
+        // explicitly qualified for this standalone entry assembly. The pure
+        // parser is shared with portable regression tests in Opti.Tests.
+        setStage(FixtureStage.ResourceSourceRead);
         using var source = typeof(Program).Assembly.GetManifestResourceStream("Opti.UiRouteSmoke.Source.App.xaml")
             ?? throw new SmokeFailure("missing-exact-app-resource-source");
-        using var sourceReader = XmlReader.Create(source, settings);
-        var root = XElement.Load(sourceReader);
-        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        Require(root.Name == presentation + "Application" && root.Elements().Count() == 1, "unexpected-app-resource-source-shape");
-        var resources = root.Element(presentation + "Application.Resources");
-        Require(resources is not null && resources.Elements().Count() == 1 &&
-            resources.Elements().Single().Name == presentation + "ResourceDictionary", "unexpected-resource-dictionary-source-shape");
-        var dictionary = new XElement(resources!.Elements().Single());
-        foreach (var attribute in root.Attributes().Where(a => a.IsNamespaceDeclaration))
-            if (dictionary.Attribute(attribute.Name) is null)
-                dictionary.SetAttributeValue(attribute.Name, attribute.Value);
-        Require(dictionary.GetNamespaceOfPrefix("c")?.NamespaceName == "clr-namespace:Opti.App.Controls",
-            "unexpected-product-converter-namespace");
-        dictionary.SetAttributeValue(XNamespace.Xmlns + "c", "clr-namespace:Opti.App.Controls;assembly=Opti");
-        using var dictionaryReader = XmlReader.Create(new StringReader(dictionary.ToString(SaveOptions.DisableFormatting)), settings);
+        setStage(FixtureStage.ResourceTransform);
+        var dictionary = UiRouteResourceSource.Extract(source);
+        setStage(FixtureStage.ResourceXamlLoad);
+        using var dictionaryReader = XmlReader.Create(new StringReader(dictionary.ToString(SaveOptions.DisableFormatting)),
+            UiRouteResourceSource.ReaderSettings());
         return System.Windows.Markup.XamlReader.Load(dictionaryReader) as ResourceDictionary
             ?? throw new SmokeFailure("missing-fixture-resource-dictionary");
     }
@@ -133,6 +151,8 @@ internal static class Program
         }
 
         string? ownedRoot = null;
+        var stage = FixtureStage.RunnerDirectory;
+        bool failureReported = false;
         try
         {
             var temp = Environment.GetEnvironmentVariable("RUNNER_TEMP");
@@ -146,6 +166,7 @@ internal static class Program
             Directory.CreateDirectory(candidate);
             ownedRoot = candidate;
 
+            stage = FixtureStage.FakeServices;
             var host = new ViewModelTests.FakeServices(ownedRoot, "desktop-rtx", _ => 16);
             var monitor = new FixtureMonitor();
             host.SystemMonitoring = monitor;
@@ -157,12 +178,15 @@ internal static class Program
                 return Task.FromResult(++confirmations == 2);
             };
 
+            stage = FixtureStage.ApplicationConstruction;
             var app = new FixtureApplication();
-            app.Resources = FixtureResources();
+            app.Resources = FixtureResources(next => stage = next);
+            stage = FixtureStage.ApplicationConfiguration;
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             Require(app.StartupUri is null, "unexpected-product-startup-uri");
             app.ThemeMode = ThemeMode.System;
             int exit = 1;
+            stage = FixtureStage.DispatcherStartup;
             app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
                 MainWindow? window = null;
@@ -170,67 +194,76 @@ internal static class Program
                 try
                 {
                     Require(app.StartupIntercepted, "fixture-did-not-intercept-startup");
+                    stage = FixtureStage.ViewModelConstruction;
                     main = new MainViewModel(host);
+                    stage = FixtureStage.WindowConstruction;
                     window = new MainWindow
                     {
                         DataContext = main, ShowInTaskbar = false, ShowActivated = false,
                         WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0
                     };
                     app.MainWindow = window;
+                    stage = FixtureStage.WindowShow;
                     window.Show();
                     Require(new WindowInteropHelper(window).Handle != IntPtr.Zero, "no-native-fixture-window");
-                    RunRoutes(window, main, host, monitor, () => confirmations);
+                    RunRoutes(window, main, host, monitor, () => confirmations, next => stage = next);
                     exit = 0;
                 }
-                catch (SmokeFailure error)
+                catch (Exception error)
                 {
-                    Console.Error.WriteLine("FAILED WPF synthetic route checkpoint: " + error.Message);
-                }
-                catch (Exception)
-                {
-                    Console.Error.WriteLine("FAILED WPF synthetic route: unexpected framework or fixture error.");
+                    ReportFailure(stage, error);
+                    failureReported = true;
                 }
                 finally
                 {
+                    stage = FixtureStage.CloseFixture;
                     try
                     {
                         main?.QuickMonitor.Shutdown();
                         monitor.Release.TrySetResult();
                         window?.Close();
                     }
-                    catch (Exception) { exit = 1; }
+                    catch (Exception error)
+                    {
+                        ReportFailure(stage, error);
+                        failureReported = true;
+                        exit = 1;
+                    }
                     app.Shutdown(exit);
                 }
             }));
             var appExit = app.Run();
-            if (appExit != 0 || exit != 0) return 1;
+            if (appExit != 0 || exit != 0)
+            {
+                if (!failureReported)
+                    ReportFailure(stage, new SmokeFailure("dispatcher-exit-without-receipt"));
+                return 1;
+            }
             // Do not emit a positive receipt before the fixture has closed and its temp data is removed.
+            stage = FixtureStage.DeleteSyntheticData;
             Directory.Delete(ownedRoot, recursive: true);
             ownedRoot = null;
             Console.WriteLine("PASS: actual bound WPF shell/control automation invoked synthetic consent, monitor, result, detail, history and recovery routes; no real backend or settings write.");
             return 0;
         }
-        catch (SmokeFailure error)
+        catch (Exception error)
         {
-            Console.Error.WriteLine("FAILED WPF synthetic setup: " + error.Message);
-            return 1;
-        }
-        catch (Exception)
-        {
-            Console.Error.WriteLine("FAILED WPF synthetic setup/cleanup.");
+            ReportFailure(stage, error);
             return 1;
         }
         finally
         {
             // Only our uniquely created synthetic directory on the disposable runner.
             if (ownedRoot is not null)
-                try { Directory.Delete(ownedRoot, recursive: true); } catch { }
+                try { Directory.Delete(ownedRoot, recursive: true); }
+                catch (Exception error) { ReportFailure(FixtureStage.DeleteSyntheticData, error); }
         }
     }
 
     private static void RunRoutes(MainWindow window, MainViewModel main, ViewModelTests.FakeServices host,
-        FixtureMonitor monitor, Func<int> confirmations)
+        FixtureMonitor monitor, Func<int> confirmations, Action<FixtureStage> setStage)
     {
+        setStage(FixtureStage.ColdHome);
         Wait(window, () => window.IsLoaded && View<HomeView>(window, main.Home) is not null, "cold-home-layout");
         var home = View<HomeView>(window, main.Home)!;
         var start = At<Button>(home, "StartQuickMonitor");
@@ -246,16 +279,19 @@ internal static class Program
 
         // First actual button automation invocation must reach the injected consent
         // boundary and respect decline. This is not a rendered native consent dialog.
+        setStage(FixtureStage.DeclineConsent);
         Invoke(start);
         Wait(window, () => confirmations() == 1 && !main.QuickMonitor.StartBrainCommand.IsRunning, "declined-consent-route");
         Require(monitor.Calls == 0 && !main.QuickMonitor.IsRunning && main.Session is null, "decline-must-not-start");
         Require(start.IsEnabled, "declined-consent-retry-enabled");
 
+        setStage(FixtureStage.AcceptConsentAndRun);
         Invoke(start);
         Wait(window, () => confirmations() == 2 && monitor.Calls == 1 && main.QuickMonitor.IsRunning, "accepted-consent-route");
         var stop = At<Button>(window, "StopMonitor");
         Require(stop.IsVisible && stop.IsEnabled && ReferenceEquals(stop.Command, main.QuickMonitor.StopCommand), "visible-running-stop-binding");
         Require(!start.IsVisible, "primary-not-visible-during-observation");
+        setStage(FixtureStage.PublishResult);
         monitor.Release.TrySetResult();
         Wait(window, () => !main.QuickMonitor.IsRunning && main.QuickMonitor.HasResult, "synthetic-result-published");
         home = View<HomeView>(window, main.Home)!;
@@ -264,12 +300,14 @@ internal static class Program
         Require(!At<Button>(home, "ReviewMonitorPlan").IsVisible, "no-review-action-without-plan");
         CheckUnavailableCompare(window, main);
 
+        setStage(FixtureStage.ExpandDetails);
         var detail = At<Expander>(home, "MonitorDetails");
         Require(detail.IsVisible && !detail.IsExpanded, "detail-disclosure-default");
         var expand = Peer(detail).GetPattern(PatternInterface.ExpandCollapse) as IExpandCollapseProvider;
         Require(expand is not null, "detail-automation-pattern");
         expand!.Expand();
         Wait(window, () => detail.IsExpanded && FindAt<Button>(home, "OpenMonitorHtml") is { IsVisible: true }, "actual-detail-expanded");
+        setStage(FixtureStage.OpenHtml);
         var html = At<Button>(home, "OpenMonitorHtml");
         Require(ReferenceEquals(html.Command, main.QuickMonitor.OpenHtmlCommand) && html.IsEnabled, "actual-html-command-binding");
         Invoke(html);
@@ -279,6 +317,7 @@ internal static class Program
         Require(main.Session is null && host.Workflow.Store.All().Count == 0, "no-session-from-observation");
 
         // A real shell navigation button, with actual DataTemplate and command parameter.
+        setStage(FixtureStage.NavigateHistory);
         var historyItem = main.Nav.Single(n => n.Title == "История");
         var history = Descendants(window).OfType<Button>().Single(b => ReferenceEquals(b.DataContext, historyItem));
         Require(history.IsVisible && history.IsEnabled && ReferenceEquals(history.CommandParameter, historyItem) &&
@@ -289,6 +328,7 @@ internal static class Program
         Require(main.History.Sessions.Count == 0 && !string.IsNullOrEmpty(main.History.EmptyText), "history-empty-state");
         CheckUnavailableCompare(window, main);
 
+        setStage(FixtureStage.ReturnResult);
         var result = At<Button>(window, "OpenMonitorResult");
         Require(result.IsVisible && result.IsEnabled && ReferenceEquals(result.Command, main.QuickMonitor.OpenResultCommand),
             "global-result-command-binding");
@@ -308,6 +348,7 @@ internal static class Program
         // Seed an explicitly synthetic pending owner in the fake store, not an actual
         // session recovered from the host. Clicking the visible recovery action must
         // navigate to the correct page without rebooting or reapplying a setting.
+        setStage(FixtureStage.SeedRecovery);
         var pending = new TuneSession
         {
             Profile = host.Profile, Stage = SessionStage.AwaitingReboot, RebootRequired = true,
@@ -319,6 +360,7 @@ internal static class Program
         Wait(window, () => FindAt<Button>(home, "ResumeSession") is { IsVisible: true }, "pending-recovery-visible");
         var resume = At<Button>(home, "ResumeSession");
         Require(resume.IsEnabled && ReferenceEquals(resume.Command, main.Home.ContinueSessionCommand), "recovery-command-binding");
+        setStage(FixtureStage.NavigateRecovery);
         Invoke(resume);
         Wait(window, () => main.CurrentPage is ApplyViewModel page && View<ApplyView>(window, page) is not null,
             "actual-pending-recovery-route");
@@ -326,6 +368,7 @@ internal static class Program
         Require(apply.RebootRequired && apply.ResumeScheduleNotice is { } notice && notice.Contains("Не применяйте настройки повторно"),
             "pending-recovery-explanation");
         var applyView = View<ApplyView>(window, apply)!;
+        setStage(FixtureStage.DeferRecovery);
         var later = Descendants(applyView).OfType<Button>().Single(b =>
             AutomationProperties.GetName(b) == "Позже: на главную без перезагрузки");
         Require(later.IsVisible && later.IsEnabled && ReferenceEquals(later.Command, apply.RebootLaterCommand),

@@ -68,3 +68,22 @@ authorization to run this on a user's computer. No release workflow is modified.
   useful without an interactive desktop.
 
 Build success on another OS is only cross-compilation, not this native result.
+
+## First hosted attempt and local resource-parser correction
+
+The first dedicated attempt (#23, job 161522592215) compiled successfully, but
+returned exit 1 during synthetic setup/cleanup; no positive route marker was
+emitted. The original source-only namespace transform changed the XML prefix
+declaration without changing the existing expanded converter element names.
+A portable regression against the exact product App.xaml confirms five old
+unqualified converter names remained in the original serialized dictionary.
+The corrected pure transform rewrites the five expanded names (and any same
+namespace attribute names/declarations), preserves other resource names and
+values, and still excludes the product Application and its startup properties.
+
+The first failure did not retain an exception category, so this source defect
+does not identify its exact native failure cause. The local correction reports
+closed setup/route stage and category codes, never raw exception text, paths
+or stack traces. The parser tests can run on any supported .NET host; a separately
+reviewed first-attempt Windows proof of this revision is still required. Do not
+retry the old workflow or claim the original native result passed.
