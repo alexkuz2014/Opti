@@ -205,6 +205,9 @@
                                         <DataTrigger Binding="{Binding AnalyzeCommand.IsRunning}" Value="True">
                                             <Setter TargetName="Step" Property="Text" Value="Проверка без изменений…"/>
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding Main.QuickMonitor.IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value=""/>
+                                        </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type vm:AutoSetupViewModel}">

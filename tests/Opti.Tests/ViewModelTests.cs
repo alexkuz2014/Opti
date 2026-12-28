@@ -88,11 +88,13 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; set; }
         public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; set; }
         public bool ReturnMonitoringAnalysis { get; set; }
+        public TimeProvider MonitoringClock { get; set; } = TimeProvider.System;
+        public Func<CancellationToken, Task<AnalysisResult?>>? MonitoringAnalysisFixture { get; set; }
         public int MonitoringAnalyses { get; private set; }
         public Task<AnalysisResult?> AnalyzeForMonitoringAsync(IProgress<string> progress, CancellationToken ct)
         {
             MonitoringAnalyses++;
-            return Task.FromResult<AnalysisResult?>(ReturnMonitoringAnalysis ? SystemAnalyzer.FromProfile(Profile) : null);
+            return MonitoringAnalysisFixture?.Invoke(ct) ?? Task.FromResult<AnalysisResult?>(ReturnMonitoringAnalysis ? SystemAnalyzer.FromProfile(Profile) : null);
         }
         public Opti.Core.Profile.DpcLatencyInfo? Dpc { get; set; }
         public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) => Task.FromResult(Dpc);

@@ -3,34 +3,39 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:c="clr-namespace:Opti.App.Controls">
     <UserControl.Resources>
-        <!-- Не блокируем прокрутку и чтение, пока идёт откат. -->
-        <Style x:Key="ComparisonActions" TargetType="StackPanel">
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding DataContext.RollbackFixCommand.IsRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
-                    <Setter Property="IsEnabled" Value="False"/>
-                </DataTrigger>
-                <DataTrigger Binding="{Binding DataContext.RollbackSessionCommand.IsRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
-                    <Setter Property="IsEnabled" Value="False"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <Style x:Key="ComparisonHeading" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
-            <Setter Property="Margin" Value="0,20,0,8"/>
-        </Style>
-        <Style x:Key="SeriesRowSurface" TargetType="Border">
-            <Setter Property="Background" Value="{DynamicResource OptiWorkspaceBrush}"/>
-            <Setter Property="CornerRadius" Value="7"/>
-            <Setter Property="IsHitTestVisible" Value="False"/>
-        </Style>
-        <!-- Tab даёт прочитать основания сравнения до перехода к экспорту и откату. -->
-        <Style x:Key="ComparisonReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
-            <Setter Property="Focusable" Value="True"/>
-            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="FlowActionStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Не блокируем прокрутку и чтение, пока идёт откат. -->
+            <Style x:Key="ComparisonActions" TargetType="StackPanel">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding DataContext.RollbackFixCommand.IsRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                        <Setter Property="IsEnabled" Value="False"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding DataContext.RollbackSessionCommand.IsRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                        <Setter Property="IsEnabled" Value="False"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="ComparisonHeading" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+                <Setter Property="Margin" Value="0,20,0,8"/>
+            </Style>
+            <Style x:Key="SeriesRowSurface" TargetType="Border">
+                <Setter Property="Background" Value="{DynamicResource OptiWorkspaceBrush}"/>
+                <Setter Property="CornerRadius" Value="7"/>
+                <Setter Property="IsHitTestVisible" Value="False"/>
+            </Style>
+            <!-- Tab даёт прочитать основания сравнения до перехода к экспорту и откату. -->
+            <Style x:Key="ComparisonReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="Focusable" Value="True"/>
+                <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <Grid>
@@ -40,27 +45,22 @@
         </Grid.RowDefinitions>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="{Binding Title}">
-            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+            <StackPanel Margin="32,24,32,24" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="18,16"
-                        Background="{DynamicResource OptiShellHeaderBrush}"
-                        AutomationProperties.AutomationId="ComparisonVerdictSurface">
+                <Border Background="Transparent" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+                        Margin="0,8,0,0" Padding="0,0,0,12" AutomationProperties.AutomationId="ComparisonVerdictSurface">
                     <StackPanel>
-                        <TextBlock Text="Оценка по сопоставимым сериям" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
+                        <TextBlock Text="Эффект по сопоставимым замерам" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
                                    Visibility="{Binding ShowVerdict, Converter={StaticResource BoolToVis}}"/>
-                        <TextBlock Text="Только для справки · эффект не оценён" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
+                        <TextBlock Text="Эффект не подтверждён" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"
                                    Visibility="{Binding ShowVerdict, Converter={StaticResource InvBoolToVis}}"/>
-                        <DockPanel Margin="0,6,0,0">
-                            <Ellipse Style="{StaticResource Dot}" Width="10" Height="10" Fill="{Binding MessageColor, Converter={StaticResource ToneToBrush}}"/>
-                            <TextBlock Text="{Binding Message}" Style="{StaticResource ComparisonReading}" FontWeight="SemiBold" FontSize="20" LineHeight="27"
-                                       AutomationProperties.HelpText="{Binding MeasuredSummary}" AutomationProperties.LiveSetting="Polite"/>
-                        </DockPanel>
+                        <TextBlock Text="{Binding Message}" Style="{StaticResource ComparisonReading}" FontWeight="SemiBold" FontSize="18"
+                                   Margin="0,4,0,0" AutomationProperties.HelpText="{Binding MeasuredSummary}" AutomationProperties.LiveSetting="Polite"/>
                         <TextBlock Text="{Binding MeasuredSummary}" Style="{StaticResource ComparisonReading}" Margin="0,8,0,0"
                                    AutomationProperties.ItemStatus="Условия сравнения"/>
-                        <Border Style="{StaticResource Callout}" Margin="0,12,0,0" Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
-                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding NextStep, Converter={StaticResource StrToVis}}">
+                        <Border Margin="0,8,0,0" Padding="0" Visibility="{Binding NextStep, Converter={StaticResource StrToVis}}">
                             <StackPanel>
-                                <TextBlock Text="Что проверить дальше" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock Text="Что требует внимания" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
                                 <TextBlock Text="{Binding NextStep}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"
                                            AutomationProperties.AutomationId="ComparisonNextStep" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
@@ -68,8 +68,7 @@
                         <TextBlock Text="Рекомендация по откату" Style="{StaticResource Strong}" Margin="0,12,0,0"
                                    AutomationProperties.HeadingLevel="Level2"
                                    Visibility="{Binding ShowRollbackHint, Converter={StaticResource BoolToVis}}"/>
-                        <TextBlock Text="{Binding RollbackHint}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0" Padding="12,8"
-                                   Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
+                        <TextBlock Text="{Binding RollbackHint}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"
                                    AutomationProperties.ItemStatus="Рекомендация, не подтверждение отката"
                                    Visibility="{Binding ShowRollbackHint, Converter={StaticResource BoolToVis}}"/>
                         <Border Style="{StaticResource Divider}"/>
@@ -98,10 +97,8 @@
                 </Border>
 
                 <!-- Действия сессии отделены от оценки эффекта и от доступных команд отката. -->
-                <Border Style="{StaticResource Callout}" Margin="0,12,0,0"
-                        Background="{Binding Source=neutral, Converter={StaticResource ToneToSoft}}"
-                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                        Visibility="{Binding HasUniversalSummary, Converter={StaticResource BoolToVis}}">
+                <Border Background="Transparent" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+                        Margin="0,12,0,0" Padding="0,0,0,8" Visibility="{Binding HasUniversalSummary, Converter={StaticResource BoolToVis}}">
                     <StackPanel>
                         <TextBlock Text="Состояние ПК перед оптимизацией" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
                         <TextBlock Text="{Binding UniversalSummary}" Style="{StaticResource ComparisonReading}" Margin="0,4,0,0"
@@ -116,7 +113,7 @@
                                   AutomationProperties.Name="Шаги автооптимизации">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Expander Margin="0,0,0,6" AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding Status}"
+                                <Expander Style="{StaticResource FlowRowDisclosure}" Margin="0,0,0,6" AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding Status}"
                                           AutomationProperties.HelpText="Откройте шаг, чтобы прочитать сохранённые подробности.">
                                     <Expander.Header>
                                         <DockPanel>
@@ -148,6 +145,39 @@
                                         <Setter TargetName="EmptyDetails" Property="Visibility" Value="Collapsed"/>
                                     </Trigger>
                                 </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}">
+                    <TextBlock Text="Что записано в настройках" Style="{StaticResource ComparisonHeading}"/>
+                    <TextBlock Text="Откройте строку, чтобы сверить значения. Запись не подтверждает, что настройка действует. «Снято с учёта» не всегда означает возврат старого значения."
+                               Style="{StaticResource ComparisonReading}" Margin="0,0,0,8"/>
+                    <TextBlock Text="Здесь показаны изменения всей сессии, а не только текущего теста A/B." Margin="0,0,0,8"
+                               Style="{StaticResource ComparisonReading}" Visibility="{Binding IsAb, Converter={StaticResource BoolToVis}}"/>
+                    <ItemsControl ItemsSource="{Binding AppliedFixes}" KeyboardNavigation.TabNavigation="Continue"
+                                  AutomationProperties.Name="Журнал изменений сессии">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,0,0,12">
+                                    <Expander Style="{StaticResource FlowRowDisclosure}" AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding StatusText}">
+                                        <Expander.Header>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
+                                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Body}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Expander.Header>
+                                        <TextBlock Text="{Binding Changes}" Style="{StaticResource ComparisonReading}" FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap"/>
+                                    </Expander>
+                                    <StackPanel Margin="0,6,0,0" Style="{StaticResource ComparisonActions}"
+                                                Visibility="{Binding RolledBack, Converter={StaticResource InvBoolToVis}}">
+                                        <Button Style="{StaticResource LinkButton}" Content="Откатить эту настройку…" CommandParameter="{Binding}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                HorizontalAlignment="Left" MinHeight="34" AutomationProperties.HelpText="После подтверждения откат касается только этой настройки в данной сессии. Удалённые файлы не восстановятся."
+                                                AutomationProperties.Name="{Binding Title, StringFormat='Откатить изменение: {0}'}"
+                                                Command="{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                                    </StackPanel>
+                                </StackPanel>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
@@ -222,8 +252,9 @@
                 </StackPanel>
                 <TextBlock Text="{Binding FlipText}" Style="{StaticResource Body}" Margin="0,8,0,0" Visibility="{Binding FlipText, Converter={StaticResource StrToVis}}"/>
 
-                <StackPanel Visibility="{Binding HasCharts, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="Отдельные прогоны" Style="{StaticResource ComparisonHeading}"/>
+                <Expander Header="Подробные графики прогонов" IsExpanded="False" Margin="0,12,0,0"
+                          AutomationProperties.AutomationId="ComparisonCharts" Visibility="{Binding HasCharts, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
                     <TextBlock Style="{StaticResource ComparisonReading}" Margin="0,0,0,10"
                                Text="Для каждой доступной серии показан один прогон, а не среднее по серии. Его номер совпадает с номером в CSV. По одному графику нельзя судить об эффекте настройки."/>
                     <Border Style="{StaticResource Card}">
@@ -289,10 +320,10 @@
                             </TextBlock>
                         </StackPanel>
                     </Border>
-                </StackPanel>
+                    </StackPanel>
+                </Expander>
 
-                <TextBlock Text="Отчёты" Style="{StaticResource ComparisonHeading}"/>
-                <Border Style="{StaticResource Card}">
+                <Expander Header="Отчёты и файлы" IsExpanded="False" Margin="0,12,0,0" AutomationProperties.AutomationId="ComparisonExports">
                     <StackPanel>
                         <TextBlock Text="Копия для передачи" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
                         <TextBlock x:Name="CopyScope" Style="{StaticResource ComparisonReading}" Margin="0,4,0,8"
@@ -319,40 +350,8 @@
                             </WrapPanel>
                         </StackPanel>
                     </StackPanel>
-                </Border>
+                </Expander>
 
-                <StackPanel Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}">
-                    <TextBlock Text="Журнал изменений сессии" Style="{StaticResource ComparisonHeading}"/>
-                    <TextBlock Text="Откройте строку, чтобы сверить значения. Запись не подтверждает, что настройка действует. «Снято с учёта» не всегда означает возврат старого значения."
-                               Style="{StaticResource ComparisonReading}" Margin="0,0,0,8"/>
-                    <TextBlock Text="Здесь показаны изменения всей сессии, а не только текущего теста A/B." Margin="0,0,0,8"
-                               Style="{StaticResource ComparisonReading}" Visibility="{Binding IsAb, Converter={StaticResource BoolToVis}}"/>
-                    <ItemsControl ItemsSource="{Binding AppliedFixes}" KeyboardNavigation.TabNavigation="Continue"
-                                  AutomationProperties.Name="Журнал изменений сессии">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Margin="0,0,0,12">
-                                    <Expander AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding StatusText}">
-                                        <Expander.Header>
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}"/>
-                                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource Body}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                                            </StackPanel>
-                                        </Expander.Header>
-                                        <TextBlock Text="{Binding Changes}" Style="{StaticResource ComparisonReading}" FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap"/>
-                                    </Expander>
-                                    <StackPanel Margin="0,6,0,0" Style="{StaticResource ComparisonActions}"
-                                                Visibility="{Binding RolledBack, Converter={StaticResource InvBoolToVis}}">
-                                        <Button Content="Откатить эту настройку…" CommandParameter="{Binding}" FocusVisualStyle="{StaticResource FocusRing}"
-                                                HorizontalAlignment="Left" MinHeight="34" AutomationProperties.HelpText="После подтверждения откат касается только этой настройки в данной сессии. Удалённые файлы не восстановятся."
-                                                AutomationProperties.Name="{Binding Title, StringFormat='Откатить изменение: {0}'}"
-                                                Command="{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                    </StackPanel>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 
@@ -385,7 +384,7 @@
                 </TextBlock>
                 <StackPanel Style="{StaticResource ComparisonActions}">
                     <WrapPanel>
-                        <Button Style="{StaticResource AccentButton}" Content="Готово · в историю" Command="{Binding FinishCommand}" Margin="0,8,12,0"
+                        <Button Style="{StaticResource FlowPrimaryButton}" Content="Готово · в историю" Command="{Binding FinishCommand}" Margin="0,8,12,0" FocusVisualStyle="{StaticResource FocusRing}"
                                 AutomationProperties.HelpText="Перейти к истории без отката изменений."/>
                         <Grid Visibility="{Binding AppliedFixes.Count, Converter={StaticResource CountToVis}}">
                             <Button Content="Откатить изменения сессии…" Command="{Binding RollbackSessionCommand}" Margin="0,8,0,0"

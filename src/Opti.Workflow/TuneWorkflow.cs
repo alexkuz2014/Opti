@@ -46,9 +46,9 @@ public sealed partial class TuneWorkflow
     /// <summary>Бэкенды настроек — для полного отката вне сессий.</summary>
     public IBackendRegistry BackendsForRollback => _backends;
 
-    public TuneSession StartSession(AnalysisResult analysis, UserGoal goal)
+    public TuneSession StartSession(AnalysisResult analysis, UserGoal goal, bool monitoringReviewOnly = false)
     {
-        var s = new TuneSession { Goal = goal, Profile = analysis.Profile, Findings = analysis.Findings };
+        var s = new TuneSession { Goal = goal, Profile = analysis.Profile, Findings = analysis.Findings, MonitoringReviewOnly = monitoringReviewOnly };
         Store.Save(s);
         return s;
     }
@@ -78,10 +78,27 @@ public sealed partial class TuneWorkflow
     /// </summary>
     public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume")
     {
+        bool automatic = s.AutoMode;
+        if (s.MonitoringReviewOnly && automatic)
+            throw new InvalidOperationException("После наблюдения разрешён только явный просмотр и подтверждение исправлений.");
+        bool guardedBatch = automatic || s.MonitoringReviewOnly;
+        if (s.AutomaticApplyPending || guardedBatch && s.FailedFixes.Count > 0)
+        {
+            s.AutoMode = false;
+            throw new InvalidOperationException("Предыдущее автоприменение требует проверки. Проверьте «Историю» и выполните новый анализ.");
+        }
         Store.AssertCanApply(s);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
+        if (guardedBatch)
+        {
+            // Publication before the first backend operation. Losing the process or a
+            // subsequent journal/session receipt cannot leave an auto-resumable execution.
+            s.AutoMode = false;
+            s.AutomaticApplyPending = true;
+            Store.Save(s);
+        }
         var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id,
-            recordReadbackEvidence: !s.AutoMode && !s.Maximum);
+            recordReadbackEvidence: !automatic && !s.Maximum, stopAutomaticBatchOnReview: guardedBatch);
         s.SelectedFixIds = fixes.Select(f => f.Id).ToList();
         foreach (var r in report.Results)
         {
@@ -92,6 +109,19 @@ public sealed partial class TuneWorkflow
                 s.FailedFixes.Add(problem);
                 s.Notes.Add(problem);
             }
+            else if (guardedBatch && r.Outcome == FixOutcome.Skipped)
+                s.Notes.Add($"{r.FixId}: {r.Error ?? "не выполнялось"}");
+        }
+        if (guardedBatch && report.RequiresAutomaticReview)
+        {
+            s.Notes.Add(s.MonitoringReviewOnly
+                ? "Подтверждённый пакет остановлен: результат не подтверждён. Повтор не запускается."
+                : "Автоплан остановлен: результат не подтверждён. Автоматический повтор не запускается.");
+            if (report.ReadbackEvidenceWarning is { } custodyWarning) s.FailedFixes.Add(custodyWarning);
+            // No new remaining rows in this stopped batch: do not offer a comparison
+            // purporting to measure the effect of this batch.
+            if (!report.RebootRequired && report.Results.All(r => r.Changes.Count == 0 && !r.CompensationIncomplete))
+                s.SkipMeasure = true;
         }
         s.AppliedAt = DateTimeOffset.Now;
         s.RestorePoint ??= report.RestorePoint;
@@ -104,7 +134,13 @@ public sealed partial class TuneWorkflow
             try { _scheduler.ScheduleOnLogon(resumeExe, resumeArgs); }
             catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message + ". После перезагрузки запустите Opti вручную."); }
         }
-        try { Store.Save(s); }
+        if (guardedBatch)
+        {
+            s.AutomaticApplyPending = false;
+            s.AutoMode = automatic && !report.RequiresAutomaticReview;
+        }
+        bool published = false;
+        try { Store.Save(s); published = true; }
         catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
             or InvalidOperationException or InvalidDataException or ArgumentException or NotSupportedException or System.Text.Json.JsonException)
             && report.Results.Any(r => r.Changes.Any(c => !c.RolledBack)))
@@ -113,7 +149,46 @@ public sealed partial class TuneWorkflow
             throw new InvalidOperationException("Не удалось сохранить результат сессии. Настройки могли измениться. " +
                 "Не повторяйте применение до проверки записей в «Истории».", ex);
         }
+        finally
+        {
+            if (guardedBatch && !published)
+            {
+                s.AutoMode = false;
+                s.AutomaticApplyPending = true;
+            }
+        }
         return report;
+    }
+
+    /// <summary>
+    /// Explicit History recovery only. No setting writes, rollback, comparison or auto continuation.
+    /// A zero active owned-row check retires an interrupted plan, not an assertion that Windows never changed.
+    /// </summary>
+    public TuneSession? ResolveInterruptedAutomaticApply(TuneSession owner)
+    {
+        if (!owner.AutomaticApplyPending || owner.AutoMode) return null;
+        Store.AssertCanApply(owner);
+        var saved = Store.Load(owner.Id);
+        if (saved is not { AutomaticApplyPending: true, AutoMode: false } ||
+            saved.CreatedAt != owner.CreatedAt || saved.Stage == SessionStage.AwaitingReboot ||
+            saved.AbTests.Any(a => a.Phase != AbPhase.Decided)) return null;
+
+        var records = _journal.GetAll();
+        // An unrecognized owner could be one of this session's rows; do not infer absence.
+        if (records.Any(r => r is null || string.IsNullOrWhiteSpace(r.SessionId)) ||
+            records.Any(r => !r.RolledBack && OwnsChange(saved, r))) return null;
+        Store.AssertCanApply(owner);
+        Store.AssertCanApply(saved);
+
+        // Only publish the exact re-read owner, never the caller's possibly edited profile.
+        saved.AutoMode = false;
+        saved.AutomaticApplyPending = false;
+        saved.SkipMeasure = true;
+        saved.Stage = SessionStage.Closed;
+        if (saved.Outcome != SessionOutcome.RolledBack) saved.Outcome = SessionOutcome.Unknown;
+        saved.Notes.Add("Проверка истории: активных записей этой сессии не обнаружено. Итог прерванного автоплана неизвестен; автоматический повтор и сравнение не запускаются.");
+        Store.Save(saved);
+        return saved;
     }
 
     /// <summary>Перезагрузка понадобилась уже после применения (например, из-за драйверов): ставим продолжение на вход пользователя.</summary>

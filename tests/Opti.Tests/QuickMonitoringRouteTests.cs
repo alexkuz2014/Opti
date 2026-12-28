@@ -1,4 +1,10 @@
+using Opti.Analysis;
+using Opti.Analysis.Collectors;
+using Opti.Core.Fixes;
+using Opti.Core.Profile;
+using Opti.Core.Strategy;
 using Opti.ViewModels;
+using Opti.Workflow.Sessions;
 using Opti.Workflow.Monitoring;
 
 namespace Opti.Tests;
@@ -13,6 +19,7 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         public TaskCompletionSource<MonitoringDuration> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Calls;
+        public Func<MonitoringDuration, bool, MonitoringResult> Fixture { get; set; } = (duration, cancelled) => Observation(duration, cancelled);
         public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref Calls);
@@ -20,28 +27,88 @@ public sealed class QuickMonitoringRouteTests : IDisposable
             var cancelled = false;
             try { await Release.Task.WaitAsync(cancellationToken); }
             catch (OperationCanceledException) { cancelled = true; }
-            return Observation(duration, cancelled);
+            return Fixture(duration, cancelled);
         }
     }
     private sealed class Evidence : IReliabilityEvidenceService
     {
         public int Calls;
+        public Func<DateTimeOffset, DateTimeOffset, IReadOnlyList<ReliabilitySourceSummary>> Rows { get; set; } =
+            (_, end) => CompleteEvents(new ReliabilitySourceSummary(ReliabilitySource.ResourceExhaustion,
+                ReliabilityQueryState.CompleteRetained, [new(2004, 3, 2, 1, end)]));
         public Task<ReliabilityResult> ReadAsync(DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default)
         {
             Calls++;
-            return Task.FromResult(new ReliabilityResult(end, start, end,
-                [new(ReliabilitySource.ResourceExhaustion, ReliabilityQueryState.CompleteRetained, [new(2004, 3, 2, 1, end)])]));
+            return Task.FromResult(new ReliabilityResult(end, start, end, Rows(start, end)));
         }
     }
-    private static MonitoringResult Observation(MonitoringDuration duration, bool cancelled = false)
+
+    private static IReadOnlyList<ReliabilitySourceSummary> CompleteEvents(params ReliabilitySourceSummary[] overrides) =>
+        Enum.GetValues<ReliabilitySource>().Select(s => overrides.FirstOrDefault(r => r.Source == s) ??
+            new(s, ReliabilityQueryState.CompleteRetained, [])).ToArray();
+
+    private static MonitoringResult Observation(MonitoringDuration duration, bool cancelled = false, DateTimeOffset? ended = null)
     {
         var elapsed = TimeSpan.FromMinutes(cancelled ? 1 : (int)duration);
-        var end = DateTimeOffset.UtcNow;
-        return new(duration, end - elapsed, end, elapsed, TimeSpan.FromSeconds(5), (int)duration * 12,
-            cancelled ? 12 : (int)duration * 12, 0, cancelled,
-            [new(MonitoringMetric.MemoryUsedPercent, cancelled ? MonitoringAvailability.Partial : MonitoringAvailability.Available,
-                    cancelled ? 12 : (int)duration * 12, 0, 0, 0, 85, 90, 94, cancelled ? 20 : 100),
-             new(MonitoringMetric.GpuUtilizationPercent, MonitoringAvailability.Unavailable, 0, 12, 0, 0, null,null,null,0)]);
+        var end = ended ?? DateTimeOffset.UtcNow;
+        int expected = (int)duration * 12, attempted = cancelled ? 12 : expected;
+        return new(duration, end - elapsed, end, elapsed, TimeSpan.FromSeconds(5), expected,
+            attempted, 0, cancelled, Enum.GetValues<MonitoringMetric>().Select(m =>
+            {
+                if (m == MonitoringMetric.GpuUtilizationPercent)
+                    return new MonitoringMetricSummary(m, MonitoringAvailability.Unavailable, 0, attempted, 0, 0, null,null,null,0);
+                double number = m switch { MonitoringMetric.MemoryUsedPercent => 90,
+                    MonitoringMetric.CpuPercent => 46, MonitoringMetric.CommitUsedPercent => 62, _ => 0 };
+                return new(m, cancelled ? MonitoringAvailability.Partial : MonitoringAvailability.Available,
+                    attempted, 0, 0, 0, number, number, number, 100d * attempted / expected);
+            }).ToArray());
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        public long Ticks { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
+        public override long GetTimestamp() => Ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public void Advance(TimeSpan duration) { Now += duration; Ticks += duration.Ticks; }
+    }
+
+    private static AnalysisResult FreshAnalysis(ViewModelTests.FakeServices host, Clock clock)
+    {
+        host.Profile.CollectedAt = clock.Now;
+        host.Profile.CollectorErrors.Clear();
+        host.Profile.Os.Build = 22621;
+        host.Profile.Graphics.GameModeEnabled = false;
+        host.Profile.Graphics.WindowedOptimizationsEnabled = true;
+        host.Profile.Graphics.VrrOptimizationsEnabled = true;
+        host.Profile.Displays = [new DisplayInfo { DeviceName = "fixture-display", Width = 1920, Height = 1080,
+            CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+        var a = SystemAnalyzer.FromProfile(host.Profile);
+        a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }
+            .Select(name => new CollectorTiming(name, TimeSpan.FromMilliseconds(10), null)));
+        return a;
+    }
+
+    private (MainViewModel Main, ViewModelTests.FakeServices Host, Monitor Monitor, Clock Clock) Context(string variant = "desktop-rtx")
+    {
+        var clock = new Clock();
+        var monitor = new Monitor { Fixture = (duration, cancelled) => Observation(duration, cancelled, clock.Now) };
+        var host = new ViewModelTests.FakeServices(_dir, variant, _ => 16)
+        {
+            SystemMonitoring = monitor, ReliabilityEvidence = new Evidence(), MonitoringClock = clock,
+            Confirm = (_, _) => throw new InvalidOperationException("Scanning must not ask for action confirmation."),
+        };
+        host.MonitoringAnalysisFixture = _ => Task.FromResult<AnalysisResult?>(FreshAnalysis(host, clock));
+        return (new MainViewModel(host), host, monitor, clock);
+    }
+
+    private static async Task Complete(MainViewModel main, Monitor monitor)
+    {
+        var work = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        monitor.Release.TrySetResult();
+        await work.WaitAsync(TimeSpan.FromSeconds(5));
     }
     [Fact]
     public async Task PrimaryStartsRealServiceOnce_NavigationKeepsRunning_CompletedReportExplainsLimits()
@@ -117,17 +184,9 @@ public sealed class QuickMonitoringRouteTests : IDisposable
     [Fact]
     public async Task SinglePrimaryBuildsRealReadOnlyPlan_OnlyExplicitReviewAndHtml_NoAutomaticApply()
     {
-        var monitor = new Monitor();
-        var host = new ViewModelTests.FakeServices(_dir, "laptop-optimus", _ => 16)
-        {
-            SystemMonitoring = monitor, ReliabilityEvidence = new Evidence(), ReturnMonitoringAnalysis = true,
-            Confirm = (_, _) => throw new InvalidOperationException("No confirmation or apply may be requested by scanning."),
-        };
-        var main = new MainViewModel(host);
-        var work = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
-        await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        monitor.Release.SetResult();
-        await work.WaitAsync(TimeSpan.FromSeconds(5));
+        var (main, host, monitor, _) = Context();
+        var registryBefore = host.Map[ChangeType.Registry].Snapshot().OrderBy(k => k.Key).ToList();
+        await Complete(main, monitor);
         Assert.Equal(1, host.MonitoringAnalyses);
         Assert.Same(main.Home, main.CurrentPage);
         var session = Assert.IsType<Opti.Workflow.Sessions.TuneSession>(main.Session);
@@ -137,8 +196,19 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         Assert.False(session.AutoMode);
         Assert.False(host.Restarted);
         Assert.Contains("Ничего не изменено", main.QuickMonitor.PlanText);
+        Assert.True(session.MonitoringReviewOnly);
+        Assert.True(host.Workflow.Store.Load(session.Id)!.MonitoringReviewOnly);
         Assert.True(main.QuickMonitor.HasReviewPlan);
         Assert.True(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
+        var ids = main.QuickMonitor.ReviewedDefaultFixIds!;
+        Assert.Equal(2, ids.Count);
+        Assert.Contains(FixIds.DisplayMaxHz, ids);
+        Assert.Contains(FixIds.GameModeOn, ids);
+        Assert.Contains(host.Workflow.BuildPlan(session).Fixes, p => AutoFixPolicy.IsUnattended(p) && !ids.Contains(p.Fix.Id));
+        Assert.Contains("Следующий шаг", main.QuickMonitor.ResultText);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.Equal(registryBefore, host.Map[ChangeType.Registry].Snapshot().OrderBy(k => k.Key).ToList());
+
         Assert.False(Directory.Exists(host.ReportsDir));
         bool reveal = false;
         main.QuickMonitor.ResultRequested += (_, _) => reveal = true;
@@ -155,6 +225,215 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         Assert.Same(main.Strategy, main.CurrentPage);
         Assert.Equal(Opti.Workflow.Sessions.SessionStage.Analyzed, session.Stage);
         Assert.Empty(session.AppliedFixIds);
+        Assert.True(ids.SetEquals(main.Strategy.SelectedFixes().Select(f => f.Id)));
+        var manual = main.Strategy.OptionalFixes.First();
+        manual.IsSelected = true;
+        main.Navigate(main.Home);
+        main.Navigate(main.Strategy);
+        Assert.True(main.Strategy.Fixes.Single(f => f.Id == manual.Id).IsSelected);
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData("stability")]
+    [InlineData("missing-reliability")]
+    [InlineData("incomplete-coverage")]
+    [InlineData("no-analysis-receipt")]
+    [InlineData("misaligned-clock")]
+    public async Task InsufficientOrStabilityEvidenceLeavesMonitorSessionReviewOnlyWithNoDefaults(string issue)
+    {
+        var (main, host, monitor, clock) = Context();
+        switch (issue)
+        {
+            case "stability":
+                host.ReliabilityEvidence = new Evidence { Rows = (_, end) =>
+                    CompleteEvents(new ReliabilitySourceSummary(ReliabilitySource.Hardware, ReliabilityQueryState.PartialLimit,
+                        [new(17, 1, 1, 1, end)])) }; break;
+            case "missing-reliability": host.ReliabilityEvidence = null; break;
+            case "incomplete-coverage":
+                monitor.Fixture = (d, c) =>
+                {
+                    var r = Observation(d, c, clock.Now);
+                    return r with { Metrics = r.Metrics.Select(m => m.Metric == MonitoringMetric.CpuPercent ?
+                        m with { Availability = MonitoringAvailability.Partial, ValidSamples = 40, UnknownSamples = 20, CoveragePercent = 100d * 40 / 60 } : m).ToArray() };
+                }; break;
+            case "no-analysis-receipt":
+                host.MonitoringAnalysisFixture = _ => { var a = FreshAnalysis(host, clock); a.Timings.Clear(); return Task.FromResult<AnalysisResult?>(a); }; break;
+            case "misaligned-clock":
+                monitor.Fixture = (d, c) => Observation(d, c, clock.Now) with { StartedUtc = clock.Now.AddMinutes(-4) }; break;
+        }
+        await Complete(main, monitor);
+        var s = Assert.IsType<TuneSession>(main.Session);
+        Assert.True(s.MonitoringReviewOnly);
+        Assert.Contains(host.Workflow.BuildPlan(s).Fixes, AutoFixPolicy.IsUnattended); // base plan has real choices, DEC overrides only defaults
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        Assert.False(main.QuickMonitor.HasReviewPlan);
+        Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
+        if (issue == "stability") Assert.Contains("Сначала проверьте стабильность", main.QuickMonitor.PlanText);
+        else Assert.Contains("Нет свежих подтверждённых", main.QuickMonitor.PlanText);
+        main.Navigate(main.Strategy); // side menu cannot resurrect broad defaults
+        Assert.Empty(main.Strategy.SelectedFixes());
+        Assert.NotEmpty(main.Strategy.OptionalFixes);
+        Assert.False(main.Strategy.ApplyCommand.CanExecute(null));
+        // Explicit independent analysis remains the ordinary path, not a transfer of candidate IDs.
+        main.Navigate(main.Home);
+        await main.Home.AnalyzeCommand.ExecuteAsync(null);
+        var manual = Assert.IsType<TuneSession>(main.Session);
+        Assert.False(manual.MonitoringReviewOnly);
+        Assert.Null(main.QuickMonitor.ReviewedDefaultFixIdsFor(manual));
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIdsFor(s)!);
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData("elapsed")]
+    [InlineData("backward")]
+    [InlineData("jump")]
+    [InlineData("mutated-profile")]
+    [InlineData("reloaded-owner")]
+    public async Task ReceiptExpiresOrInvalidatesAndNeverRevivesOnSameOrRestoredSession(string issue)
+    {
+        var (main, host, monitor, clock) = Context();
+        await Complete(main, monitor);
+        var session = Assert.IsType<TuneSession>(main.Session);
+        var originalTime = clock.Now;
+        var originalTicks = clock.Ticks;
+        Assert.NotEmpty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        main.QuickMonitor.ReviewPlanCommand.Execute(null);
+        Assert.NotEmpty(main.Strategy.SelectedFixes());
+        switch (issue)
+        {
+            case "elapsed": clock.Advance(TimeSpan.FromMinutes(3)); break;
+            case "backward": clock.Now = originalTime.AddSeconds(-1); break;
+            case "jump": clock.Now = originalTime.AddSeconds(12); break;
+            case "mutated-profile": session.Profile!.Graphics.GameModeEnabled = true; break;
+            case "reloaded-owner": main.Session = host.Workflow.Store.Load(session.Id); break;
+        }
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        Assert.False(main.QuickMonitor.HasReviewPlan);
+        Assert.False(main.Strategy.ApplyCommand.CanExecute(null));
+        clock.Now = originalTime;
+        clock.Ticks = originalTicks;
+        session.Profile!.Graphics.GameModeEnabled = false;
+        main.Session = session;
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        main.Navigate(main.Home);
+        main.Navigate(main.Strategy);
+        Assert.Empty(main.Strategy.SelectedFixes());
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task RestoredMonitoringOriginHasNoReceiptButLegacySessionRemainsOrdinary()
+    {
+        var (main, host, monitor, _) = Context();
+        await Complete(main, monitor);
+        var s = Assert.IsType<TuneSession>(main.Session);
+        var second = new MainViewModel(host) { Session = host.Workflow.Store.Load(s.Id) };
+        Assert.True(second.Session!.MonitoringReviewOnly);
+        Assert.Empty(second.QuickMonitor.ReviewedDefaultFixIds!);
+        second.Navigate(second.Strategy);
+        Assert.Empty(second.Strategy.SelectedFixes());
+        var ordinary = host.Workflow.StartSession(SystemAnalyzer.FromProfile(host.Profile), UserGoal.MaxFps);
+        Assert.DoesNotContain("monitoringReviewOnly", File.ReadAllText(host.Workflow.Store.PathOf(ordinary.Id)), StringComparison.OrdinalIgnoreCase);
+        second.Session = host.Workflow.Store.Load(ordinary.Id);
+        Assert.False(second.Session!.MonitoringReviewOnly);
+        Assert.Null(second.QuickMonitor.ReviewedDefaultFixIds);
+        second.Navigate(second.Strategy);
+        Assert.NotEmpty(second.Strategy.SelectedFixes());
+        main.QuickMonitor.Shutdown();
+        second.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task NewCancelledScanCannotLeaveOldDefaultsOrPublishLateAnalysis()
+    {
+        var (main, host, monitor, _) = Context();
+        await Complete(main, monitor);
+        var session = Assert.IsType<TuneSession>(main.Session);
+        Assert.NotEmpty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        var second = new Monitor();
+        host.SystemMonitoring = second;
+        var next = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        await second.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        main.QuickMonitor.StopCommand.Execute(null);
+        await next.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(session, main.Session);
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        Assert.False(main.QuickMonitor.HasReviewPlan);
+        // No late result can resurrect the earlier configuration review.
+        second.Release.TrySetResult();
+        Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task StopDuringPendingStaticAnalysisDiscardsLateResultWithoutCreatingReview()
+    {
+        var (main, host, monitor, clock) = Context();
+        var collecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.MonitoringAnalysisFixture = async _ =>
+        {
+            collecting.TrySetResult();
+            await release.Task; // Simulates a provider that finishes after cancellation.
+            return FreshAnalysis(host, clock);
+        };
+        var task = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        monitor.Release.TrySetResult();
+        await collecting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        main.QuickMonitor.StopCommand.Execute(null);
+        release.TrySetResult();
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(main.Session);
+        Assert.False(main.QuickMonitor.HasReviewPlan);
+        Assert.Null(main.QuickMonitor.ReviewedDefaultFixIds);
+        Assert.Contains("остановлена", main.QuickMonitor.StatusText);
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task CurrentExclusionPolicyIntersectsTheReceiptWithoutCreatingNewCandidates()
+    {
+        var (main, host, monitor, _) = Context();
+        await Complete(main, monitor);
+        Assert.Contains(FixIds.GameModeOn, main.QuickMonitor.ReviewedDefaultFixIds!);
+        host.Settings.ExcludedFixIds.Add(FixIds.GameModeOn);
+        var current = main.QuickMonitor.ReviewedDefaultFixIds!;
+        Assert.DoesNotContain(FixIds.GameModeOn, current);
+        Assert.Contains(FixIds.DisplayMaxHz, current);
+        main.QuickMonitor.ReviewPlanCommand.Execute(null);
+        Assert.True(current.SetEquals(main.Strategy.SelectedFixes().Select(f => f.Id)));
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task ExpiryNotifiesUiAndDisablesStaleStrategyWithoutImplicitlyChangingSelections()
+    {
+        var (main, host, monitor, clock) = Context();
+        await Complete(main, monitor);
+        main.QuickMonitor.ReviewPlanCommand.Execute(null);
+        Assert.True(main.Strategy.ApplyCommand.CanExecute(null));
+        var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        main.QuickMonitor.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(QuickMonitorViewModel.HasReviewPlan) && !main.QuickMonitor.HasReviewPlan)
+                notified.TrySetResult();
+        };
+        clock.Advance(TimeSpan.FromMinutes(3));
+        await notified.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(main.QuickMonitor.HasReviewPlan);
+        Assert.Contains("Нет свежих", main.QuickMonitor.PlanText);
+        Assert.False(main.Strategy.ApplyCommand.CanExecute(null));
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
     }
 
     [Fact]

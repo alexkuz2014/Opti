@@ -132,6 +132,7 @@
                        Visibility="{Binding MaximumCommand.IsRunning, Converter={StaticResource BoolToVis}}"
                        Text="Проверка перед оптимизацией. Не блокируйте экран во время 3D-теста."/>
 
+            <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
             <DockPanel Margin="0,8,0,4" Visibility="{Binding IsAnalyzing, Converter={StaticResource BoolToVis}}">
                 <StackPanel DockPanel.Dock="Top">
                     <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Body}" TextWrapping="Wrap"
@@ -144,6 +145,7 @@
                         FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="CancelAnalysis"
                         AutomationProperties.HelpText="{Binding ProgressText}"/>
             </DockPanel>
+            </Grid>
             <Border AutomationProperties.AutomationId="HomeLaunch" Padding="0,12,0,12"
                     Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
@@ -188,6 +190,9 @@
                 <TextBlock Text="{Binding Main.QuickMonitor.PlanText}" Style="{StaticResource Strong}" TextWrapping="Wrap" Margin="0,8,0,4"
                            AutomationProperties.AutomationId="MonitorPlanStatus"
                            Visibility="{Binding Main.QuickMonitor.PlanText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                <TextBlock Text="{Binding Main.QuickMonitor.PostActionText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,8,0,4"
+                           AutomationProperties.AutomationId="MonitorActionResult"
+                           Visibility="{Binding Main.QuickMonitor.PostActionText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                 <!-- These are review/export actions, never automatic application or automatic sharing. -->
                 <WrapPanel Margin="0,2,0,4">
                     <Button Content="Посмотреть исправления" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"

@@ -52,7 +52,7 @@ public static class MonitoringHtmlReport
 
     public static string Build(MonitoringResult result, ReliabilityResult? reliability = null,
         MonitoringFindingsCounts? findings = null, MonitoringReviewedActionCounts? reviewedActions = null,
-        ProcessMemorySnapshot? browserMemory = null)
+        ProcessMemorySnapshot? browserMemory = null, MonitoringPostActionReport? postAction = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         var validated = ValidateSession(result);
@@ -104,8 +104,12 @@ public static class MonitoringHtmlReport
         html.Append("</tbody></table></div><p class=\"note\">Источники: системные счётчики PDH, локальные показатели памяти и пассивные байтовые счётчики сетевых интерфейсов. Нет данных частоты кадров, GPU и индивидуальных процессов. Среднее по выборке не является средней за все пропущенные интервалы или средневзвешенной задержкой каждой операции.</p></section>");
         AppendReliability(html, result, reliability, validated);
         if (browserMemory is not null) AppendBrowserMemory(html, BrowserMemoryReportProjection.Project(browserMemory));
-        AppendReview(html, findings, reviewedActions);
-        html.Append("<section aria-labelledby=\"limits-title\"><h2 id=\"limits-title\">Что означает этот отчёт</h2><ul><li>Отдельные показатели характеризуют наблюдаемые системные ресурсы; совпадение по времени не устанавливает причину проблемы.</li><li>Недоступные, ошибочные и пропущенные измерения не заменены нулями.</li><li>Сопоставимое измерение до и после изменений не предоставлено: эффект, прирост FPS и восстановление производительности не подтверждены.</li><li>Отчёт не включает исходные журналы, сообщения событий, имена приложений, пользователей, устройств, сетевые адреса или файловые пути.</li></ul></section><footer>Статический локальный отчёт. Для просмотра не требуется подключение к интернету.</footer></main></body></html>");
+        AppendReview(html, findings, reviewedActions, postAction);
+        html.Append("<section aria-labelledby=\"limits-title\"><h2 id=\"limits-title\">Что означает этот отчёт</h2><ul><li>Отдельные показатели характеризуют наблюдаемые системные ресурсы; совпадение по времени не устанавливает причину проблемы.</li><li>Недоступные, ошибочные и пропущенные измерения не заменены нулями.</li><li>");
+        Text(html, postAction?.Effect.State is ReportEffectState.ComparableBetter or ReportEffectState.ComparableWithinNoise or ReportEffectState.ComparableWorse
+            ? "Выше приведена отдельная сопоставимая серия измерений. Она не доказывает причину или прирост FPS в других условиях."
+            : "Сопоставимое измерение до и после изменений не предоставлено: эффект, прирост FPS и восстановление производительности не подтверждены.");
+        html.Append("</li><li>Отчёт не включает исходные журналы, сообщения событий, имена приложений, пользователей, устройств, сетевые адреса или файловые пути.</li></ul></section><footer>Статический локальный отчёт. Для просмотра не требуется подключение к интернету.</footer></main></body></html>");
         var output = html.ToString();
         if (Encoding.UTF8.GetByteCount(output) > MaximumUtf8Bytes)
             throw new InvalidOperationException("Monitoring HTML exceeded its fixed UTF-8 output limit.");
@@ -317,7 +321,7 @@ public static class MonitoringHtmlReport
         BrowserMemoryReportProjection.Kind.Chromium => "Chromium", _ => "Неуточнённая группа",
     };
 
-    private static void AppendReview(StringBuilder html, MonitoringFindingsCounts? findings, MonitoringReviewedActionCounts? reviewedActions)
+    private static void AppendReview(StringBuilder html, MonitoringFindingsCounts? findings, MonitoringReviewedActionCounts? reviewedActions, MonitoringPostActionReport? postAction)
     {
         html.Append("<section aria-labelledby=\"review-title\"><h2 id=\"review-title\">Проверка настроек и действия</h2>");
         if (findings is not null && ValidCount(findings.Advice) && ValidCount(findings.Important) && ValidCount(findings.Critical) &&
@@ -329,7 +333,8 @@ public static class MonitoringHtmlReport
             html.Append("</dl><p>Предложение не означает применение или установленную причину проблемы.</p>");
         }
         else html.Append("<p class=\"note\">Подтверждённая сводка проверки конфигурации не предоставлена.</p>");
-        if (reviewedActions is not null && ValidCount(reviewedActions.Reviewed) && ValidCount(reviewedActions.Applied) &&
+        if (postAction is not null) AppendPostAction(html, postAction);
+        else if (reviewedActions is not null && ValidCount(reviewedActions.Reviewed) && ValidCount(reviewedActions.Applied) &&
             ValidCount(reviewedActions.Skipped) && ValidCount(reviewedActions.Failed) && ValidCount(reviewedActions.RolledBack) &&
             (long)reviewedActions.Applied + reviewedActions.Skipped + reviewedActions.Failed == reviewedActions.Reviewed &&
             reviewedActions.RolledBack <= reviewedActions.Applied)
@@ -342,6 +347,86 @@ public static class MonitoringHtmlReport
         }
         else html.Append("<p class=\"note\">Подтверждённые пользовательские действия не предоставлены. Наблюдение само настройки не изменяет.</p>");
         html.Append("</section>");
+    }
+
+    private static void AppendPostAction(StringBuilder html, MonitoringPostActionReport postAction)
+    {
+        html.Append("<h3>Что удалось подтвердить при применении</h3>");
+        if (postAction.Actions is { } a)
+        {
+            html.Append("<p>Итоги фактически возвращённого отчёта, а не предложенного плана. Повторное чтение подтвердило значения на момент применения; это не подтверждение текущего состояния или выигрыша производительности.</p><dl class=\"summary\">");
+            Field(html, "Рассмотрено действий", Int(a.ReviewedFixes));
+            Field(html, "Подтверждено при применении", Int(a.ConfirmedAtApplyFixes));
+            Field(html, "Без записи новых значений", Int(a.NoChangeFixes));
+            Field(html, "Пропущено", Int(a.SkippedFixes));
+            Field(html, "Не подтверждено повторным чтением", Int(a.UnverifiedFixes));
+            Field(html, "Ошибка применения", Int(a.FailedFixes));
+            Field(html, "Записей у полностью подтверждённых действий", Int(a.ConfirmedAtApplyChangeRecords));
+            Field(html, "Неподтверждённые записи", Int(a.UnverifiedChangeRecords));
+            Field(html, "Остались записи после ошибки", Int(a.RemainingRecordsAfterFailure));
+            html.Append("</dl><p class=\"note\">Число действий и число строк журнала — разные единицы. Не каждое действие меняет что-либо; число строк не обязательно равно числу отдельных настроек.</p>");
+            if (a.UnrecordedReadbackCount > 0)
+            { html.Append("<p class=\"note\">"); Text(html, "Не подтверждено сохранение отметок повторного чтения в журнале: " + Int(a.UnrecordedReadbackCount) + ". Это отдельная неопределённость записи доказательства; не повторяйте применение ради отметки."); html.Append("</p>"); }
+            if (a.RestorePointWarningReported) html.Append("<p class=\"note\">Создание точки восстановления не подтверждено.</p>");
+            else if (a.RestorePointReported) html.Append("<p>В отчёте применения есть подтверждение создания точки восстановления.</p>");
+            if (a.Compensation.AttemptedFixes > 0 || a.Compensation.IncompleteFixes > 0)
+            {
+                html.Append("<h4>Восстановление после ошибки применения</h4><dl class=\"summary\">");
+                Field(html, "Попыток восстановления действий", Int(a.Compensation.AttemptedFixes));
+                Field(html, "Не завершено", Int(a.Compensation.IncompleteFixes));
+                RollbackFields(html, a.Compensation.Receipt);
+                html.Append("</dl><p class=\"note\">Восстановление записей после ошибки не означает, что исходное действие применилось.</p>");
+            }
+        }
+        else html.Append(postAction.ApplyState == ReportReceiptState.InvalidOrMismatched
+            ? "<p class=\"note\">Отчёт применения не подтверждён для этой сессии. Числа действий не включены.</p>"
+            : "<p class=\"note\">Исходный отчёт применения не предоставлен. Числа действий неизвестны.</p>");
+        if (postAction.AwaitingReboot) html.Append("<p class=\"note\">Ожидается перезагрузка и повторная проверка.</p>");
+        else if (postAction.PostRebootUnconfirmed) html.Append("<p class=\"note\">Подтверждённая проверка после перезагрузки недоступна.</p>");
+        else if (postAction.PostReboot is { } p)
+        {
+            html.Append("<h4>Проверка после перезагрузки</h4><dl class=\"summary\">");
+            Field(html, "Подтверждено состояний", Int(p.ConfirmedTargets)); Field(html, "Не совпало", Int(p.NotApplied));
+            Field(html, "Ошибки чтения", Int(p.ReadErrors)); Field(html, "Зарегистрированные аварийные события", Int(p.ReportedCrashEvents));
+            html.Append("</dl><p class=\"note\">События после записи не доказывают, что изменение их вызвало.</p>");
+        }
+        if (postAction.Rollback is { } r)
+        {
+            html.Append("<h4>Отдельный откат</h4><dl class=\"summary\">"); RollbackFields(html, r); html.Append("</dl>");
+            html.Append("<p class=\"note\">Цели восстановления и снятые слои журнала — не число отменённых действий. Не вычитаем их из первоначального отчёта применения и не утверждаем состояние остальных настроек.</p>");
+        }
+        else if (postAction.RollbackState == ReportReceiptState.InvalidOrMismatched) html.Append("<p class=\"note\">Отдельный откат нельзя подтвердить по этому отчёту.</p>");
+        if (postAction.RollbackRecorded) html.Append("<p class=\"note\">В сессии отмечен откат; первоначальные подтверждения не означают, что изменения действуют сейчас.</p>");
+        html.Append("<h3>Измеримый эффект</h3><p>"); Text(html, MonitoringPostActionReport.EffectText(postAction.Effect.State)); html.Append("</p>");
+        if (postAction.Effect is { Metrics: { Count: > 0 } rows, Source: { } source, BeforeRuns: { } b, AfterRuns: { } after })
+        {
+            html.Append("<p>"); Text(html, source switch
+            {
+                ReportEffectSource.BenchmarkSceneIntervals => "Opti.Bench: сопоставление интервалов синтетической тестовой сцены, не FPS игры.",
+                ReportEffectSource.PresentMonIntervals => "PresentMon: сопоставление интервалов вызовов представления; это не подтверждение частоты показанных кадров.",
+                _ => "ETW: сопоставление интервалов вызовов Present; не частота показанных кадров и не новая запись нативного захвата."
+            }); html.Append(" "); Text(html, "Надёжных прогонов до / после: " + Int(b) + " / " + Int(after) + "."); html.Append("</p>");
+            html.Append("<div class=\"table-wrap\" role=\"region\" aria-label=\"Сопоставление интервалов до и после\" tabindex=\"0\"><table><caption>Сопоставимые показатели отдельной серии</caption><thead><tr><th scope=\"col\">Показатель</th><th scope=\"col\">До</th><th scope=\"col\">После</th><th scope=\"col\">Результат</th></tr></thead><tbody>");
+            foreach (var row in rows)
+            {
+                html.Append("<tr><th scope=\"row\">"); Text(html, row.Metric switch
+                {
+                    ReportEffectMetric.AverageIntervalRate => "Средняя частота интервалов, 1/с",
+                    ReportEffectMetric.SlowestOnePercentRate => "Частота худшего 1 % интервалов, 1/с",
+                    _ => "Интервал p99, мс"
+                }); html.Append("</th>"); Cell(html, Number(row.Before)); Cell(html, Number(row.After));
+                Cell(html, row.Verdict switch { ReportMetricVerdict.Better => "Лучше", ReportMetricVerdict.Worse => "Хуже", _ => "В пределах шума" }); html.Append("</tr>");
+            }
+            html.Append("</tbody></table></div>");
+        }
+    }
+
+    private static void RollbackFields(StringBuilder html, ReportRollbackCounts counts)
+    {
+        Field(html, "Подтверждено восстановленных целей", Int(counts.RestoredTargets));
+        Field(html, "Снято перекрытых слоёв без перезаписи", Int(counts.SupersededLayers));
+        Field(html, "Оставлено из-за внешних изменений", Int(counts.ExternalConflictLayers));
+        Field(html, "Ошибки", Int(counts.ErrorEntries));
     }
 
     private static string AvailabilityLabel(MonitoringAvailability value) => value switch

@@ -229,7 +229,20 @@ public sealed partial class MainViewModel : ObservableObject
         {
             int notesBeforeResume = open.Notes.Count;
             Session = open;
-            if (open.ResumeSuppressedByRollback)
+            if (open.MonitoringReviewOnly && open.AutoMode)
+            {
+                // A monitor-owned session never starts or resumes the legacy automatic cycle.
+                // An inconsistent persisted owner stays review-only even after restart.
+                open.AutoMode = false;
+                wf.Store.Save(open);
+                ShowMessage(MonitoringReviewNotice, error: true);
+            }
+            else if (open.AutomaticApplyPending)
+            {
+                Home.ReportAutomaticApplyPending();
+                ShowMessage("Предыдущее автоматическое применение не завершилось. Проверьте записи в «Истории»; автоматическое продолжение остановлено.", error: true);
+            }
+            else if (open.ResumeSuppressedByRollback)
             {
                 ShowMessage("Автоматическое продолжение приостановлено после запроса на откат. Проверьте сессию в «Истории».");
             }
@@ -305,30 +318,42 @@ public sealed partial class MainViewModel : ObservableObject
     // Monitoring is passive and does not block navigation. Starting it during another Opti operation is refused.
     internal bool CanBeginMonitoring() => !Home.IsAnalyzing && !IsOperationBusy;
     internal bool CanPrepareMonitoringPlan(TuneSession? expectedOwner) => MainAtHome() && ReferenceEquals(Session, expectedOwner)
-        && !Home.IsAnalyzing && !IsOperationBusy;
+        && expectedOwner is not { AutomaticApplyPending: true } && !Home.IsAnalyzing && !IsOperationBusy;
     private bool MainAtHome() => ReferenceEquals(CurrentPage, Home);
 
     private const string WaitingMessage = "Сначала перезагрузите компьютер или откатите изменения в «Истории».";
     private const string AbMeasurementMessage = "Сначала завершите A/B-замер или откатите изменения в «Истории».";
     private static string? SessionBlocker(TuneSession? s)
     {
-        if (s is null || s.Outcome == SessionOutcome.RolledBack) return null;
+        if (s is null) return null;
+        if (s.AutomaticApplyPending)
+            return "Предыдущее автоприменение требует проверки. Проверьте «Историю» и выполните новый анализ.";
+        if (s.Outcome == SessionOutcome.RolledBack) return null;
         if (s.Stage == SessionStage.AwaitingReboot || s.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
             return WaitingMessage;
-        return s.AbTests.Any(a => a.Phase == AbPhase.MeasureB) ? AbMeasurementMessage : null;
+        if (s.AbTests.Any(a => a.Phase == AbPhase.MeasureB)) return AbMeasurementMessage;
+        return s.FailedFixes.Count > 0
+            ? "Предыдущее автоприменение требует проверки. Проверьте «Историю» и выполните новый анализ." : null;
     }
 
     // Загрузка, защита и обновления Windows, A/B и ручной выбор — только через «Исправления».
-    internal IEnumerable<PlannedFix> AutoCandidates(TuneSession s) =>
-        Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsCandidate);
+    internal IEnumerable<PlannedFix> AutoCandidates(TuneSession s) => s.MonitoringReviewOnly
+        ? Array.Empty<PlannedFix>() : Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsCandidate);
 
-    public IReadOnlyList<IFix> RecommendedFixes(TuneSession s) =>
-        Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix).ToList();
+    public IReadOnlyList<IFix> RecommendedFixes(TuneSession s) => s.MonitoringReviewOnly
+        ? Array.Empty<IFix>() : Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix).ToList();
+
+    private const string MonitoringReviewNotice = "Результат наблюдения предназначен для просмотра и явного выбора исправлений. Автоматический режим для него недоступен.";
 
     /// <summary>«Исправить автоматически»: сначала страница настройки (что исправлять, какой тест или без теста).</summary>
     public Task StartAutoFlowAsync()
     {
         var s = Session ?? throw new InvalidOperationException("Сначала анализ.");
+        if (s.MonitoringReviewOnly)
+        {
+            ShowMessage(MonitoringReviewNotice);
+            return Task.CompletedTask;
+        }
         if (SessionBlocker(s) is { } blocker)
         {
             ShowMessage(blocker);
@@ -362,7 +387,10 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Только обратимые твики. Остановка прерывает автоцикл, но не теряет уже сделанные изменения.</summary>
     public async Task<bool> RunMaximumExtrasAsync(TuneSession s)
     {
+        if (s.MonitoringReviewOnly) throw new InvalidOperationException(MonitoringReviewNotice);
         if (History.IsBusy) throw new InvalidOperationException("Сначала дождитесь окончания отката.");
+        if (s.AutomaticApplyPending || s.FailedFixes.Count > 0)
+            throw new InvalidOperationException("Предыдущее автоприменение требует проверки. Проверьте «Историю» и выполните новый анализ.");
         Services.Workflow.Store.AssertCanApply(s);
         using var hold = HoldForApply();
         var page = new MaxRunViewModel(this);
@@ -401,6 +429,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     internal async Task RunAutoFlowAsync(TuneSession s, IReadOnlyList<string>? manuallySelected)
     {
+        if (s.MonitoringReviewOnly) throw new InvalidOperationException(MonitoringReviewNotice);
         if (IsOperationBusy) throw new InvalidOperationException("Дождитесь окончания текущей операции.");
         if ((SessionBlocker(s) ?? SessionBlocker(Session)) is { } blocker)
             throw new InvalidOperationException(blocker);
@@ -459,9 +488,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task<PageViewModel> ApplyRecommendedNavigateAsync(TuneSession s)
     {
+        if (s.MonitoringReviewOnly) throw new InvalidOperationException(MonitoringReviewNotice);
         if (IsOperationBusy) throw new InvalidOperationException("Дождитесь окончания текущей операции.");
         if (SessionBlocker(s) is { } blocker) throw new InvalidOperationException(blocker);
-        if (s.AutoMode && !s.SkipMeasure && !AutoBaseline.CanUse(s.Before))
+        if (!s.AutoMode) throw new InvalidOperationException("Автоплан не активен. Проверьте результат или выберите новый план.");
+        if (!s.SkipMeasure && !AutoBaseline.CanUse(s.Before))
         {
             s.AutoMode = false;
             _guidedSelection = null;
@@ -479,12 +510,10 @@ public sealed partial class MainViewModel : ObservableObject
             DevCompletion.Action(Services, report);
 #endif
             Session = s;
-            // Не продолжаем запись и не приписываем эффект неподтверждённым изменениям.
-            if (report.Results.Any(ApplyViewModel.NeedsReview))
-            {
-                s.AutoMode = false;
-                Services.Workflow.Store.Save(s);
-            }
+            // Workflow already persisted AutoMode=false with the terminal uncertain
+            // receipt. A failed zero-row or fully compensated result also stops the
+            // automatic cycle; never start extras/after just because no row remains.
+            if (report.RequiresAutomaticReview) s.AutoMode = false;
             // Состояние могло измениться уже после анализа. Если сами исправления ничего
             // не записали, сверяем журнал до и после твиков, а не текст или цвет шага.
             int ActiveChanges() => Services.Journal.GetAll().Count(r => r.SessionId == s.Id && !r.RolledBack);
@@ -526,6 +555,19 @@ public sealed partial class MainViewModel : ObservableObject
                 vm.Headline = "Оптимизация остановлена. Уже сделанные изменения сохранены в «Истории».";
                 if (!reboot) vm.NextText = "Замер «после» не запущен. Продолжите вручную или откатите изменения.";
                 vm.SuggestRollback = true;
+            }
+            else if (report.StoppedForReview)
+            {
+                bool retained = report.Results.Any(r => r.Changes.Count > 0 || r.CompensationIncomplete);
+                vm.SuggestRollback = retained;
+                if (!retained && report.UnrecordedReadbackCount == 0 && report.Results.All(r => r.Compensation is null))
+                    vm.Headline = "Автоплан остановлен. В отчёте нет подтверждённых записей изменений этого запуска.";
+                if (!reboot)
+                    vm.NextText = (report.Results.Any(r => r.Outcome == Opti.Fixes.Services.FixOutcome.Skipped)
+                        ? "Остальные исправления не выполнялись. " : "") +
+                        "Автоцикл остановлен. Проверьте записи в «Истории»." +
+                        (retained && s.Before.Count > 0 && !s.SkipMeasure
+                            ? " Ручной замер будет только ориентировочным." : "");
             }
             else if (!s.AutoMode)
             {

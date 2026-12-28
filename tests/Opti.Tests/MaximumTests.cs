@@ -356,7 +356,9 @@ public class MaximumTests
         if (fails)
         {
             var apply = await ViewModelTests.WaitForPage<ApplyViewModel>(main);
-            Assert.Contains("не изменены", apply.Headline);
+            Assert.Contains("нет подтверждённых записей", apply.Headline);
+            Assert.DoesNotContain("не изменены", apply.Headline);
+            Assert.False(apply.SuggestRollback);
             Assert.Equal(Palette.Bad, Assert.Single(apply.Log, item => item.Status == "не применилось").Color);
             apply.ContinueCommand.Execute(null);
             Assert.Same(main.History, main.CurrentPage);

@@ -63,6 +63,53 @@ class NativeFixtureSourceContract(unittest.TestCase):
             if not any(seg in {"obj", "bin", ".git"} for seg in path.parts):
                 self.assertNotIn("NativeSmoke", path.read_text(encoding="utf-8-sig"), str(path))
 
+    def test_explicit_captured_parent_and_child_receipt_only(self):
+        self.assertIn("STARTF_USESTDHANDLES", CODE)
+        self.assertIn("HANDLE allow[5]{ready.value,go.value,finish.value,child_output.value,child_input.value}", CODE)
+        self.assertIn("DuplicateHandle(GetCurrentProcess(),output,GetCurrentProcess(),&child_output.value", CODE)
+        self.assertIn('CreateFileW(L"NUL",GENERIC_READ', CODE)
+        self.assertEqual(CODE.count("CreateProcessW("), 1)
+        self.assertIn("GetFileType(output)==FILE_TYPE_DISK", CODE)
+        self.assertIn("WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line", CODE)
+        self.assertEqual(PS.count("-RedirectStandardOutput"), 2)
+        self.assertEqual(PS.count("-RedirectStandardError"), 2)
+        self.assertIn("Publish-OwnedReceipt $ownedOut $ownedErr", PS)
+        self.assertIn("Native owned fixture process exit=$nativeExit", PS)
+        self.assertIn("Publish-DxgiReceipt $probeOut $probeErr", PS)
+        self.assertNotIn("Get-Content", PS)
+        self.assertIn("$Limit + 1", PS)
+        self.assertIn("$RowLimit + 1", PS)
+        self.assertIn("$receipt.Lifecycle", PS)
+
+    def test_receipt_labels_and_privacy_allowlist(self):
+        labels = set(re.findall(r'receipt\("([a-z0-9-]+)"', CODE))
+        allowed = PS.split("$steps = @(", 1)[1].split(")", 1)[0]
+        self.assertEqual(labels, set(re.findall(r"'([a-z0-9-]+)'", allowed)))
+        pattern = re.compile(re.search(r"\$pattern = '([^']+)'", PS).group(1).replace("(?<", "(?P<"))
+        good = ('{"kind":"opti-owned-etw-v1","role":"controller","phase":"marker",'
+                '"step":"phase-result","status":0,"a":1,"b":1,"c":1,"d":1,"e":1,"f":0}')
+        self.assertIsNotNone(pattern.fullmatch(good))
+        for bad in (
+            good.replace('"a":1', '"pid":123'),
+            good.replace('"b":1', '"b":"C:/synthetic"'),
+            good.replace('"role":"controller"', '"role":"outside"'),
+            good.replace('"phase":"marker"', '"phase":"custom"'),
+            good.replace('"status":0', '"status":-1'),
+            good.replace('"step":"phase-result"', '"step":"path/secret"'),
+            good + " additional text",
+            good[:-1] + ',"nonce":"synthetic"}',
+        ):
+            self.assertIsNone(pattern.fullmatch(bad), bad)
+        # Native stage details do not print raw identity even when a query fails.
+        emit = CODE.split("void receipt(", 1)[1].split("bool guid_equal", 1)[0]
+        for token in ("name_.c_str()", "logger", "pid", "nonce", "GetCommandLine", "GetModuleFileName"):
+            self.assertNotIn(token, emit)
+        self.assertIn("identity_mask(q)==127u", CODE)
+        self.assertIn("EventEnabled(registration,&desc)", CODE)
+        self.assertEqual(CODE.count("EventWrite(registration,&desc,1,&data)"), 1)
+        self.assertIn("templateFlags=%lu", METADATA)
+        self.assertIn("countOrIndex=%u lengthOrIndex=%u mapPresent=%u", METADATA)
+
 
 if __name__ == "__main__":
     unittest.main()

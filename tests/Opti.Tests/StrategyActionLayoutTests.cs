@@ -75,11 +75,11 @@ public sealed class StrategyActionLayoutTests
     }
 
     [Fact]
-    public void ExclusionsStartOpenAndDoNotOfferSelectionOrActions()
+    public void ExclusionsAreAnExplicitDisclosureAndDoNotOfferSelectionOrActions()
     {
         var excluded = Bound("ItemsSource", "Excluded");
         var group = excluded.Ancestors().Single(e => e.Name.LocalName == "Expander");
-        Assert.Equal("True", group.Attribute("IsExpanded")?.Value);
+        Assert.Equal("False", group.Attribute("IsExpanded")?.Value);
         Assert.Equal("{Binding Excluded.Count, Converter={StaticResource CountToVis}}", group.Attribute("Visibility")?.Value);
         Assert.DoesNotContain(group.Descendants(), e => e.Attribute("Command") is not null || e.Attribute("IsChecked") is not null);
         Assert.Contains(excluded.Descendants(), e => e.Attribute("Text")?.Value == "{Binding}" && e.Attribute("TextWrapping")?.Value == "Wrap");

@@ -53,7 +53,7 @@ public sealed class StrategyCardReadingTests
     public void OnlyVisibleUncertaintyAndActualWarningsAddReadingStops()
     {
         var tag = Find(Facts, "Visibility", "{Binding ShowEvidence, Converter={StaticResource BoolToVis}}");
-        var effect = Find(tag, "Text", "{Binding EvidenceText, StringFormat='Эффект: {0}'}");
+        var effect = Find(tag, "Text", "{Binding EvidenceText, StringFormat='Доказательность: {0}'}");
         var notes = Find(Facts, "ItemsSource", "{Binding Notes}");
         var note = Find(notes, "Text", "{Binding}");
         Assert.Equal("Continue", (string?)notes.Attribute("KeyboardNavigation.TabNavigation"));

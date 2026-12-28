@@ -31,17 +31,24 @@ public sealed class StrategyScopeTests : IDisposable
         Assert.Equal(page.Plan!.Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix.Id),
                      page.SelectedFixes().Select(f => f.Id));
         Assert.All(page.OptionalFixes, f => Assert.False(f.IsSelected));
+        Assert.Equal(0, page.SelectedOptionalCount);
         Assert.DoesNotContain(page.Fixes, item => item.IsAb);
         Assert.Contains(page.AbFixes, f => f.Id == FixIds.HagsAb);
         var bcd = page.OptionalFixes.Single(f => f.Id == FixIds.BcdTimersReset);
+        var changed = new List<string?>();
+        page.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
         bcd.IsSelected = true;
+        Assert.Equal(1, page.SelectedOptionalCount);
+        Assert.Contains(nameof(StrategyViewModel.SelectedOptionalCount), changed);
         main.Navigate(main.Home);
         main.NavigateToCommand.Execute(main.Nav[2]);
         Assert.Contains(page.SelectedFixes(), f => f.Id == bcd.Id);
+        Assert.Equal(1, page.SelectedOptionalCount);
 
         svc.Settings.ExcludedFixIds.Add(bcd.Id);
         main.NavigateToCommand.Execute(main.Nav[2]);
         Assert.DoesNotContain(page.Fixes, f => f.Id == bcd.Id);
+        Assert.Equal(0, page.SelectedOptionalCount);
         Assert.Contains(page.Excluded, note => note.Contains("исключено в настройках"));
     }
 

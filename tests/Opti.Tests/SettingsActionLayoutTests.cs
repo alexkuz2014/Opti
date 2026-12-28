@@ -86,6 +86,36 @@ public sealed class SettingsActionLayoutTests
     }
 
     [Fact]
+    public void MonitoringOnboardingUsesCurrentActionsAndKeepsNetworkPolicyExplicit()
+    {
+        var intro = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value.StartsWith("«Ускорить» наблюдает", StringComparison.Ordinal) == true);
+        var introduction = intro.Attribute("Text")!.Value;
+        Assert.Contains("5 минут", introduction);
+        Assert.Contains("«Наблюдать дольше» — 20, 30 или 60 минут", introduction);
+        Assert.Contains("Наблюдение и проверка после него не меняют настройки ПК", introduction);
+        Assert.Contains("«Проверить настройки» — отдельный отчёт без изменений", introduction);
+        Assert.Contains("Сохранение параметров здесь не запускает проверку", introduction);
+        var measurement = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value.StartsWith("Отдельная команда «Оптимизировать ПК»", StringComparison.Ordinal) == true);
+        Assert.Contains("без дополнительного подтверждения после успешного исходного 3D-замера", measurement.Attribute("Text")!.Value);
+        var heading = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value == "Сетевые тесты при отдельной проверке");
+        var scope = heading.ElementsAfterSelf().First().Attribute("Text")!.Value;
+        Assert.Contains("После сохранения", scope);
+        Assert.Contains("«Проверить настройки», повторного анализа и «Оптимизировать ПК»", scope);
+        Assert.Contains("«Ускорить», длительное наблюдение и автоматическая проверка после них не запускают активные сетевые тесты", scope);
+        var network = Bound("IsChecked", "NetworkCheckInAnalysis");
+        Assert.Equal("Проверять сеть при отдельной проверке настроек", network.Attribute("AutomationProperties.Name")?.Value);
+        Assert.Equal("Проверять сеть при отдельной проверке настроек", network.Element(network.Name.Namespace + "TextBlock")!.Attribute("Text")?.Value);
+        var help = network.Attribute("AutomationProperties.HelpText")!.Value;
+        Assert.Contains("«Проверить настройки», повторном анализе и «Оптимизировать ПК»", help);
+        Assert.Contains("Наблюдение и проверка после него не используют эти тесты", help);
+        Assert.Contains("Не влияет на поиск обновлений", help);
+        var allLabels = string.Join(" ", View.Descendants().Attributes().Select(a => a.Value));
+        Assert.DoesNotContain("«Только проверить»", allLabels);
+        Assert.DoesNotContain("обоих режимах на главной", allLabels);
+        Assert.DoesNotContain("обеих кнопок на главной", allLabels);
+    }
+
+    [Fact]
     public void FirstRunHelpIsReadOnlyAndAvailableWithoutTheUpdateChannel()
     {
         var heading = View.Descendants().Single(e => e.Attribute("Text")?.Value == "Справка: первый запуск");

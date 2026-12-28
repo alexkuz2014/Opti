@@ -7,11 +7,11 @@ namespace Opti.Workflow.Reports;
 /// <summary>Explicit local report publication. Uses only our generated static HTML, never replaces an existing file.</summary>
 public static class MonitoringHtmlFile
 {
-    public static string Save(string reportsDirectory, MonitoringResult observation, ReliabilityResult? reliability = null, MonitoringFindingsCounts? findings = null, ProcessMemorySnapshot? browserMemory = null)
+    public static string Save(string reportsDirectory, MonitoringResult observation, ReliabilityResult? reliability = null, MonitoringFindingsCounts? findings = null, ProcessMemorySnapshot? browserMemory = null, MonitoringPostActionReport? postAction = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reportsDirectory);
         ArgumentNullException.ThrowIfNull(observation);
-        var bytes = new UTF8Encoding(false, true).GetBytes(MonitoringHtmlReport.Build(observation, reliability, findings, browserMemory: browserMemory));
+        var bytes = new UTF8Encoding(false, true).GetBytes(MonitoringHtmlReport.Build(observation, reliability, findings, browserMemory: browserMemory, postAction: postAction));
         if (bytes.Length is 0 or > 64 * 1024) throw new InvalidDataException("Invalid report size.");
         if (!Path.IsPathFullyQualified(reportsDirectory)) throw new IOException("Local report directory required.");
         var root = Path.GetFullPath(reportsDirectory);

@@ -52,7 +52,8 @@ public sealed class ApplyStatusAccessTests
         Assert.Equal("{Binding Title}", (string?)row.Attribute("AutomationProperties.Name"));
         Assert.Equal("{Binding Status}", (string?)row.Attribute("AutomationProperties.ItemStatus"));
         var status = Match(Page, "Text", "{Binding Status}");
-        Assert.Equal("{Binding Color, Converter={StaticResource ToneToSoft}}", (string?)status.Attribute("Background"));
+        Assert.Null(status.Attribute("Background"));
+        Assert.Equal("{StaticResource Body}", (string?)status.Attribute("Style"));
         Assert.Equal("Wrap", (string?)status.Attribute("TextWrapping"));
         Assert.DoesNotContain(checks.AncestorsAndSelf(), e => e.Attribute("Visibility") is not null || e.Attribute("IsEnabled") is not null);
     }

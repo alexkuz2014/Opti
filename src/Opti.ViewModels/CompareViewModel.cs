@@ -80,7 +80,10 @@ public sealed partial class CompareViewModel : PageViewModel
             && s.Before.Count > 0 && s.After.Count > 0)
             outcome = m.Services.Workflow.Compare(s);
         if (outcome is not null)
+        {
+            m.QuickMonitor.CaptureReviewedCompare(s, outcome);
             return new CompareViewModel(m, s, outcome.Result, outcome.Message, outcome.Recommendation, null);
+        }
 
         var result = TuneWorkflow.CompareMeasurements(s);
         var (message, recommendation) = result.Overall switch
@@ -305,6 +308,8 @@ public sealed partial class CompareViewModel : PageViewModel
                 return;
             }
 
+            if (result.Status == CompareRollbackStatus.Completed && result.Report is { } actualRollback)
+                Main.QuickMonitor.CaptureReviewedRollback(_session, actualRollback);
             try { LoadFixes(); }
             catch { Main.ShowMessage("Не удалось обновить журнал. Проверьте итог в «Истории».", error: true); return; }
             if (fixId is null)

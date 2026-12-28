@@ -31,6 +31,26 @@ constexpr ULONG trace_mode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PRO
 constexpr USHORT marker_id = 1;
 constexpr ULONGLONG marker_keyword = 1;
 
+// Diagnostic only. Fixed labels and numeric statuses/counts/boolean masks, never raw GUIDs,
+// names, paths, PIDs, addresses, payload, environment, handles or another session's data.
+// One synchronous WriteFile per bounded JSON line to the wrapper's own redirected file.
+const char* receipt_role="controller";
+const char* receipt_phase="main";
+bool receipt_sink_ok() {
+    const HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);
+    return output && output!=INVALID_HANDLE_VALUE && GetFileType(output)==FILE_TYPE_DISK;
+}
+void receipt(const char* step,ULONG status=0,ULONG a=0,ULONG b=0,ULONG c=0,ULONG d=0,ULONG e=0,ULONG f=0) noexcept {
+    char line[384]{};
+    const int size=std::snprintf(line,sizeof(line),
+        "{\"kind\":\"opti-owned-etw-v1\",\"role\":\"%s\",\"phase\":\"%s\","
+        "\"step\":\"%s\",\"status\":%lu,\"a\":%lu,\"b\":%lu,\"c\":%lu,\"d\":%lu,\"e\":%lu,\"f\":%lu}\n",
+        receipt_role,receipt_phase,step,status,a,b,c,d,e,f);
+    if(size<=0 || static_cast<std::size_t>(size)>=sizeof(line) || !receipt_sink_ok())return;
+    DWORD written{};
+    // Diagnostics do not alter trace ownership/cleanup on a failed output write. Wrapper rejects absent/incomplete receipt.
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line,static_cast<DWORD>(size),&written,nullptr);
+}
 bool guid_equal(const GUID& a, const GUID& b) { return !!IsEqualGUID(a,b); }
 bool is_denied(ULONG r) { return r == ERROR_ACCESS_DENIED || r == ERROR_PRIVILEGE_NOT_HELD || r == ERROR_NOT_SUPPORTED; }
 bool env_equals(const wchar_t* name, const wchar_t* expected) {
@@ -92,13 +112,18 @@ class OwnedSession {
     TRACEHANDLE handle_{};
     bool owned_{};
     bool stop_attempted_{};
+    ULONG identity_mask(const Properties& q) const {
+        const bool terminated=std::wmemchr(q.logger,L'\0',_countof(q.logger))!=nullptr;
+        return (guid_equal(q.p.Wnode.Guid,id_)?1u:0u) |
+               (q.p.LoggerNameOffset==offsetof(Properties,logger)?2u:0u) |
+               (terminated?4u:0u) | (terminated&&name_==q.logger?8u:0u) |
+               (q.p.EnableFlags==0?16u:0u) | ((q.p.LogFileMode & EVENT_TRACE_REAL_TIME_MODE)!=0?32u:0u) |
+               ((q.p.LogFileMode & ~trace_mode)==0?64u:0u);
+    }
     bool identity(const Properties& q) const {
-        return guid_equal(q.p.Wnode.Guid,id_) &&
-               q.p.LoggerNameOffset==offsetof(Properties,logger) &&
-               std::wmemchr(q.logger,L'\0',_countof(q.logger))!=nullptr &&
-               name_==q.logger && q.p.EnableFlags==0 &&
-               (q.p.LogFileMode & EVENT_TRACE_REAL_TIME_MODE)!=0 &&
-               (q.p.LogFileMode & ~trace_mode)==0;
+        // Exactly the previous seven predicates. The mask is only failure visibility.
+        // Keep guid_equal(q.p.Wnode.Guid,id_) as an explicit required predicate.
+        return guid_equal(q.p.Wnode.Guid,id_) && identity_mask(q)==127u;
     }
 public:
     OwnedSession(const GUID& id,const wchar_t* role):id_(id),name_(L"Opti.NativeSmoke."+std::wstring(role)+L"."+guid_text(id)){}
@@ -114,13 +139,12 @@ public:
         // Only a positively successful StartTrace owns a handle. ERROR_ALREADY_EXISTS
         // never opens/queries/adopts/stops the colliding logger.
         const ULONG code=StartTraceW(&h,name(),&p.p);
-        if(code!=ERROR_SUCCESS || h==0) {
-            std::printf("StartTrace status=%lu; no owned handle\n",code);
-            return code==ERROR_SUCCESS ? ERROR_INVALID_HANDLE : code;
-        }
+        receipt("trace-start",code,h!=0?1u:0u,guid_equal(p.p.Wnode.Guid,id_)?1u:0u);
+        if(code!=ERROR_SUCCESS || h==0) return code==ERROR_SUCCESS ? ERROR_INVALID_HANDLE : code;
         handle_=h; owned_=true;
         Properties q(id_,false);
         if(!guid_equal(p.p.Wnode.Guid,id_) || !query(q)) return ERROR_INVALID_DATA;
+        receipt("trace-buffers",0,q.p.BufferSize,q.p.MaximumBuffers,q.p.NumberOfBuffers);
         if(q.p.BufferSize>64 || q.p.MaximumBuffers>64 || q.p.NumberOfBuffers>64) return ERROR_INVALID_DATA;
         return ERROR_SUCCESS;
     }
@@ -129,8 +153,8 @@ public:
         // Handle-only, with exact GUID and name checked from the native receipt.
         const ULONG code=ControlTraceW(handle_,nullptr,&q.p,EVENT_TRACE_CONTROL_QUERY);
         const bool ok=code==ERROR_SUCCESS && identity(q);
-        std::printf("Query status=%lu exact=%d; eventLoss=%lu realTimeLoss=%lu logLoss=%lu\n",
-                    code,ok?1:0,q.p.EventsLost,q.p.RealTimeBuffersLost,q.p.LogBuffersLost);
+        receipt("trace-query",code,code==ERROR_SUCCESS?identity_mask(q):0u,
+                q.p.EventsLost,q.p.RealTimeBuffersLost,q.p.LogBuffersLost,q.p.LogFileMode,ok?1u:0u);
         return ok;
     }
     bool inspect() const {Properties q(id_,false);return query(q);}
@@ -142,20 +166,20 @@ public:
         if(!before_exact) {
             // Do not stop a possibly changed handle, even on cleanup. The disposable CI
             // runner must be discarded after an unconfirmed lifecycle.
-            std::puts("Stop withheld: exact own query unconfirmed");
+            receipt("trace-stop-withheld",ERROR_INVALID_DATA);
             return false;
         }
         Properties after(id_,false);
         const ULONG code=ControlTraceW(handle_,nullptr,&after.p,EVENT_TRACE_CONTROL_STOP);
         owned_=false; // never retry an ambiguous native stop or switch to name
         const bool exact=code==ERROR_SUCCESS && identity(after);
-        std::printf("Stop status=%lu exact=%d; eventLoss=%lu realTimeLoss=%lu logLoss=%lu\n",
-                    code,exact?1:0,after.p.EventsLost,after.p.RealTimeBuffersLost,after.p.LogBuffersLost);
+        receipt("trace-stop",code,code==ERROR_SUCCESS?identity_mask(after):0u,
+                after.p.EventsLost,after.p.RealTimeBuffersLost,after.p.LogBuffersLost,after.p.LogFileMode,exact?1u:0u);
         return exact && before.p.EventsLost==0 && before.p.RealTimeBuffersLost==0 && before.p.LogBuffersLost==0 &&
                after.p.EventsLost==0 && after.p.RealTimeBuffersLost==0 && after.p.LogBuffersLost==0;
     }
     ~OwnedSession() {
-        if(owned_ && !stop_attempted_ && !stop()) std::puts("Cleanup unconfirmed; disposable runner required");
+        if(owned_ && !stop_attempted_ && !stop()) receipt("trace-cleanup-unconfirmed",ERROR_INVALID_DATA);
     }
 };
 
@@ -166,12 +190,23 @@ struct Child {
     bool start(const wchar_t* mode,const GUID& provider,const GUID& nonce) {
         SECURITY_ATTRIBUTES sa{static_cast<DWORD>(sizeof(sa)),nullptr,TRUE};
         ready.value=CreateEventW(&sa,FALSE,FALSE,nullptr);
+        if(!ready.valid()){receipt("child-events-failed",GetLastError(),1);return false;}
         go.value=CreateEventW(&sa,FALSE,FALSE,nullptr);
+        if(!go.valid()){receipt("child-events-failed",GetLastError(),2);return false;}
         finish.value=CreateEventW(&sa,TRUE,FALSE,nullptr);
-        if(!ready.valid() || !go.valid() || !finish.valid()) return false;
+        if(!finish.valid()){receipt("child-events-failed",GetLastError(),3);return false;}
+        // Explicitly pass only the three existing control events plus the wrapper's own
+        // redirected output and an inert NUL stdin. No ambient handle inheritance.
+        Handle child_output,child_input;
+        const HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);
+        if(!receipt_sink_ok() || !DuplicateHandle(GetCurrentProcess(),output,GetCurrentProcess(),&child_output.value,
+            0,TRUE,DUPLICATE_SAME_ACCESS)) {receipt("child-output-failed",GetLastError());return false;}
+        child_input.value=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            &sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(!child_input.valid()) {receipt("child-input-failed",GetLastError());return false;}
         std::wstring exe(32768,L'\0');
         const DWORD size=GetModuleFileNameW(nullptr,exe.data(),static_cast<DWORD>(exe.size()));
-        if(!size || size>=exe.size()) return false;
+        if(!size || size>=exe.size()) {receipt("child-exe-failed",GetLastError());return false;}
         exe.resize(size);
         auto htext=[](HANDLE h){return std::to_wstring(reinterpret_cast<uintptr_t>(h));};
         // Only our own just-launched executable, no shell, user path, arguments, or privileges.
@@ -179,22 +214,31 @@ struct Child {
                          L" "+htext(ready.value)+L" "+htext(go.value)+L" "+htext(finish.value);
         SIZE_T bytes{};
         InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
-        if(!bytes) return false;
+        if(!bytes) {receipt("child-attributes-size-failed",GetLastError());return false;}
         auto list=static_cast<PPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,bytes));
-        if(!list) return false;
-        if(!InitializeProcThreadAttributeList(list,1,0,&bytes)) {HeapFree(GetProcessHeap(),0,list);return false;}
-        HANDLE allow[3]{ready.value,go.value,finish.value};
+        if(!list) {receipt("child-attributes-alloc-failed",ERROR_NOT_ENOUGH_MEMORY);return false;}
+        if(!InitializeProcThreadAttributeList(list,1,0,&bytes)) {
+            const auto code=GetLastError();HeapFree(GetProcessHeap(),0,list);receipt("child-attributes-init-failed",code);return false;
+        }
+        HANDLE allow[5]{ready.value,go.value,finish.value,child_output.value,child_input.value};
         STARTUPINFOEXW si{};si.StartupInfo.cb=static_cast<DWORD>(sizeof(si));si.lpAttributeList=list;
+        si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdOutput=child_output.value;si.StartupInfo.hStdError=child_output.value;
+        si.StartupInfo.hStdInput=child_input.value;
         const BOOL listed=UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,allow,sizeof(allow),nullptr,nullptr);
         PROCESS_INFORMATION pi{};
         const BOOL launched=listed && CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,
             EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,nullptr,&si.StartupInfo,&pi);
+        const ULONG launch_status=launched?ERROR_SUCCESS:GetLastError();
         DeleteProcThreadAttributeList(list);HeapFree(GetProcessHeap(),0,list);
+        receipt("child-launch",launch_status,listed?1u:0u,launched?1u:0u);
         if(!launched) return false;
         process.value=pi.hProcess;initialThread.value=pi.hThread;pid=pi.dwProcessId;
         FILETIME exit{},kernel{},user{};
-        return pid!=0 && GetProcessId(process.value)==pid &&
+        const bool identity=pid!=0 && GetProcessId(process.value)==pid &&
                GetProcessTimes(process.value,&creation,&exit,&kernel,&user);
+        receipt("child-identity",identity?ERROR_SUCCESS:ERROR_INVALID_DATA,identity?1u:0u);
+        return identity;
     }
     bool alive() const {
         FILETIME c{},e{},k{},u{};
@@ -205,12 +249,22 @@ struct Child {
     bool wait_ready() const {
         if(!process.valid()||!ready.valid())return false;
         HANDLE handles[]{ready.value,process.value};
-        return WaitForMultipleObjects(2,handles,FALSE,ready_timeout)==WAIT_OBJECT_0 && alive();
+        const DWORD wait=WaitForMultipleObjects(2,handles,FALSE,ready_timeout);
+        const ULONG error=wait==WAIT_FAILED?GetLastError():ERROR_SUCCESS;
+        const bool ok=wait==WAIT_OBJECT_0 && alive();
+        receipt("child-ready-wait",wait,ok?1u:0u,error);
+        return ok;
     }
     int wait_exit(DWORD ms) const {
-        if(!process.valid() || WaitForSingleObject(process.value,ms)!=WAIT_OBJECT_0) return fail;
+        if(!process.valid()){receipt("child-exit-no-handle",ERROR_INVALID_HANDLE);return fail;}
+        const DWORD wait=WaitForSingleObject(process.value,ms);
+        const ULONG error=wait==WAIT_FAILED?GetLastError():ERROR_SUCCESS;
+        receipt("child-exit-wait",wait,error);
+        if(wait!=WAIT_OBJECT_0)return fail;
         DWORD code{};
-        return GetExitCodeProcess(process.value,&code)?static_cast<int>(code):fail;
+        const bool read=GetExitCodeProcess(process.value,&code)!=FALSE;
+        receipt("child-exit",read?code:GetLastError(),read?1u:0u);
+        return read?static_cast<int>(code):fail;
     }
     void request_finish() const {if(finish.valid()) SetEvent(finish.value);}
     ~Child(){request_finish();} // child has separate finite waits, no TerminateProcess or PID-based kill
@@ -230,31 +284,44 @@ bool decode_guid(const wchar_t* arg,GUID& value) {
 int marker_child(const GUID& provider,const GUID& nonce,HANDLE ready,HANDLE go,HANDLE finish) {
     REGHANDLE registration{};
     const ULONG registered=EventRegister(&provider,nullptr,nullptr,&registration);
+    receipt("provider-register",registered);
     if(registered!=ERROR_SUCCESS) return is_denied(registered)?unavailable:fail;
     bool ok=SetEvent(ready)!=FALSE;
     HANDLE waits[]{finish,go};
     const DWORD first=ok?WaitForMultipleObjects(2,waits,FALSE,20000):WAIT_FAILED;
+    receipt("marker-child-wait",first,ok?1u:0u);
     if(first==WAIT_OBJECT_0+1) {
         EVENT_DESCRIPTOR desc{};
         desc.Id=marker_id;desc.Level=TRACE_LEVEL_INFORMATION;desc.Keyword=marker_keyword;
         EVENT_DATA_DESCRIPTOR data{};
         EventDataDescCreate(&data,&nonce,static_cast<ULONG>(sizeof(nonce)));
-        ok=EventWrite(registration,&desc,1,&data)==ERROR_SUCCESS &&
-           WaitForSingleObject(finish,30000)==WAIT_OBJECT_0;
+        // EventEnabled is a best-effort diagnostic about this registered own provider only;
+        // it does not gate the same single write or prove delivery.
+        const bool event_enabled=EventEnabled(registration,&desc)!=FALSE;
+        const ULONG wrote=EventWrite(registration,&desc,1,&data);
+        receipt("provider-write",wrote,event_enabled?1u:0u);
+        const DWORD finish_wait=wrote==ERROR_SUCCESS?WaitForSingleObject(finish,30000):WAIT_FAILED;
+        receipt("marker-finish-wait",finish_wait);
+        ok=wrote==ERROR_SUCCESS && finish_wait==WAIT_OBJECT_0;
     } else ok=first==WAIT_OBJECT_0; // explicit cancellation before marker
-    return EventUnregister(registration)==ERROR_SUCCESS && ok ? 0 : fail;
+    const ULONG unregistered=EventUnregister(registration);
+    receipt("provider-unregister",unregistered,ok?1u:0u);
+    return unregistered==ERROR_SUCCESS && ok ? 0 : fail;
 }
 int sentinel_child(const GUID& session,HANDLE ready,HANDLE go,HANDLE finish) {
     // Separate process owns a separate ephemeral test logger; parent never receives its
     // control handle or stops it. No provider is enabled on this sentinel.
     OwnedSession sentinel(session,L"Sentinel");
     const ULONG started=sentinel.start();
+    receipt("sentinel-start-result",started,sentinel.owned()?1u:0u);
     if(started!=ERROR_SUCCESS) return !sentinel.owned()&&is_denied(started)?unavailable:fail;
     bool ok=SetEvent(ready)!=FALSE;
     HANDLE waits[]{finish,go};
     const DWORD choice=ok?WaitForMultipleObjects(2,waits,FALSE,70000):WAIT_FAILED;
+    receipt("sentinel-child-wait",choice,ok?1u:0u);
     ok=(choice==WAIT_OBJECT_0+1 || choice==WAIT_OBJECT_0) && sentinel.inspect();
     const bool stopped=sentinel.stop();
+    receipt("sentinel-child-result",ok&&stopped?0u:2u,ok?1u:0u,stopped?1u:0u);
     return ok&&stopped?0:fail;
 }
 
@@ -308,7 +375,7 @@ public:
         work_=std::make_unique<ProcessWork>();
         work_->callback=std::make_unique<ReaderContext>();
         auto& c=*work_->callback;
-        if(!c.marker.valid())return false;
+        if(!c.marker.valid()){receipt("reader-marker-event-failed",GetLastError());return false;}
         c.provider=provider;c.nonce=nonce;c.pid=pid;
         work_->name=own.name();
         auto& log=work_->log;
@@ -317,40 +384,48 @@ public:
         log.EventRecordCallback=on_record;
         log.Context=&c;
         const TRACEHANDLE handle=OpenTraceW(&log);
-        if(handle==INVALID_PROCESSTRACE_HANDLE || handle==0) return false;
+        const bool opened=handle!=INVALID_PROCESSTRACE_HANDLE && handle!=0;
+        receipt("reader-open",opened?ERROR_SUCCESS:GetLastError(),opened?1u:0u);
+        if(!opened) return false;
         work_->handle=handle;open_=true;
         if(!own.inspect()) {close_without_worker();return false;}
         worker_.value=CreateThread(nullptr,0,process_worker,work_.get(),0,nullptr);
+        receipt("reader-thread",worker_.valid()?ERROR_SUCCESS:GetLastError(),worker_.valid()?1u:0u);
         if(!worker_.valid()){close_without_worker();return false;}
         return true;
     }
     void close_without_worker() {
         if(open_&&!closed_&&work_) {
             const ULONG r=CloseTrace(work_->handle);closed_=true;
-            std::printf("Close without worker status=%lu\n",r);
+            receipt("reader-close-no-worker",r);
         }
     }
     HANDLE marker() const {return work_->callback->marker.value;}
     void freeze() {if(work_&&work_->callback)work_->callback->accepting=false;}
     bool drain() {
         if(!open_)return false;
+        receipt("reader-thread",worker_.valid()?ERROR_SUCCESS:GetLastError(),worker_.valid()?1u:0u);
         if(!worker_.valid()){close_without_worker();return false;}
         freeze();
-        bool normal=WaitForSingleObject(worker_.value,drain_timeout)==WAIT_OBJECT_0;
+        const DWORD first_wait=WaitForSingleObject(worker_.value,drain_timeout);
+        bool normal=first_wait==WAIT_OBJECT_0;
+        receipt("reader-initial-drain-wait",first_wait,normal?1u:0u);
         ULONG result=ERROR_INVALID_HANDLE;
         if(!closed_) {
             result=CloseTrace(work_->handle);closed_=true; // exact processing handle, never control handle
         }
-        bool drained=normal||WaitForSingleObject(worker_.value,drain_timeout)==WAIT_OBJECT_0;
+        receipt("reader-close",result);
+        const DWORD second_wait=normal?WAIT_OBJECT_0:WaitForSingleObject(worker_.value,drain_timeout);
+        bool drained=normal||second_wait==WAIT_OBJECT_0;
+        receipt("reader-final-drain-wait",second_wait,drained?1u:0u);
         if(!drained) {
             // No thread termination, no use-after-free: hold callback/handle storage until
             // isolated process exit. Never claim these queued native callbacks are drained.
             work_.release();
-            std::puts("Processing drain timeout; lifecycle incomplete");
+            receipt("reader-drain-unconfirmed",ERROR_TIMEOUT);
             return false;
         }
-        std::printf("Processing status=%lu close status=%lu; normal drain=%d\n",
-                    work_->status.load(),result,normal?1:0);
+        receipt("reader-terminal",work_->status.load(),result,normal?1u:0u);
         // ClosePending is documented as accepted but not completed; an interrupted wait
         // never constitutes complete normal-drain proof. Reject even if it later returns.
         return normal && result==ERROR_SUCCESS && work_->status.load()==ERROR_SUCCESS;
@@ -359,13 +434,13 @@ public:
         if(!work_||!work_->callback)return false;
         auto& c=*work_->callback;
         const unsigned good=c.good.load(),bad=c.bad.load(),late=c.late.load();
-        std::printf("Fixture marker count=%u invalid=%u late=%u\n",good,bad,late);
+        receipt("reader-counts",0,good,bad,late,cancelled?1u:0u);
         return good==(cancelled?0u:1u)&&bad==0&&late==0;
     }
     ~Reader() {
         if(open_&&!closed_) {
             if(worker_.valid()){freeze();const ULONG code=CloseTrace(work_->handle);closed_=true;
-                std::printf("Emergency processing close status=%lu\n",code);
+                receipt("reader-emergency-close",code);
                 if(WaitForSingleObject(worker_.value,drain_timeout)!=WAIT_OBJECT_0) work_.release();
             }else close_without_worker();
         }
@@ -373,9 +448,12 @@ public:
 };
 
 int phase(bool cancelled) {
+    receipt_phase=cancelled?"cancel":"marker";
+    receipt("phase-begin");
     const GUID session=random_guid(),provider=random_guid(),nonce=random_guid();
     OwnedSession own(session,cancelled?L"Cancel":L"Marker");
     const ULONG started=own.start();
+    receipt("phase-start-result",started,own.owned()?1u:0u);
     if(started!=ERROR_SUCCESS) return !own.owned()&&is_denied(started)?unavailable:fail;
     Child child; Reader reader;
     bool ok=child.start(L"--owned-marker-child",provider,nonce)&&child.wait_ready();
@@ -390,10 +468,11 @@ int phase(bool cancelled) {
         parameters.SourceId=own.id();parameters.EnableFilterDesc=&filter;parameters.FilterDescCount=1;
         enabled=EnableTraceEx2(own.control(),&provider,EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                                 TRACE_LEVEL_INFORMATION,marker_keyword,0,2000,&parameters);
-        std::printf("Enable own provider status=%lu\n",enabled);
+        receipt("provider-enable",enabled);
         ok=enabled==ERROR_SUCCESS;
     }else ok=false;
     const bool reader_open=ok&&child.alive()&&reader.open(own,provider,nonce,child.pid);
+    receipt("phase-reader-ready",enabled,ok?1u:0u,reader_open?1u:0u);
     ok=ok&&reader_open;
     bool child_done=false;
     int child_status=fail;
@@ -409,7 +488,9 @@ int phase(bool cancelled) {
         ok=child.alive()&&SetEvent(child.go.value)!=FALSE;
         if(ok) {
             HANDLE waits[]{reader.marker(),child.process.value};
-            ok=WaitForMultipleObjects(2,waits,FALSE,marker_timeout)==WAIT_OBJECT_0&&child.alive();
+            const DWORD wait=WaitForMultipleObjects(2,waits,FALSE,marker_timeout);
+            ok=wait==WAIT_OBJECT_0&&child.alive();
+            receipt("phase-marker-wait",wait,ok?1u:0u);
         }
         reader.freeze();
     }
@@ -418,6 +499,8 @@ int phase(bool cancelled) {
     const bool drained=reader_open&&reader.drain();
     const bool counts=reader_open&&reader.counts(cancelled);
     if(!child_done){child.request_finish();child_status=child.wait_exit(ready_timeout);child_done=child_status==0;}
+    receipt("phase-result",ok&&stopped&&drained&&counts&&child_done?0u:2u,
+            ok?1u:0u,stopped?1u:0u,drained?1u:0u,counts?1u:0u,child_done?1u:0u,static_cast<ULONG>(child_status));
     if(ok&&stopped&&drained&&counts&&child_done) return 0;
     if(stopped&&!reader_open&&((is_denied(enabled)&&child_done)||child_status==unavailable))return unavailable;
     return fail;
@@ -483,10 +566,10 @@ int describe_dxgi_manifest_only() {
            info->DecodingSource!=DecodingSourceXMLFile || info->PropertyCount>max_properties ||
            info->TopLevelPropertyCount>info->PropertyCount ||
            info->PropertyCount>(metadata_size-offsetof(TRACE_EVENT_INFO,EventPropertyInfoArray))/sizeof(EVENT_PROPERTY_INFO))return fail;
-        std::printf("DXGI manifest event=%u version=%u channel=%u level=%u opcode=%u task=%u keyword=0x%llx properties=%lu topLevel=%lu\n",
+        std::printf("DXGI manifest event=%u version=%u channel=%u level=%u opcode=%u task=%u keyword=0x%llx properties=%lu topLevel=%lu templateFlags=%lu\n",
             static_cast<unsigned>(event.Id), static_cast<unsigned>(event.Version), static_cast<unsigned>(event.Channel),
             static_cast<unsigned>(event.Level), static_cast<unsigned>(event.Opcode), static_cast<unsigned>(event.Task),
-            static_cast<unsigned long long>(event.Keyword),info->PropertyCount,info->TopLevelPropertyCount);
+            static_cast<unsigned long long>(event.Keyword),info->PropertyCount,info->TopLevelPropertyCount,static_cast<ULONG>(info->Flags));
         for(ULONG k=0;k<info->PropertyCount;++k) {
             const auto& property=info->EventPropertyInfoArray[k];
             if(!print_field_name(buffer,metadata_size,property.NameOffset))return fail;
@@ -499,8 +582,10 @@ int describe_dxgi_manifest_only() {
                 if(first>info->PropertyCount || n>info->PropertyCount-first)return fail;
                 std::printf(" flags=%lu structStart=%lu members=%lu\n",static_cast<ULONG>(property.Flags),first,n);
             } else {
-                std::printf(" flags=%lu inputType=%u outputType=%u\n",static_cast<ULONG>(property.Flags),
-                    static_cast<unsigned>(property.nonStructType.InType),static_cast<unsigned>(property.nonStructType.OutType));
+                std::printf(" flags=%lu inputType=%u outputType=%u countOrIndex=%u lengthOrIndex=%u mapPresent=%u\n",
+                    static_cast<ULONG>(property.Flags),static_cast<unsigned>(property.nonStructType.InType),
+                    static_cast<unsigned>(property.nonStructType.OutType),static_cast<unsigned>(property.count),
+                    static_cast<unsigned>(property.length),property.nonStructType.MapNameOffset?1u:0u);
             }
         }
     }
@@ -510,6 +595,8 @@ int describe_dxgi_manifest_only() {
 }
 
 int run_smoke() {
+    receipt_phase="sentinel";
+    receipt("run-begin");
     Child sentinel;
     const bool launched=sentinel.start(L"--owned-sentinel-child",random_guid(),random_guid());
     if(!launched)return fail;
@@ -519,36 +606,49 @@ int run_smoke() {
     }
     const int first=phase(false);
     const int second=first==0?phase(true):first;
+    receipt_phase="sentinel";
+    receipt("primary-exits",static_cast<ULONG>(first),static_cast<ULONG>(second));
     // Sentinel runs in its own child process, queries its own logger after primary
     // sessions stop and closes exclusively its own handle. No external logger lookup.
     const bool checked=sentinel.alive()&&SetEvent(sentinel.go.value)!=FALSE;
     if(!checked)sentinel.request_finish();
     const int survived=sentinel.wait_exit(ready_timeout);
-    std::printf("Separate test-owned process query after primary stop and its own cleanup: %s\n",
-                checked&&survived==0?"confirmed":"unconfirmed");
+    receipt("sentinel-result",static_cast<ULONG>(survived),checked?1u:0u);
     if(!checked||survived!=0)return fail;
     if(first==unavailable||second==unavailable)return unavailable;
     if(first!=0||second!=0)return fail;
-    std::puts("PASS: isolated custom marker and cancelled/retired target lifecycle only; no native frame or production capability proof.");
+    receipt("owned-fixture-pass");
     return 0;
 }
 } // namespace
 
 int wmain(int argc,wchar_t** argv) {
-    if(!authorized_runner()){std::puts("N/A: explicitly authorized Windows CI runner required");return unavailable;}
+    if(!authorized_runner())return unavailable;
+    if(!receipt_sink_ok())return fail;
     try {
-        if(argc==2&&std::wcscmp(argv[1],L"--owned-session-smoke")==0)return run_smoke();
+        if(argc==2&&std::wcscmp(argv[1],L"--owned-session-smoke")==0){
+            const int code=run_smoke();receipt_phase="main";receipt("run-result",static_cast<ULONG>(code));return code;
+        }
         if(argc==2&&std::wcscmp(argv[1],L"--dxgi-manifest-only")==0)return describe_dxgi_manifest_only();
-        if(argc!=7)return fail;
+        const bool marker_mode=argc>=2&&std::wcscmp(argv[1],L"--owned-marker-child")==0;
+        const bool sentinel_mode=argc>=2&&std::wcscmp(argv[1],L"--owned-sentinel-child")==0;
+        if(marker_mode){receipt_role="marker-child";receipt_phase="child";}
+        if(sentinel_mode){receipt_role="sentinel-child";receipt_phase="sentinel";}
+        if(argc!=7||(!marker_mode&&!sentinel_mode)){receipt("child-args-invalid",ERROR_INVALID_PARAMETER,1);return fail;}
         GUID provider{},nonce{};
-        if(!decode_guid(argv[2],provider)||!decode_guid(argv[3],nonce))return fail;
+        if(!decode_guid(argv[2],provider)||!decode_guid(argv[3],nonce)){receipt("child-args-invalid",ERROR_INVALID_DATA,2);return fail;}
         HANDLE ready=decode_handle(argv[4]),go=decode_handle(argv[5]),finish=decode_handle(argv[6]);
-        if(!ready||!go||!finish||ready==go||go==finish||ready==finish)return fail;
-        if(std::wcscmp(argv[1],L"--owned-marker-child")==0)return marker_child(provider,nonce,ready,go,finish);
-        if(std::wcscmp(argv[1],L"--owned-sentinel-child")==0)return sentinel_child(provider,ready,go,finish);
+        if(!ready||!go||!finish||ready==go||go==finish||ready==finish){receipt("child-args-invalid",ERROR_INVALID_HANDLE,3);return fail;}
+        if(marker_mode){
+            const int code=marker_child(provider,nonce,ready,go,finish);receipt("child-result",static_cast<ULONG>(code));return code;
+        }
+        if(sentinel_mode){
+            const int code=sentinel_child(provider,ready,go,finish);receipt("child-result",static_cast<ULONG>(code));return code;
+        }
         return fail;
     } catch(...) {
-        std::puts("Native smoke failed; discard isolated runner if cleanup is unconfirmed.");
+        receipt("exception-failure",ERROR_INVALID_DATA);
+        if(std::strcmp(receipt_role,"controller")==0){receipt_phase="main";receipt("run-result",fail);}
         return fail;
     }
 }

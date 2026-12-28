@@ -20,7 +20,7 @@
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Настройки" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
                 <TextBlock Style="{StaticResource Secondary}"
-                           Text="«Только проверить» собирает отчёт без изменения настроек ПК. «Оптимизировать ПК» также применяет подходящие изменения. Сохранение настроек не запускает проверку."/>
+                           Text="«Ускорить» наблюдает за ПК 5 минут; «Наблюдать дольше» — 20, 30 или 60 минут. Наблюдение и проверка после него не меняют настройки ПК. «Проверить настройки» — отдельный отчёт без изменений. Сохранение параметров здесь не запускает проверку."/>
 
                 <TextBlock Text="Цель оптимизации ПК по умолчанию" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
                 <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Goals}" SelectedItem="{Binding DefaultGoal}"
@@ -41,7 +41,7 @@
 
                 <TextBlock Text="Замеры" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
                 <TextBlock Style="{StaticResource Secondary}" Margin="0,0,0,12"
-                           Text="Если есть что изменить, «Оптимизировать ПК» использует быстрый 3D-тест: 2 × 20 с до изменений и столько же после. Длительность этого теста не зависит от настроек ручных замеров."/>
+                           Text="Отдельная команда «Оптимизировать ПК» может применить подходящие настройки без дополнительного подтверждения после успешного исходного 3D-замера. Если есть что изменить, тест — 2 × 20 с до изменений и столько же после, независимо от настроек ручных замеров."/>
                 <TextBlock Style="{StaticResource Strong}" Text="Полный тест и ручные замеры" Margin="0,0,0,8"/>
                 <Border Style="{StaticResource Row}">
                     <DockPanel>
@@ -100,7 +100,7 @@
                     <StackPanel Margin="18,4,0,4">
                         <TextBlock Style="{StaticResource Body}" Margin="0,0,0,8" TextWrapping="Wrap"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
-                                   Text="После сохранения отмеченные исправления не попадут в новый план. Даже если отметить всё, «Оптимизировать ПК» может применить игровые твики без дополнительного подтверждения. Для отчёта без изменений выберите «Только проверить»."/>
+                                   Text="После сохранения отмеченные исправления не попадут в новый план. Даже если отметить всё, «Оптимизировать ПК» может применить игровые твики без дополнительного подтверждения. Для отдельного отчёта без изменений выберите «Проверить настройки»."/>
                         <ItemsControl ItemsSource="{Binding ExcludedFixes}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
@@ -114,15 +114,15 @@
                     </StackPanel>
                 </Expander>
 
-                <TextBlock Text="Сетевые тесты при анализе" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
-                <TextBlock Text="Анализ использует новые параметры после сохранения. На поиск обновлений они не влияют."
+                <TextBlock Text="Сетевые тесты при отдельной проверке" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="После сохранения эти параметры действуют для «Проверить настройки», повторного анализа и «Оптимизировать ПК». «Ускорить», длительное наблюдение и автоматическая проверка после них не запускают активные сетевые тесты. Не влияет на поиск обновлений."
                            Style="{StaticResource Secondary}" Margin="0,0,0,10"/>
                 <Border Style="{StaticResource Row}">
                     <StackPanel>
                         <CheckBox IsChecked="{Binding NetworkCheckInAnalysis}" MinWidth="0" FocusVisualStyle="{StaticResource FocusRing}"
-                                  AutomationProperties.Name="Проверять сеть при анализе"
-                                  AutomationProperties.HelpText="Для обеих кнопок на главной. Пинг, проверка DNS и подключение к сервисам. Не влияет на поиск обновлений.">
-                            <TextBlock Text="Проверять сеть в обоих режимах на главной" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                                  AutomationProperties.Name="Проверять сеть при отдельной проверке настроек"
+                                  AutomationProperties.HelpText="Пинг, DNS и подключение к сервисам при «Проверить настройки», повторном анализе и «Оптимизировать ПК». Наблюдение и проверка после него не используют эти тесты. Не влияет на поиск обновлений.">
+                            <TextBlock Text="Проверять сеть при отдельной проверке настроек" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
                         </CheckBox>
                         <StackPanel Margin="28,4,0,0">
                             <TextBlock Text="Пинг до роутера и указанного сервера. Запросы к системному DNS и 1.1.1.1." Style="{StaticResource Caption}"/>

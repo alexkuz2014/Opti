@@ -232,21 +232,53 @@ public sealed partial class ApplyViewModel : PageViewModel
             var s = _session!;
             var selected = PendingIds();
             if (selected.Length == 0) { Main.ShowMessage("Нет записей для отката."); return; }
-            if (!await Main.Services.ConfirmAsync("Откат сессии",
-                $"Откатить изменения этой сессии? Записей для проверки: {selected.Length}. Если значение изменилось вне Opti, программа его пропустит.")) return;
-            if (!IsCurrent || Main.History.IsBusy) return;
-            if (!selected.SequenceEqual(PendingIds()))
-            {
-                Main.ShowMessage("Состав записей изменился. Проверьте журнал перед повторной попыткой.", error: true);
-                return;
-            }
             var wf = Main.Services.Workflow;
-            var r = await Task.Run(() => wf.RollbackSession(s));
+            RollbackReport r;
+            if (s.MonitoringReviewOnly)
+            {
+                // The new guided flow binds rollback to the exact immutable set reviewed by the user,
+                // using the existing compare rollback custody check rather than reselecting at execution.
+                IDisposable? hold = null;
+                try
+                {
+                    var reviewed = await wf.ReviewCompareRollbackAsync(s, null, async selection =>
+                    {
+                        if (!IsCurrent || Main.History.IsBusy || !selected.SequenceEqual(PendingIds()) || selection.Count != selected.Length)
+                            return false;
+                        var agreed = await Main.Services.ConfirmAsync("Откат сессии",
+                            $"Откатить изменения этой сессии? Записей для проверки: {selection.Count}. Если значение изменилось вне Opti, программа его пропустит.");
+                        if (!agreed || !IsCurrent || Main.History.IsBusy) return false;
+                        hold = Main.HoldForApply();
+                        return true;
+                    }, () => IsCurrent && !Main.History.IsBusy);
+                    if (reviewed.Status == CompareRollbackStatus.Cancelled) return;
+                    if (reviewed.Status != CompareRollbackStatus.Completed || reviewed.Report is not { } exactReceipt)
+                    {
+                        Main.ShowMessage("Откат не выполнен: не удалось подтвердить прежний состав записей. Проверьте «Историю».", error: true);
+                        return;
+                    }
+                    r = exactReceipt;
+                }
+                finally { hold?.Dispose(); }
+            }
+            else
+            {
+                if (!await Main.Services.ConfirmAsync("Откат сессии",
+                    $"Откатить изменения этой сессии? Записей для проверки: {selected.Length}. Если значение изменилось вне Opti, программа его пропустит.")) return;
+                if (!IsCurrent || Main.History.IsBusy) return;
+                if (!selected.SequenceEqual(PendingIds()))
+                {
+                    Main.ShowMessage("Состав записей изменился. Проверьте журнал перед повторной попыткой.", error: true);
+                    return;
+                }
+                r = await Task.Run(() => wf.RollbackSession(s));
+            }
 #if DEV
             DevCompletion.Rollback(Main.Services, r);
 #endif
             bool incomplete = PendingIds().Length > 0 || r.Errors.Count > 0 || r.SkippedChangedExternally.Count > 0;
             if (!incomplete && r.Restored.Count + r.SkippedSupersededBy.Count > 0) wf.Close(s);
+            Main.QuickMonitor.CaptureReviewedRollback(s, r);
             Main.ShowMessage((incomplete ? $"Откат не завершён. Осталось записей: {PendingCount}. " : "") + $"Восстановлено настроек: {r.Restored.Count}."
                 + (r.SkippedSupersededBy.Count > 0 ? $" Снято старых записей: {r.SkippedSupersededBy.Count}. Более поздние изменения сохранены." : "")
                 + (r.SkippedChangedExternally.Count > 0 ? $" Значение отличается от записанного. Пропущено записей: {r.SkippedChangedExternally.Count}." : "")

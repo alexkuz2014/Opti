@@ -13,10 +13,10 @@ namespace Opti.ViewModels;
 public sealed record NetworkProbeRow(string Title, string? Address, string Ping, string Jitter, string Loss, bool Compared);
 
 /// <summary>Вывод детектора не означает разрешение применить предложенное исправление.</summary>
-public sealed record AnalysisFix(PlannedFix Plan)
+public sealed record AnalysisFix(PlannedFix Plan, bool ReviewOnly = false)
 {
     public FixInfoItem Info { get; } = new(Plan.Fix);
-    public bool InAutoPlan => AutoFixPolicy.IsUnattended(Plan);
+    public bool InAutoPlan => !ReviewOnly && AutoFixPolicy.IsUnattended(Plan);
     public string Heading => (InAutoPlan ? "В автоплане" : Plan.ApplySeparately ? "Отдельный A/B-тест"
         : "Только по вашему выбору") + ": " + Info.Title;
     public string EvidenceHint => Plan.Fix.Evidence switch
@@ -29,11 +29,11 @@ public sealed record AnalysisFix(PlannedFix Plan)
 
 public sealed class AnalysisFinding
 {
-    public AnalysisFinding(Finding finding, StrategyPlan plan, IReadOnlyDictionary<string, string> titles)
+    public AnalysisFinding(Finding finding, StrategyPlan plan, IReadOnlyDictionary<string, string> titles, bool reviewOnly = false)
     {
         Detail = new FindingItem(finding);
         var ids = finding.FixIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Fixes = plan.Fixes.Where(p => ids.Contains(p.Fix.Id)).Select(p => new AnalysisFix(p)).ToArray();
+        Fixes = plan.Fixes.Where(p => ids.Contains(p.Fix.Id)).Select(p => new AnalysisFix(p, reviewOnly)).ToArray();
         Excluded = plan.Excluded.Where(e => ids.Contains(e.FixId))
             .Select(e => $"Не в плане: {titles.GetValueOrDefault(e.FixId, e.FixId)} — {e.Reason}.").ToArray();
     }
@@ -120,7 +120,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
     [ObservableProperty] private string? _autoFixText;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowPlanActions))] private string? _planNotice;
     public bool ShowPlanActions => PlanNotice is null;
-    public bool CanAutoFix => RecommendedCount > 0 && CanStartPlan();
+    public bool CanAutoFix => _session is { MonitoringReviewOnly: false } && RecommendedCount > 0 && CanStartPlan();
 
     [ObservableProperty] private string? _networkSummary;
     [ObservableProperty] private string? _networkConnection;
@@ -240,6 +240,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
                 ? "Это снимок до применения настроек. Результат смотрите на главной. Для нового плана повторите анализ."
                 : null);
         AutoFixText = PlanNotice is not null ? "Сохранённый отчёт"
+            : s.MonitoringReviewOnly ? "После наблюдения — только просмотр и явное подтверждение исправлений."
             : RecommendedCount == 0 ? "Нет исправлений для автоплана."
             : $"{RecommendedCount} {Plural(RecommendedCount, "исправление", "исправления", "исправлений")} по умолчанию · выбор перед запуском";
         OnPropertyChanged(nameof(CanAutoFix));
@@ -260,13 +261,13 @@ public sealed partial class AnalysisViewModel : PageViewModel
         _excluded = Main.Services.Settings.ExcludedFixIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plan = Main.Services.Workflow.BuildPlan(s);
         var titles = Main.Services.Workflow.Catalog.ToDictionary(f => f.Id, f => f.Title, StringComparer.OrdinalIgnoreCase);
-        _all = s.Findings.Select(f => new AnalysisFinding(f, plan, titles)).ToList();
+        _all = s.Findings.Select(f => new AnalysisFinding(f, plan, titles, s.MonitoringReviewOnly)).ToList();
         CriticalCount = _all.Count(f => f.Finding.Severity == Severity.Critical);
         ImportantCount = _all.Count(f => f.Finding.Severity == Severity.Important);
         AdviceCount = _all.Count(f => f.Finding.Severity == Severity.Advice);
         FixableCount = _all.Count(f => f.InAutoPlan);
         ManualCount = _all.Count(f => f.HasManualSteps);
-        RecommendedCount = plan.Fixes.Count(AutoFixPolicy.IsUnattended);
+        RecommendedCount = s.MonitoringReviewOnly ? 0 : plan.Fixes.Count(AutoFixPolicy.IsUnattended);
         var p = s.Profile!;
         // Класс плана не описывает корпус: ноутбук с одной дискретной картой получает
         // настольную стратегию. А в старых снимках false не подтверждает настольный ПК.

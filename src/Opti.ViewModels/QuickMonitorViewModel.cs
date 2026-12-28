@@ -17,16 +17,22 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     private MonitoringFindingsCounts? _lastFindings;
     private ProcessMemorySnapshot? _lastBrowserMemory;
     private TuneSession? _planSession;
+    private readonly List<MonitoringResult> _priorWindows = new();
     public IReadOnlyList<int> BackgroundMinutes { get; } = Array.AsReadOnly(new[] { 20, 30, 60 });
     public bool CanStart => !_shutdown && !IsRunning && main.Services.SystemMonitoring is not null;
     public bool HasResult => !string.IsNullOrEmpty(ResultText);
     public bool Available => main.Services.SystemMonitoring is not null;
-    public bool HasReviewPlan => _planSession is { Profile: not null, Stage: < SessionStage.Applied,
-        Outcome: not SessionOutcome.RolledBack } && ReferenceEquals(main.Session, _planSession);
+    public bool HasReviewPlan => HasResult && !IsRunning && !_shutdown && ReferenceEquals(main.Session, _planSession) &&
+        ReviewedDefaultFixIds is { Count: > 0 };
     internal void RefreshPlanState()
     {
+        if (_reviewReceipt is { } receipt && !ReferenceEquals(main.Session, receipt.Owner)) ClearReviewReceipt();
+        RefreshReviewPlanText();
         OnPropertyChanged(nameof(HasReviewPlan));
+        OnPropertyChanged(nameof(ReviewedDefaultFixIds));
+        OnPropertyChanged(nameof(PostActionText));
         ReviewPlanCommand.NotifyCanExecuteChanged();
+        main.Strategy.RefreshMonitoringReviewState();
     }
     [ObservableProperty] private string? _planText;
     public event EventHandler? ResultRequested;
@@ -95,9 +101,10 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         var reliability = _lastReliability;
         var findings = _lastFindings;
         var browserMemory = _lastBrowserMemory;
+        var postAction = PostActionForCurrentOwner();
         try
         {
-            var path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory));
+            var path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory, postAction: postAction));
             if (!_shutdown) main.Services.OpenPath(path);
         }
         catch (Exception)
@@ -110,7 +117,9 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public void Shutdown()
     {
         _shutdown = true;
+        ClearReviewReceipt();
         _active?.Cancel();
+        RefreshPlanState();
         OnPropertyChanged(nameof(CanStart));
         StartQuickCommand.NotifyCanExecuteChanged();
         StartBackgroundCommand.NotifyCanExecuteChanged();
@@ -128,6 +137,8 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         using var cts = new CancellationTokenSource();
         _active = cts;
         var originalSession = main.Session;
+        ClearReviewReceipt();
+        _lastDecision = null;
         IsRunning = true;
         IsStopping = false;
         ResultText = DetailText = PlanText = null;
@@ -136,6 +147,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         _lastFindings = null;
         _lastBrowserMemory = null;
         _planSession = null;
+        ResetPostActionReceipts();
         RefreshPlanState();
         ProgressPercent = 0;
         RemainingText = Remaining(duration, TimeSpan.Zero);
@@ -170,43 +182,46 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 stopped = cts.IsCancellationRequested;
             }
-            var (summary, details) = MonitoringPresentation.Build(result, reliability);
             _lastMonitoring = result;
             _lastReliability = reliability;
-            DetailText = details;
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
             if (!stopped && main.CanPrepareMonitoringPlan(originalSession))
             {
-                StatusText = "Подбираю проверяемые рекомендации по настройкам ПК…";
+                StatusText = "Проверяю текущие настройки ПК…";
                 RemainingText = "";
                 var prepared = await main.Home.ReadMonitoringPlanAsync(originalSession, cts.Token);
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 stopped = cts.IsCancellationRequested;
-                if (prepared is { } plan && ReferenceEquals(main.Session, plan.Session))
+                if (!stopped && prepared is { } plan && ReferenceEquals(main.Session, plan.Session)
+                    && ReferenceEquals(_planSession, plan.Session))
                 {
-                    _planSession = plan.Session;
                     acceptedAnalysis = plan.Analysis;
-                    // This is the fresh local configuration snapshot after the observation, not a time series.
                     _lastBrowserMemory = acceptedAnalysis.Profile.Memory.ProcessMemory;
-                    var processDetails = Opti.Analysis.Detectors.ProcessMemoryEvidence.Describe(_lastBrowserMemory).ToArray();
-                    if (processDetails.Length > 0) DetailText += "\n\n" + string.Join("\n", processDetails);
-                    if (Opti.Analysis.Detectors.ProcessMemoryEvidence.HasMeasuredChrome(_lastBrowserMemory))
-                    {
-                        summary += "\nВ подробностях есть отдельный снимок памяти процессов Chrome; вкладки и расширения по нему не определяются.";
-                        DetailText += "\n" + Opti.Analysis.Detectors.ProcessMemoryEvidence.ChromeReviewHint;
-                    }
-                    var analysis = main.Analysis;
-                    _lastFindings = new(analysis.AdviceCount, analysis.ImportantCount, analysis.CriticalCount, analysis.RecommendedCount);
-                    PlanText = $"Проверка настроек: важных замечаний {analysis.ImportantCount}, критичных {analysis.CriticalCount}, советов {analysis.AdviceCount}. " +
-                        $"В плане по умолчанию {analysis.RecommendedCount} обратимых исправлений. Ничего не изменено; сначала посмотрите план. " +
-                        "Расширенные проверки OBS, игровых папок и Wi-Fi доступны отдельно.";
-                    RefreshPlanState();
                 }
-                else if (!stopped) PlanText = "Не удалось подготовить новый план. Показания мониторинга доступны; настройки не менялись.";
             }
-            else if (!stopped) PlanText = "План настроек не подготовлен: контекст Opti изменился. Можно отдельно проверить настройки.";
+
+            var prior = _priorWindows.ToArray();
+            _lastDecision = PrepareDecision(result, reliability, _planSession, acceptedAnalysis, stopped, prior);
+            var (summary, details) = MonitoringPresentation.Build(result, reliability, _lastDecision, main.Services.MonitoringClock.GetUtcNow());
+            DetailText = details;
+            if (acceptedAnalysis is not null)
+            {
+                var processDetails = _lastDecision.NextSteps.SelectMany(s => s.Evidence).Any(e => e.Strength == DiagnosticEvidenceStrength.ObservedStaticSnapshot)
+                    ? Opti.Analysis.Detectors.ProcessMemoryEvidence.Describe(_lastBrowserMemory).ToArray() : [];
+                if (processDetails.Length > 0) DetailText += "\n\n" + string.Join("\n", processDetails);
+                if (processDetails.Length > 0 && Opti.Analysis.Detectors.ProcessMemoryEvidence.HasMeasuredChrome(_lastBrowserMemory))
+                    DetailText += "\n" + Opti.Analysis.Detectors.ProcessMemoryEvidence.ChromeReviewHint;
+                var analysis = main.Analysis;
+                _lastFindings = new(analysis.AdviceCount, analysis.ImportantCount, analysis.CriticalCount, _lastDecision.ReviewCandidates.Count);
+            }
+            // Recent local summaries only; duplicates/overlap and incomplete windows are rejected by DEC.
+            if (!stopped && !result.Cancelled && result.Metrics is { Count: <= 18 })
+            {
+                _priorWindows.Add(result with { Metrics = Array.AsReadOnly(result.Metrics.ToArray()) });
+                if (_priorWindows.Count > 3) _priorWindows.RemoveAt(0);
+            }
             ResultText = summary;
-            bool hasReadings = result.Metrics.Any(m => m.ValidSamples > 0);
+            bool hasReadings = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, main.Services.MonitoringClock.GetUtcNow()).Metrics.Any(m => m.ValidSamples > 0);
             StatusText = stopped ? result.Cancelled ? "Проверка остановлена." : "Системный опрос завершён; проверка остановлена."
                 : hasReadings ? "Проверка завершена. Посмотрите результат."
                 : "Не удалось получить показания системы.";
@@ -225,10 +240,12 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
         finally
         {
+            if (_shutdown || cts.IsCancellationRequested || !HasResult) ClearReviewReceipt();
             _active = null;
             RemainingText = "";
             IsStopping = false;
             IsRunning = false;
+            if (!_shutdown) StartReviewExpiry();
         }
     }
 
@@ -242,96 +259,152 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
 /// <summary>Do not infer a frame-rate result, stutter cause or a fix from a passive counter average.</summary>
 internal static class MonitoringPresentation
 {
-    public static (string Summary, string Details) Build(MonitoringResult result, ReliabilityResult? reliability = null)
+    public static (string Summary, string Details) Build(MonitoringResult result, ReliabilityResult? reliability,
+        DiagnosticDecisionResult decision, DateTimeOffset now)
     {
-        bool IsUsable(MonitoringMetricSummary m) => m.ValidSamples > 0 && m.Average is double a && double.IsFinite(a) &&
-            m.Maximum is double b && double.IsFinite(b);
-        var usable = result.Metrics.Where(IsUsable).ToArray();
-        var lines = new List<string>();
-        // The entire planned window is the denominator; partial or sparse coverage is not a diagnosis.
-        MonitoringMetricSummary? Reliable(MonitoringMetric metric) => usable.FirstOrDefault(m => m.Metric == metric &&
-            m.ValidSamples >= 12 && m.CoveragePercent >= 80);
-        var cpu = Reliable(MonitoringMetric.CpuPercent);
-        var memory = Reliable(MonitoringMetric.MemoryUsedPercent);
-        var commit = Reliable(MonitoringMetric.CommitUsedPercent);
-        if (cpu is { Average: >= 85 })
-            lines.Add($"Высокая средняя загрузка процессора ({cpu.Average:0}%). Стоит проверить фоновые программы и загрузку в игре.");
-        if (memory is { Average: >= 85 })
-            lines.Add($"Большая часть оперативной памяти занята ({memory.Average:0}% в среднем). Стоит проверить фоновые программы и память во время игры.");
-        if (commit is { Average: >= 90 })
-            lines.Add($"Лимит выделенной памяти почти исчерпан ({commit.Average:0}% в среднем). Это повод проверить расход памяти.");
-        if (lines.Count == 0)
-            lines.Add(usable.Length == 0 ? "Показаний нет. Повторите проверку во время проблемы."
-                : "По доступным средним показателям нельзя уверенно определить причину рывков. Подробные показания ниже.");
-        if (reliability is not null)
+        var validated = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, now);
+        var evidence = decision.NextSteps.SelectMany(s => s.Evidence).ToArray();
+        var summary = new List<string>();
+        // DEC alone drives the shortlist; never turn a malformed, stale, interrupted or sparse
+        // raw aggregate into a second competing diagnosis.
+        if (decision.StabilityStop)
+            summary.Add("Во время наблюдения есть записи об оборудовании или накопителе. Сначала проверьте стабильность.");
+        foreach (var e in evidence.Where(e => e.Reason is DiagnosticDecisionReason.HighMeanCpu or
+            DiagnosticDecisionReason.HighMeanMemoryUsed or DiagnosticDecisionReason.NearCommitLimit)
+            .GroupBy(e => e.Reason).Select(g => g.First()).Take(2))
         {
-            var during = reliability.Sources.Where(s => s.Events.Any(e => e.CountDuring > 0)).ToArray();
-            var historical = reliability.Sources.Where(s => s.Events.Any(e => e.Count7d > 0)).ToArray();
-            if (during.Length > 0)
+            var text = e.Reason switch
             {
-                lines.Add("Во время проверки Windows записала события: " + string.Join(", ", during.Select(s => EventLabel(s.Source))) + ". Это совпадение по времени, не доказанная причина.");
-                // A hardware/storage stability concern takes precedence over any speed tweak.
-                if (during.Any(s => s.Source is ReliabilitySource.Hardware or ReliabilitySource.Disk or ReliabilitySource.StorageController or ReliabilitySource.FileSystem))
-                    lines.Add("Сначала проверьте стабильность оборудования или накопителя. Из этих событий нельзя выбрать безопасный твик.");
-                else if (during.Any(s => s.Source == ReliabilitySource.Display))
-                    lines.Add("Стоит проверить видеодрайвер и воспроизвести проблему с записью кадров; событие не определяет виновника.");
-                else if (during.Any(s => s.Source == ReliabilitySource.ResourceExhaustion))
-                    lines.Add("Проверьте расход памяти при повторении проблемы; Windows зарегистрировала исчерпание ресурсов.");
-            }
-            else if (historical.Length > 0)
-                lines.Add("В доступных записях за 7 дней есть события Windows, относящиеся к более раннему времени. Проверьте подробности.");
-            else if (reliability.Sources.All(s => s.State == ReliabilityQueryState.CompleteRetained))
-                lines.Add("В доступных журналах Windows подходящих событий не найдено. Это не исключает скрытые сбои.");
-            else lines.Add("Журналы Windows проверены не полностью.");
+                DiagnosticDecisionReason.HighMeanCpu => $"Высокая средняя загрузка процессора ({e.WindowAverage:0}%).",
+                DiagnosticDecisionReason.HighMeanMemoryUsed => $"Большая часть оперативной памяти занята ({e.WindowAverage:0}% в среднем).",
+                _ => $"Использование лимита выделенной памяти высокое ({e.WindowAverage:0}% в среднем).",
+            };
+            summary.Add(text);
         }
-        lines.Add("В этой версии встроенная запись кадров недоступна; время кадров игры не записано. FPS и причину фризов эти данные не определяют.");
-        var all = new List<string>
+        if (summary.Count == 0)
+            summary.Add(validated.Metrics.Any(m => m.ValidSamples > 0) ? "По системным показателям причина рывков не подтверждена."
+                : "Показаний нет. Повторите проверку во время проблемы.");
+        if (evidence.Any(e => e.Strength == DiagnosticEvidenceStrength.TemporalEventClue &&
+            e.FromUtc == result.StartedUtc && e.ToUtc == result.EndedUtc))
+            summary.Add("Windows записала события во время наблюдения. Это совпадение по времени, не доказанная причина.");
+        if (decision.NextSteps.FirstOrDefault() is { } firstStep)
+            summary.Add("Следующий шаг: " + firstStep.Title + ". " + firstStep.Instruction);
+        summary.Add("Встроенная подтверждённая запись кадров недоступна; время кадров игры не записано. FPS и причина фризов не измерены.");
+
+        var all = new List<string> { "Приоритеты диагностики (не план автоматических действий):" };
+        foreach (var next in decision.NextSteps)
         {
-            $"Запись: {Math.Max(0, result.Elapsed.TotalMinutes):0.0} мин из {(int)result.Duration}; опросов {result.AttemptedSamples} из {result.ExpectedSamples}.",
-            result.Cancelled ? "Остановлено пользователем; данные неполные." : "Пропущенные опросы не считаются нулями.",
-        };
-        foreach (var m in result.Metrics)
+            all.Add(next.Title + ". " + next.Instruction);
+            foreach (var e in next.Evidence)
+                all.Add("  " + EvidenceText(e));
+        }
+        all.Add("");
+        all.Add(validated.LedgerValid
+            ? $"Запись: {result.Elapsed.TotalMinutes:0.0} мин из {(int)result.Duration}; опросов {result.AttemptedSamples} из {result.ExpectedSamples}."
+            : "Длительность, план опросов или их счётчики не подтверждены.");
+        if (!validated.ClockAligned) all.Add("Согласование времени окна не подтверждено.");
+        all.Add(result.Cancelled ? "Остановлено пользователем; данные неполные." : "Пропущенные опросы не считаются нулями.");
+        foreach (var metric in Enum.GetValues<MonitoringMetric>())
         {
-            var label = Label(m.Metric);
-            if (!IsUsable(m))
+            var label = Label(metric);
+            var row = validated.Metrics.FirstOrDefault(r => r.Metric == metric);
+            if (row is null)
             {
-                var unavailable = m.Availability switch
+                all.Add($"{label}: нет корректной строки сводки.");
+                continue;
+            }
+            if (row.ValidSamples == 0)
+            {
+                var state = row.Availability switch
                 {
                     MonitoringAvailability.Unavailable => "недоступно",
                     MonitoringAvailability.Failed => "ошибка чтения",
                     _ => "нет пригодных данных",
                 };
-                all.Add($"{label}: {unavailable}.");
+                all.Add($"{label}: {state}.");
                 continue;
             }
-            all.Add($"{label}: среднее {Value(m.Metric, m.Average!.Value)}, максимум {Value(m.Metric, m.Maximum!.Value)}; данные {m.CoveragePercent:0}% окна.");
+            all.Add($"{label}: среднее {Value(metric, row.Average!.Value)}, максимум {Value(metric, row.Maximum!.Value)}; данные {row.ValidSamples} из {result.ExpectedSamples} опросов ({row.CoveragePercent:0}% окна).");
         }
-        if (reliability is not null)
+        all.Add("Журналы Windows (только системные коды; записи за 7 дней, 24 часа и время опроса). Записи могут быть связаны между собой. Сохранность всего периода неизвестна.");
+        foreach (var source in Enum.GetValues<ReliabilitySource>())
         {
-            all.Add("Журналы Windows (только системные коды; записи за 7 дней, 24 часа и время опроса). Записи могут быть связаны между собой. Сохранность всего периода неизвестна.");
-            foreach (var source in reliability.Sources)
+            var row = validated.Sources.FirstOrDefault(r => r.Source == source);
+            var label = EventLabel(source);
+            if (row is null) { all.Add($"{label}: нет подтверждённых данных."); continue; }
+            var state = SourceState(row.State);
+            if (row.Events.Count == 0) all.Add($"{label}: {state}; подходящих записей нет в полученных данных.");
+            else
             {
-                var label = EventLabel(source.Source);
-                var state = source.State switch
-                {
-                    ReliabilityQueryState.CompleteRetained => "доступные записи прочитаны",
-                    ReliabilityQueryState.PartialLimit => "прочитана часть",
-                    ReliabilityQueryState.AccessDenied => "доступ запрещён",
-                    ReliabilityQueryState.Cancelled => "опрос остановлен",
-                    ReliabilityQueryState.BudgetExceeded => "достигнут лимит времени",
-                    ReliabilityQueryState.Unavailable => "недоступно",
-                    _ => "ошибка чтения",
-                };
-                if (source.Events.Count == 0) all.Add($"{label}: {state}; подходящих записей нет в полученных данных.");
-                else
-                {
-                    all.Add($"{label}: {state}.");
-                    foreach (var e in source.Events)
-                        all.Add($"  Код {e.EventId}: 7 дн. — {e.Count7d}; 24 ч — {e.Count24h}; во время опроса — {e.CountDuring}.");
-                }
+                all.Add($"{label}: {state}.");
+                foreach (var e in row.Events)
+                    all.Add($"  Код {e.EventId}: 7 дн. — {e.Count7d}; 24 ч — {e.Count24h}; во время опроса — {e.CountDuring}.");
             }
         }
-        return (string.Join("\n", lines), string.Join("\n", all));
+        return (string.Join("\n", summary), string.Join("\n", all));
+    }
+
+    private static string SourceState(ReliabilityQueryState state) => state switch
+    {
+        ReliabilityQueryState.CompleteRetained => "доступные записи прочитаны",
+        ReliabilityQueryState.PartialLimit => "прочитана часть",
+        ReliabilityQueryState.AccessDenied => "доступ запрещён",
+        ReliabilityQueryState.Cancelled => "опрос остановлен",
+        ReliabilityQueryState.BudgetExceeded => "достигнут лимит времени",
+        ReliabilityQueryState.Unavailable => "недоступно",
+        _ => "ошибка чтения",
+    };
+
+    private static string EvidenceText(DiagnosticDecisionEvidence e)
+    {
+        string source = e.Source switch
+        {
+            DiagnosticEvidenceSource.PassiveMonitoring => "системные счётчики",
+            DiagnosticEvidenceSource.RetainedWindowsEvents => "доступные события Windows",
+            DiagnosticEvidenceSource.StaticProcessMemory => "отдельный снимок памяти процессов",
+            DiagnosticEvidenceSource.ImportedClassifier => "классификация стороннего отчёта",
+            DiagnosticEvidenceSource.CurrentConfiguration => "текущие параметры Windows",
+            _ => "границы диагностики",
+        };
+        string strength = e.Strength switch
+        {
+            DiagnosticEvidenceStrength.ObservedCoveredWindow => "наблюдение по доступным опросам",
+            DiagnosticEvidenceStrength.RepeatedIndependentWindows => "наблюдалось в отдельных непересекающихся окнах",
+            DiagnosticEvidenceStrength.TemporalEventClue => "совпадение по времени, не причина",
+            DiagnosticEvidenceStrength.ReportedOnly => "сообщённая классификация, не диагноз",
+            DiagnosticEvidenceStrength.ConfirmedSettingMismatch => "подтверждено отличие настройки, не эффект",
+            DiagnosticEvidenceStrength.ObservedStaticSnapshot => "отдельное измерение, не временной ряд",
+            _ => "недостаточно данных",
+        };
+        var parts = new List<string> { source, strength };
+        if (e.FromUtc is { } from && e.ToUtc is { } through)
+            parts.Add($"{from.UtcDateTime:dd.MM HH:mm:ss}—{through.UtcDateTime:dd.MM HH:mm:ss} UTC");
+        if (e.Metric is { } metric && e.WindowAverage is double mean)
+            parts.Add($"{Label(metric)}: среднее {Value(metric, mean)}");
+        if (e.CoverageKind != DiagnosticCoverageKind.None && e.Expected is int total)
+        {
+            string unit = e.CoverageKind switch { DiagnosticCoverageKind.MonitoringSlots => "опросов",
+                DiagnosticCoverageKind.EnumeratedProcesses => "процессов из обнаруженных", _ => "источников" };
+            parts.Add(e.Covered is int covered ? $"{covered} из {total} {unit}" : $"покрытие не подтверждено, план {total} {unit}");
+        }
+        if (e.EventSource is { } eventSource && e.EventId is int eventId && e.RetainedRecordCount is int count)
+            parts.Add($"{EventLabel(eventSource)}, код {eventId}, записей {count}" +
+                (e.EventSourceCoverage is { } state ? $" ({SourceState(state)})" : ""));
+        if (e.Browser is { } browser && BrowserMemoryLabels.ImageName(browser) is { } image && e.ProcessMetric is { } processMetric)
+            parts.Add($"{image} (группа по имени), " + (processMetric switch
+            {
+                DiagnosticProcessMetric.PrivateResident => "частная ОЗУ",
+                DiagnosticProcessMetric.PrivateCommit => "private commit, не резидентная RAM",
+                _ => "сумма рабочих наборов с общими страницами, не уникальная RAM",
+            }) + (e.ProcessBytes is long bytes ? $": {bytes / 1073741824d:0.00} ГиБ" : ": нет данных"));
+        if (e.Reason is DiagnosticDecisionReason.ExplicitDisplayRefreshMismatch or DiagnosticDecisionReason.ExplicitGameModeMismatch or DiagnosticDecisionReason.ExplicitWindowedSettingMismatch)
+            parts.Add(e.Reason switch
+            {
+                DiagnosticDecisionReason.ExplicitDisplayRefreshMismatch => "доступна более высокая частота при текущем разрешении",
+                DiagnosticDecisionReason.ExplicitGameModeMismatch => "игровой режим подтверждённо выключен",
+                _ => "подтверждены значения оптимизации оконных игр и VRR",
+            });
+        return "• " + string.Join("; ", parts) + ".";
     }
 
     private static string EventLabel(ReliabilitySource source) => source switch

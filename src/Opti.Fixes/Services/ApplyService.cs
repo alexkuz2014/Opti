@@ -23,6 +23,9 @@ public sealed record FixApplyResult(string FixId, FixOutcome Outcome, IReadOnlyL
     public BcdFailureEvidence? BcdFailure { get; init; }
     public bool CompensationIncomplete => Outcome == FixOutcome.Failed && (Changes.Count > 0
         || Compensation is { Errors.Count: > 0 } or { SkippedChangedExternally.Count: > 0 });
+    /// <summary>A completed fix receipt is not sufficient for further automatic work.</summary>
+    public bool RequiresAutomaticReview => Outcome is FixOutcome.Failed or FixOutcome.Unverified ||
+        Unverified.Count > 0 || CompensationIncomplete;
 }
 
 public sealed class ApplyReport
@@ -34,9 +37,44 @@ public sealed class ApplyReport
     public bool RebootRequired { get; set; }
     /// <summary>Чтение подтвердило значение, но сохранение этого доказательства неизвестно.</summary>
     public int UnrecordedReadbackCount { get; internal set; }
+    /// <summary>The automatic batch stopped at a failed/unverified result; following rows were not attempted.</summary>
+    public bool StoppedForReview { get; internal set; }
+    public bool RequiresAutomaticReview => UnrecordedReadbackCount > 0 || Results.Any(r => r.RequiresAutomaticReview);
     public string? ReadbackEvidenceWarning => UnrecordedReadbackCount == 0 ? null
         : $"Журнал не подтвердил сохранение отметок повторного чтения: {UnrecordedReadbackCount}. "
         + "Их статус в журнале неизвестен. Не применяйте настройки повторно ради отметки.";
+    /// <summary>A private receipt snapshot for projection: subsequent journal rollback may mutate ChangeRecord objects.
+    /// No new readback, storage, or export is performed. Call only on the returned actual receipt.</summary>
+    public ApplyReport CopyForReportProjection()
+    {
+        var copy = new ApplyReport { SessionId = SessionId, RestorePoint = RestorePoint,
+            RestorePointWarning = RestorePointWarning, RebootRequired = RebootRequired,
+            UnrecordedReadbackCount = UnrecordedReadbackCount };
+        foreach (var row in Results)
+            copy.Results.Add(row with { Changes = row.Changes.Select(CopyRecord).ToArray(),
+                Unverified = row.Unverified.Select(CopyRecord).ToArray(),
+                Compensation = row.Compensation is { } compensation ? CopyRollbackForReportProjection(compensation) : null });
+        return copy;
+    }
+
+    public static RollbackReport CopyRollbackForReportProjection(RollbackReport source)
+    {
+        var copy = new RollbackReport();
+        copy.Restored.AddRange(source.Restored.Select(CopyRecord));
+        copy.SkippedSupersededBy.AddRange(source.SkippedSupersededBy.Select(CopyRecord));
+        copy.SkippedChangedExternally.AddRange(source.SkippedChangedExternally.Select(CopyRecord));
+        foreach (var pair in source.RestoredValues) copy.RestoredValues.Add(pair.Key, pair.Value);
+        copy.Errors.AddRange(source.Errors);
+        return copy;
+    }
+
+    private static ChangeRecord CopyRecord(ChangeRecord value) => new()
+    {
+        Id = value.Id, FixId = value.FixId, Type = value.Type, Target = value.Target,
+        Before = value.Before, Previous = value.Previous, ParentId = value.ParentId, After = value.After,
+        Timestamp = value.Timestamp, SessionId = value.SessionId, RolledBack = value.RolledBack,
+        RolledBackAt = value.RolledBackAt,
+    };
 }
 
 /// <summary>
@@ -58,7 +96,7 @@ public sealed class ApplyService
 
     public ApplyReport Apply(SystemProfile profile, IEnumerable<IFix> fixes, UserGoal goal,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options = null, string? sessionId = null,
-        bool recordReadbackEvidence = false)
+        bool recordReadbackEvidence = false, bool stopAutomaticBatchOnReview = false)
     {
         var evidenceJournal = recordReadbackEvidence && _backends is not Opti.Fixes.Backends.DryRunBackendRegistry
             ? _journal as SqliteChangeJournal : null;
@@ -87,6 +125,14 @@ public sealed class ApplyService
         FixApplyResult? powerSwitch = null;
         foreach (var fix in list)
         {
+            if (report.StoppedForReview)
+            {
+                // Receipt for the *approved but not attempted* operation. No backend, journal
+                // intent, compensation or retry is performed for this skipped fix.
+                report.Results.Add(new FixApplyResult(fix.Id, FixOutcome.Skipped, [],
+                    "Не выполнялось: предыдущее исправление требует проверки."));
+                continue;
+            }
             var opts = options?.GetValueOrDefault(fix.Id);
             var ctx = new ChangeContext(_backends, _journal, report.SessionId, fix.Id, profile, opts);
             var readbacks = evidenceJournal is null ? null : ctx.TrackVerifiedReadbacks();
@@ -115,13 +161,16 @@ public sealed class ApplyService
             if (fix is PowerSchemePerfFix) powerSwitch = result;
             report.Results.Add(result);
             if (result.Changes.Count > 0 && fix.RequiresReboot) report.RebootRequired = true;
+            if (stopAutomaticBatchOnReview && report.RequiresAutomaticReview) report.StoppedForReview = true;
         }
 
         var notes = new List<string>();
         if (report.RebootRequired) notes.Add("pending-reboot");
         if (report.RestorePointWarning is not null) notes.Add(report.RestorePointWarning);
         if (report.ReadbackEvidenceWarning is { } evidenceWarning) notes.Add(evidenceWarning);
-        notes.AddRange(report.Results.Where(r => r.Outcome == FixOutcome.Unverified || r.CompensationIncomplete)
+        if (report.StoppedForReview) notes.Add("Автоплан остановлен: результат предыдущего исправления требует проверки.");
+        notes.AddRange(report.Results.Where(r => r.Outcome == FixOutcome.Unverified || r.CompensationIncomplete ||
+                report.StoppedForReview && (r.Outcome is FixOutcome.Failed or FixOutcome.Skipped))
             .Select(r => $"{r.FixId}: {r.Error}"));
         session.Notes = notes.Count == 0 ? null : string.Join(Environment.NewLine, notes);
         try { _journal.SaveSession(session); }

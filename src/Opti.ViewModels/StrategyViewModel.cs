@@ -20,6 +20,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     public ObservableCollection<FixItem> Fixes { get; } = new();
     public ObservableCollection<FixItem> AutomaticFixes { get; } = new();
     public ObservableCollection<FixItem> OptionalFixes { get; } = new();
+    public int SelectedOptionalCount => OptionalFixes.Count(item => item.IsSelected);
     public ObservableCollection<FixItem> AbFixes { get; } = new();
     public ObservableCollection<string> Excluded { get; } = new();
     public ObservableCollection<FindingItem> Advice { get; } = new();
@@ -42,6 +43,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     private HashSet<string> _exclusions = new(StringComparer.OrdinalIgnoreCase);
     private bool _confirming;
     private string? _manualPlanInput;
+    private IReadOnlySet<string>? _reviewDefaults;
 
     // Переход из бокового меню не проходит через «Анализ». Не теряем выбор, пока план тот же.
     public override void OnShown()
@@ -52,7 +54,23 @@ public sealed partial class StrategyViewModel : PageViewModel
 
     private bool Matches(TuneSession? s) => s?.Profile is not null && ReferenceEquals(s, _session)
         && s.Stage == _stage && s.Outcome == _outcome && s.Goal == Plan?.Goal
-        && _exclusions.SetEquals(Main.Services.Settings.ExcludedFixIds);
+        && _exclusions.SetEquals(Main.Services.Settings.ExcludedFixIds)
+        && MatchesReviewDefaults(s);
+
+    // A monitor's review may expire while this page is open. Do not silently overwrite
+    // selections; disable the stale plan and let reopening it rebuild explicit manual choices.
+    internal void RefreshMonitoringReviewState()
+    {
+        if (_session is { MonitoringReviewOnly: true } s && ReferenceEquals(Main.Session, s) &&
+            ReferenceEquals(Main.CurrentPage, this) && !MatchesReviewDefaults(s))
+            UpdateExtras();
+    }
+
+    private bool MatchesReviewDefaults(TuneSession s)
+    {
+        var current = Main.QuickMonitor.ReviewedDefaultFixIdsFor(s);
+        return _reviewDefaults is null ? current is null : current is not null && _reviewDefaults.SetEquals(current);
+    }
 
     public void Load(TuneSession? s)
     {
@@ -65,11 +83,13 @@ public sealed partial class StrategyViewModel : PageViewModel
         Excluded.Clear(); Advice.Clear(); StartupChoices.Clear();
         Plan = null;
         _manualPlanInput = null;
+        _reviewDefaults = null;
         Header = MeasurementText = null;
         if (s?.Profile is not { } profile) { UpdateExtras(); return; }
 
         _manualPlanInput = ManualPlanInput(s);
         Plan = Main.Services.Workflow.BuildPlan(s);
+        _reviewDefaults = Main.QuickMonitor.ReviewedDefaultFixIdsFor(s);
         Header = $"Цель: {Plan.Goal.Ru()} · {Plan.Device.Describe()}";
         MeasurementText = s.SkipMeasure || s.Before.Count == 0
             ? "Нет сравнения «до / после». Чтобы оценить эффект, начните с замера в разделе «Анализ»."
@@ -92,7 +112,7 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             if (p.ApplySeparately) { AbFixes.Add(new FixItem(p)); continue; }
             if (p.Fix.Id == FixIds.StartupDisable && StartupChoices.Count == 0) continue;
-            bool automatic = AutoFixPolicy.IsUnattended(p);
+            bool automatic = AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
             var item = new FixItem(p) { IsSelected = automatic };
             item.PropertyChanged += (_, e) =>
             {
@@ -117,7 +137,9 @@ public sealed partial class StrategyViewModel : PageViewModel
     private string? BlockReason()
     {
         if (!Matches(Main.Session)) return "План устарел. Откройте раздел заново после анализа.";
-        if (_session!.Stage == SessionStage.Closed || _session.Outcome == SessionOutcome.RolledBack)
+        if (_session!.AutomaticApplyPending)
+            return "Предыдущее автоприменение не завершилось. Проверьте записи в «Истории» и выполните новый анализ.";
+        if (_session.Stage == SessionStage.Closed || _session.Outcome == SessionOutcome.RolledBack)
             return "Сессия завершена. Для нового плана проверьте ПК на главной.";
         if (_session.Stage == SessionStage.AwaitingReboot || _session.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
             return "Сначала перезагрузите ПК или откатите предыдущие изменения в «Истории».";
@@ -139,6 +161,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             : ShowStartupChoices && !StartupChoices.Any(c => c.IsChecked) ? "Отметьте программы или снимите выбор с автозагрузки."
             : NeedsBitLockerAck && !BitLockerAcknowledged ? "Подтвердите, что ключ восстановления BitLocker под рукой."
             : $"Выбрано: {selected.Count} из {Fixes.Count}" + (selected.Any(f => f.RequiresReboot) ? " · Потребуется перезагрузка" : "");
+        OnPropertyChanged(nameof(SelectedOptionalCount));
         ApplyCommand.NotifyCanExecuteChanged();
         StartAbCommand.NotifyCanExecuteChanged();
     }
@@ -292,6 +315,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             s.AutoMode = false;
             var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
             var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
+            Main.QuickMonitor.CaptureReviewedApply(s, report);
 #if DEV
             DevCompletion.Action(Main.Services, report);
 #endif

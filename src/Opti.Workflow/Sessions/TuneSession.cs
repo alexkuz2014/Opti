@@ -44,6 +44,15 @@ public sealed class TuneSession
     public MeasureMode MeasureMode { get; set; } = MeasureMode.Synthetic;
     /// <summary>Автоматический цикл: тест → исправления → (перезагрузка) → тест → результат без лишних вопросов.</summary>
     public bool AutoMode { get; set; }
+    /// <summary>Защищённое пакетное применение начато, но терминальный результат не сохранён. Не повторять автоматически.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AutomaticApplyPending { get; set; }
+    /// <summary>Origin only: passive monitoring sessions need a fresh in-memory review receipt.
+    /// No candidate IDs or action permission survive restarting Opti. Read old/inconsistent records
+    /// for recovery; automatic entry points must refuse this origin even if legacy AutoMode is set.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MonitoringReviewOnly { get; init; }
+
     /// <summary>Явный откат по журналу остановил автоматическое продолжение. Проверка и ручной замер доступны.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ResumeSuppressedByRollback { get; set; }

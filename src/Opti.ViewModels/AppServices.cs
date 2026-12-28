@@ -44,6 +44,8 @@ public interface IAppServices
     /// <summary>Пассивная проверка, без ETW или изменения настроек Windows.</summary>
     Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring => null;
     Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
+    // Used only to evaluate the age/continuity of a local review, not to collect evidence.
+    TimeProvider MonitoringClock => TimeProvider.System;
     Opti.Core.Stutter.IStallProbe? StallProbe => null;
     /// <summary>Один локальный замер памяти по явной команде. Ничего не освобождает и не настраивает.</summary>
     Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => null;

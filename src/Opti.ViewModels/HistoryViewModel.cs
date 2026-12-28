@@ -338,6 +338,9 @@ public sealed partial class HistoryViewModel : PageViewModel
             finally
             {
                 // Автоцикл мог уже остановиться, даже если откат или сохранение следующей сессии не удалось.
+                // History may roll back several owners or reload a different object. Do not retain a stale comparison.
+                if (Main.Session is { } reviewed && selected.Any(r => TuneWorkflow.OwnsChange(reviewed, r)))
+                    Main.QuickMonitor.InvalidateReviewedReceipts(reviewed);
                 if (Main.Session is { } current && selected.Any(r => TuneWorkflow.OwnsChange(current, r))
                     && wf.Store.Load(current.Id) is { } saved && saved.CreatedAt == current.CreatedAt && Usable(saved))
                 {

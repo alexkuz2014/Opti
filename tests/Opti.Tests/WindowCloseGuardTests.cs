@@ -72,7 +72,13 @@ public sealed class WindowCloseGuardTests : IDisposable
             Assert.True(main.TryDeferWindowClose());
             Assert.Empty(display.Writes);
             Assert.Same(before, main.CurrentPage);
-            Assert.True(main.Session!.AutoMode);
+            // The window hold stays active, but the automatic continuation is
+            // deliberately disabled durably until a terminal apply receipt is saved.
+            Assert.False(main.Session!.AutoMode);
+            Assert.True(main.Session.AutomaticApplyPending);
+            var during = svc.Workflow.Store.Load(main.Session.Id)!;
+            Assert.False(during.AutoMode);
+            Assert.True(during.AutomaticApplyPending);
             Assert.False(svc.Restarted);
         }
         finally
@@ -83,7 +89,9 @@ public sealed class WindowCloseGuardTests : IDisposable
         Assert.IsType<CompareViewModel>(main.CurrentPage);
         Assert.True(main.Nav[3].IsActive);
         Assert.Single(display.Writes);
-        Assert.Contains(FixIds.DisplayMaxHz, svc.Workflow.Store.Load(main.Session!.Id)!.AppliedFixIds);
+        var finished = svc.Workflow.Store.Load(main.Session!.Id)!;
+        Assert.Contains(FixIds.DisplayMaxHz, finished.AppliedFixIds);
+        Assert.False(finished.AutomaticApplyPending);
         Assert.Equal(new[]
         {
             "show Before False", "run Before True False", "run Before True False",

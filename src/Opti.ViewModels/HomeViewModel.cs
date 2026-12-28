@@ -71,10 +71,15 @@ public sealed partial class HomeViewModel : PageViewModel
         "Не удалось проверить все сохранённые сессии. Проверьте, не открыта ли другая копия Opti. " +
         "Оптимизация приостановлена." + (CanStartNewSession ? " «Проверить настройки» покажет отчёт без сохранения." : "");
 
+    internal void ReportAutomaticApplyPending() => HistoryIssue =
+        "Предыдущее автоприменение не завершилось. Проверьте активные записи в «Истории» и при необходимости откатите их. " +
+        "«Проверить снова» завершит прерванный план без оценки эффекта, только если активных записей этой сессии нет.";
+
     // Не открываем временные файлы и не перечитываем всю историю при каждом показе главной.
     private void CheckPendingHistory()
     {
         if (HistoryIssue is not null) return;
+        if (Main.Session is { AutomaticApplyPending: true }) { ReportAutomaticApplyPending(); return; }
         if (Main.History.RecoveryNotice is not null) { ReportHistoryIssue(); return; }
         var directory = Path.GetDirectoryName(Main.Services.Workflow.Store.PathOf("home"))!;
         try
@@ -100,6 +105,27 @@ public sealed partial class HomeViewModel : PageViewModel
                     ReportHistoryIssue();
                     return;
                 }
+            }
+            if (Main.Session is { AutomaticApplyPending: true } || latest is { AutomaticApplyPending: true })
+            {
+                // Recheck is the explicit request. Re-read only the known owner and
+                // never resolve a different open session or infer success from a missing file.
+                var visible = Main.Session;
+                var owner = visible is { AutomaticApplyPending: true } && latest is null
+                    ? Main.Services.Workflow.Store.Load(visible.Id) : latest;
+                if (owner is not { AutomaticApplyPending: true } ||
+                    visible is not null && (owner.Id != visible.Id || owner.CreatedAt != visible.CreatedAt) ||
+                    Main.Services.Workflow.ResolveInterruptedAutomaticApply(owner) is not { } resolved)
+                {
+                    ReportAutomaticApplyPending();
+                    Main.ShowMessage("Не удалось подтвердить завершение прерванного плана. Проверьте активные записи в «Истории».", error: true);
+                    return;
+                }
+                HistoryIssue = null;
+                Main.Session = resolved;
+                Refresh();
+                Main.ShowMessage("Прерванный автоплан закрыт. Итог неизвестен; активных записей этой сессии не обнаружено.");
+                return;
             }
             if (BlocksNewSession(NextFor(latest)))
             {
@@ -258,7 +284,7 @@ public sealed partial class HomeViewModel : PageViewModel
             ? UniversalOptimizationReview.From(s)?.Summary : null;
         var step = NextFor(s);
         WaitingForReboot = step is ResumeStep.Restart or ResumeStep.RestartB;
-        CanStartNewSession = !BlocksNewSession(step);
+        CanStartNewSession = s is not { AutomaticApplyPending: true } && !BlocksNewSession(step);
         HasOpenSession = step != ResumeStep.None;
         SessionTone = step == ResumeStep.Review || WaitingForReboot ? Palette.Warn : Palette.Accent;
         OfferHistory = step is ResumeStep.Review or ResumeStep.MeasureB || WaitingForReboot;
@@ -405,7 +431,8 @@ public sealed partial class HomeViewModel : PageViewModel
     }
 
     // Новая сессия не должна подменять ту, которая продолжится после входа в Windows.
-    private bool CanAnalyzeCore() => IsIdle && !Main.History.IsBusy && !BlocksNewSession(NextFor(Main.Session));
+    private bool CanAnalyzeCore() => IsIdle && !Main.History.IsBusy && Main.Session is not { AutomaticApplyPending: true } &&
+        !BlocksNewSession(NextFor(Main.Session));
     private bool CanAnalyze() => CanAnalyzeCore() && !Main.QuickMonitor.IsRunning;
     internal void OnMonitoringChanged()
     {
@@ -443,11 +470,13 @@ public sealed partial class HomeViewModel : PageViewModel
             var result = await Main.Services.AnalyzeForMonitoringAsync(progress, cts.Token);
             cts.Token.ThrowIfCancellationRequested();
             if (result is null || Main.CurrentPage != this || !ReferenceEquals(Main.Session, expectedOwner) ||
+                expectedOwner is { AutomaticApplyPending: true } ||
                 BlocksNewSession(NextFor(expectedOwner)) || Main.History.IsBusy) return null;
             CheckPendingHistory();
             if (HistoryIssue is not null) return null;
             cts.Token.ThrowIfCancellationRequested();
-            var session = Main.Services.Workflow.StartSession(result, goal);
+            var session = Main.Services.Workflow.StartSession(result, goal, monitoringReviewOnly: true);
+            Main.QuickMonitor.RegisterReviewOwner(session);
             _checkedSession = session;
             Main.Session = session;
             Main.Analysis.Load(session, result.Timings.Select(t => t.Error is null ? null : $"{t.Name}: {t.Error}").OfType<string>().ToList());
@@ -486,7 +515,8 @@ public sealed partial class HomeViewModel : PageViewModel
             var result = await Main.Services.AnalyzeAsync(progress, cts.Token);
             // Уже запущенные сборщики Windows могут завершиться штатно даже после отмены.
             cts.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(Main.Session, owner) || BlocksNewSession(NextFor(owner)) || Main.History.IsBusy) return;
+            if (!ReferenceEquals(Main.Session, owner) || owner is { AutomaticApplyPending: true } ||
+                BlocksNewSession(NextFor(owner)) || Main.History.IsBusy) return;
             CheckPendingHistory();
             if (action != HomeAction.Analyze && HistoryIssue is not null) return;
             // Нельзя затмить ожидающую восстановления сессию новым сохранением. Такой отчёт
