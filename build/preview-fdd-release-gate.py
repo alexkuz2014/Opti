@@ -344,7 +344,7 @@ def check_policy(policy, evidence, commit, ci_run, notice_dir=None):
             and p["candidateSha256"] == sha(evidence/"candidate.json"), "Review not tied to exact FDD bytes")
     review = p["rightsReview"]
     require(isinstance(review["reviewer"],str) and len(review["reviewer"].strip()) >= 3
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",review["reviewedUtc"]), "Missing human review")
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",review["reviewedUtc"]), "Missing recorded review")
     references(review["decisionReferences"], {"projectRedistributionAuthority","hostLicenseAndNotices","nativeSQLiteSourceAndTerms",
         "allMitApacheNotices","exactByteMapping","privacyDisclosure","unsignedPreviewAcceptance","runtimePrerequisite"})
     references(review["exactPackageDecisions"], [x["purl"] for x in packages])

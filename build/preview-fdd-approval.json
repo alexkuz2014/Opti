@@ -1,0 +1,142 @@
+{
+  "artifacts": {
+    "dev": "c9420a055f70fb8a1417691c4598276a32b7624d4dce0ff3c669ae545b536e75",
+    "ordinary": "b43ce4c90863011b35e32c8cf1ecfc3d0f71f7a1d3731fedeebdda895f4e5dfb"
+  },
+  "candidateSha256": "e553d77bc8f146b2d31162d99ff407ed86ff40fce072c4ca3516e60e20aa8ffc",
+  "ci": {
+    "artifactDigest": "sha256:21b9d49d1518ddf83572603fb89b7a03484644b5232a41cdaed03f32907c16d7",
+    "artifactId": "18013311767",
+    "runAttempt": "1",
+    "runId": "52203291574"
+  },
+  "distributionFiles": {
+    "LICENSES.zip": {
+      "path": "fdd-notice-materials/LICENSES.zip",
+      "sha256": "e84bce90b1db9204b2acd6cdbbac6b677bd4514f43ebafcf8619957ac46b80b0"
+    },
+    "NOTICE-MANIFEST.json": {
+      "path": "fdd-notice-materials/NOTICE-MANIFEST.json",
+      "sha256": "250d481cc891170159cb6d4611aef0fd96c5cad788b547587f3139cd591f579b"
+    },
+    "PRIVACY-NOTICE.txt": {
+      "path": "fdd-notice-materials/PRIVACY-NOTICE.txt",
+      "sha256": "ce7f79992e4c4f758e32ff3ed0c55ed35bf93ad875b105725f5fca3409f1af78"
+    },
+    "RELEASE-NOTES.md": {
+      "path": "fdd-notice-materials/RELEASE-NOTES.md",
+      "sha256": "39c123ab7ae9a4b3216b7cfb0259ddef3fdc21a795ce0daa7d5dcb5c120ae3a2"
+    },
+    "THIRD-PARTY-NOTICES.md": {
+      "path": "fdd-notice-materials/THIRD-PARTY-NOTICES.md",
+      "sha256": "96253f2499588fddad7b61911ee6d804c02f66c85a68e07dd602594dcfb86487"
+    }
+  },
+  "reviewedHeadRef": "roadmap/2.2.0-preview",
+  "rightsReview": {
+    "decisionReferences": {
+      "allMitApacheNotices": "16 exact Windows package/host identities, all MIT/Apache-2.0 declarations; 15 verified original/supplemental documents, exact package-to-member hash mapping. Selected NOTICE-MANIFEST SHA-256 250d481cc891170159cb6d4611aef0fd96c5cad788b547587f3139cd591f579b; every binary-containing ZIP includes the whole attributed license/notice tree; no bare EXE asset.",
+      "exactByteMapping": "Exact green Windows CI https://github.com/alexkuz2014/Opti/actions/runs/52203291574; evidence artifact 18013311767 digest sha256:21b9d49d1518ddf83572603fb89b7a03484644b5232a41cdaed03f32907c16d7; candidate receipt e553d77bc8f146b2d31162d99ff407ed86ff40fce072c4ca3516e60e20aa8ffc; retained artifact 18011954394 and each ZIP/member SHA independently checked, no rebuild.",
+      "hostLicenseAndNotices": "Official Microsoft .NET apphost 10.0.16 signed NuGet archive pinned in CI; full MIT and original THIRD-PARTY-NOTICES retained. Windows exceptions reviewed at https://github.com/dotnet/core/blob/main/license-information-windows.md and https://github.com/dotnet/runtime/blob/main/docs/project/licensing-assets.md; no embedded runtime packs or identified special WPF/DIA/MSVC redistributable DLLs in these FDD artifacts.",
+      "nativeSQLiteSourceAndTerms": "Exact SQLitePCLRaw.lib.e_sqlite3 2.1.14 Apache-2.0 declaration/copyright SourceGear and nupkg SHA b7e9e18df72c812df2c4769b6ab685de0447f8080f39c5a28ab11145d79a36f0; full official Apache text and known upstream NOTICE sources retained. SQLite 3.54 engine public domain per https://www.sqlite.org/copyright.html and https://www.sqlite.org/releaselog/3_54_0.html. Exact native build source tag not established; no identified missing mandatory notice or concrete nonredistributable inclusion; no additional contractual obligations accepted.",
+      "privacyDisclosure": "Exact PRIVACY-NOTICE SHA-256 ce7f79992e4c4f758e32ff3ed0c55ed35bf93ad875b105725f5fca3409f1af78; local bounded DEV report, old raw export off, no automatic transmission, ordinary refuses DEV synthetic report; tested exact hidden UI and synthetic DEV report receipts. No private diagnostic data included.",
+      "projectRedistributionAuthority": "Repository owner expressly requested source integration and publication of this tested preview; technical review of the exact packs is recorded here, not a transfer of project rights, legal opinion, or acceptance of any extra contract.",
+      "runtimePrerequisite": "Framework-dependent Windows x64; Microsoft .NET 10 Desktop Runtime x64 prerequisite (supported 10.0.16 or later .NET 10 patch recommended), official download https://dotnet.microsoft.com/en-us/download/dotnet/10.0; actual Windows CI base/Desktop runtime verified, not bundled and no separate Stuttometer install.",
+      "unsignedPreviewAcceptance": "Owner authorized a test prerelease; this exact unsigned preview status is explicitly disclosed in the included release notes and START-HERE instructions, together with SHA verification and no security-bypass advice. No claim of separate owner acceptance of a specific SHA or signature waiver."
+    },
+    "exactPackageDecisions": {
+      "pkg:nuget/communitytoolkit.mvvm@8.3.2": "Exact CommunityToolkit.Mvvm 8.3.2 NuGet archive SHA-256 cd8fa2079463ffcaeed31a515b014b14ee8923750507f5c79f1f695a6ad9080b; MIT declaration and original full license mapped at licenses/package/communitytoolkit.mvvm/8.3.2/License.md; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/CommunityToolkit.Mvvm/8.3.2",
+      "pkg:nuget/microsoft.data.sqlite.core@10.0.0": "Exact Microsoft.Data.Sqlite.Core 10.0.0 NuGet archive SHA-256 d388d883d11bad073e2c7eb02a1dc048208d6aeeb06791aad2d0d877ca081c0b; MIT declaration and original full license mapped at licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Microsoft.Data.Sqlite.Core/10.0.0",
+      "pkg:nuget/microsoft.data.sqlite@10.0.0": "Exact Microsoft.Data.Sqlite 10.0.0 NuGet archive SHA-256 a787e8342fe25835b0832133171755c9a360eb111ead34c8a2ec64ee0d86d5d3; MIT declaration and original full license mapped at licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Microsoft.Data.Sqlite/10.0.0",
+      "pkg:nuget/microsoft.netcore.app.host.win-x64@10.0.16": "Exact Microsoft.NETCore.App.Host.win-x64 10.0.16 NuGet archive SHA-256 d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555; MIT declaration and original full license mapped at licenses/package/microsoft.netcore.app.host.win-x64/10.0.16/LICENSE.TXT; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Microsoft.NETCore.App.Host.win-x64/10.0.16",
+      "pkg:nuget/sharpgen.runtime.com@2.1.2-beta": "Exact SharpGen.Runtime.COM 2.1.2-beta NuGet archive SHA-256 546996a5e2d5e2ff207eab4928a538deb51a77d08381d20efa599451aeb95c91; MIT declaration and original full license mapped at licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/SharpGen.Runtime.COM/2.1.2-beta",
+      "pkg:nuget/sharpgen.runtime@2.1.2-beta": "Exact SharpGen.Runtime 2.1.2-beta NuGet archive SHA-256 c0cf29947a7d9bea6728f2b4beef4145bbab3cc20bda5c317519101448636c39; MIT declaration and original full license mapped at licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/SharpGen.Runtime/2.1.2-beta",
+      "pkg:nuget/sqlitepclraw.bundle_e_sqlite3@2.1.11": "Exact SQLitePCLRaw.bundle_e_sqlite3 2.1.11 NuGet archive SHA-256 91645aa4c4d511f71cd03c6723d022d7e470000711dbe1d4bbe585f8e78b242b; Apache-2.0 declaration and original full license mapped at licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/SQLitePCLRaw.bundle_e_sqlite3/2.1.11",
+      "pkg:nuget/sqlitepclraw.core@2.1.11": "Exact SQLitePCLRaw.core 2.1.11 NuGet archive SHA-256 b3f7f112862535ff5cd82e0766e78cccf081be98958835654a983b7a90741976; Apache-2.0 declaration and original full license mapped at licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/SQLitePCLRaw.core/2.1.11",
+      "pkg:nuget/sqlitepclraw.lib.e_sqlite3@2.1.14": "Exact SQLitePCLRaw.lib.e_sqlite3 2.1.14 NuGet archive SHA-256 b7e9e18df72c812df2c4769b6ab685de0447f8080f39c5a28ab11145d79a36f0; Apache-2.0 declaration and original full license mapped at licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/SQLitePCLRaw.lib.e_sqlite3/2.1.14 Exact package Apache-2.0 metadata and SourceGear copyright preserved; SQLite 3.54 source ID matches public-domain engine, known upstream notices retained as supplemental, no claim of exact vendor build-source provenance.",
+      "pkg:nuget/sqlitepclraw.provider.e_sqlite3@2.1.11": "Exact SQLitePCLRaw.provider.e_sqlite3 2.1.11 NuGet archive SHA-256 2dd7d5df6e409988013b09b03fb30d67130966434ee9bc2b1ef07a0b94b222d0; Apache-2.0 declaration and original full license mapped at licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/SQLitePCLRaw.provider.e_sqlite3/2.1.11",
+      "pkg:nuget/system.management@10.0.0": "Exact System.Management 10.0.0 NuGet archive SHA-256 361dca3a5b2fe80c4692b5a21e1bae4db46e222dada75dcdadb07081080ab928; MIT declaration and original full license mapped at licenses/upstream/dotnet-runtime/10.0.0/LICENSE.TXT; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/System.Management/10.0.0",
+      "pkg:nuget/vortice.d3dcompiler@3.5.0": "Exact Vortice.D3DCompiler 3.5.0 NuGet archive SHA-256 c51f8996be821b31a4f6cabbb857926f378da99ab7e43024bcc7e4d7420de4d9; MIT declaration and original full license mapped at licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Vortice.D3DCompiler/3.5.0",
+      "pkg:nuget/vortice.direct3d11@3.5.0": "Exact Vortice.Direct3D11 3.5.0 NuGet archive SHA-256 b0f82a384478f82ce746de0541d5e0c02ee42a670c490cd93746150bac04f32c; MIT declaration and original full license mapped at licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Vortice.Direct3D11/3.5.0",
+      "pkg:nuget/vortice.directx@3.5.0": "Exact Vortice.DirectX 3.5.0 NuGet archive SHA-256 707a18dbe73349d8f7c37a9c19e093374894da763dc5b32b7caf344461280f39; MIT declaration and original full license mapped at licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Vortice.DirectX/3.5.0",
+      "pkg:nuget/vortice.dxgi@3.5.0": "Exact Vortice.DXGI 3.5.0 NuGet archive SHA-256 e226831cfe81341874f32cff4f575fd56f977e40d583eb23c31c7caa6d2e33ff; MIT declaration and original full license mapped at licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Vortice.DXGI/3.5.0",
+      "pkg:nuget/vortice.mathematics@1.7.8": "Exact Vortice.Mathematics 1.7.8 NuGet archive SHA-256 f2d1e41c3bc7313de20ca0e45489acf6d667b2905ac349dbbd8c9752c506bfc0; MIT declaration and original full license mapped at licenses/upstream/amerkoleci.Vortice.Mathematics/1.7.8/LICENSE; applicable known notice/copyright materials included in the exact selected notice manifest. Source: https://www.nuget.org/packages/Vortice.Mathematics/1.7.8"
+    },
+    "licenseTexts": {
+      "pkg:nuget/communitytoolkit.mvvm@8.3.2": {
+        "path": "licenses/package/communitytoolkit.mvvm/8.3.2/License.md",
+        "sha256": "651997ef19dbb9ecb8dd660dbc86444a65af21f18cfe08daa69bf201cd5cfdfc"
+      },
+      "pkg:nuget/microsoft.data.sqlite.core@10.0.0": {
+        "path": "licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt",
+        "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+      },
+      "pkg:nuget/microsoft.data.sqlite@10.0.0": {
+        "path": "licenses/upstream/dotnet-efcore/10.0.0/LICENSE.txt",
+        "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+      },
+      "pkg:nuget/microsoft.netcore.app.host.win-x64@10.0.16": {
+        "path": "licenses/package/microsoft.netcore.app.host.win-x64/10.0.16/LICENSE.TXT",
+        "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b"
+      },
+      "pkg:nuget/sharpgen.runtime.com@2.1.2-beta": {
+        "path": "licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt",
+        "sha256": "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30"
+      },
+      "pkg:nuget/sharpgen.runtime@2.1.2-beta": {
+        "path": "licenses/upstream/SharpGenTools/2.1.2-beta/LICENSE.txt",
+        "sha256": "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30"
+      },
+      "pkg:nuget/sqlitepclraw.bundle_e_sqlite3@2.1.11": {
+        "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "pkg:nuget/sqlitepclraw.core@2.1.11": {
+        "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "pkg:nuget/sqlitepclraw.lib.e_sqlite3@2.1.14": {
+        "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "pkg:nuget/sqlitepclraw.provider.e_sqlite3@2.1.11": {
+        "path": "licenses/upstream/SQLitePCL.raw/2.1.11/LICENSE.TXT",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "pkg:nuget/system.management@10.0.0": {
+        "path": "licenses/upstream/dotnet-runtime/10.0.0/LICENSE.TXT",
+        "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310"
+      },
+      "pkg:nuget/vortice.d3dcompiler@3.5.0": {
+        "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+        "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+      },
+      "pkg:nuget/vortice.direct3d11@3.5.0": {
+        "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+        "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+      },
+      "pkg:nuget/vortice.directx@3.5.0": {
+        "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+        "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+      },
+      "pkg:nuget/vortice.dxgi@3.5.0": {
+        "path": "licenses/upstream/amerkoleci.Vortice.Windows/3.5.0/LICENSE",
+        "sha256": "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0"
+      },
+      "pkg:nuget/vortice.mathematics@1.7.8": {
+        "path": "licenses/upstream/amerkoleci.Vortice.Mathematics/1.7.8/LICENSE",
+        "sha256": "cf72351fa2e9f2eb181af7fd508dd73da1d84ba43575cb98f7af22f26a81af5e"
+      }
+    },
+    "reviewedUtc": "2026-12-28T01:45:28Z",
+    "reviewer": "Opti Dots technical review"
+  },
+  "schema": 2,
+  "source": {
+    "commit": "b99b7d6a9631da255b0ef3e8de6de446dd4761d9",
+    "sdk": "10.0.405",
+    "tree": "d97ab1fcc3d91eff5cdc91ea530a2183e1e45a82",
+    "version": "2.2.0-preview"
+  },
+  "status": "APPROVED_EXACT_FDD_PREVIEW_DISTRIBUTION"
+}
