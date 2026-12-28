@@ -1,0 +1,34 @@
+name: Runtime bootstrapper compile and import engineering proof
+
+on:
+  pull_request:
+    branches: [dots/opti-2.3.5-brain-preview-20261228]
+    types: [opened]
+
+permissions:
+  contents: read
+
+jobs:
+  disposable-compile-only:
+    # Engineering draft only, not product packaging, release, runtime setup or native UI execution.
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-runtime-bootstrapper-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-brain-preview-20261228' &&
+      github.event.pull_request.base.sha == '50520c90f85e8dd526b8dd41e76d177a4a902d2b'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact closed native source compile, portable tests and import audit only
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          OPTI_RUNTIME_BOOTSTRAPPER_COMPILE_PROOF_AUTHORIZED: '1'
+        run: ./tests/windows-runtime-bootstrapper-compile-proof.ps1 -ExpectedCommit $env:EXPECTED_HEAD -ApproveHostedCompileOnly
