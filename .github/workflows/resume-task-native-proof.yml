@@ -69,9 +69,10 @@ jobs:
           # Compare objects, not working-tree line endings; a source change needs
           # a deliberate new review and matching pin before native execution.
           $reviewed = @{
-            'src/Opti.Workflow/Sessions/ResumeScheduler.cs' = '896dfc0b6a80387568b9e8d41791092d3dac7f72'
-            'src/Opti.Workflow/Sessions/ResumeTaskComBackend.cs' = 'aa1b3ad987b44b3a3b0197d12a163d9543d55c1d'
-            'tests/Opti.Tests/WindowsResumeTaskNativeSmokeTests.cs' = '67c18bf07d90a93b06ffaecae8656d306c8517d2'
+            'src/Opti.Workflow/Sessions/ResumeScheduler.cs' = 'b6140ba71466a1f393086a2256c76ebc09a4b392'
+            'src/Opti.Workflow/Sessions/ResumeTaskComBackend.cs' = '6b8cb81279ed429a27865f611eefa74743da56d7'
+            'src/Opti.Workflow/Sessions/ResumePrincipalEvidence.cs' = 'f714daa4c283e237b5d21a2dbaf30358f47671ff'
+            'tests/Opti.Tests/WindowsResumeTaskNativeSmokeTests.cs' = 'f92e1ced8f8c760f889b6024ed3bdfb4853b244c'
           }
           foreach ($path in $reviewed.Keys) {
             $blob = git rev-parse "HEAD:$path"
@@ -114,6 +115,10 @@ jobs:
           dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo --filter 'FullyQualifiedName=Opti.Tests.WindowsResumeTaskNativeSmokeTests.OptInOwnDisabledInertTaskRegistrationReadbackCleanup' --logger 'console;verbosity=detailed' | Tee-Object -FilePath $log
           $exit = $LASTEXITCODE
           if ($exit -ne 0) { throw 'Native fixture failed or cleanup was not confirmed. No retry.' }
+          $preflight = 'Own inert in-memory principal/settings preflight: confirmed; no registered task mutation.'
+          if (@(Get-Content -LiteralPath $log | Where-Object { $_.Trim() -ceq $preflight }).Count -ne 1) {
+            throw 'Positive in-memory principal/inert settings proof missing. No retry.'
+          }
           $marker = 'PASS: actual isolated own disabled no-trigger task create-only registration, exact COM readback, trusted identity, delete and verified absence. No task execution.'
           if (@(Get-Content -LiteralPath $log | Where-Object { $_.Trim() -ceq $marker }).Count -ne 1) {
             throw 'Exact emitted positive native receipt missing. A disabled/no-op test is not a pass.'

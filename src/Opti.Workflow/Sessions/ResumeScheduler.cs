@@ -38,14 +38,16 @@ public sealed class ResumeSchedulerException : IOException
             ResumeTaskOutcome.IdentityMismatch => r.Mismatch switch
             {
                 ResumeTaskMismatch.Action => "Запись продолжения относится к другому экземпляру или действию Opti. Она не изменена.",
-                ResumeTaskMismatch.Principal => "Не подтверждён пользователь задачи продолжения. Она не изменена.",
+                ResumeTaskMismatch.Principal => "Не подтверждены учётная запись или параметры безопасности задачи продолжения. Она не изменена.",
                 ResumeTaskMismatch.Trigger => "Не подтверждён ожидаемый запуск при входе. Запись не изменена.",
                 ResumeTaskMismatch.Changed => "Запись продолжения изменилась во время проверки. Она не изменена.",
                 _ => "Не подтверждена принадлежность записи продолжения Opti. Она не изменена."
             },
             ResumeTaskOutcome.Disabled => "Запись продолжения отключена; автоматический запуск не подтверждён.",
             ResumeTaskOutcome.AlreadyPresent => "Задача продолжения уже существует. Перезапись запрещена.",
-            ResumeTaskOutcome.RegistrationUnconfirmed => "Не подтверждено создание задачи продолжения.",
+            ResumeTaskOutcome.RegistrationUnconfirmed => r.Phase == ResumeTaskPhase.Input
+                ? "Автоматическое создание задачи продолжения в этой сборке отключено. Существующая запись не проверялась."
+                : "Не подтверждено создание задачи продолжения.",
             ResumeTaskOutcome.DeletionUnconfirmed => "Не подтверждено отсутствие задачи после отмены.",
             ResumeTaskOutcome.TimedOut => "Истекло время ожидания планировщика; итог операции неизвестен.",
             ResumeTaskOutcome.Busy => "Предыдущая операция планировщика ещё не завершена.",
@@ -57,13 +59,14 @@ public sealed class ResumeSchedulerException : IOException
     }
 }
 
-internal sealed record ResumeTaskDefinition(string Path, string Xml, bool Enabled);
+internal sealed record ResumeTaskDefinition(string Path, string Xml, bool Enabled,
+    ResumePrincipalEvidence? Principal = null, bool InertConfirmed = false, ResumeTriggerEvidence? Trigger = null);
 internal enum ResumeNativeState { Success, Missing, Denied, Unknown, Busy, Timeout, Changed, Existing }
 internal sealed record ResumeNativeReceipt(ResumeNativeState State, ResumeTaskPhase Phase,
     int? Code = null, ResumeTaskDefinition? Definition = null);
 internal interface IResumeTaskBackend
 {
-    ResumeNativeReceipt Read();
+    ResumeNativeReceipt Read(string expectedSid);
     ResumeNativeReceipt Create(string xml, string userSid);
     ResumeNativeReceipt Delete(ResumeTaskDefinition expected);
 }
@@ -78,11 +81,15 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
     private readonly IResumeTaskBackend _backend;
     private readonly Func<(string Path, string Sid, string Name)> _identity;
     private readonly object _sync = new();
+    // Only injected synthetic state-machine tests may exercise registration. The ordinary
+    // app has no verified enabled/logon registration path; manual continuation is preserved.
+    private readonly bool _allowSyntheticRegistration;
     public ResumeTaskReceipt? LastReceipt { get; private set; }
 
     public WindowsResumeScheduler() : this(ResumeTaskComBackend.Production(), CurrentIdentity) { }
-    internal WindowsResumeScheduler(IResumeTaskBackend backend, Func<(string Path, string Sid, string Name)> identity)
-        => (_backend, _identity) = (backend, identity);
+    internal WindowsResumeScheduler(IResumeTaskBackend backend, Func<(string Path, string Sid, string Name)> identity,
+        bool allowSyntheticRegistration = false)
+        => (_backend, _identity, _allowSyntheticRegistration) = (backend, identity, allowSyntheticRegistration);
 
     internal static (string Path, string Sid, string Name) CurrentIdentity()
     {
@@ -114,6 +121,8 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
             var owner = Owner(op);
             if (!string.Equals(exePath, owner.Path, StringComparison.OrdinalIgnoreCase) || arguments != "resume")
                 throw new ArgumentException("Допустимо только продолжение в текущей программе.");
+            if (!_allowSyntheticRegistration)
+                throw Failure(op, ResumeTaskOutcome.RegistrationUnconfirmed, ResumeTaskPhase.Input);
             if (ReadOwned(op, owner, out _) is not null)
                 throw Failure(op, ResumeTaskOutcome.AlreadyPresent, ResumeTaskPhase.Lookup);
             var created = _backend.Create(BuildXml(FullName, owner, fixture: false), owner.Sid);
@@ -131,7 +140,8 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
         lock (_sync)
         {
             var op = ResumeTaskOperation.Cancel;
-            var current = ReadOwned(op, Owner(op), out int? missingCode);
+            var owner = Owner(op);
+            var current = ReadOwned(op, owner, out int? missingCode);
             if (current is null)
             {
                 LastReceipt = new(op, ResumeTaskOutcome.AlreadyAbsent, ResumeTaskPhase.Lookup, missingCode);
@@ -141,7 +151,7 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
             var deleted = _backend.Delete(current);
             if (deleted.State is not (ResumeNativeState.Success or ResumeNativeState.Missing))
                 throw NativeFailure(op, deleted);
-            var after = _backend.Read();
+            var after = _backend.Read(owner.Sid);
             if (after.State != ResumeNativeState.Missing)
             {
                 if (after.State == ResumeNativeState.Success)
@@ -167,7 +177,7 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
 
     private ResumeTaskDefinition? ReadOwned(ResumeTaskOperation op, (string Path, string Sid, string Name) owner, out int? missingCode)
     {
-        var read = _backend.Read();
+        var read = _backend.Read(owner.Sid);
         missingCode = read.State == ResumeNativeState.Missing ? read.Code : null;
         if (read.State == ResumeNativeState.Missing) return null;
         if (read.State != ResumeNativeState.Success) throw NativeFailure(op, read);
@@ -239,14 +249,11 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
             if (uri is not null && !string.Equals(uri, fullName, StringComparison.OrdinalIgnoreCase) ||
                 author is not null && !User(author)) return ResumeTaskMismatch.Registration;
             var principal = Child(task, "Principals")?.Elements().SingleOrDefault();
-            if (principal?.Name != Ns + "Principal" || Child(principal, "GroupId") is not null ||
-                !User(Child(principal, "UserId")?.Value) ||
-                Child(principal, "LogonType")?.Value != "InteractiveToken" ||
-                Child(principal, "RunLevel")?.Value != (fixture ? "LeastPrivilege" : "HighestAvailable"))
-                return ResumeTaskMismatch.Principal;
             var actions = Child(task, "Actions");
-            var context = actions?.Attribute("Context")?.Value;
-            if (context is not null && context != principal.Attribute("id")?.Value) return ResumeTaskMismatch.Principal;
+            if (principal?.Name != Ns + "Principal" || Child(principal, "GroupId") is not null ||
+                Child(principal, "UserId") is not { Value.Length: > 0 } ||
+                entry.Principal?.Confirms(fixture) != true)
+                return ResumeTaskMismatch.Principal;
             var action = actions?.Elements().SingleOrDefault();
             var cmd = Child(action, "Command")?.Value;
             if (action?.Name != Ns + "Exec" ||
@@ -258,12 +265,13 @@ public sealed class WindowsResumeScheduler : IResumeScheduler, IResumeSchedulerR
                 return ResumeTaskMismatch.Action;
             var trigger = Child(task, "Triggers")?.Elements().SingleOrDefault();
             if (fixture ? trigger is not null : trigger?.Name != Ns + "LogonTrigger" ||
-                Child(trigger, "UserId")?.Value is { } triggerUser && !User(triggerUser) ||
+                Child(trigger, "UserId") is not { Value.Length: > 0 } ||
+                entry.Trigger?.Confirms != true ||
                 Enabled(Child(trigger, "Enabled")?.Value) != true ||
                 Child(trigger, "Repetition") is not null)
                 return ResumeTaskMismatch.Trigger;
             var enabled = Enabled(Child(Child(task, "Settings"), "Enabled")?.Value);
-            if (enabled is null || enabled != entry.Enabled || fixture && entry.Enabled)
+            if (enabled is null || enabled != entry.Enabled || fixture && (entry.Enabled || !entry.InertConfirmed))
                 return ResumeTaskMismatch.Settings;
             return ResumeTaskMismatch.None;
         }

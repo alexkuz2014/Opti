@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 
 namespace Opti.Workflow.Sessions;
 
@@ -11,6 +12,7 @@ internal sealed class ResumeTaskComBackend : IResumeTaskBackend
     private static int _busy;
     private readonly string _folder, _name;
     private readonly bool _fixture;
+    private int _inertPreflightConfirmed, _fixtureCreateAttempted;
     private string FullName => _folder == @"\" ? _folder + _name : _folder + @"\" + _name;
     private ResumeTaskComBackend(string folder, string name, bool fixture) => (_folder, _name, _fixture) = (folder, name, fixture);
     internal static ResumeTaskComBackend Production() => new(@"\Opti", "Resume", false);
@@ -30,40 +32,34 @@ internal sealed class ResumeTaskComBackend : IResumeTaskBackend
             ResumeNativeState.Unknown, phase, code);
     }
 
-    public ResumeNativeReceipt Read() => Run((scope, service, _) => ReadExact(scope, (object)service).Receipt);
+    public ResumeNativeReceipt Read(string expectedSid) =>
+        Run((scope, service, _) => ReadExact(scope, (object)service, expectedSid).Receipt);
 
     public ResumeNativeReceipt Create(string xml, string userSid)
     {
-        // Only the fixed production request or disabled fixture definition may reach registration.
+        // No production create/enable path. Only the unique disabled inert fixture may reach
+        // native registration; ordinary Opti uses manual continuation until separately proven.
+        if (!_fixture || Interlocked.Exchange(ref _inertPreflightConfirmed, 0) != 1 ||
+            Interlocked.CompareExchange(ref _fixtureCreateAttempted, 1, 0) != 0)
+            return new(ResumeNativeState.Unknown, ResumeTaskPhase.Input);
         var owner = Identity();
         if (owner == default || userSid != owner.Sid || xml != WindowsResumeScheduler.BuildXml(FullName, owner, _fixture))
             return new(ResumeNativeState.Changed, ResumeTaskPhase.Input);
         return Run((scope, service, ct) =>
         {
-            var prior = ReadExact(scope, (object)service);
+            var prior = ReadExact(scope, (object)service, owner.Sid);
             if (prior.Receipt.State != ResumeNativeState.Missing)
                 return prior.Receipt.State == ResumeNativeState.Success ? new(ResumeNativeState.Existing, ResumeTaskPhase.Lookup) : prior.Receipt;
             dynamic? folder = prior.Folder;
-            if (folder is null)
-            {
-                // A missing root is not permission to create anything. Only production's literal Opti folder.
-                if (_fixture || _folder != @"\Opti") return new(ResumeNativeState.Unknown, ResumeTaskPhase.Folder);
-                try
-                {
-                    dynamic root = scope.Keep(service.GetFolder(@"\"));
-                    if ((string)root.Path != @"\") return new(ResumeNativeState.Changed, ResumeTaskPhase.Folder);
-                    ct.ThrowIfCancellationRequested();
-                    folder = scope.Keep(root.CreateFolder("Opti", null));
-                    if (!PathEquals((string)folder.Path, _folder)) return new(ResumeNativeState.Changed, ResumeTaskPhase.Folder);
-                }
-                catch (Exception ex) { return Error(ResumeTaskPhase.Folder, ex); }
-            }
+            // The unique fixture lives under the existing root. Never create or alter folders.
+            if (folder is null) return new(ResumeNativeState.Unknown, ResumeTaskPhase.Folder);
             try
             {
                 ct.ThrowIfCancellationRequested();
                 // TASK_CREATE | TASK_IGNORE_REGISTRATION_TRIGGERS; TASK_LOGON_INTERACTIVE_TOKEN.
                 // No replacement flag, password, remote credentials, task execution, or UAC bypass.
-                dynamic registered = scope.Keep(folder.RegisterTask(_name, xml, 2 | 32, userSid, null, 3, null));
+                // The isolated inert QA definition additionally uses TASK_DISABLE=8.
+                dynamic registered = scope.Keep(folder.RegisterTask(_name, xml, 2 | 32 | 8, userSid, null, 3, null));
                 if (!PathEquals((string)registered.Path, FullName))
                     return new(ResumeNativeState.Unknown, ResumeTaskPhase.Register);
                 return new(ResumeNativeState.Success, ResumeTaskPhase.Register);
@@ -79,7 +75,7 @@ internal sealed class ResumeTaskComBackend : IResumeTaskBackend
             return new(ResumeNativeState.Changed, ResumeTaskPhase.Definition);
         return Run((scope, service, ct) =>
         {
-            var current = ReadExact(scope, (object)service);
+            var current = ReadExact(scope, (object)service, owner.Sid);
             if (current.Receipt.State != ResumeNativeState.Success) return current.Receipt;
             if (current.Receipt.Definition != expected || current.Folder is null)
                 return new(ResumeNativeState.Changed, ResumeTaskPhase.Definition);
@@ -103,8 +99,10 @@ internal sealed class ResumeTaskComBackend : IResumeTaskBackend
 
     private static bool PathEquals(string actual, string expected) => string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
 
-    private (ResumeNativeReceipt Receipt, dynamic? Folder) ReadExact(ComScope scope, dynamic service)
+    private (ResumeNativeReceipt Receipt, dynamic? Folder) ReadExact(ComScope scope, dynamic service, string expectedSid)
     {
+        if (!SameCurrentSid(expectedSid))
+            return (new(ResumeNativeState.Changed, ResumeTaskPhase.Input), null);
         dynamic folder;
         try { folder = scope.Keep(service.GetFolder(_folder)); }
         catch (Exception ex) { return (Error(ResumeTaskPhase.Folder, ex, exactLookup: true), null); }
@@ -123,9 +121,109 @@ internal sealed class ResumeTaskComBackend : IResumeTaskBackend
             bool enabled = task.Enabled;
             if (!PathEquals(path, FullName) || xml.Length > 65536)
                 return (new(ResumeNativeState.Changed, ResumeTaskPhase.Definition), folder);
-            return (new(ResumeNativeState.Success, ResumeTaskPhase.Definition, Definition: new(path, xml, enabled)), folder);
+            dynamic definition = scope.Keep(task.Definition);
+            var proof = ReadPrincipal(scope, (object)definition, xml, expectedSid);
+            bool inert = _fixture && InertSettings(scope, (object)definition);
+            var trigger = _fixture ? null : ReadTrigger(scope, (object)definition, xml, expectedSid);
+            // Reject changes between the XML and principal/setting readbacks, not merely a matching name.
+            if (!string.Equals(path, (string)task.Path, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(xml, (string)task.Xml, StringComparison.Ordinal) || enabled != (bool)task.Enabled ||
+                !SameCurrentSid(expectedSid))
+                return (new(ResumeNativeState.Changed, ResumeTaskPhase.Definition), folder);
+            return (new(ResumeNativeState.Success, ResumeTaskPhase.Definition, Definition: new(path, xml, enabled, proof, inert, trigger)), folder);
         }
         catch (Exception ex) { return (Error(ResumeTaskPhase.Definition, ex), folder); }
+    }
+
+    // Only the test-specific GUID location may request this. NewTask returns an in-memory
+    // unregistered definition, not an installed task. No RegisterTask/Run/Delete call here.
+    internal ResumeNativeReceipt ProbeInertDefinition(string xml, string expectedSid)
+    {
+        var owner = Identity();
+        if (!_fixture || Volatile.Read(ref _fixtureCreateAttempted) != 0 || owner == default || expectedSid != owner.Sid ||
+            xml != WindowsResumeScheduler.BuildXml(FullName, owner, fixture: true))
+            return new(ResumeNativeState.Changed, ResumeTaskPhase.Input);
+        Volatile.Write(ref _inertPreflightConfirmed, 0);
+        var result = Run((scope, service, _) =>
+        {
+            try
+            {
+                if (!SameCurrentSid(expectedSid)) return new(ResumeNativeState.Changed, ResumeTaskPhase.Input);
+                dynamic definition = scope.Keep(service.NewTask(0));
+                definition.XmlText = xml;
+                string returned = definition.XmlText;
+                var proof = ReadPrincipal(scope, (object)definition, returned, expectedSid);
+                var inert = InertSettings(scope, (object)definition);
+                return new(ResumeNativeState.Success, ResumeTaskPhase.Definition,
+                    Definition: new(FullName, returned, false, proof, inert));
+            }
+            catch (Exception ex) { return Error(ResumeTaskPhase.Definition, ex); }
+        });
+        // Only a positively returned, complete inert draft can admit the one later fixture
+        // create. A timed-out worker or any unconfirmed identity cannot open this latch.
+        if (result.State == ResumeNativeState.Success && result.Definition is { InertConfirmed: true, Enabled: false } draft &&
+            WindowsResumeScheduler.Match(draft, FullName, owner, fixture: true) == ResumeTaskMismatch.None)
+            Volatile.Write(ref _inertPreflightConfirmed, 1);
+        return result;
+    }
+
+    private static bool InertSettings(ComScope scope, dynamic definition)
+    {
+        dynamic settings = scope.Keep(definition.Settings);
+        dynamic triggers = scope.Keep(definition.Triggers);
+        dynamic actions = scope.Keep(definition.Actions);
+        return !(bool)settings.Enabled && !(bool)settings.AllowDemandStart &&
+            (int)triggers.Count == 0 && (int)actions.Count == 1;
+    }
+
+    private static ResumePrincipalEvidence ReadPrincipal(ComScope scope, dynamic definition, string xml, string expectedSid)
+    {
+        dynamic principal = scope.Keep(definition.Principal);
+        dynamic actions = scope.Keep(definition.Actions);
+        return ResumePrincipalEvidence.Inspect(xml,
+            (string?)principal.UserId, (string?)principal.GroupId, (int)principal.LogonType, (int)principal.RunLevel,
+            (string?)principal.Id, (string?)actions.Context, value => ResolveUser(value, expectedSid));
+    }
+
+    private static ResumeTriggerEvidence ReadTrigger(ComScope scope, dynamic definition, string xml, string expectedSid)
+    {
+        dynamic triggers = scope.Keep(definition.Triggers);
+        if ((int)triggers.Count != 1)
+            return ResumeTriggerEvidence.Inspect(xml, false, null, value => ResolveUser(value, expectedSid));
+        // ITriggerCollection.Item is one-based; TASK_TRIGGER_LOGON=9.
+        dynamic trigger = scope.Keep(triggers.Item(1));
+        bool logon = (int)trigger.Type == 9 && (bool)trigger.Enabled;
+        string? user = logon ? (string?)trigger.UserId : null;
+        return ResumeTriggerEvidence.Inspect(xml, logon, user, value => ResolveUser(value, expectedSid));
+    }
+
+    private static bool SameCurrentSid(string expectedSid)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return !string.IsNullOrEmpty(expectedSid) && string.Equals(identity.User?.Value, expectedSid, StringComparison.Ordinal);
+        }
+        catch { return false; }
+    }
+
+    private static ResumePrincipalUser ResolveUser(string? identifier, string expectedSid)
+    {
+        if (string.IsNullOrEmpty(identifier)) return ResumePrincipalUser.Missing;
+        if (identifier.Length > 260 || identifier.Any(char.IsControl) || identifier != identifier.Trim())
+            return ResumePrincipalUser.Unreadable;
+        try
+        {
+            var owner = new SecurityIdentifier(expectedSid);
+            if (identifier.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
+                return new SecurityIdentifier(identifier).Equals(owner) ? ResumePrincipalUser.ExactSid : ResumePrincipalUser.Different;
+            // No account-name equality shortcut: require actual SID translation to the
+            // current WindowsIdentity, within the same bounded worker. Lookup failure is unknown.
+            var resolved = new NTAccount(identifier).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            return resolved is null ? ResumePrincipalUser.Unreadable :
+                resolved.Equals(owner) ? ResumePrincipalUser.ResolvedSid : ResumePrincipalUser.Different;
+        }
+        catch (Exception) { return ResumePrincipalUser.Unreadable; }
     }
 
     private delegate ResumeNativeReceipt Operation(ComScope scope, dynamic service, CancellationToken token);

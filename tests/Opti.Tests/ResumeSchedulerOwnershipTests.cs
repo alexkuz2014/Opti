@@ -39,12 +39,16 @@ public sealed class ResumeSchedulerOwnershipTests
             case "ambiguous": task.Add(new XElement(Field("Actions"))); break;
             case "other trigger": Field("LogonTrigger").Name = Ns + "Other"; break;
             case "other trigger user": Field("LogonTrigger").Element(Ns + "UserId")!.Value = "other"; break;
+            case "missing trigger user": Field("LogonTrigger").Element(Ns + "UserId")!.Remove(); break;
             case "other logon": Field("LogonType").Value = "Password"; break;
             case "disabled": Field("Settings").Element(Ns + "Enabled")!.Value = "false"; enabled = false; break;
             case "inconsistent enabled": enabled = false; break;
             case "unreadable": return new(ResumeNativeState.Success, ResumeTaskPhase.Definition, Definition: new(path, "unreadable", true));
         }
-        return new(ResumeNativeState.Success, ResumeTaskPhase.Definition, Definition: new(path, task.ToString(), enabled));
+        string xml = task.ToString();
+        var principal = ResumePrincipalEvidence.Inspect(xml, Owner.Sid, null, 3, 1, "Opti", "Opti", Resolve);
+        var trigger = ResumeTriggerEvidence.Inspect(xml, true, Owner.Sid, Resolve);
+        return new(ResumeNativeState.Success, ResumeTaskPhase.Definition, Definition: new(path, xml, enabled, principal, Trigger: trigger));
     }
 
     [Theory]
@@ -59,6 +63,7 @@ public sealed class ResumeSchedulerOwnershipTests
     [InlineData("ambiguous", ResumeTaskMismatch.Xml)]
     [InlineData("other trigger", ResumeTaskMismatch.Trigger)]
     [InlineData("other trigger user", ResumeTaskMismatch.Trigger)]
+    [InlineData("missing trigger user", ResumeTaskMismatch.Trigger)]
     [InlineData("other logon", ResumeTaskMismatch.Principal)]
     [InlineData("inconsistent enabled", ResumeTaskMismatch.Settings)]
     [InlineData("unreadable", ResumeTaskMismatch.Xml)]
@@ -254,14 +259,134 @@ public sealed class ResumeSchedulerOwnershipTests
         finally { dir.Delete(true); }
     }
 
-    private static WindowsResumeScheduler Probe(Recorder recorder) => new(recorder, () => Owner);
+    private static ResumePrincipalUser Resolve(string? value) => value switch
+    {
+        null or "" => ResumePrincipalUser.Missing,
+        _ when value == Owner.Sid => ResumePrincipalUser.ExactSid,
+        _ when value == Owner.Name || value == "synthetic-alias" => ResumePrincipalUser.ResolvedSid,
+        "unmapped" => ResumePrincipalUser.Unreadable,
+        _ => ResumePrincipalUser.Different
+    };
+
+    [Fact]
+    public void DocumentedOptionalLogonAndLeastPrivilegeRequireActualTypedPrincipal()
+    {
+        var task = XElement.Parse(WindowsResumeScheduler.BuildXml(@"\Opti.QA.synthetic", Owner, true));
+        task.Descendants(Ns + "LogonType").Single().Remove();
+        task.Descendants(Ns + "RunLevel").Single().Remove();
+        var xml = task.ToString();
+        var valid = ResumePrincipalEvidence.Inspect(xml, Owner.Name, "", 3, 0, "Opti", "Opti", Resolve);
+        Assert.True(valid.Confirms(fixture: true));
+        Assert.False(valid.Confirms(fixture: false)); // XML omission never means elevated.
+        Assert.Equal(ResumePrincipalLogon.Omitted, valid.XmlLogon);
+        Assert.Equal(ResumePrincipalLevel.Omitted, valid.XmlLevel);
+        Assert.Equal(ResumePrincipalUser.ResolvedSid, valid.NativeUser);
+        Assert.Equal(ResumePrincipalUser.ExactSid, valid.XmlUser);
+        Assert.False(ResumePrincipalEvidence.Inspect(xml, Owner.Name, "", 3, 1, "Opti", "Opti", Resolve).Confirms(false));
+        Assert.False(ResumePrincipalEvidence.Inspect(xml, Owner.Name, "", 0, 0, "Opti", "Opti", Resolve).Confirms(true));
+    }
+
+    [Fact]
+    public void TypedPrincipalAndExplicitXmlMustAgreeOnActualUserGroupAndContext()
+    {
+        var task = XElement.Parse(WindowsResumeScheduler.BuildXml(WindowsResumeScheduler.FullName, Owner, false));
+        // Alias is accepted only through a positive SID resolver result, not spelling.
+        task.Descendants(Ns + "Principal").Single().Element(Ns + "UserId")!.Value = "synthetic-alias";
+        var xml = task.ToString();
+        ResumePrincipalEvidence Read(string? user = null, string? group = null, int logon = 3, int level = 1,
+            string? id = "Opti", string? context = "Opti") =>
+            ResumePrincipalEvidence.Inspect(xml, user, group, logon, level, id, context, Resolve);
+        Assert.True(Read(Owner.Name).Confirms(false));
+        Assert.False(Read("other").Confirms(false));
+        Assert.False(Read("unmapped").Confirms(false));
+        Assert.False(Read().Confirms(false));
+        Assert.False(Read(Owner.Sid, "group").Confirms(false));
+        Assert.False(Read(Owner.Sid, logon: 2).Confirms(false));
+        Assert.False(Read(Owner.Sid, level: 0).Confirms(false));
+        Assert.False(Read(Owner.Sid, id: "different").Confirms(false));
+        Assert.False(Read(Owner.Sid, context: "different").Confirms(false));
+        Assert.False(Read(Owner.Sid, context: null).Confirms(false));
+        task.Descendants(Ns + "Principal").Single().Element(Ns + "UserId")!.Remove();
+        Assert.False(ResumePrincipalEvidence.Inspect(task.ToString(), Owner.Sid, null, 3, 1, "Opti", "Opti", Resolve).Confirms(false));
+    }
+
+    [Fact]
+    public void XmlOnlyOrUnavailableTypedProofNeverAuthorizesCleanup()
+    {
+        var valid = Existing();
+        var unknown = valid with { Definition = valid.Definition! with { Principal = ResumePrincipalEvidence.Unreadable } };
+        var absent = valid with { Definition = valid.Definition! with { Principal = null } };
+        foreach (var receipt in new[] { unknown, absent })
+        {
+            var recorder = new Recorder(receipt);
+            var error = Assert.Throws<ResumeSchedulerException>(Probe(recorder).Cancel);
+            Assert.Equal(ResumeTaskMismatch.Principal, error.Receipt.Mismatch);
+            Assert.Equal(new[] { "Read" }, recorder.Calls);
+        }
+    }
+
+    [Fact]
+    public void ProductionOmittedXmlLogonNeverAuthorizesCleanup()
+    {
+        var entry = Existing();
+        var xml = XElement.Parse(entry.Definition!.Xml);
+        xml.Descendants(Ns + "LogonType").Single().Remove();
+        string text = xml.ToString();
+        var proof = ResumePrincipalEvidence.Inspect(text, Owner.Sid, "", 3, 1, "Opti", "Opti", Resolve);
+        var normalized = entry with { Definition = entry.Definition with { Xml = text, Principal = proof } };
+        var recorder = new Recorder(normalized);
+        var error = Assert.Throws<ResumeSchedulerException>(Probe(recorder).Cancel);
+        Assert.Equal(ResumeTaskMismatch.Principal, error.Receipt.Mismatch);
+        Assert.Equal(new[] { "Read" }, recorder.Calls);
+    }
+
+    [Fact]
+    public void ProductionLogonRequiresTypedTriggerAndBothExplicitSameSidUsers()
+    {
+        var entry = Existing();
+        var xml = entry.Definition!.Xml;
+        Assert.True(ResumeTriggerEvidence.Inspect(xml, true, Owner.Name, Resolve).Confirms);
+        foreach (var proof in new ResumeTriggerEvidence?[]
+        {
+            null,
+            ResumeTriggerEvidence.Inspect(xml, false, Owner.Sid, Resolve),
+            ResumeTriggerEvidence.Inspect(xml, true, "other", Resolve),
+            ResumeTriggerEvidence.Inspect(xml, true, null, Resolve),
+            ResumeTriggerEvidence.Inspect(xml, true, "unmapped", Resolve)
+        })
+        {
+            var recorder = new Recorder(entry with { Definition = entry.Definition with { Trigger = proof } });
+            var error = Assert.Throws<ResumeSchedulerException>(Probe(recorder).Cancel);
+            Assert.Equal(ResumeTaskMismatch.Trigger, error.Receipt.Mismatch);
+            Assert.Equal(new[] { "Read" }, recorder.Calls);
+        }
+    }
+
+    [Fact]
+    public void OrdinaryRegistrationGateDoesNotQueryOrCreateAnUnprovenTask()
+    {
+        var recorder = new Recorder();
+        var scheduler = new WindowsResumeScheduler(recorder, () => Owner);
+        var error = Assert.Throws<ResumeSchedulerException>(() => scheduler.ScheduleOnLogon(Host, "resume"));
+        Assert.Equal(ResumeTaskOutcome.RegistrationUnconfirmed, error.Receipt.Outcome);
+        Assert.Equal(ResumeTaskPhase.Input, error.Receipt.Phase);
+        Assert.Contains("отключено", error.Message);
+        Assert.Contains("Существующая запись не проверялась", error.Message);
+        Assert.Empty(recorder.Calls);
+    }
+
+    private static WindowsResumeScheduler Probe(Recorder recorder) => new(recorder, () => Owner, allowSyntheticRegistration: true);
     private sealed class Recorder(params ResumeNativeReceipt[] responses) : IResumeTaskBackend
     {
         public List<string> Calls { get; } = new();
         public ResumeTaskDefinition? Expected;
         public Action? OnCreate;
         private ResumeNativeReceipt Next(string method) { Calls.Add(method); return responses[Calls.Count - 1]; }
-        public ResumeNativeReceipt Read() => Next("Read");
+        public ResumeNativeReceipt Read(string expectedSid)
+        {
+            Assert.Equal(Owner.Sid, expectedSid);
+            return Next("Read");
+        }
         public ResumeNativeReceipt Create(string xml, string userSid)
         {
             OnCreate?.Invoke();
