@@ -31,7 +31,7 @@ public sealed class ResumeCleanupNoteTests : IDisposable
             Before = StateValue.Missing, After = expected,
         });
         if (applied) _backend.Seed("state", expected);
-        _scheduler.Failure = new IOException("Код 0x80070005.");
+        _scheduler.Failure = new ResumeSchedulerException(new(ResumeTaskOperation.Cancel, ResumeTaskOutcome.PermissionDenied, ResumeTaskPhase.Delete, unchecked((int)0x80070005)));
 
         var proof = workflow.ResumeIfRebooted(s);
         Assert.NotNull(proof);
@@ -56,7 +56,7 @@ public sealed class ResumeCleanupNoteTests : IDisposable
         var workflow = Workflow;
         var s = new TuneSession { AppliedAt = DateTimeOffset.UtcNow.AddMinutes(5) };
         s.AbTests.Add(new AbTestRecord { FixId = FixIds.HagsAb, Phase = AbPhase.AwaitRebootB });
-        _scheduler.Failure = new TimeoutException("истекло время ожидания");
+        _scheduler.Failure = new ResumeSchedulerException(new(ResumeTaskOperation.Cancel, ResumeTaskOutcome.TimedOut, ResumeTaskPhase.Delete));
         Assert.False(workflow.ResumeAbIfRebooted(s));
         Assert.Empty(s.Notes);
         Assert.Equal(0, _scheduler.Attempts);
@@ -65,7 +65,7 @@ public sealed class ResumeCleanupNoteTests : IDisposable
         Assert.True(workflow.ResumeAbIfRebooted(s));
         var loaded = workflow.Store.Load(s.Id)!;
         Assert.Equal(AbPhase.MeasureB, Assert.Single(loaded.AbTests).Phase);
-        AssertWarning(loaded, "истекло время ожидания");
+        AssertWarning(loaded, "Истекло время ожидания");
         Assert.False(workflow.ResumeAbIfRebooted(loaded));
         Assert.Equal(1, _scheduler.Attempts);
     }
@@ -76,11 +76,11 @@ public sealed class ResumeCleanupNoteTests : IDisposable
         var workflow = Workflow;
         var s = new TuneSession { AppliedAt = DateTimeOffset.UtcNow };
         s.AbTests.Add(new AbTestRecord { FixId = FixIds.HagsAb, Phase = AbPhase.AwaitRebootB });
-        _scheduler.Failure = new IOException("нет подтверждения");
+        _scheduler.Failure = new ResumeSchedulerException(new(ResumeTaskOperation.Cancel, ResumeTaskOutcome.DeletionUnconfirmed, ResumeTaskPhase.Readback));
         var decision = workflow.DecideAb(s, []);
         Assert.False(decision.Ab.KeptB);
         Assert.Equal(AbPhase.Decided, decision.Ab.Phase);
-        AssertWarning(workflow.Store.Load(s.Id)!, "нет подтверждения");
+        AssertWarning(workflow.Store.Load(s.Id)!, "Не подтверждено отсутствие задачи");
         Assert.Equal(1, _scheduler.Attempts);
     }
 
