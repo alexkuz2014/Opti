@@ -83,14 +83,14 @@ template<class T> void faults(T original) {
 int main() {
     exact_roundtrip(PowerState{1,0,0},PowerState{1,1,1}); // system default reset is distinct from explicit high QoS
     exact_roundtrip(PowerState{1,1,0},PowerState{1,1,1});
-    exact_roundtrip(PowerState{1,2,0},PowerState{1,3,1}); // timer explicitly off preserved
-    exact_roundtrip(PowerState{1,2,2},PowerState{1,3,3}); // timer explicitly on preserved
-    exact_roundtrip(PowerState{1,3,2},PowerState{1,3,3});
+    exact_roundtrip(PowerState{1,4,0},PowerState{1,5,1}); // timer explicitly off preserved
+    exact_roundtrip(PowerState{1,4,4},PowerState{1,5,5}); // timer explicitly on preserved
+    exact_roundtrip(PowerState{1,5,4},PowerState{1,5,5});
     exact_roundtrip(MemoryState{5},MemoryState{4});
-    for(auto x:{PowerState{0,0,0},PowerState{2,0,0},PowerState{1,4,0},PowerState{1,0,1},PowerState{1,2,1},PowerState{1,3,8}}) no_write(x,Outcome::original_unknown);
-    for(auto x:{PowerState{1,1,1},PowerState{1,3,1},PowerState{1,3,3}})no_write(x,Outcome::original_ineligible);
+    for(auto x:{PowerState{0,0,0},PowerState{2,0,0},PowerState{1,2,0},PowerState{1,2,2},PowerState{1,3,0},PowerState{1,6,4},PowerState{1,7,5},PowerState{1,8,0},PowerState{1,0,1},PowerState{1,4,1},PowerState{1,5,2},PowerState{1,5,8}}) no_write(x,Outcome::original_unknown);
+    for(auto x:{PowerState{1,1,1},PowerState{1,5,1},PowerState{1,5,5}})no_write(x,Outcome::original_ineligible);
     for(std::uint32_t p=1;p<5;++p)no_write(MemoryState{p},Outcome::original_ineligible);
     no_write(MemoryState{0},Outcome::original_unknown);no_write(MemoryState{6},Outcome::original_unknown);
-    faults(PowerState{1,2,2});faults(MemoryState{5});
+    faults(PowerState{1,4,4});faults(MemoryState{5});
     std::printf("PASS: owned-child QoS portable contract checks=%u (no Windows APIs)\n",assertions);
 }

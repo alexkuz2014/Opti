@@ -5,7 +5,7 @@
 
 namespace opti::owned_qos {
 // This is ONLY a fixed owned-child engineering receipt, not a production action API.
-constexpr std::uint32_t execution_speed = 1, timer_resolution = 2, known_power_mask = execution_speed | timer_resolution;
+constexpr std::uint32_t execution_speed = 1, timer_resolution = 4, known_power_mask = execution_speed | timer_resolution; // documented public Win32 SDK flags; bit 2 is not accepted
 constexpr std::uint32_t current_power_version = 1, memory_normal = 5, memory_below_normal = 4;
 struct PowerState {
     std::uint32_t version{}, control{}, state{};

@@ -48,7 +48,7 @@ function Get-GameReserveQosReceipt([string]$Line,[int]$ExitCode) {
     if ($positive -and $f.powerOriginal -cne '-') {
         $parts=@($f.powerOriginal.Split(':'))
         $version=[uint32]$parts[0];$control=[uint32]$parts[1];$state=[uint32]$parts[2]
-        if ($version -ne 1 -or $control -gt 3 -or $state -gt 3 -or ($state -band $control) -ne $state -or ($state -band 1) -ne 0) { $positive=$false }
+        if ($version -ne 1 -or $control -notin @(0,1,4,5) -or $state -notin @(0,1,4,5) -or ($state -band $control) -ne $state -or ($state -band 1) -ne 0) { $positive=$false }
         else {
             $exact="1:$($control -bor 1):$($state -bor 1)"
             $positive=$f.powerProposed -ceq $exact -and $f.powerApplied -ceq $exact -and $f.powerRestored -ceq $f.powerOriginal
