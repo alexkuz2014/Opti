@@ -15,28 +15,37 @@ if (!$ApproveHostedCompileOnly -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'tru
     [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { throw 'Compile-only proof requires explicit authorization on a disposable hosted Windows x64 runner.' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $base = '50520c90f85e8dd526b8dd41e76d177a4a902d2b'
-$prior = '59d4003074a65f199c711fa6f691d0211c6b2254'
-if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:EXPECTED_BEFORE -cne $prior -or $env:EXPECTED_AFTER -cne $ExpectedCommit) { throw 'Expected the reviewed one-time #22 fixture synchronization.' }
+$firstProof = '59d4003074a65f199c711fa6f691d0211c6b2254'
+$prior = '68766ad85d1a1b7822c1659beaf4671ae91f8bc0'
+if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:EXPECTED_BEFORE -cne $prior -or $env:EXPECTED_AFTER -cne $ExpectedCommit) { throw 'Expected the reviewed one-time #22 dormant SDK-type synchronization.' }
 $head = & git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $head -cne $ExpectedCommit) { throw 'Unexpected source commit.' }
 $parent = & git -C $repo show -s --format=%P HEAD
 if ($LASTEXITCODE -ne 0 -or $parent -cne $prior) { throw 'Unexpected previous proof parent.' }
 $priorParent = & git -C $repo show -s --format=%P $prior
-if ($LASTEXITCODE -ne 0 -or $priorParent -cne $base) { throw 'Unexpected exact delivered base ancestor.' }
+if ($LASTEXITCODE -ne 0 -or $priorParent -cne $firstProof) { throw 'Unexpected previous fixture correction parent.' }
+$firstParent = & git -C $repo show -s --format=%P $firstProof
+if ($LASTEXITCODE -ne 0 -or $firstParent -cne $base) { throw 'Unexpected exact delivered base ancestor.' }
+$firstTree = & git -C $repo rev-parse "${firstProof}^{tree}"
+if ($LASTEXITCODE -ne 0 -or $firstTree -cne '7f03292b0ad54f662a7fe5336f2a9eb9d78b98a4') { throw 'Unexpected first proof tree.' }
 $priorTree = & git -C $repo rev-parse "${prior}^{tree}"
-if ($LASTEXITCODE -ne 0 -or $priorTree -cne '7f03292b0ad54f662a7fe5336f2a9eb9d78b98a4') { throw 'Unexpected previous proof tree.' }
+if ($LASTEXITCODE -ne 0 -or $priorTree -cne '221c01ef5cd518b18b429ba6eff956b741d41f04') { throw 'Unexpected previous proof tree.' }
 $baseTree = & git -C $repo rev-parse "${base}^{tree}"
 if ($LASTEXITCODE -ne 0 -or $baseTree -cne '20bebcd48d4421fa7f867716c90ac1fd341b47ff') { throw 'Unexpected delivered base tree.' }
 $tree = & git -C $repo rev-parse 'HEAD:experiments/RuntimeBootstrapper'
-if ($LASTEXITCODE -ne 0 -or $tree -cne 'baa55336e86a05960c1eaee6e9f62dfdddb578ff') { throw 'Unexpected corrected experiment tree.' }
+if ($LASTEXITCODE -ne 0 -or $tree -cne '8a6046dd67a57138e9ae48318d9ccc93d26d3196') { throw 'Unexpected corrected experiment tree.' }
 $fixture = & git -C $repo rev-parse 'HEAD:experiments/RuntimeBootstrapper/probe_contract_tests.cpp'
 if ($LASTEXITCODE -ne 0 -or $fixture -cne '18885eda4af614984d67cd330e3473a44636f88a') { throw 'Unexpected corrected pure test fixture blob.' }
+$typedNative = & git -C $repo rev-parse 'HEAD:experiments/RuntimeBootstrapper/windows_installer_evidence.cpp'
+if ($LASTEXITCODE -ne 0 -or $typedNative -cne 'be7dbde9b65f0182f4a578309f0de0ba5fedf87f') { throw 'Unexpected reviewed dormant WinVerifyTrust source blob.' }
+$expectedNativeDelta = @("M`texperiments/RuntimeBootstrapper/probe_contract_tests.cpp", "M`texperiments/RuntimeBootstrapper/windows_installer_evidence.cpp")
 $nativeDelta = @(& git -C $repo diff --name-status $base HEAD -- experiments/RuntimeBootstrapper)
-if ($LASTEXITCODE -ne 0 -or $nativeDelta.Count -ne 1 -or $nativeDelta[0] -cne "M`texperiments/RuntimeBootstrapper/probe_contract_tests.cpp") { throw 'Native production source or manifest changed.' }
+if ($LASTEXITCODE -ne 0 -or $nativeDelta.Count -ne $expectedNativeDelta.Count -or
+    @(Compare-Object -ReferenceObject $expectedNativeDelta -DifferenceObject $nativeDelta -CaseSensitive).Count -ne 0) { throw 'Unreviewed native source or manifest changed.' }
 $reviewedCorrection = @(
     "M`t.github/workflows/runtime-bootstrapper-compile-proof.yml",
     "M`tdocs/engineering/opti-runtime-bootstrapper-compile-proof.md",
-    "M`texperiments/RuntimeBootstrapper/probe_contract_tests.cpp",
+    "M`texperiments/RuntimeBootstrapper/windows_installer_evidence.cpp",
     "M`ttests/windows-runtime-bootstrapper-compile-proof.ps1"
 )
 $correction = @(& git -C $repo diff --name-status $prior HEAD --)
@@ -48,7 +57,8 @@ $allowed = @(
     "A`ttests/release/runtime_bootstrapper_pe_audit.py",
     "A`ttests/release/test_runtime_bootstrapper_pe_audit.py",
     "A`ttests/windows-runtime-bootstrapper-compile-proof.ps1",
-    "M`texperiments/RuntimeBootstrapper/probe_contract_tests.cpp"
+    "M`texperiments/RuntimeBootstrapper/probe_contract_tests.cpp",
+    "M`texperiments/RuntimeBootstrapper/windows_installer_evidence.cpp"
 )
 $changed = @(& git -C $repo diff --name-status $base HEAD --)
 if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count -or
@@ -167,7 +177,7 @@ if ($receipt.schema -cne 'opti.runtime-bootstrapper.compile-import-audit.v1' -or
     $receipt.delayImports -ne $false -or $receipt.executionLevel -cne 'asInvoker' -or $receipt.uiAccess -ne $false -or
     $receipt.executedNativeBootstrapper -ne $false -or $receipt.approvedInstallerOrPayload -ne $false) { throw 'Wrong proof scope or artifact identity.' }
 Write-Host "BOOTSTRAPPER_PE_AUDIT $($proof[0])"
-@("Exact compile-only source: $head", "Tree: $headTree", "Experiment tree (only pure fixture literal correction): $tree", "Toolchain: $toolchain",
+@("Exact compile-only source: $head", "Tree: $headTree", "Experiment tree (only reviewed unsigned fixture and dormant HWND type corrections): $tree", "Toolchain: $toolchain",
     "Native GUI SHA-256 (runner only): $sha", 'PASS: 12 model groups, 414 receipt checks, 8 byte-audit test groups.',
     'PASS: native x64 GUI /MT compile/link and embedded asInvoker manifest; closed direct-import inventory; no CLR/delay imports.',
     'Native bootstrapper NOT EXECUTED. No UI, runtime detection, installer, download, trust/network, registry or payload launch tested/enabled. No binary or notice/licensing approval for release.') | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8

@@ -13,7 +13,7 @@ jobs:
     # Engineering draft only, not product packaging, release, runtime setup or native UI execution.
     if: >-
       github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 &&
-      github.event.number == 22 && github.event.before == '59d4003074a65f199c711fa6f691d0211c6b2254' &&
+      github.event.number == 22 && github.event.before == '68766ad85d1a1b7822c1659beaf4671ae91f8bc0' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.repository_id == '1449877776' && github.event.pull_request.draft == true &&
       github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Exact closed native source compile, portable tests and import audit only
         shell: pwsh
