@@ -7,9 +7,11 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$ExpectedBaseCommit,
     [Parameter(Mandatory)][string]$StageRoot,
     [switch]$FeedbackPreview,
-    [string]$PassiveBrainProofHead = ''
+    [switch]$Opti24Preview,
+    [string]$PassiveBrainProofHead = '',
+    [string]$Opti24ProductProofHead = ''
 )
-# Separate private 2.3.5 test stages. No runtime installation, release, upload or user/game collection.
+# Separate private 2.3.5/2.4 test stages. No runtime installation, release, upload or user/game collection.
 # Feedback-only hosted Windows read-only test evidence is explicitly gated below.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -26,7 +28,21 @@ $version = '2.3.5-preview'
 $materialPath = 'build/preview-235-test-materials'
 $receiptPath = 'test-artifacts/private-test-receipt-235.json'
 $variantArgs = @()
-if ($FeedbackPreview) {
+if ($FeedbackPreview -and $Opti24Preview) { throw 'Select only one exact private preview variant.' }
+if (-not $Opti24Preview -and $Opti24ProductProofHead -ne '') { throw 'The prior test configurations cannot consume the 2.4 product proof.' }
+if ($Opti24Preview) {
+    $allowedHeadRef = 'dots/opti-2.4.0-preview-20261228'
+    $allowedBaseRef = 'dots/opti-2.3.5-feedback-preview-20261228'
+    $version = '2.4.0-preview'
+    $materialPath = 'build/preview-24-test-materials'
+    $receiptPath = 'test-artifacts/private-test-receipt-24.json'
+    $variantArgs = @('--opti24-preview')
+    if ($ExpectedBaseCommit -cne '7cf263f174696bbfb78397c5e8413934f66921ac' -or
+        $PassiveBrainProofHead -cne $ExpectedCommit -or $Opti24ProductProofHead -cne $ExpectedCommit -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+        throw '2.4 preview requires the delivered feedback base and positive exact-head passive and product gates on the first hosted x64 attempt.'
+    }
+} elseif ($FeedbackPreview) {
     $allowedHeadRef = 'dots/opti-2.3.5-feedback-preview-20261228'
     $allowedBaseRef = 'dots/opti-2.3.5-brain-preview-20261228'
     $version = '2.3.5-preview.2'
@@ -51,6 +67,7 @@ if ([string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id 
     $pr.head.sha -cne $ExpectedCommit -or $event.action -cnotin @('opened','reopened','synchronize','ready_for_review')) {
     throw 'Private 2.3.5 stage event head/base/ref differs from pinned input.'
 }
+if ($Opti24Preview -and $event.action -cne 'opened') { throw '2.4 preview requires a newly opened, independently approved exact PR.' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $repo
 function Checked([string]$Command, [string[]]$Arguments) {
@@ -114,7 +131,8 @@ Checked dotnet @('nuget','verify',$hostArchive,'--all')
 Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_fdd_inventory.py')
 Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_23_private_stage.py')
 Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_235_private_stage.py')
-if ($FeedbackPreview) { Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_235_feedback_private_stage.py') }
+if ($FeedbackPreview -or $Opti24Preview) { Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_235_feedback_private_stage.py') }
+if ($Opti24Preview) { Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_24_private_stage.py') }
 $names = @{ordinary='Opti.exe'; dev='Opti.Dev.exe'}
 $hashes = @{}
 $common = @("-p:Version=$version", "-p:SourceRevisionId=$ExpectedCommit", '-p:IncludeSourceRevisionInInformationalVersion=true',
@@ -195,7 +213,7 @@ foreach ($variant in 'ordinary','dev') {
     ordinarySha256=$hashes.ordinary; devSha256=$hashes.dev; ordinaryHiddenUiPassed=$true; devHiddenUiPassed=$true;
     desktopRuntimeVerified=$true; devSyntheticReportPassed=$true; ordinaryDevReportRefused=$true; nativeCaptureRan=$false
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'smoke.json') -Encoding utf8
-if ($FeedbackPreview) {
+if ($FeedbackPreview -or $Opti24Preview) {
     # Exact same-head, isolated, read-only native counter proof. The pass cannot be a silent opt-out.
     # Keep console/TRX local to the runner; retain only fixed marker dispositions and immutable source/CI identity.
     $nativeProofDir = Join-Path $stage 'workload-native-test'

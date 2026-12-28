@@ -283,11 +283,10 @@ public sealed partial class AnalysisViewModel : PageViewModel
         ProfileLines.Add($"{p.Os.ProductName} {p.Os.DisplayVersion} (сборка {p.Os.Build}.{p.Os.Ubr})" + (p.Os.ModifiedBuild is { } m ? $", {m}" : ""));
         if (p.Cpu.Name is not null) ProfileLines.Add($"Процессор: {p.Cpu.Name}, {p.Cpu.TopologyText}");
         foreach (var g in p.Gpus) ProfileLines.Add($"{(g.IsIntegrated ? "Встроенная графика" : "Видеокарта")}: {g.Name} (драйвер {g.DriverDate:dd.MM.yyyy})");
-        static string Hz(int hz) => hz > 1 ? $"{hz} Гц" : "нет данных";
         foreach (var d in p.Displays)
         {
             var resolution = d is { Width: > 0, Height: > 0 } ? $" {d.Width}×{d.Height}" : "";
-            ProfileLines.Add($"Экран: {d.FriendlyName ?? d.DeviceName}{resolution} · сейчас: {Hz(d.CurrentHz)} · макс.: {Hz(d.MaxHzAtCurrentResolution)}");
+            ProfileLines.Add($"Экран: {d.FriendlyName ?? d.DeviceName}{resolution} · частота в снимке: {DisplayRefreshEvidence.HzText(d.CurrentHz)} · макс. в списке режимов с той же глубиной: {DisplayRefreshEvidence.CompatibleMaximumText(d)}");
         }
         var memory = MemoryPressureDisplay.ForProfile(p.Memory, p.CollectedAt);
         ProfileLines.Add("Память: " + memory.Physical);
@@ -317,8 +316,10 @@ public sealed partial class AnalysisViewModel : PageViewModel
 
     private static IEnumerable<string> MissingInputs(SystemProfile p)
     {
-        if (p.Displays.Count == 0 || p.Displays.Any(d => d.CurrentHz <= 1 || d.MaxHzAtCurrentResolution <= 1 || d.Width <= 0 || d.Height <= 0))
-            yield return "Экран: не хватает данных для сравнения частот. Проверьте режимы дисплеев в параметрах Windows.";
+        if (p.Displays.Count == 0 || p.Displays.Any(d => !d.CompatibleRefreshMaximumHz.HasValue))
+            yield return "Экран: не подтверждён список частот для текущего разрешения и глубины. Проверьте режимы дисплеев в параметрах Windows.";
+        else if (p.Displays.Any(d => !d.HasLocalCompatibleRefreshObservation))
+            yield return "Экран: есть сведения снимка. Перед сменой частоты заново проверьте экран в Opti.";
         if (p.Gpus.Count == 0)
             yield return "Графика: нет сведений о видеокартах. Нельзя проверить выбор GPU для игр.";
         if (p.Memory.TotalMb <= 0 && p.Memory.Pressure?.PhysicalTotalBytes is not > 0)

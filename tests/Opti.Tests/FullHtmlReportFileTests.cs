@@ -22,4 +22,19 @@ public sealed class FullHtmlReportFileTests
         }
         finally { temp.Delete(true); }
     }
+    [Fact]
+    public void ImportedReportNeverOverwritesAnExistingScopedFile()
+    {
+        var temp = Directory.CreateTempSubdirectory("opti-stutter-report-");
+        try
+        {
+            string path=FullHtmlReportFile.Save(temp.FullName, FullHtmlReportKind.StuttometerImport,"one","first");
+            Assert.Equal("stuttometer-one.html",Path.GetFileName(path));
+            Assert.True(FullHtmlReportFile.CanRequestOpen(temp.FullName, FullHtmlReportKind.StuttometerImport,"one",path));
+            Assert.False(FullHtmlReportFile.CanRequestOpen(temp.FullName, FullHtmlReportKind.Analysis,"one",path));
+            Assert.Throws<IOException>(()=>FullHtmlReportFile.Save(temp.FullName,FullHtmlReportKind.StuttometerImport,"one","second"));
+            Assert.Equal("first",File.ReadAllText(path));
+        }
+        finally { temp.Delete(true); }
+    }
 }

@@ -114,7 +114,7 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Equal(first, page.StuttometerReportText);
         Assert.Equal("Отчёт прочитан.", page.StuttometerReportAnnouncement);
         await page.ImportStuttometerReportAsync(() => "synthetic.json", (_, _) => throw new IOException("private-file-path"));
-        Assert.Equal("Не удалось открыть локальный файл JSON. Проверьте доступ к файлу и выберите его снова.", page.StuttometerReportText);
+        Assert.Equal("Не удалось открыть локальный отчёт JSON или TXT. Проверьте формат и доступ к файлу, затем выберите его снова.", page.StuttometerReportText);
         Assert.Equal(page.StuttometerReportText, page.StuttometerReportAnnouncement);
         Assert.Null(page.StuttometerReportDetailText);
         Assert.DoesNotContain("private-file-path", page.StuttometerReportAnnouncement);
@@ -265,6 +265,174 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
     }
 
     [Fact]
+    public async Task ProcessFocusIsManualAndHtmlIsAnExplicitRedactedLocalAction()
+    {
+        var main = Main(); var page = main.Stutter;
+        var svc = (ViewModelTests.FakeServices)main.Services;
+        var summary = await StuttometerLocalDetailsTests.Read("""
+            {"trigger":{"source":"DXGI_PRESENT_STUTTER","target_process":"GTA5.exe","duration_ms":33}},
+            {"trigger":{"source":"AUDIO_GLITCH","glitch_count":2}}
+            """);
+        await page.ImportStuttometerReportAsync(() => "example.txt", (_,_) => Task.FromResult<StuttometerImportResult?>(new(StuttometerImportStatus.Success,summary)));
+        Assert.True(page.HasStuttometerLocalDetails);
+        Assert.True(page.HasStuttometerProcessRows);
+        Assert.Null(page.SelectedStuttometerProcess);
+        Assert.Contains("Выберите вручную",page.StuttometerProcessOverview);
+        Assert.Contains("Аудио: 1 отдельных",page.StuttometerReportText);
+        Assert.Contains("микшер OBS",page.StuttometerNextChecks);
+        Assert.Empty(svc.Opened);
+        page.SelectedStuttometerProcess = Assert.Single(page.StuttometerProcessOptions);
+        Assert.Contains("GTA5.exe",page.StuttometerFocusText);
+        Assert.True(page.OpenStuttometerHtmlCommand.CanExecute(null));
+        await page.OpenStuttometerHtmlCommand.ExecuteAsync(null);
+        var path = Assert.Single(svc.Opened);
+        Assert.StartsWith("stuttometer-",Path.GetFileName(path));
+        var html = System.Net.WebUtility.HtmlDecode(File.ReadAllText(path));
+        Assert.DoesNotContain("GTA5.exe",html);
+        Assert.Contains("Процесс 1 (выбран вручную)",html);
+        Assert.Null(main.Session);
+        Assert.False(page.HasResult);
+        main.Navigate(main.Home);
+        Assert.Null(page.SelectedStuttometerProcess);
+        Assert.False(page.HasStuttometerLocalDetails);
+        Assert.False(page.OpenStuttometerHtmlCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task AudioOnlyShowsActionableLocalDetailsWithoutInventingAProcess()
+    {
+        var page = Main().Stutter;
+        var summary = await StuttometerLocalDetailsTests.Read("""
+            {"trigger":{"source":"AUDIO_GLITCH","glitch_count":2,"target_process":"GTA5.exe"}}
+            """);
+        await page.ImportStuttometerReportAsync(() => "example.txt", (_,_) => Task.FromResult<StuttometerImportResult?>(new(StuttometerImportStatus.Success,summary)));
+        Assert.True(page.HasStuttometerLocalDetails);
+        Assert.False(page.HasStuttometerProcessRows);
+        Assert.Empty(page.StuttometerProcessOptions);
+        Assert.Null(page.SelectedStuttometerProcess);
+        Assert.Contains("источник аудио и причина неизвестны",page.StuttometerReportText);
+        Assert.Contains("микшер Windows",page.StuttometerNextChecks);
+        Assert.DoesNotContain("Кадровые срабатывания: повторите",page.StuttometerNextChecks);
+        Assert.True(page.OpenStuttometerHtmlCommand.CanExecute(null));
+    }
+
+    private sealed class NeverStartMonitor : Opti.Workflow.Monitoring.IMonitoringService
+    {
+        public int Calls { get; private set; }
+        public Task<Opti.Workflow.Monitoring.MonitoringResult> RunAsync(Opti.Workflow.Monitoring.MonitoringDuration duration,
+            IProgress<Opti.Workflow.Monitoring.MonitoringProgress>? progress = null, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            throw new Xunit.Sdk.XunitException("Navigation must not start monitoring.");
+        }
+    }
+
+    private static async Task ImportLocalDetails(StutterViewModel page)
+    {
+        var summary = await StuttometerLocalDetailsTests.Read(
+            """{"trigger":{"source":"DXGI_PRESENT_STUTTER","target_process":"fixture.exe","duration_ms":33}}""");
+        await page.ImportStuttometerReportAsync(() => "synthetic.txt", (_, _) =>
+            Task.FromResult<StuttometerImportResult?>(new(StuttometerImportStatus.Success, summary)));
+    }
+
+    [Fact]
+    public async Task ValidImportLinkNavigatesThroughExactHomeRailWithoutStartingAnything()
+    {
+        var main = Main();
+        var page = main.Stutter;
+        var host = (ViewModelTests.FakeServices)main.Services;
+        var monitor = new NeverStartMonitor();
+        host.SystemMonitoring = monitor;
+        host.Confirm = (_, _) => throw new Xunit.Sdk.XunitException("Navigation must not ask for action consent.");
+        Assert.False(page.CanOpenStuttometerBrainCheck);
+        Assert.False(page.OpenStuttometerBrainCheckCommand.CanExecute(null));
+        await ImportLocalDetails(page);
+        Assert.True(page.CanOpenStuttometerBrainCheck);
+        Assert.True(page.OpenStuttometerBrainCheckCommand.CanExecute(null));
+        Assert.False(main.Nav[3].IsEnabled);
+        Assert.Same(main.Home, main.Nav[3].Page()); // comparison placeholder is not the Home rail entry
+        page.OpenStuttometerBrainCheckCommand.Execute(null);
+        Assert.Same(main.Home, main.CurrentPage);
+        Assert.True(main.Nav[0].IsActive);
+        Assert.False(main.Nav[3].IsActive);
+        Assert.False(page.CanOpenStuttometerBrainCheck);
+        Assert.False(page.OpenStuttometerBrainCheckCommand.CanExecute(null));
+        Assert.Null(main.Session);
+        Assert.False(main.QuickMonitor.IsRunning);
+        Assert.False(main.Home.IsAnalyzing);
+        Assert.Equal(0, monitor.Calls);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        Assert.Empty(host.Opened);
+    }
+
+    [Fact]
+    public async Task LinkIsUnavailableForBusyDisabledOrStalePageAndFailedImport()
+    {
+        var main = Main();
+        var page = main.Stutter;
+        await ImportLocalDetails(page);
+
+        void Unavailable()
+        {
+            Assert.False(page.CanOpenStuttometerBrainCheck);
+            Assert.False(page.OpenStuttometerBrainCheckCommand.CanExecute(null));
+            page.OpenStuttometerBrainCheckCommand.Execute(null); // direct late invocation also respects route gates
+            Assert.Same(page, main.CurrentPage);
+        }
+
+        page.IsRunning = true;
+        Unavailable();
+        page.IsRunning = false;
+        page.IsSavingStuttometerHtml = true;
+        Unavailable();
+        page.IsSavingStuttometerHtml = false;
+        main.QuickMonitor.IsRunning = true;
+        Unavailable();
+        main.QuickMonitor.IsRunning = false;
+        main.Home.IsAnalyzing = true;
+        Unavailable();
+        main.Home.IsAnalyzing = false;
+
+        main.Nav[0].IsEnabled = false;
+        Unavailable();
+        main.Nav[0].IsEnabled = true;
+        Assert.True(page.CanOpenStuttometerBrainCheck);
+
+        // A canceled picker retains the last valid report but hides navigation
+        // during the admitted picker operation.
+        await page.ImportStuttometerReportAsync(() => { Unavailable(); return null; });
+        Assert.True(page.CanOpenStuttometerBrainCheck);
+        var demo = page.OfflineLab.StartDemoCommand.ExecuteAsync(null);
+        try
+        {
+            Assert.True(page.OfflineLab.IsBusy);
+            Unavailable();
+        }
+        finally
+        {
+            page.OfflineLab.CancelDemoCommand.Execute(null);
+            await demo.WaitAsync(Deadline);
+        }
+        Assert.True(page.CanOpenStuttometerBrainCheck);
+        await page.ImportStuttometerReportAsync(() => "synthetic.json", (_, _) =>
+            Task.FromResult<StuttometerImportResult?>(new(StuttometerImportStatus.InvalidJson)));
+        Unavailable();
+        await ImportLocalDetails(page);
+        await page.ImportStuttometerReportAsync(() => throw new IOException("PRIVATE_FIXTURE"));
+        Assert.False(page.HasStuttometerLocalDetails);
+        Unavailable();
+        await ImportLocalDetails(page);
+        main.Navigate(main.Home);
+        Assert.False(page.OpenStuttometerBrainCheckCommand.CanExecute(null));
+        page.OpenStuttometerBrainCheckCommand.Execute(null);
+        Assert.Same(main.Home, main.CurrentPage);
+        main.Navigate(page);
+        Unavailable(); // a previous page's import can never revive the link
+        Assert.Empty(main.Services.Journal.GetAll());
+    }
+
+    [Fact]
     public void ReadOnlyImportIsASeparateKeyboardReachableCardAboveTheExistingResult()
     {
         static XElement Load()
@@ -295,6 +463,26 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Equal("False", (string?)live.Attribute("KeyboardNavigation.IsTabStop"));
         Assert.True(XNode.DocumentOrderComparer.Compare(live,button)<0);
         Assert.Equal("OnImportOpenEnabledChanged", (string?)button.Attribute("IsEnabledChanged"));
+        var overview = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding StuttometerProcessOverview}");
+        Assert.Contains(overview.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasStuttometerLocalDetails") == true);
+        Assert.DoesNotContain(overview.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasStuttometerProcessRows") == true);
+        var selector = Assert.Single(card.Descendants(), e => (string?)e.Attribute("ItemsSource") == "{Binding StuttometerProcessOptions}");
+        Assert.Equal("False", (string?)selector.Attribute("IsSynchronizedWithCurrentItem"));
+        Assert.Equal("{Binding CanImportStuttometerReport}", (string?)selector.Attribute("IsEnabled"));
+        var next = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding StuttometerNextChecks}");
+        var homeLink = Assert.Single(card.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "StuttometerOpenBrainCheck");
+        Assert.Equal("К проверке ПК", (string?)homeLink.Attribute("Content"));
+        Assert.Equal("{StaticResource LinkButton}", (string?)homeLink.Attribute("Style"));
+        Assert.Equal("{Binding OpenStuttometerBrainCheckCommand}", (string?)homeLink.Attribute("Command"));
+        Assert.Equal("{Binding CanOpenStuttometerBrainCheck, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)homeLink.Attribute("Visibility"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)homeLink.Attribute("FocusVisualStyle"));
+        Assert.Contains("Переход не запускает проверку", (string?)homeLink.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("FPS не измеряется", (string?)homeLink.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains(homeLink.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasStuttometerLocalDetails") == true);
+        Assert.True(XNode.DocumentOrderComparer.Compare(next, homeLink) < 0);
+        Assert.Null(homeLink.Attribute("IsDefault"));
+        Assert.Null(homeLink.Attribute("CommandParameter"));
+        Assert.Null(homeLink.Attribute("Click"));
         var cancel = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Command") == "{Binding CancelStuttometerImportCommand}");
         Assert.Equal("{Binding CancelStuttometerImportCommand}", (string?)cancel.Attribute("Command"));
         Assert.Equal("{StaticResource FocusRing}", (string?)cancel.Attribute("FocusVisualStyle"));

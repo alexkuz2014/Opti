@@ -88,7 +88,9 @@ public sealed class StrategyEngine
             try { applicable = fix.IsApplicable(profile); } catch { applicable = false; }
             if (!applicable)
             {
-                plan.Excluded.Add(new ExcludedFix(fixId, "не подходит для этого ПК", sourceIds));
+                plan.Excluded.Add(new ExcludedFix(fixId,
+                    fixId == FixIds.DisplayMaxHz && profile.Displays?.Any(d => d?.HasLocalCompatibleRefreshObservation == true) != true
+                        ? "перед сменой частоты заново проверьте экран в Opti" : "не подходит для этого ПК", sourceIds));
                 continue;
             }
             bool already;

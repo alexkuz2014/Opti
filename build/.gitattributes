@@ -5,3 +5,4 @@
 
 # The feedback preview receipts bind exactly the committed UTF-8 test notes.
 /preview-235-feedback-test-materials/* -text
+/preview-24-test-materials/* -text

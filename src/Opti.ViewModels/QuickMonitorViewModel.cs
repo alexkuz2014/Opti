@@ -20,16 +20,41 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     private ProcessMemorySnapshot? _lastBrowserMemory;
     private TuneSession? _planSession;
     private readonly List<MonitoringResult> _priorWindows = new();
+    private OwnProcessOwnerBinding? _ownProcessOwner;
+    // Latch any unexpected owner/source change during this attempt. Only the existing
+    // freshly registered monitoring-review owner may replace the original session, once.
+    private sealed class OwnProcessOwnerBinding(TuneSession? owner, CancellationTokenSource active, IMonitoringService source)
+    {
+        private TuneSession? _owner = owner;
+        private bool _transferred;
+        public bool Lost { get; private set; }
+        public bool Check(TuneSession? current, TuneSession? acceptedPlan, CancellationTokenSource? currentRun,
+            IMonitoringService? currentSource, bool shutdown)
+        {
+            if (Lost || shutdown || !ReferenceEquals(active, currentRun) || !ReferenceEquals(source, currentSource))
+                Lost = true;
+            else if (!ReferenceEquals(current, _owner))
+            {
+                if (!_transferred && acceptedPlan is not null && ReferenceEquals(current, acceptedPlan))
+                { _owner = current; _transferred = true; }
+                else Lost = true;
+            }
+            return !Lost;
+        }
+    }
+    private bool OwnProcessScopeCurrent() => _ownProcessOwner?.Check(main.Session, _planSession, _active,
+        main.Services.SystemMonitoring, _shutdown) == true;
     public IReadOnlyList<int> BackgroundMinutes { get; } = Array.AsReadOnly(new[] { 20, 30, 60 });
-    public bool CanStart => !_shutdown && !_brainConsentPending && !IsRunning && main.Services.SystemMonitoring is not null;
+    public bool CanStart => !_shutdown && !_brainConsentPending && !IsRunning && !IsTrialActive && main.Services.SystemMonitoring is not null;
     public bool HasResult => !string.IsNullOrEmpty(ResultText);
     public bool Available => main.Services.SystemMonitoring is not null;
-    public bool HasReviewPlan => HasResult && !IsRunning && !_shutdown && ReferenceEquals(main.Session, _planSession) &&
+    public bool HasReviewPlan => HasResult && !IsRunning && !IsTrialActive && !_shutdown && ReferenceEquals(main.Session, _planSession) &&
         ReviewedDefaultFixIds is { Count: > 0 };
     internal void RefreshPlanState()
     {
         RefreshAdaptiveRecheckOwnership();
         CancelPressureIfOwnerChanged();
+        _ = OwnProcessScopeCurrent();
         RefreshBrainAdviceOwnership();
         if (_reviewReceipt is { } receipt && !ReferenceEquals(main.Session, receipt.Owner)) ClearReviewReceipt();
         RefreshReviewPlanText();
@@ -38,6 +63,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         OnPropertyChanged(nameof(PostActionText));
         ReviewPlanCommand.NotifyCanExecuteChanged();
         main.Strategy.RefreshMonitoringReviewState();
+        RefreshClosedLoopTrialPresentation();
     }
     [ObservableProperty] private string? _planText;
     public event EventHandler? ResultRequested;
@@ -65,7 +91,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     private bool CanStop() => IsRunning && !IsStopping;
     private bool CanOpenResult() => HasResult;
     private bool CanReviewPlan() => HasReviewPlan && !IsRunning;
-    private bool CanOpenHtml() => HasResult && _lastMonitoring is not null && !IsRunning;
+    private bool CanOpenHtml() => HasResult && _lastMonitoring is not null && !IsRunning && !IsTrialActive;
 
     [RelayCommand(CanExecute = nameof(CanStartQuick))]
     private Task StartQuickAsync() => RunAsync(MonitoringDuration.Minutes5);
@@ -143,6 +169,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public void Shutdown()
     {
         _shutdown = true;
+        ShutdownClosedLoopTrial();
         ResetAdaptiveRecheck();
         ClearReviewReceipt();
         _active?.Cancel();
@@ -166,6 +193,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         using var cts = new CancellationTokenSource();
         _active = cts;
         var originalSession = main.Session;
+        BeginClosedLoopTrialObservation();
         ClearReviewReceipt();
         _lastDecision = null;
         _brainMode = brain is not null;
@@ -183,6 +211,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         _lastFindings = null;
         _lastBrowserMemory = null;
         _planSession = null;
+        _ownProcessOwner = brain is null ? null : new(originalSession, cts, service);
         ResetPostActionReceipts();
         RefreshPlanState();
         ProgressPercent = 0;
@@ -242,6 +271,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                     ? adaptive.RunBrainAsync(brain, brainProgress, cts.Token)
                     : BrainObservationFallback.RunSingleAsync(service, main.Services.MonitoringClock, brainProgress, cts.Token));
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                if (!OwnProcessScopeCurrent()) observed = observed.DiscardOwnProcessOverhead().DiscardGameEligibility();
                 _brainObservation = observed;
                 NotifyBrainOutcome();
                 if (observed.LastWindow is not { } localResult)
@@ -292,7 +322,8 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             // Keep the original observation reference for the paired retained-event receipt;
             // excluding pressure must not invalidate that independent accepted scope.
             _lastBrainReport = BrainMonitoringReport.Capture(_brainObservation, _brainOverallReliability, result, reliability,
-                main.Services.MonitoringClock.GetUtcNow(), includePressureResources: !discardPressure);
+                main.Services.MonitoringClock.GetUtcNow(), includePressureResources: !discardPressure,
+                includeOwnProcessOverhead: OwnProcessScopeCurrent(), includeGameEligibility: OwnProcessScopeCurrent() && !stopped);
             if (discardPressure) _brainObservation = _brainObservation!.DiscardPressureCapture();
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
             if (!stopped && brainAllowsReview && main.CanPrepareMonitoringPlan(originalSession))
@@ -359,7 +390,23 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 else if (receipt is not null && _lastBrainReport is { } acceptedReport)
                     _lastBrainReport = acceptedReport.WithGpuResources(receipt);
             }
-            var (summary, details) = MonitoringPresentation.Build(result, reliability, _lastDecision, main.Services.MonitoringClock.GetUtcNow());
+            // Keep a partial receipt after ordinary Stop when this is still the exact owner.
+            // A stale task/provider/session cannot contribute its own-process figures to the accepted report.
+            if (!OwnProcessScopeCurrent() ||
+                !ReferenceEquals(main.Session, acceptedAnalysis is null ? originalSession : _planSession))
+            {
+                _brainObservation = _brainObservation?.DiscardOwnProcessOverhead().DiscardGameEligibility();
+                _lastBrainReport = _lastBrainReport?.DiscardOwnProcessOverhead().DiscardGameEligibility();
+            }
+            // The one existing Brain hardware card owns the power next-check when present. Earlier
+            // stability/clue or cooling review supersedes incidental advice in the final window.
+            bool allowPowerAdvice = !_brainMode || (_brainOverallReliability?.HasEarlierStabilityCue != true &&
+                _brainOverallReliability?.Coverage != BrainReliabilityCoverage.Invalid &&
+                _brainHardwareReview?.NextStep is not (BrainHardwareNextStep.CompareWithKnownPowerSource or
+                    BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.ReviewStability or
+                    BrainHardwareNextStep.ReviewCooling or BrainHardwareNextStep.CompleteRetainedStabilitySources));
+            var (summary, details) = MonitoringPresentation.Build(result, reliability, _lastDecision,
+                main.Services.MonitoringClock.GetUtcNow(), allowPowerAdvice);
             DetailText = details;
             if (_brainMode)
             {
@@ -387,6 +434,10 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                         _priorWindows.Add(candidate with { Metrics = Array.AsReadOnly(candidate.Metrics.ToArray()) });
                 while (_priorWindows.Count > 3) _priorWindows.RemoveAt(0);
             }
+            // Freeze the exact original/accepted-plan owner before publishing a UI
+            // result; property notifications cannot substitute a later session token.
+            CaptureAcceptedClosedLoopTrialObservation(_brainMode && !stopped && brainAllowsReview && OwnProcessScopeCurrent(),
+                acceptedAnalysis is null ? originalSession : _planSession);
             ResultText = summary;
             bool hasReadings = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, main.Services.MonitoringClock.GetUtcNow()).Metrics.Any(m => m.ValidSamples > 0);
             StatusText = _brainObservation is { } completedBrain && !cts.IsCancellationRequested ? completedBrain.Summary
@@ -412,6 +463,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         finally
         {
             if (_shutdown || cts.IsCancellationRequested || !HasResult) ClearReviewReceipt();
+            _ownProcessOwner = null;
             _active = null;
             RemainingText = "";
             IsStopping = false;
@@ -431,7 +483,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
 internal static class MonitoringPresentation
 {
     public static (string Summary, string Details) Build(MonitoringResult result, ReliabilityResult? reliability,
-        DiagnosticDecisionResult decision, DateTimeOffset now)
+        DiagnosticDecisionResult decision, DateTimeOffset now, bool allowPowerAdvice = true)
     {
         var validated = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, now);
         var evidence = decision.NextSteps.SelectMany(s => s.Evidence).ToArray();
@@ -497,6 +549,10 @@ internal static class MonitoringPresentation
             }
             all.Add($"{label}: среднее {Value(metric, row.Average!.Value)}, максимум {Value(metric, row.Maximum!.Value)}; данные {row.ValidSamples} из {result.ExpectedSamples} опросов ({row.CoveragePercent:0}% окна).");
         }
+        all.Add("");
+        all.Add("Источник питания в принятых опросах:");
+        all.AddRange(PowerSourceEvidence.DetailLines(PowerSourceEvidence.Assess(result, now),
+            allowPowerAdvice && !decision.StabilityStop && !decision.NextSteps.Any(s => s.Priority == DiagnosticStepPriority.StabilityFirst)));
         all.Add("");
         all.Add("Совместные опросы памяти и чтения диска:");
         all.AddRange(MemoryReadEvidence.DetailLines(MemoryReadEvidence.Assess(result, now)));

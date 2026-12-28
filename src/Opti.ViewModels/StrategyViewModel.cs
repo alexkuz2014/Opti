@@ -175,7 +175,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     public IReadOnlyList<IFix> SelectedFixes() => Fixes.Where(f => f.IsSelected).Select(f => f.Fix).ToList();
 
     private bool CanAct() => !_confirming && !IsApplying && ReferenceEquals(Main.CurrentPage, this)
-        && !Main.History.IsBusy && BlockReason() is null;
+        && !Main.QuickMonitor.IsTrialActive && !Main.History.IsBusy && BlockReason() is null;
     private bool CanApply() => CanAct() && Fixes.Any(f => f.IsSelected)
         && (!ShowStartupChoices || StartupChoices.Any(c => c.IsChecked)) && (!NeedsBitLockerAck || BitLockerAcknowledged);
     private bool CanStartAb(FixItem? item) => item is { IsAb: true } && AbFixes.Contains(item) && CanAct();
@@ -270,7 +270,7 @@ public sealed partial class StrategyViewModel : PageViewModel
 
     private bool StillOwnsManualApproval(ManualApproval approval) =>
         ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(_session, approval.Session) &&
-        !Main.History.IsBusy && BlockReason() is null &&
+        !Main.QuickMonitor.IsTrialActive && !Main.History.IsBusy && BlockReason() is null &&
         CaptureManualApproval(approval.Session) is { } current && approval.SameAs(current);
 
     private string ManualApprovalChangeNotice(TuneSession s)

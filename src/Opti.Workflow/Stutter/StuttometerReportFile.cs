@@ -1,23 +1,23 @@
 namespace Opti.Workflow.Stutter;
 
-/// <summary>Reads an explicitly selected local JSON report without initializing Opti state.</summary>
+/// <summary>Reads an explicitly selected local JSON report (.json or .txt) without initializing Opti state.</summary>
 public static class StuttometerReportFile
 {
-    /// <summary>Null means the file is unavailable or not an ordinary local JSON file.</summary>
+    /// <summary>Null means the file is unavailable or not an ordinary local JSON/TXT report.</summary>
     public static Task<StuttometerImportResult?> ReadAsync(string path, CancellationToken cancellationToken = default) =>
         ReadAsync(path, null, cancellationToken);
 
     /// <summary>Read-only JSON preview with byte progress, no file names in its result.</summary>
     public static Task<StuttometerImportResult?> ReadAsync(string path, IProgress<StuttometerImportProgress>? progress,
         CancellationToken cancellationToken) =>
-        ReadLocalAsync(path, ".json", (stream, ct) => StuttometerSessionImport.ReadAsync(stream, progress, ct),
+        ReadLocalAsync(path, [".json", ".txt"], (stream, ct) => StuttometerSessionImport.ReadAsync(stream, progress, ct),
             cancellationToken, () => new StuttometerImportResult(StuttometerImportStatus.SourceChanged));
 
     /// <summary>Separate NDJSON format; only the explicitly selected local file is read.</summary>
     public static Task<StuttometerEventStreamImportResult?> ReadEventStreamAsync(string path, CancellationToken cancellationToken = default) =>
-        ReadLocalAsync(path, ".ndjson", StuttometerEventStreamImport.ReadAsync, cancellationToken);
+        ReadLocalAsync(path, [".ndjson"], StuttometerEventStreamImport.ReadAsync, cancellationToken);
 
-    internal static async Task<T?> ReadLocalAsync<T>(string path, string extension,
+    internal static async Task<T?> ReadLocalAsync<T>(string path, IReadOnlyList<string> extensions,
         Func<Stream, CancellationToken, Task<T>> reader, CancellationToken cancellationToken,
         Func<T>? changedSource = null) where T : class
     {
@@ -28,7 +28,7 @@ public static class StuttometerReportFile
         {
             var fullPath = Path.GetFullPath(path);
             if (IsNonLocalPathSyntax(fullPath)
-                || !string.Equals(Path.GetExtension(fullPath), extension, StringComparison.OrdinalIgnoreCase))
+                || !extensions.Any(extension => string.Equals(Path.GetExtension(fullPath), extension, StringComparison.OrdinalIgnoreCase)))
                 return null;
 
             if (OperatingSystem.IsWindows()

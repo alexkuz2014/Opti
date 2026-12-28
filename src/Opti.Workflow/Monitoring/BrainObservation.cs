@@ -24,9 +24,10 @@ public sealed class BrainObservationResult
 {
     internal BrainObservationResult(BrainObservationReason reason, int completedWindows, TimeSpan? elapsed,
         MonitoringResult? lastWindow, IReadOnlyList<MonitoringResult> priorWindows, bool extensionApproved,
-        DateTimeOffset? overallStartedUtc = null, DateTimeOffset? overallEndedUtc = null, BrainPressureCaptureResult? pressureCapture = null)
-        => (Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture) =
-           (reason, completedWindows, elapsed, lastWindow, priorWindows, extensionApproved, overallStartedUtc, overallEndedUtc, pressureCapture);
+        DateTimeOffset? overallStartedUtc = null, DateTimeOffset? overallEndedUtc = null, BrainPressureCaptureResult? pressureCapture = null,
+        BrainOwnProcessOverhead? ownProcessOverhead = null, BrainGameEligibilityReceipt? gameEligibility = null)
+        => (Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, OwnProcessOverhead, GameEligibility) =
+           (reason, completedWindows, elapsed, lastWindow, priorWindows, extensionApproved, overallStartedUtc, overallEndedUtc, pressureCapture, ownProcessOverhead, gameEligibility);
     public BrainObservationReason Reason { get; }
     public int CompletedWindows { get; }
     public TimeSpan? Elapsed { get; }
@@ -37,8 +38,17 @@ public sealed class BrainObservationResult
     public DateTimeOffset? OverallStartedUtc { get; }
     public DateTimeOffset? OverallEndedUtc { get; }
     public BrainPressureCaptureResult? PressureCapture { get; }
+    public BrainOwnProcessOverhead? OwnProcessOverhead { get; }
+    public BrainGameEligibilityReceipt? GameEligibility { get; }
     internal BrainObservationResult WithPressureCapture(BrainPressureCaptureResult capture) =>
-        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, capture);
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, capture, OwnProcessOverhead, GameEligibility);
+    internal BrainObservationResult WithOwnProcessOverhead(BrainOwnProcessOverhead? overhead) =>
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, overhead, GameEligibility);
+    internal BrainObservationResult WithGameEligibility(BrainGameEligibilityReceipt? receipt) =>
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, OwnProcessOverhead, receipt);
+    public BrainObservationResult DiscardGameEligibility() => GameEligibility is null ? this : WithGameEligibility(null);
+    public BrainObservationResult DiscardOwnProcessOverhead() =>
+        OwnProcessOverhead is null ? this : WithOwnProcessOverhead(null);
     public BrainObservationResult DiscardPressureCapture() => WithPressureCapture(BrainPressureCaptureResult.Cancelled());
     public bool AllowsCurrentConfigurationReview => LastWindow is { Cancelled: false } &&
         (Reason is BrainObservationReason.QualifiedSystemEvidence or BrainObservationReason.NeedSelectedTarget or
@@ -55,6 +65,12 @@ public sealed class BrainObservationResult
 
 /// <summary>Optional continuous-lease Brain capability. The Windows service uses one existing worker
 /// for all bounded windows; ordinary providers need not implement it.</summary>
+public interface IBrainForegroundEligibilityMonitoringService
+{
+    // Read-only capability; never a trial/action capability.
+    bool CanObserveForegroundEligibility { get; }
+}
+
 public interface IBrainMonitoringService : IMonitoringService
 {
     Task<BrainObservationResult> RunBrainAsync(BrainObservationBudget budget, IProgress<BrainObservationProgress>? progress = null,

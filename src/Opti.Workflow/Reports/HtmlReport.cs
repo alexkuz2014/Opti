@@ -303,7 +303,7 @@ public static class HtmlReport
         return sb.Append("</main></body></html>").ToString();
     }
 
-    private static string Hz(int value) => value > 1 ? $"{value} Гц" : "нет данных";
+    private static string Hz(int value) => DisplayRefreshEvidence.HzText(value);
     private static string DisplayMode(DisplayInfo d) =>
         (d.Width > 0 && d.Height > 0 ? $"{d.Width}×{d.Height} @ " : "") + Hz(d.CurrentHz);
 
@@ -320,7 +320,7 @@ public static class HtmlReport
         var missing = new List<string>();
         if (p.Gpus.Count == 0) missing.Add("видеокарта");
         if (p.Memory.TotalMb <= 0) missing.Add("объём ОЗУ");
-        if (p.Displays.Count == 0 || p.Displays.Any(d => d.Width <= 0 || d.Height <= 0 || d.CurrentHz <= 1 || d.MaxHzAtCurrentResolution <= 1))
+        if (p.Displays.Count == 0 || p.Displays.Any(d => !d.CompatibleRefreshMaximumHz.HasValue))
             missing.Add("разрешение или частота экрана");
         if (missing.Count > 0 || p.CollectorErrors.Count > 0)
         {
@@ -435,7 +435,7 @@ public static class HtmlReport
             Row(g.IsIntegrated ? "Встроенная графика" : "Видеокарта", g.Name +
                 (g.DriverVersion is null ? "" : $", драйвер {g.DriverVersion}") +
                 (g.DriverDate is null ? "" : $" от {g.DriverDate:dd.MM.yyyy}"));
-        foreach (var disp in p.Displays) Row("Экран", $"{disp.FriendlyName ?? disp.DeviceName}: {DisplayMode(disp)} (макс. {Hz(disp.MaxHzAtCurrentResolution)})");
+        foreach (var disp in p.Displays) Row("Экран", $"{disp.FriendlyName ?? disp.DeviceName}: {DisplayMode(disp)} (макс. в списке режимов с той же глубиной: {DisplayRefreshEvidence.CompatibleMaximumText(disp)})");
         Row("Память", p.Memory.TotalMb > 0 ? $"{F(p.Memory.TotalMb / 1024.0)} ГБ" +
             (p.Memory.Modules.Count > 0 ? $", модулей: {p.Memory.Modules.Count}" : "") : null);
         if (p.SystemDisk is { } sd) Row("Системный диск", $"{sd.Model} ({sd.MediaType}), {VolumeSpace.SystemText(p)}");

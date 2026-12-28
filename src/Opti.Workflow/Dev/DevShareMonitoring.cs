@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Opti.Workflow.Monitoring;
 
 namespace Opti.Workflow.Dev;
@@ -17,6 +18,11 @@ internal static class DevShareMonitoring
         DiskAverageReadLatencyMilliseconds, DiskAverageWriteLatencyMilliseconds, CpuUtilityPercentOfNominalCapacity,
     }
     internal enum Availability { Available, Partial, Unavailable, Unknown, Failed }
+    internal enum PowerCoverage { Complete, Partial }
+    // Explicit fixed enum/count projection; no raw producer objects, flags, charge, timestamps or text.
+    internal sealed record PowerSource(PowerCoverage Coverage, int AcSamples, int BatterySamples,
+        int UnknownSamples, int OfflineBatteryUnconfirmedSamples, int AdjacentKnownPairs,
+        int? AcToBatteryObservations, int? BatteryToAcObservations);
     private const int MaximumMetricRows = 18;
     private const int MaximumSamples = 720;
     private static Metric? KnownMetric(MonitoringMetric metric) => metric switch
@@ -57,7 +63,8 @@ internal static class DevShareMonitoring
         DateTimeOffset? StartedAtUtc, DateTimeOffset? EndedAtUtc, double? ElapsedSeconds, double? SamplingIntervalSeconds,
         int? ExpectedSamples, int? AttemptedSamples, int? SkippedSamples, int? UnscheduledSamples, bool Cancelled,
         int? ReportedMetricRows, int? OmittedMetricRows, IReadOnlyList<Row>? Metrics, bool InputLimitReached,
-        bool TargetFrameEvidence, bool CauseEstablished);
+        bool TargetFrameEvidence, bool CauseEstablished,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] PowerSource? PowerSourceSlots = null);
 
     internal static Summary Project(MonitoringResult result, DateTimeOffset? reportCreatedAt)
     {
@@ -95,7 +102,17 @@ internal static class DevShareMonitoring
             slotsKnown ? expected : null, slotsKnown ? attempted : null, slotsKnown ? skipped : null,
             slotsKnown ? expected - attempted - skipped : null, result.Cancelled,
             limit ? null : list?.Count, rows is null ? null : list!.Count - rows.Length, rows, limit,
-            false, false);
+            false, false, slotsKnown && reportCreatedAt is { } through ? ProjectPowerSource(result, through) : null);
+    }
+
+    private static PowerSource? ProjectPowerSource(MonitoringResult result, DateTimeOffset through)
+    {
+        var assessed = PowerSourceEvidence.Assess(result, through);
+        if (assessed.Counts is not { } c) return null;
+        return new(assessed.Coverage == PowerSourceCoverage.Complete ? PowerCoverage.Complete : PowerCoverage.Partial,
+            c.AcSamples, c.BatterySamples, c.UnknownSamples, c.OfflineBatteryUnconfirmedSamples, c.AdjacentKnownPairs,
+            c.AdjacentKnownPairs > 0 ? c.AcToBatteryObservations : null,
+            c.AdjacentKnownPairs > 0 ? c.BatteryToAcObservations : null);
     }
 
     private static Row ProjectRow(Metric metric, MonitoringMetricSummary receipt, int? attempted, int? expected)

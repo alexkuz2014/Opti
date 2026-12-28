@@ -28,6 +28,7 @@ public sealed record MonitoringResult(MonitoringDuration Duration, DateTimeOffse
     // Optional for compatibility with prior reports/fixture producers. Never infer this from means.
     public MemoryReadSlotSummary? MemoryReadSlots { get; init; }
     public CongestionRadarSummary? CongestionRadar { get; init; }
+    public PowerSourceSlotSummary? PowerSourceSlots { get; init; }
 }
 
 public sealed record MonitoringProgress(MonitoringDuration Duration, TimeSpan Elapsed, int ExpectedSamples,
@@ -49,6 +50,8 @@ internal readonly record struct MetricReading(MonitoringAvailability Availabilit
 
 internal sealed class MonitoringSample
 {
+    // Separate categorical source, never averaged into a numeric performance metric.
+    internal PowerSourceReading PowerSource { get; set; }
     private readonly MetricReading[] _values = new MetricReading[Enum.GetValues<MonitoringMetric>().Length];
     public MonitoringSample(MetricReading defaultReading)
     {

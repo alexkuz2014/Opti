@@ -111,6 +111,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (ReferenceEquals(oldValue, Resources) && !ReferenceEquals(newValue, Resources))
             Resources.ClearFocusReview();
+        QuickMonitor?.OnClosedLoopTrialContextChanged();
     }
 
     partial void OnSessionChanged(TuneSession? value)
@@ -123,6 +124,7 @@ public sealed partial class MainViewModel : ObservableObject
         Nav[4].IsEnabled = value?.Profile is not null;
         UpdateActiveNavigation(CurrentPage);
         Home.Refresh();
+        QuickMonitor.OnClosedLoopTrialOwnerChanged();
         QuickMonitor.RefreshPlanState();
     }
 
@@ -218,6 +220,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public bool TryDeferWindowClose()
     {
+        if (QuickMonitor.TryDeferClosedLoopTrialClose()) return true;
         if (Volatile.Read(ref _applyHolds) == 0) return false;
         ShowMessage("Идёт применение настроек. Дождитесь завершения и закройте окно ещё раз. Закрытие не отменяет изменения.");
         return true;
@@ -347,7 +350,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private bool _applying;
     private (TuneSession Session, HashSet<string> Ids)? _guidedSelection;
-    private bool IsOperationBusy => _applying || Strategy.IsApplying || History.IsBusy || Software.Recent.IsBusy
+    private bool IsOperationBusy => QuickMonitor.IsTrialActive || _applying || Strategy.IsApplying || History.IsBusy || Software.Recent.IsBusy
         || Cleanup.CleanCommand.IsRunning || Game.PrepareCommand.IsRunning || Stutter.IsRunning
         || CurrentPage is MeasureViewModel { IsRunning: true } or MaxRunViewModel { IsBusy: true }
             or ApplyViewModel { RollbackCommand.IsRunning: true }

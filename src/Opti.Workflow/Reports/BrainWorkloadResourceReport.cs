@@ -6,7 +6,7 @@ namespace Opti.Workflow.Reports;
 
 /// <summary>Immutable, fixed-category, separately timed follow-up receipt. Validated/copy-only;
 /// raw process identity, per-process records, arbitrary names and action authority never enter reports.</summary>
-public sealed class BrainWorkloadResourceReport
+public sealed partial class BrainWorkloadResourceReport
 {
     public enum Quality { CompleteInitialCohort, Partial, Unavailable, Busy, Cancelled, ClockUncertain, BudgetExceeded, Rejected }
     public enum ObservationScope { PostWindow, FollowingCoveredPressurePolls }
@@ -267,28 +267,4 @@ public sealed class BrainWorkloadResourceReport
         yield return "Это совпадения известных имён и отдельные пары счётчиков, не доказанная активность приложения или причина рывка. CPU приблизительный; I/O не разделяет диск и сеть; RAM и commit не складываются. Opti не меняла активные приложения.";
     }
 
-    public PracticalResolutionCard? CompactCard(DiagnosticDecisionResult? decision)
-    {
-        bool pressure = Scope == ObservationScope.FollowingCoveredPressurePolls && PressureTrigger is not null;
-        if (Groups is null || decision?.StabilityStop == true || !pressure && !NeedsFollowup(decision)) return null;
-        bool Step(DiagnosticDecisionStep s) => decision?.NextSteps.Any(x => x.Step == s) == true;
-        bool memory = pressure ? PressureTrigger!.MemoryPressurePolls >= 2 : Step(DiagnosticDecisionStep.CheckMemoryAndCommit) || Step(DiagnosticDecisionStep.CompareBrowserMemory);
-        bool cpu = pressure ? PressureTrigger!.CpuPressurePolls >= 2 : Step(DiagnosticDecisionStep.CheckCpuAndBackground);
-        bool io = pressure ? PressureTrigger!.PressureAndPageInputPolls > 0 : Step(DiagnosticDecisionStep.CheckActiveStorageIo);
-        Group? Pick(Func<Group,bool> has, WorkloadResourceClass preferred) =>
-            Groups.FirstOrDefault(g => g.Class == preferred && has(g)) ?? Groups.FirstOrDefault(has);
-        var g = (memory ? Pick(g => g.PrivateResident.Covered > 0 || g.PrivateCommit.Covered > 0, WorkloadResourceClass.Chrome) : null)
-            ?? (cpu ? Pick(g => g.Cpu.Covered > 0, WorkloadResourceClass.Obs) : null)
-            ?? (io ? Pick(g => g.ReadIo.Covered > 0 || g.WriteIo.Covered > 0, WorkloadResourceClass.Steam) : null);
-        if (g is null) return null;
-        string facts = memory && (g.PrivateResident.Covered > 0 || g.PrivateCommit.Covered > 0)
-            ? MemoryText("частная RAM", g.PrivateResident, g.InitialCandidates, false) + "; " + MemoryText("commit", g.PrivateCommit, g.InitialCandidates, false)
-            : cpu && g.Cpu.Covered > 0 ? CpuText(g)
-            : IoText("I/O чтение", g.ReadIo, g.InitialCandidates) + "; " + IoText("I/O запись", g.WriteIo, g.InitialCandidates);
-        string context = pressure ? "После повторных высоких системных показаний (не тот же опрос)" : "После системного окна";
-        return new("Ресурсы приложений: отдельный замер", $"{Label(g.Class)}: {facts}. {context}, {EndedUtc:HH:mm:ss} UTC.",
-            "Посмотрите подробности по пяти группам процессов. Повторите тот же участок с рабочими приложениями.",
-            "Сравнивайте те же показатели и покрытие. Это отдельное наблюдение, не измерение кадров игры.",
-            "Совпадение имени не устанавливает причину рывка; Opti не закрывает приложения, не меняет приоритеты или настройки.");
-    }
 }

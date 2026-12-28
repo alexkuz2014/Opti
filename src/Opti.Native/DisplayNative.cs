@@ -78,17 +78,13 @@ public static class DisplayNative
             : null;
     }
 
-    public static IReadOnlyList<DisplayMode> GetModes(string deviceName)
+    public static DisplayModeEnumeration GetModes(string deviceName) => DisplayModeEnumeration.Read(i =>
     {
-        var list = new List<DisplayMode>();
-        for (int i = 0; ; i++)
-        {
-            var dm = NewDevMode();
-            if (!EnumDisplaySettingsW(deviceName, i, ref dm)) break;
-            list.Add(new DisplayMode((int)dm.dmPelsWidth, (int)dm.dmPelsHeight, (int)dm.dmDisplayFrequency, (int)dm.dmBitsPerPel));
-        }
-        return list;
-    }
+        var dm = NewDevMode();
+        return EnumDisplaySettingsW(deviceName, i, ref dm)
+            ? new DisplayMode((int)dm.dmPelsWidth, (int)dm.dmPelsHeight, (int)dm.dmDisplayFrequency, (int)dm.dmBitsPerPel)
+            : null;
+    });
 
     /// <summary>Меняет частоту при текущем разрешении. Сначала проверяет режим (CDS_TEST), затем применяет и сохраняет в реестр.</summary>
     public static void SetRefreshRate(string deviceName, int hz)

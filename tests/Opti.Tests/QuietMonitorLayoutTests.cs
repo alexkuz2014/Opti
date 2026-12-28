@@ -129,9 +129,63 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains("Ничего не меняется автоматически",(string?)hardware.Attribute("AutomationProperties.HelpText"));
         Assert.Null(hardware.Attribute("CommandParameter"));
         Assert.Null(hardware.Attribute("IsDefault"));
-        Assert.Equal(new[] { "{Binding Main.QuickMonitor.ReviewPlanCommand}", "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}", "{Binding Main.QuickMonitor.OpenHtmlCommand}" },
-            result.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
+        Assert.Equal(new[]
+        {
+            "{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",
+            "{Binding Main.QuickMonitor.ReviewPlanCommand}", "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}", "{Binding Main.QuickMonitor.OpenHtmlCommand}",
+        }, result.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
         Assert.DoesNotContain(result.Descendants(), e => e.Name.LocalName is "Canvas" or "Polyline" || e.Attribute("IsDefault") is not null);
+    }
+
+    [Fact]
+    public void ScopedTrialCardBindsTheExactDisplayedOfferAndGlobalStopNotAnotherMode()
+    {
+        var home = Load("Views/HomeView.xaml");
+        var result = Id(home, "MonitorResult");
+        var card = Id(result, "ClosedLoopTrialApproval");
+        Assert.Equal("{Binding Main.QuickMonitor.TrialApprovalCard}", (string?)card.Attribute("Content"));
+        Assert.Equal("{Binding Main.QuickMonitor.HasTrialApproval, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)card.Attribute("Visibility"));
+        var approve = Id(card, "ApproveClosedLoopTrial");
+        Assert.Equal("Разрешить пробу", (string?)approve.Attribute("Content"));
+        Assert.Equal("{Binding Offer}", (string?)approve.Attribute("CommandParameter"));
+        Assert.Equal("{Binding Description}", (string?)approve.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)approve.Attribute("FocusVisualStyle"));
+        Assert.Null(approve.Attribute("IsDefault"));
+        Assert.Null(approve.Attribute("Click"));
+        Assert.Single(card.Descendants(), e => e.Attribute("Command") is not null);
+        var description = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Description}");
+        Before(description, approve);
+        Before(card, Id(result, "ReviewMonitorPlan"));
+        var receipt = Id(result, "ClosedLoopTrialReceipt");
+        Assert.Equal("{Binding Main.QuickMonitor.TrialReceiptText, NotifyOnTargetUpdated=True}", (string?)receipt.Attribute("Text"));
+        Assert.Equal("Polite", (string?)receipt.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("OnTrialReceiptUpdated", (string?)receipt.Attribute("TargetUpdated"));
+        Assert.Equal("True", (string?)receipt.Attribute("Focusable"));
+        Assert.Contains("TrialReceiptText", (string?)receipt.Attribute("Visibility"));
+
+        var shell = Load("MainWindow.xaml");
+        var global = Id(shell, "GlobalClosedLoopTrial");
+        Before(global, Id(shell, "CurrentPage"));
+        Assert.Equal("{Binding QuickMonitor.ShowGlobalTrialStatus, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)global.Attribute("Visibility"));
+        var stop = Id(global, "StopClosedLoopTrial");
+        Assert.Equal("{Binding QuickMonitor.StopClosedLoopTrialCommand}", (string?)stop.Attribute("Command"));
+        Assert.Contains("IsTrialActive", (string?)stop.Attribute("Visibility"));
+        Assert.Contains("только после проверки", (string?)stop.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)stop.Attribute("FocusVisualStyle"));
+        var status = Id(global, "ClosedLoopTrialStatus");
+        Assert.Equal("{Binding QuickMonitor.TrialStatusText, NotifyOnTargetUpdated=True}", (string?)status.Attribute("Text"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("OnMonitorStatusUpdated", (string?)status.Attribute("TargetUpdated"));
+        Assert.DoesNotContain(global.Descendants(), e => e.Name.LocalName == "ProgressBar");
+        Assert.Contains(Id(shell, "GlobalMonitorStatus").Descendants(), e => e.Name.LocalName == "DataTrigger" &&
+            (string?)e.Attribute("Binding") == "{Binding QuickMonitor.IsTrialActive}" && (string?)e.Attribute("Value") == "True" &&
+            e.Elements().Any(v => (string?)v.Attribute("Value") == "Collapsed"));
+        var vm = typeof(Opti.ViewModels.QuickMonitorViewModel);
+        foreach (var name in new[] {"CurrentTrialOffer","TrialApprovalCard","HasTrialApproval","LastTrialReceipt","TrialReceiptText","TrialStatusText",
+            "IsTrialActive","IsTrialStopping","ShowGlobalTrialStatus","HasTrialRecoveryAttention","ApproveClosedLoopTrialCommand","StopClosedLoopTrialCommand"})
+            Assert.NotNull(vm.GetProperty(name));
+        Assert.Empty(typeof(Opti.Workflow.Adaptive.ClosedLoopTrialUiSession).GetConstructors());
+        Assert.DoesNotContain(typeof(Opti.Workflow.Adaptive.ClosedLoopTrialUiSession).GetMethods(), m => m.Name == "Prepare");
     }
 
     [Fact]

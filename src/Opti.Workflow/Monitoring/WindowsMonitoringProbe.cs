@@ -21,6 +21,14 @@ internal sealed class WindowsMonitoringProbe : IMonitoringProbe
     {
         var result = MonitoringSample.Unknown();
         cancellationToken.ThrowIfCancellationRequested();
+        // One existing GetSystemPowerStatus read within this budgeted poll. No extra timers,
+        // power-control calls, charge/remaining-life retention or background provider.
+        result.PowerSource = ReadPowerSource(static () =>
+        {
+            var status = PowerNative.GetStatus(out bool noBatteryConfirmed, out bool batteryConfirmed);
+            return (status.OnAc, batteryConfirmed, noBatteryConfirmed);
+        });
+        cancellationToken.ThrowIfCancellationRequested();
         try { FillMemory(result, MemoryNative.ReadPerformance()); }
         catch (Exception ex) { FillMemoryError(result, ClassifyException(ex)); }
         cancellationToken.ThrowIfCancellationRequested();
@@ -45,6 +53,24 @@ internal sealed class WindowsMonitoringProbe : IMonitoringProbe
         }
         cancellationToken.ThrowIfCancellationRequested();
         return result;
+    }
+
+    internal static PowerSourceReading ReadPowerSource(Func<(bool? OnAc, bool BatteryConfirmed, bool NoBatteryConfirmed)> read)
+    {
+        try
+        {
+            var status = read();
+            // ACLineStatus 1 is online; 0 is offline, not necessarily a battery.
+            // PowerNative separately qualifies only documented battery flags.
+            return status.OnAc switch
+            {
+                true => PowerSourceReading.Ac,
+                false when status.BatteryConfirmed && !status.NoBatteryConfirmed => PowerSourceReading.Battery,
+                false => PowerSourceReading.AcOfflineBatteryUnconfirmed,
+                _ => PowerSourceReading.Unknown,
+            };
+        }
+        catch (Exception) { return PowerSourceReading.Unknown; } // no native error text or false battery/AC reading
     }
 
     internal static MetricReading ClassifyException(Exception ex) => ex is PlatformNotSupportedException or

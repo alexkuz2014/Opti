@@ -34,13 +34,26 @@ internal static class DevShareBrain
     internal sealed record GpuCoverage(int EnumeratedLogical, int ConfirmedHardwareLogical, int ExcludedSoftwareLogical, int UnresolvedLogical, int EnumeratedPhysical, int ValidDedicated, int ValidShared);
     internal sealed record GpuSummary(BrainGpuResourceReport.Quality State, GpuResourceReason? Reason, DateTimeOffset? CapturedUtc,
         GpuCoverage? Coverage, IReadOnlyList<GpuAdapter>? Adapters, bool SeparateFromMonitoringWindow, bool TargetAssociated, bool NativeFrameEvidence, bool CauseEstablished);
+    internal enum OwnProcessScope { EntireOptiProcessDuringPassiveBrainCall }
+    internal sealed record OwnProcessSummary(OwnProcessScope Scope, BrainOwnProcessOverhead.ReceiptState State,
+        bool ObservationInterrupted, int AttemptedCheckpoints, int ValidCheckpoints, double? ElapsedSeconds,
+        double? CpuMilliseconds, double? CpuMillisecondsPerSecond, long? FirstPrivateBytes, long? LastPrivateBytes,
+        long? MaximumObservedPrivateBytes, bool IncludesOtherOptiActivity, bool IncrementalMonitoringCostEstablished,
+        bool WholePcUtilizationEstablished, bool FramePerformanceEstablished);
+    internal sealed record GameEligibilitySummary(BrainGameEligibilityState State, int? PlannedSlots, int? ObservedPassiveSlots,
+        int? CpuCoveredPassiveSlots, int? AttemptedNativeReads, int? ValidNativeSnapshots, int? UnavailableNativeReads,
+        int? DiscardedNativeReads, int? OverlapSkippedSlots, BrainGameEligibilityRole? CandidateRole,
+        int? ConsecutivePressureIntervals, double? MinimumTotalCpuPercent, double? MinimumBackgroundShareOfTotalCpuPercent,
+        bool ActionAuthorized, bool PerformanceEffectEstablished, bool ProtectedWorkloadQualityKnown);
     internal sealed record Summary(BrainMonitoringReport.ReceiptQuality Quality, BrainObservationReason? Reason,
         bool? ExtensionApproved, int? CompletedWindows, int? BudgetSeconds, double? ElapsedSeconds,
         DateTimeOffset? OverallStartedUtc, DateTimeOffset? FinalWindowStartedUtc, DateTimeOffset? OverallEndedUtc,
         CounterScope SystemCounterScope, bool ContinuousCoverageEstablished, bool TargetFrameEvidence,
         bool CauseEstablished, EventSummary? WholeRetainedEventContext,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WorkloadSummary? WorkloadResources,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GpuSummary? GpuResources);
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GpuSummary? GpuResources,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] OwnProcessSummary? OwnProcessOverhead,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GameEligibilitySummary? GameEligibility);
     internal static Summary? Project(BrainMonitoringReport report, MonitoringResult observation, ReliabilityResult? reliability,
         DateTimeOffset? created, bool includeRetainedEvents, bool includeWorkloadResources = false, bool includeGpuResources = false)
     {
@@ -55,8 +68,21 @@ internal static class DevShareBrain
             includeWorkloadResources && report.WorkloadResources is { } w && w.Matches(observation) &&
                 (w.EndedUtc is null || w.EndedUtc <= created) ? ProjectWorkload(w) : null,
             includeGpuResources && report.GpuResources is { } g && g.Matches(observation) &&
-                (g.CapturedUtc is null || g.CapturedUtc <= created) ? ProjectGpu(g) : null);
+                (g.CapturedUtc is null || g.CapturedUtc <= created) ? ProjectGpu(g) : null,
+            report.OwnProcessOverhead is { } own ? ProjectOwnProcess(own) : null,
+            includeWorkloadResources && report.GameEligibility is { } eligibility ? ProjectGameEligibility(eligibility) : null);
     }
+    private static GameEligibilitySummary ProjectGameEligibility(BrainGameEligibilityReceipt r) => BrainGameEligibilityEvidence.HasMeasuredCounts(r)
+        ? new(r.State, r.PlannedSlots, r.ObservedPassiveSlots, r.CpuCoveredPassiveSlots, r.AttemptedNativeReads,
+            r.ValidNativeSnapshots, r.UnavailableNativeReads, r.DiscardedNativeReads, r.OverlapSkippedSlots, r.CandidateRole,
+            r.ConsecutivePressureIntervals, r.MinimumTotalCpuPercent, r.MinimumBackgroundShareOfTotalCpuPercent, false, false, false)
+        : new(r.State, null, null, null, null, null, null, null, null, null, null, null, null, false, false, false);
+    private static OwnProcessSummary ProjectOwnProcess(BrainOwnProcessOverhead own) =>
+        new(OwnProcessScope.EntireOptiProcessDuringPassiveBrainCall, own.State, own.ObservationInterrupted,
+            own.AttemptedCheckpoints, own.ValidCheckpoints, own.ElapsedSeconds, own.CpuMilliseconds,
+            own.CpuMillisecondsPerSecond, own.FirstPrivateBytes, own.LastPrivateBytes, own.MaximumObservedPrivateBytes,
+            true, false, false, false);
+
     private static GpuSummary ProjectGpu(BrainGpuResourceReport g)
     {
         static GpuSegment Segment(BrainGpuResourceReport.Segment s) => new(s.Availability, s.CommittedBytes, s.ResidentBytes);

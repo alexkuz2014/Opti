@@ -162,6 +162,9 @@
                                     <DataTrigger Binding="{Binding QuickMonitor.IsAdaptiveRechecking}" Value="True">
                                         <Setter Property="Visibility" Value="Visible"/>
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding QuickMonitor.IsTrialActive}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </Border.Style>
@@ -205,6 +208,26 @@
                                     HorizontalAlignment="Right" Margin="12,0,0,0" FocusVisualStyle="{StaticResource FocusRing}"
                                     AutomationProperties.AutomationId="OpenMonitorResult"
                                     Visibility="{Binding QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                        </Grid>
+                    </Border>
+                    <!-- Actual actor phase only. Stop remains global even if the page/owner changes;
+                         a terminal unresolved receipt is attention, never an active busy state. -->
+                    <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1" Padding="24,8" AutomationProperties.AutomationId="GlobalClosedLoopTrial"
+                            Visibility="{Binding QuickMonitor.ShowGlobalTrialStatus, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding QuickMonitor.TrialStatusText, NotifyOnTargetUpdated=True}" TargetUpdated="OnMonitorStatusUpdated"
+                                       Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="ClosedLoopTrialStatus" AutomationProperties.LiveSetting="Polite"/>
+                            <Button Grid.Column="1" Content="Остановить пробу" Command="{Binding QuickMonitor.StopClosedLoopTrialCommand}"
+                                    MinHeight="36" Margin="12,0,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.AutomationId="StopClosedLoopTrial"
+                                    AutomationProperties.HelpText="Запросить остановку пробы и проверку исходного значения. Возврат подтверждается только после проверки."
+                                    Visibility="{Binding QuickMonitor.IsTrialActive, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
                         </Grid>
                     </Border>
                     <ContentControl Content="{Binding CurrentPage}" Focusable="False">

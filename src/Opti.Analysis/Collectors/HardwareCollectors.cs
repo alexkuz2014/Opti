@@ -217,23 +217,15 @@ public sealed class GpuDisplayCollector : ICollector
         {
             var mode = DisplayNative.GetCurrentMode(d.DeviceName);
             if (mode is null) continue;
-            int maxHz = DisplayNative.GetModes(d.DeviceName)
-                .Where(m => m.Width == mode.Width && m.Height == mode.Height)
-                .Select(m => m.Hz).DefaultIfEmpty(mode.Hz).Max();
+            var modes = DisplayNative.GetModes(d.DeviceName);
+            var display = DisplayRefreshObservation.FromModes(d.DeviceName, mode, modes, DisplayNative.GetCurrentMode(d.DeviceName));
             var t = targets.FirstOrDefault(x => string.Equals(x.GdiDeviceName, d.DeviceName, StringComparison.OrdinalIgnoreCase));
-            p.Displays.Add(new DisplayInfo
-            {
-                DeviceName = d.DeviceName,
-                FriendlyName = t?.FriendlyName,
-                Width = mode.Width,
-                Height = mode.Height,
-                CurrentHz = mode.Hz,
-                MaxHzAtCurrentResolution = maxHz,
-                IsPrimary = d.IsPrimary,
-                IsInternal = t?.IsInternal,
-                HdrEnabled = t?.HdrEnabled,
-                AdapterName = outputToAdapter.GetValueOrDefault(d.DeviceName) ?? d.AdapterName,
-            });
+            display.FriendlyName = t?.FriendlyName;
+            display.IsPrimary = d.IsPrimary;
+            display.IsInternal = t?.IsInternal;
+            display.HdrEnabled = t?.HdrEnabled;
+            display.AdapterName = outputToAdapter.GetValueOrDefault(d.DeviceName) ?? d.AdapterName;
+            p.Displays.Add(display);
         }
 
         var igpu = p.IntegratedGpu;

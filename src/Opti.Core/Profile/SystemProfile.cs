@@ -150,8 +150,35 @@ public sealed class DisplayInfo
     public int Width { get; set; }
     public int Height { get; set; }
     public int CurrentHz { get; set; }
-    /// <summary>Максимальная частота, доступная при текущем разрешении.</summary>
+    /// <summary>Highest enumerated explicit frequency at the sampled resolution and bits per pixel
+    /// for new snapshots; 0 means no qualified maximum. Older files may contain an unqualified raw value.</summary>
     public int MaxHzAtCurrentResolution { get; set; }
+    /// <summary>The reported DEVMODE bits per pixel for the qualified enumeration at collection time.
+    /// Missing in older or unavailable snapshots. Not a panel/HDR color-depth measurement.</summary>
+    public int? CompatibleRefreshModeBitsPerPixel { get; set; }
+    /// <summary>Qualified historical snapshot evidence, not a guarantee of current mode or a successful setting change.</summary>
+    [JsonIgnore]
+    public int? CompatibleRefreshMaximumHz =>
+        DisplayRefreshEvidence.IsKnownDimension(Width) && DisplayRefreshEvidence.IsKnownDimension(Height) &&
+        DisplayRefreshEvidence.IsExplicitHz(CurrentHz) && DisplayRefreshEvidence.IsExplicitHz(MaxHzAtCurrentResolution) &&
+        MaxHzAtCurrentResolution >= CurrentHz && CompatibleRefreshModeBitsPerPixel is int bits &&
+        DisplayRefreshEvidence.IsKnownBitsPerPixel(bits) ? MaxHzAtCurrentResolution : null;
+
+    // This receipt remains in-process only. Persisting a profile preserves historical numbers,
+    // not authority to change a display after restart or when a --profile file is loaded.
+    private sealed record LocalRefreshMode(string Device, int Width, int Height, int CurrentHz, int MaxHz, int BitsPerPixel);
+    private LocalRefreshMode? _localRefreshMode;
+    [JsonIgnore]
+    public bool HasLocalCompatibleRefreshObservation => CompatibleRefreshMaximumHz is int max &&
+        CompatibleRefreshModeBitsPerPixel is int bits && _localRefreshMode == new LocalRefreshMode(DeviceName, Width, Height, CurrentHz, max, bits);
+
+    /// <summary>Called after a qualified local enumeration by the collector (or a deliberate test fixture).
+    /// Never call for a loaded/imported profile; JSON cannot set this private receipt. Bind the exact observed
+    /// values and logical device so changing the model later does not silently retain eligibility.</summary>
+    public void CaptureLocalCompatibleRefreshObservation() => _localRefreshMode =
+        CompatibleRefreshMaximumHz is int max && CompatibleRefreshModeBitsPerPixel is int bits && !string.IsNullOrWhiteSpace(DeviceName)
+            ? new(DeviceName, Width, Height, CurrentHz, max, bits) : null;
+
     public bool IsPrimary { get; set; }
     public bool? IsInternal { get; set; }
     public bool? VrrSupported { get; set; }

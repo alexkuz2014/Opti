@@ -41,6 +41,7 @@ public sealed class AdaptiveCandidatePolicyTests
             Os = new() { Build = 22621 }, Graphics = new() { GameModeEnabled = false, WindowedOptimizationsEnabled = false, VrrOptimizationsEnabled = true },
             Displays = [new() { DeviceName = "SYNTHETIC-PRIVATE-DISPLAY", Width = 1920, Height = 1080, CurrentHz = 60,
                 MaxHzAtCurrentResolution = 120, VrrSupported = true }] };
+        TestProfiles.CaptureSyntheticCurrentDisplays(p);
         mutate?.Invoke(p);
         var a = SystemAnalyzer.FromProfile(p);
         a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }

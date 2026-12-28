@@ -82,7 +82,7 @@ public sealed class AdaptiveSettingApproval
     internal bool TryConsume() => Interlocked.Exchange(ref _consumed, 1) == 0;
 }
 
-internal sealed record AdaptiveDisplayIdentity(string Device, int Width, int Height, int MaxHz,
+internal sealed record AdaptiveDisplayIdentity(string Device, int Width, int Height, int MaxHz, int ModeBitsPerPixel,
     string? Adapter, string? FriendlyName, bool? IsInternal);
 internal sealed record AdaptiveApprovedSetting(AdaptiveSettingKind Kind, string FixId, ChangeType Type,
     string Target, AdaptiveSettingValue Before, AdaptiveSettingValue Expected, string Collector,
@@ -109,11 +109,10 @@ internal static class AdaptiveSettingRecheck
     {
         if (profile.Displays is not { Count: > 0 and <= 16 } displays ||
             displays.Any(d => d is null || string.IsNullOrWhiteSpace(d.DeviceName) || d.DeviceName.Length > 512 ||
-                d.DeviceName.Contains('|') || d.DeviceName.Any(char.IsControl) || d.Width is <= 0 or > 65536 ||
-                d.Height is <= 0 or > 65536 || !KnownHz(d.CurrentHz) || !KnownHz(d.MaxHzAtCurrentResolution)) ||
+                d.DeviceName.Contains('|') || d.DeviceName.Any(char.IsControl) || !d.HasLocalCompatibleRefreshObservation) ||
             displays.Select(d => d.DeviceName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != displays.Count) return null;
         return Array.AsReadOnly(displays.Select(d => new AdaptiveDisplayIdentity(d.DeviceName.ToUpperInvariant(), d.Width, d.Height,
-            d.MaxHzAtCurrentResolution, d.AdapterName, d.FriendlyName, d.IsInternal)).OrderBy(d => d.Device, StringComparer.Ordinal).ToArray());
+            d.CompatibleRefreshMaximumHz!.Value, d.CompatibleRefreshModeBitsPerPixel!.Value, d.AdapterName, d.FriendlyName, d.IsInternal)).OrderBy(d => d.Device, StringComparer.Ordinal).ToArray());
     }
 
     internal static AdaptiveSettingValue? Observed(AdaptiveSettingApproval approval, AdaptiveApprovedSetting setting, AnalysisResult fresh)

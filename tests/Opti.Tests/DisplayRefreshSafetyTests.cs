@@ -27,6 +27,7 @@ public sealed class DisplayRefreshSafetyTests
         public Fixture(params DisplayInfo[] screens)
         {
             Profile.Displays.AddRange(screens);
+            TestProfiles.CaptureSyntheticCurrentDisplays(Profile);
             Backends = ProfileSeeder.CreateEmulation(Profile, out var map);
             Displays = map[ChangeType.Display];
         }

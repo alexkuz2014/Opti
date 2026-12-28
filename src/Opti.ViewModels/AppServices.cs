@@ -54,6 +54,9 @@ public interface IAppServices
     Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
     Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation => null;
     Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation => null;
+    // Deliberately unavailable in ordinary/DEV Windows services. A reviewed coordinator
+    // may only be supplied after independent native custody/quality qualification.
+    Opti.Workflow.Adaptive.ClosedLoopTrialUiSession? ClosedLoopTrialSession => null;
     // Used only to evaluate the age/continuity of a local review, not to collect evidence.
     TimeProvider MonitoringClock => TimeProvider.System;
     Opti.Core.Stutter.IStallProbe? StallProbe => null;

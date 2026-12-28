@@ -74,9 +74,49 @@ public sealed class BrainHardwareReviewTests
         r=Review(i);Assert.NotEqual(BrainHardwareNextStep.ReviewAcPowerConfiguration,r.NextStep);Assert.Null(r.Context.AcProcessorMaximumPercent);
     }
     [Fact]
+    public void AcceptedPowerWindowIsDistinctFromDisagreeingPostScanSnapshot()
+    {
+        var i=Input(); // the current snapshot reports AC; the actual accepted window reports battery
+        i=i with{Observation=i.Observation! with{PowerSourceSlots=new(0,60,0,0,59,0,0)}};
+        var r=Review(i);Assert.True(r.AcceptedCurrentContext);Assert.True(r.Context.OnAcPower);
+        Assert.Equal(BrainPowerWindowSource.AllSampledBattery,r.Context.PowerWindow);
+        Assert.Equal(BrainHardwareNextStep.CompareWithKnownPowerSource,r.NextStep);Assert.Null(r.SettingsUri);
+        Assert.Contains("во всех запланированных точках",r.Instruction);Assert.Contains("Прирост FPS не подтверждён",r.Instruction);NoClaims(r);
+        // Both sources observed, with a large gap: no exact transition inferred, still unlike-for-like context.
+        i=i with{Observation=i.Observation! with{PowerSourceSlots=new(1,1,58,0,0,0,0)}};
+        r=Review(i);Assert.Equal(BrainPowerWindowSource.MixedObservedSources,r.Context.PowerWindow);
+        Assert.Equal(BrainHardwareNextStep.CompareWithKnownPowerSource,r.NextStep);Assert.Null(r.SettingsUri);
+        Assert.Contains("не точное время переключения",r.Instruction);NoClaims(r);
+        // Only a few battery observations or unknown readings cannot establish a full battery window.
+        foreach(var counts in new[]{new PowerSourceSlotSummary(0,2,58,0,1,0,0),new(0,0,60,4,0,0,0)})
+        {
+            i=i with{Observation=i.Observation! with{PowerSourceSlots=counts}};
+            r=Review(i);Assert.Equal(BrainPowerWindowSource.Partial,r.Context.PowerWindow);
+            Assert.NotEqual(BrainHardwareNextStep.CompareWithKnownPowerSource,r.NextStep);NoClaims(r);
+        }
+        i.CurrentProfile!.Power.OnAcPower=false;
+        i=i with{Observation=i.Observation! with{PowerSourceSlots=new(60,0,0,0,59,0,0)}};
+        r=Review(i);Assert.Equal(BrainPowerWindowSource.AllSampledAc,r.Context.PowerWindow);
+        Assert.Equal(BrainHardwareNextStep.CompareWithKnownPowerSource,r.NextStep);
+        Assert.Contains("в снимке после опроса сеть отмечена отключённой",r.Instruction);
+        Assert.Contains("фактический источник питания после опроса не подтверждён",r.Instruction);NoClaims(r);
+    }
+
+    [Fact]
+    public void SnapshotOfflineAndLegacyReportedBatteryDoesNotEstablishBatterySupply()
+    {
+        var i=Input();i.CurrentProfile!.Power.OnAcPower=false;i.CurrentProfile.Device.HasBattery=true;
+        var r=Review(i);Assert.Equal(BrainPowerWindowSource.Unconfirmed,r.Context.PowerWindow);
+        Assert.Equal(BrainHardwareNextStep.CompareWithKnownPowerSource,r.NextStep);Assert.Null(r.SettingsUri);
+        Assert.Contains("сеть отмечена отключённой",r.Instruction);
+        Assert.Contains("сведения о батарее не доказывают работу от неё",r.Instruction);NoClaims(r);
+    }
+
+    [Fact]
     public void ThermalAndRetainedStabilityOverridePowerReview()
     {
         var i=Input();i.CurrentProfile!.Power.PowerModeOverlay="BetterBattery";
+        i=i with{Observation=i.Observation! with{PowerSourceSlots=new(30,30,0,0,59,1,0)}};
         i.CurrentProfile.Thermals=new(){Source="nvidia-smi",ThrottleObserved=true,GpuTempC=85};
         var r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewCooling,r.NextStep);Assert.Equal(BrainThermalReading.NvidiaThermalLimitObserved,r.Context.Thermal);Assert.Null(r.SettingsUri);
         i=i with{Reliability=i.Reliability! with{Sources=i.Reliability.Sources.Select(s=>s.Source==ReliabilitySource.Hardware?

@@ -149,10 +149,14 @@ public static partial class ProcessPowerNative
         return pids;
     }
 
-    private sealed class CheckedFocusTarget(SafeProcessHandle handle, BackgroundFocusOwner owner, BackgroundFocusProcess identity) : IBackgroundFocusTarget
+    private sealed class CheckedFocusTarget(SafeProcessHandle handle, BackgroundFocusOwner owner, BackgroundFocusProcess identity) : IBackgroundFocusTarget, IHeldBackgroundCpuSource
     {
         private bool _enableAttempted, _canRestore;
+        private HeldCpuReadScope? _cpuReadScope;
         public BackgroundFocusProcess Identity { get; } = identity;
+        public HeldBackgroundCpuSample? ReadHeldCpu(ForegroundGame expectedGame, BackgroundEfficiency expectedPolicy) =>
+            LazyInitializer.EnsureInitialized(ref _cpuReadScope).TryRead(stamp =>
+                ReadHeldCpuEvidence(handle, owner, Identity, expectedGame, expectedPolicy, stamp));
         public BackgroundFocusRead Read()
         {
             if (Lifecycle(handle) is not { } live) return default;

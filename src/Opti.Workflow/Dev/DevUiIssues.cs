@@ -12,6 +12,10 @@ public enum DevUiIssueCode
     Unknown, UiError, NavigationUnavailable, NavigationBusy, ConfirmationDialogFailed,
     ContextChanged, HtmlSaveFailed, HtmlOpenFailed, ExternalNavigationFailed,
     ObservationFailed, ActionUnavailable, RecoveryUnconfirmed,
+    // Append only: explicit, terminal Stuttometer import failures, never source contents.
+    StuttometerImportInvalidJson, StuttometerImportUnsupportedSchema, StuttometerImportInvalidShape,
+    StuttometerImportTooLarge, StuttometerImportTooManyReports, StuttometerImportTokenTooLarge,
+    StuttometerImportTooManyTokens, StuttometerImportSourceChanged, StuttometerImportUnreadable,
 }
 public sealed record DevUiIssueCount(DevUiRoute Route, DevUiIssueCode Code, DevUiRoute Target, int Count);
 public sealed class DevUiIssueSummary

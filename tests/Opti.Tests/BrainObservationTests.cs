@@ -313,6 +313,7 @@ public sealed class BrainObservationTests
             host.Profile.Graphics.VrrOptimizationsEnabled = true;
             host.Profile.Displays = [new() { DeviceName = "fixture-display", Width = 1920, Height = 1080,
                 CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+            TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
             host.Profile.CollectorErrors.Clear();
             host.MonitoringAnalysisFixture = _ =>
             {
@@ -414,6 +415,7 @@ public sealed class BrainObservationTests
             host.Profile.Graphics.VrrOptimizationsEnabled = true;
             host.Profile.Displays = [new() { DeviceName = "fixture-display", Width = 1920, Height = 1080,
                 CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+            TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
             host.Profile.CollectorErrors.Clear();
             host.MonitoringAnalysisFixture = _ =>
             {
@@ -617,6 +619,145 @@ public sealed class BrainObservationTests
         return new(WorkloadResourceState.Partial, start, end, 2000, true, false, 8, rows);
     }
 
+    // Self-authored independent paired-cohort fixtures: no real app records/identity or system reads.
+    private static WorkloadResourceEvidence PriorityEvidence(Clock clock, string scenario)
+    {
+        var start = clock.GetUtcNow(); clock.Advance(TimeSpan.FromMilliseconds(2200));
+        return PriorityEvidence(start, clock.GetUtcNow(), scenario);
+    }
+
+    internal static WorkloadResourceEvidence PriorityEvidence(DateTimeOffset start, DateTimeOffset end, string scenario)
+    {
+        const long MiB = 1024L * 1024, GiB = 1024 * MiB;
+        bool partial = scenario is "partial-pair" or "missing-resident" or "commit-without-resident" or "incomplete" or "limit" or "missing-io";
+        var groups = Enum.GetValues<WorkloadResourceClass>().Select(kind =>
+        {
+            bool chrome = kind == WorkloadResourceClass.Chrome, obs = kind == WorkloadResourceClass.Obs,
+                rust = kind == WorkloadResourceClass.RustDesk, steam = kind == WorkloadResourceClass.Steam, spotify = kind == WorkloadResourceClass.Spotify;
+            bool present = scenario != "one-group" || chrome;
+            int candidates = !present ? 0 : scenario == "partial-pair" && obs ? 2 : 1;
+            int paired = present ? 1 : 0;
+            var outcomes = Enum.GetValues<WorkloadPairOutcome>().Select(o => new WorkloadResourcePairCount(o,
+                o == WorkloadPairOutcome.Paired ? paired : o == WorkloadPairOutcome.AccessDenied ? candidates - paired : 0)).ToArray();
+            double cpu = scenario switch
+            {
+                "cpu-obs" => obs ? 44 : 2,
+                "cpu-chrome" => chrome ? 48 : 1,
+                "cpu-spotify" => spotify ? 31 : 2,
+                "cpu-sum" => obs ? 62 : chrome ? 50 : 2,
+                "cpu-skew" => obs ? 44 : 2,
+                _ => 3,
+            };
+            long resident = scenario switch
+            {
+                "resident" or "partial-pair" or "incomplete" or "limit" => obs ? 7 * GiB : chrome ? 128 * MiB : GiB,
+                "tie" => obs || chrome ? 6 * GiB : GiB,
+                "tiny-difference" => obs ? 100 * MiB + 1 : 100 * MiB,
+                "zero" => 0,
+                _ => chrome ? 3 * GiB : GiB,
+            };
+            long commit = scenario is "commit" or "commit-without-resident" or "missing-resident" ? rust ? 8 * GiB : GiB : 2 * GiB;
+            bool residentMissing = obs && scenario is ("missing-resident" or "commit-without-resident");
+            long io = scenario is "io" or "missing-io" ? steam ? 32 * MiB : 4 * MiB : 1024;
+            // Make the decisive Steam total come from Other I/O; no inference that this is disk/network.
+            return new WorkloadResourceGroup(kind, candidates, outcomes, present ? scenario == "cpu-skew" && chrome ? 1600 : 2100 : null,
+                present ? scenario == "cpu-skew" && chrome ? 1600 : 2100 : null,
+                present ? new(1, cpu, false) : new(0, null, false),
+                present ? new(1, 100) : new(0, null), present ? new(1, 200) : new(0, null),
+                present && !(scenario == "missing-io" && chrome) ? new(1, io) : new(0, null),
+                present && !residentMissing ? new(1, resident, resident) : new(0, null, null),
+                present ? new(1, commit, commit) : new(0, null, null));
+        }).ToArray();
+        return new(partial ? WorkloadResourceState.Partial : WorkloadResourceState.CompleteInitialCohort,
+            start, end, 2200, scenario != "incomplete", scenario == "limit", 8, groups);
+    }
+
+    private static MonitoringSample PriorityPoll(string scenario) => scenario switch
+    {
+        "commit" or "commit-without-resident" => Sample(60, 94),
+        "cpu-obs" or "cpu-chrome" or "cpu-spotify" or "cpu-sum" or "cpu-skew" => Sample(60, 55, 96),
+        "io" or "missing-io" => Sample(60, 55, 45, 0, 20, 32),
+        _ => Sample(94, 55, 45),
+    };
+
+    [Theory]
+    [InlineData("resident", "OBS", "частная резидентная RAM", "неиспользуемый источник")]
+    [InlineData("commit", "RustDesk", "private commit (не физическая RAM)", "Не разрывайте удалённое соединение")]
+    [InlineData("commit-without-resident", "RustDesk", "private commit (не физическая RAM)", "Не разрывайте удалённое соединение")]
+    [InlineData("cpu-obs", "OBS", "приблизительная доля логического времени CPU", "аппаратный кодировщик")]
+    [InlineData("cpu-chrome", "Chrome", "приблизительная доля логического времени CPU", "Shift+Esc")]
+    [InlineData("cpu-spotify", "Spotify", "приблизительная доля логического времени CPU", "Оставьте музыку включённой")]
+    [InlineData("io", "Steam", "суммарные переданные байты", "очередь загрузок Steam")]
+    public async Task WorkloadChoiceRanksActualSameMetricCoverageInsteadOfPreferredName(string scenario, string leading, string metric, string instruction)
+    {
+        var clock = new Clock(new(2030, 4, 9, 10, 0, 0, TimeSpan.Zero));
+        var final = await Window(clock, _ => PriorityPoll(scenario));
+        var request = clock.GetUtcNow(); var evidence = PriorityEvidence(clock, scenario);
+        var r = BrainWorkloadResourceReport.Capture(evidence, final, request, clock.GetUtcNow());
+        var decision = DiagnosticDecisionEngine.Evaluate(new(final, null, null, clock.GetUtcNow(), DiagnosticDecisionScope.SystemMonitorAll));
+        var card = Assert.IsType<PracticalResolutionCard>(r.CompactCard(decision));
+        Assert.Contains("большее значение у " + leading + ":", card.Observed);
+        Assert.Contains(metric, card.Observed);
+        Assert.Contains(instruction, card.NextTest);
+        Assert.Contains("ближайшая группа", card.Observed);
+        Assert.Contains("не доказанная причина рывка", card.Tradeoff);
+        Assert.Contains("Opti не закрывает приложения", card.Tradeoff);
+        Assert.Null(r.CompactCard(decision with { StabilityStop = true }));
+        if (scenario == "resident") Assert.DoesNotContain("большее значение у Chrome",card.Observed);
+        if (scenario == "commit-without-resident") Assert.Equal(BrainWorkloadResourceReport.Quality.Partial,r.State);
+        if (scenario == "io") Assert.Contains("не диск или сеть отдельно",card.Observed);
+    }
+
+    [Theory]
+    [InlineData("partial-pair")][InlineData("missing-resident")][InlineData("incomplete")][InlineData("limit")]
+    [InlineData("tie")][InlineData("tiny-difference")][InlineData("zero")][InlineData("one-group")]
+    [InlineData("cpu-sum")][InlineData("cpu-skew")][InlineData("missing-io")]
+    public async Task WorkloadChoiceDoesNotPromoteUnknownNonComparableOrTinyDifference(string scenario)
+    {
+        var clock = new Clock(new(2030, 4, 9, 10, 0, 0, TimeSpan.Zero));
+        var final = await Window(clock, _ => PriorityPoll(scenario));
+        var requested = clock.GetUtcNow(); var evidence = PriorityEvidence(clock, scenario);
+        var report = BrainWorkloadResourceReport.Capture(evidence, final, requested, clock.GetUtcNow());
+        var decision = DiagnosticDecisionEngine.Evaluate(new(final, null, null, clock.GetUtcNow(), DiagnosticDecisionScope.SystemMonitorAll));
+        var card = Assert.IsType<PracticalResolutionCard>(report.CompactCard(decision));
+        Assert.Contains("Нельзя выбрать приложение", card.Observed);
+        Assert.DoesNotContain("большее значение у", card.Observed);
+        Assert.DoesNotContain("Chrome", card.NextTest);
+        Assert.Contains("Не меняйте приложения", card.NextTest);
+        Assert.Contains("Opti не закрывает приложения", card.Tradeoff);
+    }
+
+    [Fact]
+    public async Task ActualBrainWorkloadCardAndHtmlUseSameRankedMeasuredChoiceWithoutNominalDuplicates()
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-workload-priority-").FullName;
+        try
+        {
+            var clock = new Clock(new(2030, 4, 9, 10, 0, 0, TimeSpan.Zero));
+            var probe = new WorkloadFixture(_ => Task.FromResult<WorkloadResourceEvidence?>(PriorityEvidence(clock, "resident")));
+            var host = WorkloadHost(dir, clock, new BrainService(clock, _ => PriorityPoll("resident")), probe);
+            host.Confirm = (_, _) => Task.FromResult(true);
+            var main = new MainViewModel(host);
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            Assert.Equal(1, probe.Calls);
+            var cards = main.QuickMonitor.BrainResolutionCards;
+            var card = Assert.Single(cards, c => c.Title == "Ресурсы приложений: отдельный замер");
+            Assert.Contains("большее значение у OBS: 7 ГиБ", card.Observed);
+            Assert.Contains(card.Observed, main.QuickMonitor.DetailText);
+            Assert.Contains(card.NextTest, main.QuickMonitor.DetailText);
+            Assert.DoesNotContain(cards, c => c.Title is "Память при работающем Chrome" or "Память при работающем браузере" or "Игра и запись OBS" or "Загрузки Steam");
+            await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+            string html = System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(host.Opened)));
+            Assert.Contains(card.Observed, html);
+            Assert.Contains(card.NextTest, html);
+            Assert.DoesNotContain("<h3>Память при работающем браузере</h3>", html);
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            Assert.Empty(host.Journal.GetAll());
+            main.QuickMonitor.Shutdown();
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
     private static ViewModelTests.FakeServices WorkloadHost(string dir, Clock clock, IMonitoringService monitor,
         IWorkloadResourceObservationService workload, bool validAnalysis = true)
     {
@@ -635,6 +776,7 @@ public sealed class BrainObservationTests
         host.Profile.Graphics.VrrOptimizationsEnabled = true;
         host.Profile.Displays = [new() { DeviceName = "PRIVATE_DISPLAY_FIXTURE", Width = 1920, Height = 1080,
             CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+        TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
         host.Profile.CollectorErrors.Clear();
         host.MonitoringAnalysisFixture = _ =>
         {
@@ -855,6 +997,7 @@ public sealed class BrainObservationTests
             host.Profile.Graphics.VrrOptimizationsEnabled = true;
             host.Profile.Displays = [new() { DeviceName = "fixture-display", Width = 1920, Height = 1080,
                 CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+            TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
             host.Profile.CollectorErrors.Clear();
             host.MonitoringAnalysisFixture = _ =>
             {

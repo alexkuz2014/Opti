@@ -161,10 +161,10 @@ public static class AdaptiveCandidatePolicy
                     { withheld.Add(new(AdaptiveMechanism.DisplayRefresh, AdaptiveWithheldReason.CatalogOrSnapshotChanged)); break; }
                     var mismatches = profile.Displays.Where(d => d is not null &&
                         (long)d.MaxHzAtCurrentResolution - d.CurrentHz >= 2).Take(2).ToArray();
-                    if (mismatches is not [var display] || display.CurrentHz is < 2 or > 2000 || display.MaxHzAtCurrentResolution is < 2 or > 2000)
+                    if (mismatches is not [var display] || !display.HasLocalCompatibleRefreshObservation || display.CompatibleRefreshMaximumHz is not int compatibleMax)
                     { withheld.Add(new(AdaptiveMechanism.DisplayRefresh, AdaptiveWithheldReason.CatalogOrSnapshotChanged)); break; }
                     candidates.Add(new(AdaptiveMechanism.DisplayRefresh, AdaptiveCandidateScope.OneDisplayCurrentResolution,
-                        AdaptiveCandidateReason.ConfirmedDisplayHzMismatch, review.Evidence, display.CurrentHz, display.MaxHzAtCurrentResolution));
+                        AdaptiveCandidateReason.ConfirmedDisplayHzMismatch, review.Evidence, display.CurrentHz, compatibleMax));
                     break;
                 case DiagnosticReviewFix.GameModeOn:
                     if (profile.Os is not { Build: >= 15063 })

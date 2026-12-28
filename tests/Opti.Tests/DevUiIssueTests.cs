@@ -46,6 +46,50 @@ public sealed class DevUiIssueTests
     }
 
     [Fact]
+    public void ImportFailureReasonsUseTheExistingFourImmediateSlotsAndSafeCumulativeJson()
+    {
+        var ledger = new DevUiIssueLedger();
+        var expected = new (DevUiIssueCode Code, string Json)[]
+        {
+            (DevUiIssueCode.StuttometerImportInvalidJson, "stuttometerImportInvalidJson"),
+            (DevUiIssueCode.StuttometerImportUnsupportedSchema, "stuttometerImportUnsupportedSchema"),
+            (DevUiIssueCode.StuttometerImportInvalidShape, "stuttometerImportInvalidShape"),
+            (DevUiIssueCode.StuttometerImportTooLarge, "stuttometerImportTooLarge"),
+            (DevUiIssueCode.StuttometerImportTooManyReports, "stuttometerImportTooManyReports"),
+            (DevUiIssueCode.StuttometerImportTokenTooLarge, "stuttometerImportTokenTooLarge"),
+            (DevUiIssueCode.StuttometerImportTooManyTokens, "stuttometerImportTooManyTokens"),
+            (DevUiIssueCode.StuttometerImportSourceChanged, "stuttometerImportSourceChanged"),
+            (DevUiIssueCode.StuttometerImportUnreadable, "stuttometerImportUnreadable"),
+        };
+        Assert.Equal(4, DevUiIssueLedger.MaximumImmediateSnapshots);
+        Assert.Equal(16, DevUiIssueLedger.MaximumDistinct);
+        // Other UI errors and import failures share the same four-slot budget.
+        Assert.True(ledger.Record(DevUiRoute.Home, DevUiIssueCode.ContextChanged));
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(i < 3, ledger.Record(DevUiRoute.Stutter, expected[i].Code));
+            Assert.False(ledger.Record(DevUiRoute.Stutter, expected[i].Code));
+        }
+        var snapshot = ledger.Snapshot();
+        var report = DevShareReport.Build(null, Identity(true), Now, stage: DevShareStage.ActionCompleted, uiIssues: snapshot);
+        using var root = JsonDocument.Parse(report.ToJson());
+        var rows = root.RootElement.GetProperty("uiIssues").GetProperty("rows");
+        Assert.Equal(expected.Length + 1, rows.GetArrayLength());
+        for (int i = 0; i < expected.Length; i++)
+        {
+            var row = rows[i + 1];
+            Assert.Equal(new[]{"code","count","route","target"}, row.EnumerateObject().Select(v=>v.Name).OrderBy(n=>n,StringComparer.Ordinal));
+            Assert.Equal("stutter", row.GetProperty("route").GetString());
+            Assert.Equal(expected[i].Json, row.GetProperty("code").GetString());
+            Assert.Equal("unknown", row.GetProperty("target").GetString());
+            Assert.Equal(2, row.GetProperty("count").GetInt32());
+        }
+        Assert.True(DevShareReportFile.Prepare(report).IsReady);
+        Assert.DoesNotContain("uiIssues", DevShareReport.Build(null, Identity(false), Now,
+            stage: DevShareStage.ActionCompleted, uiIssues: snapshot).ToJson());
+    }
+
+    [Fact]
     public void StandaloneIssueHasNoStaleContextAndOrdinaryOrStartupNeverIncludesIt()
     {
         var ledger = new DevUiIssueLedger();

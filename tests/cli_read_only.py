@@ -43,18 +43,61 @@ class ReadOnlyCli(unittest.TestCase):
             analyzed = report.read_bytes()
             result = json.loads(analyzed)
             self.assertEqual(result["profile"]["displays"][0]["currentHz"], 60)
-            self.assertIn("DISP_LOW_HZ", [f["id"] for f in result["findings"]])
+            self.assertEqual(result["profile"]["displays"][0]["maxHzAtCurrentResolution"], 144)
+            self.assertNotIn("DISP_LOW_HZ", [f["id"] for f in result["findings"]])
 
-            # Both accepted inputs must project the same still-pending 60 → 144 Hz change.
+            # Old profiles preserve historical numbers but lack compatible local enumeration evidence.
+            # Even profile-only planning must not advertise a new refresh action.
             for source in (profile, report):
                 output = cli("plan", "--profile", source, "--goal", "fps")
                 choices, marker, preview = output.partition("эмуляция")
                 self.assertTrue(marker, "Expected a profile-only preview")
-                self.assertIn("DISP_MAX_HZ", preview)
-                self.assertIn("String:60 → String:144", preview)
+                self.assertNotIn("DISP_MAX_HZ", preview)
+                self.assertNotIn("String:60 → String:144", preview)
+                self.assertIn("перед сменой частоты заново проверьте", choices)
                 self.assertIn("POWER_THROTTLING_OFF", choices)
                 self.assertNotIn("POWER_THROTTLING_OFF", preview)
                 self.assertEqual(report.read_bytes(), analyzed)
+
+
+    def test_imported_compatible_display_observation_is_historical_even_with_local_flag(self):
+        self.assertTrue(CLI.is_file(), f"Build Opti.Cli first or set OPTI_CLI_DLL: {CLI}")
+        with tempfile.TemporaryDirectory(prefix="opti-display-import-") as tmp:
+            work = Path(tmp)
+            profile, report = work / "source.json", work / "analysis.json"
+            source = json.loads((TESTS / "Opti.Tests/Profiles/laptop-optimus.json").read_bytes())
+            mode = source["displays"][0]
+            mode.update(compatibleRefreshModeBitsPerPixel=32, hasLocalCompatibleRefreshObservation=True)
+            original = json.dumps(source, ensure_ascii=False).encode()
+            profile.write_bytes(original)
+            env = dict(os.environ, OPTI_DATA_DIR=str(work / "data"), TMPDIR=tmp,
+                       DOTNET_EnableDiagnostics="0", DOTNET_CLI_TELEMETRY_OPTOUT="1")
+
+            def run(*args):
+                result = subprocess.run(["dotnet", CLI, *args], env=env, cwd=work,
+                                        stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual(profile.read_bytes(), original)
+                self.assertFalse((work / "data").exists())
+                return result.stdout
+
+            run("analyze", "--profile", profile, "--out", report)
+            result = json.loads(report.read_bytes())
+            mode = result["profile"]["displays"][0]
+            self.assertEqual(32, mode["compatibleRefreshModeBitsPerPixel"])
+            self.assertNotIn("hasLocalCompatibleRefreshObservation", mode)
+            finding = next(f for f in result["findings"] if f["id"] == "DISP_LOW_HZ")
+            self.assertEqual("Advice", finding["severity"])
+            self.assertEqual([], finding["fixIds"])
+            self.assertIn("заново проверьте", finding["explanation"])
+            for path in (profile, report):
+                output = run("plan", "--profile", path, "--goal", "fps")
+                choices, marker, preview = output.partition("эмуляция")
+                self.assertTrue(marker)
+                self.assertNotIn("DISP_MAX_HZ", preview)
+                self.assertNotIn("String:60 → String:144", preview)
+                self.assertIn("перед сменой частоты заново проверьте", choices)
+            self.assertEqual({profile, report}, set(work.iterdir()))
 
 
     def test_stutter_import_remains_passive_and_exposes_only_aggregate_fields(self):

@@ -33,7 +33,9 @@ public sealed partial class HomeViewModel : PageViewModel
     [ObservableProperty] private bool _waitingForReboot;
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(AnalyzeCommand), nameof(OptimizeCommand), nameof(MaximumCommand), nameof(RestoreDriftCommand))]
     private bool _canStartNewSession = true;
-    public bool IsIdle => !IsAnalyzing;
+    public bool IsIdle => !IsAnalyzing && Main.QuickMonitor?.IsTrialActive != true;
+    partial void OnCanStartNewSessionChanged(bool value) => Main.QuickMonitor?.RefreshClosedLoopTrialPresentation();
+    partial void OnHistoryIssueChanged(string? value) => Main.QuickMonitor?.RefreshClosedLoopTrialPresentation();
     [ObservableProperty] private string? _progressText;
     /// <summary>Номер текущего шага анализа и их общее число; если число неизвестно — полоса «бегущая».</summary>
     [ObservableProperty] private double _progressValue;
@@ -51,7 +53,7 @@ public sealed partial class HomeViewModel : PageViewModel
     [RelayCommand]
     private void OpenLastReport()
     {
-        if (Main.Session is not { Profile: not null } s) return;
+        if (Main.QuickMonitor.IsTrialActive || Main.Session is not { Profile: not null } s) return;
         Main.Analysis.Load(s, new());
         Main.Navigate(Main.Analysis);
     }
@@ -181,9 +183,9 @@ public sealed partial class HomeViewModel : PageViewModel
         if (item is not null) Main.NavigateToCommand.Execute(item);
     }
 
-    [RelayCommand] private void OpenCleanup() => Main.Navigate(Main.Cleanup);
-    [RelayCommand] private void OpenSoftware() => Main.Navigate(Main.Software);
-    [RelayCommand] private void OpenTweaks() => Main.Navigate(Main.Tweaks);
+    [RelayCommand] private void OpenCleanup() { if (!Main.QuickMonitor.IsTrialActive) Main.Navigate(Main.Cleanup); }
+    [RelayCommand] private void OpenSoftware() { if (!Main.QuickMonitor.IsTrialActive) Main.Navigate(Main.Software); }
+    [RelayCommand] private void OpenTweaks() { if (!Main.QuickMonitor.IsTrialActive) Main.Navigate(Main.Tweaks); }
     [RelayCommand] private void OpenHistory()
     {
         if (IsIdle && !Main.History.IsBusy) Main.Navigate(Main.History);
@@ -436,9 +438,11 @@ public sealed partial class HomeViewModel : PageViewModel
     private bool CanAnalyze() => CanAnalyzeCore() && !Main.QuickMonitor.IsRunning;
     internal void OnMonitoringChanged()
     {
+        OnPropertyChanged(nameof(IsIdle));
         AnalyzeCommand.NotifyCanExecuteChanged();
         OptimizeCommand.NotifyCanExecuteChanged();
         MaximumCommand.NotifyCanExecuteChanged();
+        RestoreDriftCommand.NotifyCanExecuteChanged();
     }
     private bool CanOptimize() => CanAnalyze() && HistoryIssue is null;
 
@@ -591,7 +595,7 @@ public sealed partial class HomeViewModel : PageViewModel
     private void ContinueSession()
     {
         var s = Main.Session;
-        if (s is null || IsAnalyzing || Main.History.IsBusy) return;
+        if (s is null || !IsIdle || Main.History.IsBusy) return;
         CheckPendingHistory();
         if (HistoryIssue is not null) return;
         var step = NextFor(s);

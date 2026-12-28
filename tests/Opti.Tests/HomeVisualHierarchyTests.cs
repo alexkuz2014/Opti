@@ -77,7 +77,14 @@ public sealed class HomeVisualHierarchyTests
         var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
         var review = By(result, "AutomationProperties.AutomationId", "ReviewMonitorPlan");
         Assert.True(XNode.DocumentOrderComparer.Compare(result, launch) < 0);
-        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)review.Attribute("Style"));
+        Assert.Equal("{StaticResource HomeReviewPlanButton}", (string?)review.Attribute("Style"));
+        var reviewStyle = By(Home, X + "Key", "HomeReviewPlanButton");
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)reviewStyle.Attribute("BasedOn"));
+        var secondaryReview = Assert.Single(reviewStyle.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
+            (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasTrialApproval}" && (string?)e.Attribute("Value") == "True");
+        Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(secondaryReview, "Background"));
+        Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(secondaryReview, "Foreground"));
+        Assert.Equal("36", Setter(secondaryReview, "MinHeight"));
         Assert.Equal("{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)review.Attribute("Visibility"));
         Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
         var next = By(Home, X + "Key", "HomeNextObservationButton");

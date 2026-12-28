@@ -344,6 +344,7 @@ public sealed class DiagnosticDecisionEngineTests
             Os = new() { Build = 22621 }, Graphics = new() { GameModeEnabled = false, WindowedOptimizationsEnabled = false, VrrOptimizationsEnabled = true },
             Displays = [new() { DeviceName = "PRIVATE-RAW-DISPLAY", Width = 1920, Height = 1080, CurrentHz = 60,
                 MaxHzAtCurrentResolution = 120, VrrSupported = true }] };
+        TestProfiles.CaptureSyntheticCurrentDisplays(p);
         var a = SystemAnalyzer.FromProfile(p);
         a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }
             .Select(c => new CollectorTiming(c, TimeSpan.FromSeconds(1), null)));

@@ -33,10 +33,10 @@ public sealed partial class QuickMonitorViewModel
         // Pressure-following evidence belongs to the exact historical Brain attempt, not a
         // later static profile. It is read-only and can remain visible even if the late profile is quiet.
         if (report?.Scope == BrainWorkloadResourceReport.ObservationScope.FollowingCoveredPressurePolls)
-            return report.CompactCard(_lastDecision);
+            return _lastBrainReport?.WorkloadPracticalCard();
         return _brainAdviceReceipt is { } r && ReferenceEquals(main.Session, r.Owner) &&
             ReferenceEquals(_planSession, r.Owner) && ReferenceEquals(r.Owner.Profile, r.Profile)
-            ? report?.CompactCard(_lastDecision) : null;
+            ? _lastBrainReport?.WorkloadPracticalCard() : null;
     }
 
     private void CancelPendingWorkloadFollowup()

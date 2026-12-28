@@ -84,6 +84,7 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         host.Profile.Graphics.VrrOptimizationsEnabled = true;
         host.Profile.Displays = [new DisplayInfo { DeviceName = "fixture-display", Width = 1920, Height = 1080,
             CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+        TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
         var a = SystemAnalyzer.FromProfile(host.Profile);
         a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }
             .Select(name => new CollectorTiming(name, TimeSpan.FromMilliseconds(10), null)));

@@ -131,8 +131,7 @@ public sealed class PrimaryDisplaySlowDetector : DetectorBase
         if (p.Displays.Count < 2 || p.Displays.Count(d => d.IsPrimary) != 1) yield break;
         var primary = p.Displays.Single(d => d.IsPrimary);
         var devices = p.Displays.ToLookup(d => d.DeviceName?.Trim(), StringComparer.OrdinalIgnoreCase);
-        bool Comparable(DisplayInfo d) => d.Width > 0 && d.Height > 0 && d.CurrentHz > 1 &&
-            d.MaxHzAtCurrentResolution >= d.CurrentHz && !string.IsNullOrWhiteSpace(d.DeviceName) &&
+        bool Comparable(DisplayInfo d) => d.CompatibleRefreshMaximumHz.HasValue && !string.IsNullOrWhiteSpace(d.DeviceName) &&
             d.DeviceName == d.DeviceName.Trim() && !d.DeviceName.Any(char.IsControl) && devices[d.DeviceName].Count() == 1;
         if (!Comparable(primary)) yield break;
 
@@ -172,8 +171,7 @@ public sealed class Display60HzCapTipDetector : DetectorBase
     {
         if (p.DiscreteGpu is null || p.Displays.Count == 0) yield break;
         // Сохраняем область подсказки до 75 Гц. В доказательствах — только текущие режимы.
-        if (p.Displays.Any(d => d.Width <= 0 || d.Height <= 0 || d.CurrentHz <= 1 ||
-            d.MaxHzAtCurrentResolution < d.CurrentHz || d.MaxHzAtCurrentResolution > 75 ||
+        if (p.Displays.Any(d => d.CompatibleRefreshMaximumHz is not (<= 75) ||
             string.IsNullOrWhiteSpace(d.DeviceName) || d.DeviceName != d.DeviceName.Trim() ||
             d.DeviceName.Any(char.IsControl))) yield break;
         if (p.Displays.Select(d => d.DeviceName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != p.Displays.Count) yield break;

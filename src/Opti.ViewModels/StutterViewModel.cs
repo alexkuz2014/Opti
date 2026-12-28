@@ -71,7 +71,7 @@ public sealed partial class StutterViewModel : PageViewModel
 
     public StutterViewModel(MainViewModel main) : base(main)
     {
-        OfflineLab = new(() => ReferenceEquals(Main.CurrentPage, this) && !IsRunning && !IsImportingStuttometer);
+        OfflineLab = new(() => ReferenceEquals(Main.CurrentPage, this) && !IsRunning && !IsImportingStuttometer && !IsSavingStuttometerHtml);
 #if DEV
         OfflineLab.DevDemoCompleted = result => DevCompletion.Demo(Main.Services, result);
 #endif
@@ -80,6 +80,12 @@ public sealed partial class StutterViewModel : PageViewModel
             if (e.PropertyName != nameof(AntiStutterLabViewModel.IsBusy)) return;
             StartCommand.NotifyCanExecuteChanged();
             OnPropertyChanged(nameof(CanImportStuttometerReport));
+            OpenStuttometerHtmlCommand.NotifyCanExecuteChanged();
+        };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(CanImportStuttometerReport) or nameof(HasStuttometerLocalDetails))
+                NotifyStuttometerBrainCheck();
         };
         main.PropertyChanged += (_, e) =>
         {
@@ -126,6 +132,8 @@ public sealed partial class StutterViewModel : PageViewModel
     public override void OnShown()
     {
         _shownOn = Main.CurrentPage;
+        BindStuttometerBrainCheck();
+        NotifyStuttometerBrainCheck();
         CheckAvailability();
     }
 
@@ -137,9 +145,9 @@ public sealed partial class StutterViewModel : PageViewModel
         StartCommand.NotifyCanExecuteChanged();
     }
 
-    partial void OnIsRunningChanged(bool value) => OfflineLab.NotifyOwnerAvailability();
+    partial void OnIsRunningChanged(bool value) { OfflineLab.NotifyOwnerAvailability(); OpenStuttometerHtmlCommand.NotifyCanExecuteChanged(); }
 
-    private bool CanStart() => !IsRunning && !IsImportingStuttometer && !OfflineLab.IsBusy && _cts is null && IsAvailable && Seconds > 0
+    private bool CanStart() => !IsRunning && !IsImportingStuttometer && !IsSavingStuttometerHtml && !OfflineLab.IsBusy && _cts is null && IsAvailable && Seconds > 0
         && ReferenceEquals(_shownOn, Main.CurrentPage);
     private bool CanCancel() => IsRunning && !IsStopping && _cts is not null;
 

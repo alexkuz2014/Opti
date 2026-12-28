@@ -14,6 +14,7 @@ public enum BrainHardwareNextStep
 public enum BrainGraphicsInventory { Unknown, OneReportedHardwareAdapter, MultipleReportedHardwareAdapters, ReportedHybridPair }
 public enum BrainGraphicsControl { Unknown, RecordedPerAppPreferences, KnownWindowsDisplayOverview }
 public enum BrainPowerControl { Unknown, ObservedWindowsPowerMode }
+public enum BrainPowerWindowSource { Unconfirmed, Partial, AllSampledAc, AllSampledBattery, MixedObservedSources }
 public enum BrainPowerMode { Unknown, BetterBattery, Balanced, BetterPerformance, BestPerformance }
 public enum BrainPowerScheme { Unknown, Other, PowerSaver, Balanced, HighPerformance, UltimatePerformance }
 public enum BrainThermalReading { Unknown, SnapshotOnly, HighSnapshotReading, NvidiaThermalLimitObserved }
@@ -30,7 +31,8 @@ public sealed record BrainHardwareContext(
     int? AcProcessorMaximumPercent = null, BrainThermalReading Thermal = BrainThermalReading.Unknown,
     double? WarmestAcpiZoneC = null, double? ReportedNvidiaTemperatureC = null,
     double? AvailablePhysicalMiB = null, double? CommitHeadroomMiB = null, double? SnapshotCommitUsedPercent = null,
-    double? ObservedMeanCommitPercent = null, double? ObservedMeanCpuPercent = null);
+    double? ObservedMeanCommitPercent = null, double? ObservedMeanCpuPercent = null,
+    BrainPowerWindowSource PowerWindow = BrainPowerWindowSource.Unconfirmed);
 
 /// <summary>Only a next read-only review. A settings URI is a literal navigation descriptor for an explicit
 /// existing local OpenPath action, not an apply command or proof the particular OEM exposes that control.</summary>
@@ -76,8 +78,14 @@ public sealed class BrainHardwareReviewResult
         BrainHardwareNextStep.ReviewCooling when Context.Thermal == BrainThermalReading.NvidiaThermalLimitObserved =>
             "Датчик NVIDIA сообщил о тепловом ограничении одной видеокарты. Это не привязано к игре. Освободите вентиляцию, дайте ПК остыть и повторите ту же сцену; не повышайте режим питания. При повторении сверяйтесь с утилитой производителя и охлаждением.",
         BrainHardwareNextStep.ReviewCooling => "Получено высокое разовое показание датчика. Оно не подтверждает троттлинг; зона ACPI может не быть температурой CPU. Проверьте вентиляцию и повторите сцену при том же питании, прежде чем увеличивать производительность.",
-        BrainHardwareNextStep.CompareWithKnownPowerSource => "Сейчас зафиксирована работа от батареи. Если доступен штатный блок питания, подключите его и повторите тот же участок с теми же активными программами. Не сравнивайте разные источники питания как одно испытание.",
-        BrainHardwareNextStep.ReviewAcPowerConfiguration => "При питании от сети прочитан режим экономии или значение максимума CPU ниже 100%. Проверьте, не выбран ли он ради тишины или нагрева; оставьте намеренную настройку. В «Параметры → Система → Питание» проверьте режим; максимум CPU относится к текущей схеме в дополнительных параметрах электропитания. Никаких изменений Opti не выполняет; сначала подтвердите температуру и повторите сцену. Настройка сама по себе не доказывает ограничение скорости игры.",
+        BrainHardwareNextStep.CompareWithKnownPowerSource when Context.PowerWindow == BrainPowerWindowSource.MixedObservedSources =>
+            "В пригодных опросах наблюдались и сеть, и батарея. Это не точное время переключения и не причина рывков. Повторите тот же участок при одном известном источнике питания, сохранив активные программы и не меняя план питания.",
+        BrainHardwareNextStep.CompareWithKnownPowerSource when Context.PowerWindow == BrainPowerWindowSource.AllSampledBattery =>
+            "Батарея подтверждена во всех запланированных точках опроса; непрерывность питания не измерена. Если обычно играете от сети, отдельно повторите тот же участок со штатным адаптером и теми же активными программами. Прирост FPS не подтверждён.",
+        BrainHardwareNextStep.CompareWithKnownPowerSource when Context.PowerWindow == BrainPowerWindowSource.AllSampledAc =>
+            "Во всех запланированных точках опроса подтверждена сеть; в снимке после опроса сеть отмечена отключённой. Устройство сообщает о батарее, но фактический источник питания после опроса не подтверждён. Повторите тот же участок при одном известном источнике, не меняя план питания.",
+        BrainHardwareNextStep.CompareWithKnownPowerSource => "В снимке после опроса сеть отмечена отключённой, а в сведениях об устройстве указана батарея. Фактический источник питания не подтверждён; сведения о батарее не доказывают работу от неё. Повторите тот же участок при одном известном источнике с теми же активными программами. Это не вывод о причине рывков.",
+        BrainHardwareNextStep.ReviewAcPowerConfiguration => "В снимке после опроса при питании от сети прочитан режим экономии или значение максимума CPU ниже 100%. Проверьте, не выбран ли он ради тишины или нагрева; оставьте намеренную настройку. В «Параметры → Система → Питание» проверьте режим; максимум CPU относится к текущей схеме в дополнительных параметрах электропитания. Никаких изменений Opti не выполняет; сначала подтвердите температуру и повторите сцену. Настройка сама по себе не доказывает ограничение скорости игры.",
         BrainHardwareNextStep.InspectPerAppGraphicsPreference =>
             (Context.ObservedPowerSavingPreferences is > 0
                 ? "У некоторых найденных исполняемых файлов игр записано предпочтение «Энергосбережение». Это не означает, что одна из них сейчас запущена. " :
@@ -123,8 +131,17 @@ public static class BrainHardwareReview
                 !errors.Any(e=>e is null||e.StartsWith(name+":",StringComparison.Ordinal)||e.StartsWith(name+" ",StringComparison.Ordinal));
         }
         bool win11=CollectorOk("Windows")&&p.Os is {Build:>=22000 and <=100000};
+        var powerEvidence = PowerSourceEvidence.Assess(window, now);
+        var powerWindow = powerEvidence.Counts switch
+        {
+            { AcSamples: > 0, BatterySamples: > 0 } => BrainPowerWindowSource.MixedObservedSources,
+            { AcSamples: > 0 } when powerEvidence.Coverage == PowerSourceCoverage.Complete => BrainPowerWindowSource.AllSampledAc,
+            { BatterySamples: > 0 } when powerEvidence.Coverage == PowerSourceCoverage.Complete => BrainPowerWindowSource.AllSampledBattery,
+            not null => BrainPowerWindowSource.Partial,
+            _ => BrainPowerWindowSource.Unconfirmed,
+        };
         var context = new BrainHardwareContext(ObservedMeanCpuPercent: Covered(MonitoringMetric.CpuPercent)?.Average,
-            ObservedMeanCommitPercent: Covered(MonitoringMetric.CommitUsedPercent)?.Average);
+            ObservedMeanCommitPercent: Covered(MonitoringMetric.CommitUsedPercent)?.Average, PowerWindow: powerWindow);
         if (CollectorOk("Видеокарты и экраны")&&p.Gpus is {Count:>0 and <=8} gpus)
         {
             // Require distinct, positive observed hardware adapter identities. The class flag is a heuristic,
@@ -181,6 +198,12 @@ public static class BrainHardwareReview
             return Next(BrainHardwareNextStep.ReviewCooling);
         if(!Stability.All(s=>details.Sources.Any(r=>r.Source==s&&r.State==ReliabilityQueryState.CompleteRetained)))
             return Next(BrainHardwareNextStep.CompleteRetainedStabilitySources);
+        // The accepted window is independent of the current post-observation profile. Observed mixed
+        // sources or a fully sampled battery window change only the next *read-only* comparison advice.
+        if(context.PowerWindow is BrainPowerWindowSource.MixedObservedSources or BrainPowerWindowSource.AllSampledBattery)
+            return Next(BrainHardwareNextStep.CompareWithKnownPowerSource);
+        // A separate post-scan offline AC observation plus reported battery inventory is only
+        // a reason to compare under a known source; legacy inventory does not prove battery supply.
         if(context.OnAcPower==false&&CollectorOk("Устройство")&&p.Device?.HasBattery==true)
             return Next(BrainHardwareNextStep.CompareWithKnownPowerSource);
         if(context.OnAcPower==true&&(context.PowerMode==BrainPowerMode.BetterBattery||context.PowerScheme==BrainPowerScheme.PowerSaver||

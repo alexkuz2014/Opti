@@ -25,7 +25,15 @@ public sealed class GuidedOptimizeTests : IDisposable
         Assert.Equal("Ускорить", (string?)Assert.Single(startStyle.Elements(), e => (string?)e.Attribute("Property") == "Content").Attribute("Value"));
         Assert.Equal("{Binding Main.QuickMonitor.StartBrainCommand}", (string?)primary.Attribute("Command"));
         Assert.DoesNotContain(buttons,b=>(string?)b.Attribute("Command") is "{Binding Main.QuickMonitor.StartQuickCommand}" or "{Binding Main.QuickMonitor.StartBackgroundCommand}");
-        var review = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        var review = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomeReviewPlanButton}");
+        var reviewStyle = Assert.Single(view.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeReviewPlanButton");
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)reviewStyle.Attribute("BasedOn"));
+        Assert.Contains(reviewStyle.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasTrialApproval}");
+        var approval = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("ApproveClosedLoopTrial", (string?)approval.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{Binding Offer}", (string?)approval.Attribute("CommandParameter"));
+        Assert.Contains(approval.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasTrialApproval") == true);
+        Assert.Null(approval.Attribute("IsDefault"));
         Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
         Assert.Contains("HasReviewPlan", (string?)review.Attribute("Visibility"));
         Assert.True(XNode.DocumentOrderComparer.Compare(review, primary) < 0);

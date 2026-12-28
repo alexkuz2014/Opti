@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Opti.Workflow.Reports;
 
-public enum FullHtmlReportKind { Analysis, Comparison }
+public enum FullHtmlReportKind { Analysis, Comparison, StuttometerImport }
 
 /// <summary>Explicit full local report publication (may include private local details). Existing
 /// report names are retained; refuse unrelated paths/special entries and do not open old bytes after a write failure.</summary>
@@ -14,7 +14,7 @@ public static class FullHtmlReportFile
     {
         if (id is not { Length: >0 and <=128 } || id is "." or ".." ||
             id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.'))) throw new IOException("Invalid report identity.");
-        var prefix = kind switch { FullHtmlReportKind.Analysis => "analysis-", FullHtmlReportKind.Comparison => "report-", _ => throw new IOException("Invalid report kind.") };
+        var prefix = kind switch { FullHtmlReportKind.Analysis => "analysis-", FullHtmlReportKind.Comparison => "report-", FullHtmlReportKind.StuttometerImport => "stuttometer-", _ => throw new IOException("Invalid report kind.") };
         return prefix + id + ".html";
     }
 
@@ -50,6 +50,7 @@ public static class FullHtmlReportFile
         if ((folder.Attributes & FileAttributes.ReadOnly) != 0) throw new IOException("Report folder read-only.");
         string path = Path.Combine(root,name);
         var prior = Snapshot(path);
+        if (kind == FullHtmlReportKind.StuttometerImport && prior is not null) throw new IOException("Import report already exists.");
         string pending = Path.Combine(root, $".report-{Guid.NewGuid():N}.tmp");
         using var stage = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         try

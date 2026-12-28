@@ -37,7 +37,8 @@ public sealed partial class QuickMonitorViewModel
                 return [new("Сначала стабильность", "До начала последнего окна есть записи Windows об оборудовании или накопителе.",
                     "Сверьте время рывка с записью в журнале. Проверьте соответствующее оборудование и накопитель до смены настроек.",
                     "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")];
-            var basic = PracticalMonitoringResolution.Project(observation, _lastReliability);
+            var workloadCard = WorkloadCard();
+            var basic = PracticalMonitoringResolution.Project(observation, _lastReliability, includeGenericResourceChoices: workloadCard is null);
             if (_lastDecision.StabilityStop || _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid) return basic;
             var cards = new List<PracticalResolutionCard>(4);
             var hardware = _brainHardwareReview;
@@ -46,11 +47,11 @@ public sealed partial class QuickMonitorViewModel
                 BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
             if (strongHardware) cards.Add(HardwareCard(hardware!));
             if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
-            if (WorkloadCard() is { } workloadCard && cards.Count < 4) cards.Add(workloadCard);
+            if (workloadCard is not null && cards.Count < 4) cards.Add(workloadCard);
             if (_lastBrainReport?.GpuResources is { } gpu && cards.Count < 4) cards.Add(gpu.CompactCard());
             // App-specific guidance is conditional on a recognized name *and* current covered system evidence,
             // never a claim that the observed app caused contention. Preserve any measured generic findings.
-            if (_brainReserveReview is { } reserve)
+            if (workloadCard is null && _brainReserveReview is { } reserve)
             {
                 foreach (var advice in reserve.Advice.Where(a => a.BasedOnNameMatch && a.Kind != GameReserveAdviceKind.PreserveAudio))
                 {
@@ -208,6 +209,8 @@ public sealed partial class QuickMonitorViewModel
                     ? "Если высокие показатели повторяются, в ходе окна отдельно прочитаем счётчики известных групп процессов. Если такого замера ещё не было и требуется уточнение, сделаем его после окна. Одна попытка до девяти секунд без изменения приложений. "
                     : "Если показания требуют уточнения, после системного окна отдельно прочитаем счётчики известных групп процессов, одна попытка до девяти секунд без изменения приложений. ") : "") +
                 (gpu is not null ? "При необходимости отдельно прочитаем память видеоадаптеров, одна попытка до четырёх секунд. Это может разбудить адаптер, но не меняет настройки. " : "") +
+                (service is IBrainForegroundEligibilityMonitoringService { CanObserveForegroundEligibility: true }
+                    ? "Во время системных опросов отдельно проверим загрузку распознанной игры на переднем плане и допустимых фоновых экземпляров Paint/Фотографий, если доступны. Только чтение, без изменения процессов. " : "") +
                 "Можно продолжать играть и работать, свернуть окно или остановить проверку. Активные браузер, удалённое соединение, звук и запись не будут приостановлены. " +
                 "Кадры выбранной игры эта проверка не записывает. Любое изменение настроек потребует отдельного подтверждения.");
         }
@@ -287,16 +290,24 @@ public sealed partial class QuickMonitorViewModel
             }
         }
         else yield return "Текущий источник не поддерживает продление наблюдения.";
-        if (_lastBrainReport?.WorkloadResources is { } workload)
-            foreach (var line in workload.DetailLines()) yield return line;
+        if (_lastBrainReport?.PowerComparison is { } powerComparison)
+            yield return PowerSourceEvidence.ComparisonText(powerComparison);
+        if (_lastBrainReport?.GameEligibility is { } eligibility)
+            foreach (var line in BrainGameEligibilityEvidence.DetailLines(eligibility)) yield return line;
+        var historicalChoice = _lastBrainReport?.WorkloadPracticalCard();
+        if (_lastBrainReport is { WorkloadResources: not null } report)
+            foreach (var line in report.WorkloadDetailLines()) yield return line;
         if (_lastBrainReport?.GpuResources is { } gpu)
             foreach (var line in gpu.DetailLines()) yield return line;
         if (_brainReserveReview is { } reserve)
         {
             yield return reserve.ObservedContextText;
-            foreach (var advice in reserve.Advice.Take(7)) yield return advice.Instruction;
+            if (historicalChoice is null)
+                foreach (var advice in reserve.Advice.Take(7)) yield return advice.Instruction;
         }
-        if (_brainHardwareReview is { AcceptedCurrentContext: true } hardware)
+        if (_brainHardwareReview is { AcceptedCurrentContext: true } hardware &&
+            (hardware.NextStep is not (BrainHardwareNextStep.CompareWithKnownPowerSource or BrainHardwareNextStep.ReviewAcPowerConfiguration) ||
+             (_brainOverallReliability?.HasEarlierStabilityCue != true && _brainOverallReliability?.Coverage != BrainReliabilityCoverage.Invalid)))
             yield return hardware.Title + ". " + hardware.Instruction;
         if (_brainEvaluation is not { } review) yield break;
         yield return review.ConfigurationState switch

@@ -1,13 +1,19 @@
 using System.Runtime.InteropServices;
+using Opti.Workflow.Game;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Opti.Tests")]
 
 namespace Opti.Workflow.Monitoring;
 
 /// <summary>One explicitly started, passive x64 Windows monitoring session at a time.</summary>
-public sealed class WindowsMonitoringService : IBrainPressureMonitoringService
+public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, IBrainForegroundEligibilityMonitoringService
 {
     private static int _active;
+    public bool CanObserveForegroundEligibility => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
+        RuntimeInformation.ProcessArchitecture == Architecture.X64;
+
+    // Existing read-only foreground/candidate source. New trial/action provider is not constructed.
+    private IProcessControl? CreateForegroundSource() => CanObserveForegroundEligibility ? new SystemProcessControl() : null;
 
     public Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -20,7 +26,8 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService
         IProgress<BrainObservationProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(budget);
-        return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken));
+        return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken,
+            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource));
     }
 
     public Task<BrainObservationResult> RunBrainWithPressureAsync(BrainObservationBudget budget, BrainPressureCaptureRequest request,
@@ -28,26 +35,58 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService
     {
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(request);
-        return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken, request));
+        return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken, request,
+            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource));
     }
 
     // Same production runner path for disposable synthetic sample providers; the real Windows
     // worker supplies its existing passive probe under exactly the original lease.
     internal static async Task<BrainObservationResult> RunBrainCoreAsync(TimeProvider clock, BrainObservationBudget budget,
         Func<Task<MonitoringSample>?> tryStart, IProgress<BrainObservationProgress>? progress, CancellationToken cancellationToken,
-        BrainPressureCaptureRequest? request = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+        BrainPressureCaptureRequest? request = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
+        Func<IOwnProcessCounterSource>? ownProcessSource = null, Func<IProcessControl?>? gameEligibilitySource = null)
     {
+        // Production supplies this source only inside WithWorker's accepted exclusive lease.
+        // Pre-cancelled attempts and ordinary/synthetic fallback sources do not read our process.
+        using var overhead = ownProcessSource is null || cancellationToken.IsCancellationRequested
+            ? null : new BrainOwnProcessRecorder(clock, budget, ownProcessSource);
         using var capture = request is null ? null : new BrainPressureCaptureCoordinator(clock, request, cancellationToken);
-        return await RunBrainWithCoordinatorAsync(clock, budget, tryStart, progress, cancellationToken, capture, delay).ConfigureAwait(false);
+        // Optional source is constructed only inside the accepted passive Brain call. It must not
+        // prevent the ordinary system observation if a platform/provider is unavailable.
+        IProcessControl? source = null;
+        if (!cancellationToken.IsCancellationRequested && gameEligibilitySource is not null)
+            try { source = gameEligibilitySource(); } catch (Exception) { }
+        using var eligibility = source is null ? null : new BrainGameEligibilityObserver(clock, source,
+            cancellationToken, request?.OwnerLifetimeToken ?? cancellationToken);
+        var run = await RunBrainWithCoordinatorAsync(clock, budget, tryStart, progress, cancellationToken, capture, delay, overhead, eligibility).ConfigureAwait(false);
+        return overhead is null ? run : run.WithOwnProcessOverhead(overhead.Complete(run, cancellationToken.IsCancellationRequested));
     }
 
     internal static async Task<BrainObservationResult> RunBrainWithCoordinatorAsync(TimeProvider clock, BrainObservationBudget budget,
         Func<Task<MonitoringSample>?> tryStart, IProgress<BrainObservationProgress>? progress, CancellationToken cancellationToken,
-        BrainPressureCaptureCoordinator? capture, Func<TimeSpan, CancellationToken, Task>? delay = null)
+        BrainPressureCaptureCoordinator? capture, Func<TimeSpan, CancellationToken, Task>? delay = null,
+        BrainOwnProcessRecorder? overhead = null, BrainGameEligibilityObserver? eligibility = null)
     {
+        Action<MonitoringResult>? acceptedWindow = capture is null && overhead is null && eligibility is null ? null : window =>
+        {
+            capture?.ConfirmAcceptedWindow(window);
+            if (eligibility is not null) try { eligibility.ConfirmAcceptedWindow(window); } catch (Exception) { }
+            if (!cancellationToken.IsCancellationRequested) overhead?.Checkpoint();
+        };
         var run = await new BrainObservationRunner(clock).RunAsync(budget,
-            (windowProgress, token) => new MonitoringRunner(clock, delay).RunAsync(MonitoringDuration.Minutes5, tryStart, windowProgress, token, capture),
-            progress, cancellationToken, capture is null ? null : capture.ConfirmAcceptedWindow).ConfigureAwait(false);
+            (windowProgress, token) => new MonitoringRunner(clock, delay).RunAsync(MonitoringDuration.Minutes5, tryStart, windowProgress, token, capture, eligibility),
+            progress, cancellationToken, acceptedWindow).ConfigureAwait(false);
+        // Consume only an allowlisted historical aggregate. The private local identity capability
+        // is deliberately retired before enrichment/UI; this path cannot approve or start a trial.
+        if (eligibility is not null)
+        {
+            try
+            {
+                var outcome = eligibility.Complete(run);
+                using (outcome.Candidate) run = run.WithGameEligibility(outcome.Receipt);
+            }
+            catch (Exception) { /* optional evidence cannot invalidate the passive result */ }
+        }
         return capture is null ? run : run.WithPressureCapture(capture.Complete(run));
     }
 
@@ -120,16 +159,21 @@ internal sealed class MonitoringRunner(TimeProvider clock,
     };
 
     internal async Task<MonitoringResult> RunAsync(MonitoringDuration duration, Func<Task<MonitoringSample>?> tryStart,
-        IProgress<MonitoringProgress>? progress, CancellationToken cancellationToken, BrainPressureCaptureCoordinator? pressure = null)
+        IProgress<MonitoringProgress>? progress, CancellationToken cancellationToken, BrainPressureCaptureCoordinator? pressure = null,
+        BrainGameEligibilityObserver? eligibility = null)
     {
         var requested = Validate(duration);
         var startUtc = clock.GetUtcNow();
         var start = clock.GetTimestamp();
         var pressureWindow = pressure?.BeginWindow(startUtc, start);
+        BrainGameEligibilityObserver.Window? eligibilityWindow = null;
+        if (eligibility is not null && duration == MonitoringDuration.Minutes5)
+            try { eligibilityWindow = eligibility.BeginWindow(start); } catch (Exception) { }
         int expected = (int)(requested.Ticks / Interval.Ticks), attempted = 0, skipped = 0, slot = 0;
         bool cancelled = cancellationToken.IsCancellationRequested;
         var accumulators = Enum.GetValues<MonitoringMetric>().Select(m => new MetricAccumulator(m)).ToArray();
         var memoryReadSlots = new MemoryReadSlotAccumulator();
+        var powerSource = new PowerSourceAccumulator();
         var radar = new CongestionRadarAccumulator(expected);
         TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
         async Task WaitUntil(TimeSpan due)
@@ -153,6 +197,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         {
             foreach (var accumulator in accumulators) accumulator.Add(sample[accumulator.Metric]);
             memoryReadSlots.Record(sample);
+            powerSource.Record(acceptedSlot, sample.PowerSource);
             radar.Record(acceptedSlot, sample);
         }
 
@@ -191,6 +236,11 @@ internal sealed class MonitoringRunner(TimeProvider clock,
                 { sample = MonitoringSample.Unknown(); cancelled = true; }
                 catch (Exception) { sample = MonitoringSample.Failed(); }
                 Record(currentSlot, sample);
+                if (!cancelled && !cancellationToken.IsCancellationRequested && eligibilityWindow is not null)
+                {
+                    try { eligibility!.ObserveAcceptedSlot(eligibilityWindow, currentSlot, sample, clock.GetTimestamp()); }
+                    catch (Exception) { eligibilityWindow = null; } // no optional failure can discard the passive poll
+                }
                 if (!cancelled && !cancellationToken.IsCancellationRequested && pressureWindow is not null)
                 {
                     try { pressure!.Observe(pressureWindow, currentSlot, sample, clock.GetUtcNow(), clock.GetTimestamp()); }
@@ -210,8 +260,9 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         if (!cancelled) skipped = expected - attempted;
         Report();
         var result = new MonitoringResult(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot())
-        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot() };
+        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot(), PowerSourceSlots = powerSource.Snapshot() };
         if (pressureWindow is not null) pressure!.RecordWindowResult(pressureWindow, result);
+        if (eligibilityWindow is not null) try { eligibility!.RecordWindowResult(eligibilityWindow, result); } catch (Exception) { }
         return result;
     }
 }

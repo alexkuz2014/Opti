@@ -136,6 +136,7 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; set; }
         public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; set; }
         public Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation { get; set; }
+        public Opti.Workflow.Adaptive.ClosedLoopTrialUiSession? ClosedLoopTrialSession { get; set; }
         public bool ReturnMonitoringAnalysis { get; set; }
         public TimeProvider MonitoringClock { get; set; } = TimeProvider.System;
         public Func<CancellationToken, Task<AnalysisResult?>>? MonitoringAnalysisFixture { get; set; }

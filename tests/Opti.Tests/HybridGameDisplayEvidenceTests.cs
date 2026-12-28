@@ -18,9 +18,9 @@ public sealed class HybridGameDisplayEvidenceTests
         p.Displays =
         [
             new() { DeviceName = "DISPLAY2", FriendlyName = "Office", IsInternal = false, IsPrimary = true,
-                Width = 1920, Height = 1080, CurrentHz = 60, MaxHzAtCurrentResolution = 60, AdapterName = p.IntegratedGpu!.Name },
+                Width = 1920, Height = 1080, CurrentHz = 60, MaxHzAtCurrentResolution = 60, CompatibleRefreshModeBitsPerPixel = 32, AdapterName = p.IntegratedGpu!.Name },
             new() { DeviceName = "DISPLAY3", FriendlyName = "Gaming", IsInternal = false,
-                Width = 2560, Height = 1440, CurrentHz = 165, MaxHzAtCurrentResolution = 165,
+                Width = 2560, Height = 1440, CurrentHz = 165, MaxHzAtCurrentResolution = 165, CompatibleRefreshModeBitsPerPixel = 32,
                 VrrSupported = true, AdapterName = p.DiscreteGpu!.Name },
         ];
         return p;

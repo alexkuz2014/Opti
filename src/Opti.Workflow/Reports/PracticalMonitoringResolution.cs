@@ -12,10 +12,10 @@ public sealed record PracticalResolutionCard(string Title,string Observed,string
 /// no detection of those applications and no action execution. Source is the existing validated read-only decision.</summary>
 public static class PracticalMonitoringResolution
 {
-    public static IReadOnlyList<PracticalResolutionCard> Project(MonitoringResult observation,ReliabilityResult? reliability=null)
+    public static IReadOnlyList<PracticalResolutionCard> Project(MonitoringResult observation,ReliabilityResult? reliability=null,bool includeGenericResourceChoices=true)
     {
         ArgumentNullException.ThrowIfNull(observation);
-        return FromDecision(EvaluateSnapshot(observation,reliability));
+        return FromDecision(EvaluateSnapshot(observation,reliability),includeGenericResourceChoices);
     }
 
     // Report input may expose IReadOnlyList with bounded indexed access only; never enumerate untrusted
@@ -58,7 +58,7 @@ public static class PracticalMonitoringResolution
         { return null; }
     }
 
-    internal static IReadOnlyList<PracticalResolutionCard> FromDecision(DiagnosticDecisionResult? decision)
+    internal static IReadOnlyList<PracticalResolutionCard> FromDecision(DiagnosticDecisionResult? decision,bool includeGenericResourceChoices=true)
     {
         if(decision is null)return [];
         // Missing coverage, import classifier and synthetic material cannot masquerade as an observed bottleneck.
@@ -71,6 +71,10 @@ public static class PracticalMonitoringResolution
         {
             if(result.Count>=4)break;
             if(!seen.Add(step.Step) || decision.StabilityStop && step.Step!=DiagnosticDecisionStep.ReviewStabilityFirst)continue;
+            // An accepted class-counter choice is more specific (or reports why no choice is justified).
+            // Avoid competing generic Chrome/OBS/storage suggestions in that same workload context.
+            if(!includeGenericResourceChoices && step.Step is (DiagnosticDecisionStep.CheckMemoryAndCommit or
+                DiagnosticDecisionStep.CheckCpuAndBackground or DiagnosticDecisionStep.CheckActiveStorageIo))continue;
             var evidence=step.Evidence;
             bool Reason(params DiagnosticDecisionReason[] reasons)=>evidence.Any(e=>Covered(e)&&reasons.Contains(e.Reason));
             // These fixed suggestions are user choices, not detected OBS/Chrome settings. Official guidance:
@@ -138,9 +142,10 @@ public static class PracticalMonitoringResolution
         return $"{label.Item1}: среднее {value.ToString("0.##",CultureInfo.GetCultureInfo("ru-RU"))} {label.Item2}, опросов {covered}/{expected}";
     }
 
-    internal static void AppendHtml(StringBuilder html,IReadOnlyList<PracticalResolutionCard> cards)
+    internal static void AppendHtml(StringBuilder html,IReadOnlyList<PracticalResolutionCard> cards,bool workloadChoiceShown=false)
     {
         static string E(string text)=>WebUtility.HtmlEncode(text);
+        if(cards.Count==0 && workloadChoiceShown)return;
         html.Append("<section><h2>Что можно проверить, не закрывая рабочие приложения</h2>");
         if(cards.Count==0)html.Append("<p>По доступным покрытым данным нет основания выбрать конкретное ресурсное исправление. Повторите тот же участок с нужными приложениями, звуком, удалённым подключением и записью; отметьте момент рывка. Сравните системные показатели, не выдавая их за FPS.</p>");
         foreach(var card in cards)html.Append("<h3>").Append(E(card.Title)).Append("</h3><p>").Append(E(card.Observed)).Append("</p><p><strong>Следующая проверка:</strong> ")

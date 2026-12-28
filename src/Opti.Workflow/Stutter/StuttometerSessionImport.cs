@@ -28,6 +28,9 @@ public sealed record StuttometerImportSummary(int DetailCount)
     public string? ToolVersion { get; init; }
     public DateTimeOffset? ExportedUtc { get; init; }
     public StuttometerReportedBenchmark? ReportedBenchmark { get; init; }
+    // Opt-in local UI only; never included by default JSON/shared/DEV serialization.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public StuttometerLocalDetailBreakdown? LocalDetails { get; init; }
     // Keep the existing API, but the benchmark's target/context-filtered stutter count and
     // all exported report objects (which may include audio and other events) are different populations.
     // Even equality does not establish completeness, so no partial/full conclusion is available.
@@ -70,7 +73,7 @@ public readonly record struct StuttometerImportProgress(int BytesRead, int? Tota
 /// made the file or validate an individual report. Unknown content is not returned, stored or executed.
 /// JSONL, per-trigger exports, and other versions are not supported.
 /// </remarks>
-public static class StuttometerSessionImport
+public static partial class StuttometerSessionImport
 {
     public const string SchemaVersion = "1.1";
     public const int MaximumBytes = 64 * 1024 * 1024;
@@ -256,6 +259,7 @@ public static class StuttometerSessionImport
         private readonly HashSet<BenchmarkSlot> _benchmarkFields = [];
         private bool _rootObject, _schemaMatches, _reportsArray, _insideReports, _insideBenchmark, _badShape, _benchmarkSchemaMatches;
         private int _details;
+        private readonly DetailProjectionBuilder _localDetails = new();
         private long? _totalTriggers, _totalFrames, _audioGlitches, _judderEpisodes;
         private double? _frameSeriesDuration;
         private StuttometerReportScope _targetScope;
@@ -322,11 +326,14 @@ public static class StuttometerSessionImport
                 else _activeTable.Accept(ref reader);
             }
             if (_insideReports && reader.CurrentDepth == 1 && token == JsonTokenType.EndArray) _insideReports = false;
-            if (_insideReports && reader.CurrentDepth == 2 &&
-                token is not (JsonTokenType.EndObject or JsonTokenType.EndArray or JsonTokenType.PropertyName))
+            if (_insideReports)
             {
-                if (++_details > MaximumReports) return false;
-                _badShape |= token != JsonTokenType.StartObject;
+                if (reader.CurrentDepth == 2 && token is not (JsonTokenType.EndObject or JsonTokenType.EndArray or JsonTokenType.PropertyName))
+                {
+                    if (++_details > MaximumReports) return false;
+                    _badShape |= token != JsonTokenType.StartObject;
+                }
+                _localDetails.Accept(ref reader);
             }
             return true;
         }
@@ -485,7 +492,7 @@ public static class StuttometerSessionImport
             }
         }
 
-        private static StuttometerReportedCategory? Category(ref Utf8JsonReader reader, bool tags)
+        internal static StuttometerReportedCategory? Category(ref Utf8JsonReader reader, bool tags)
         {
             // Fixed schema vocabulary only. Long or unrecognized strings are omitted without retaining them.
             if (reader.ValueSpan.Length > 6 * 64) return null;
@@ -530,6 +537,7 @@ public static class StuttometerSessionImport
                 SummaryCount = summaryCount,
                 ToolVersion = _toolVersion,
                 ExportedUtc = _exportedUtc,
+                LocalDetails = _toolVersion == "0.16.2" ? _localDetails.Finish(_details) : null,
                 ReportedBenchmark = _benchmarkSchemaMatches ? new(_targetScope, _totalFrames,
                     _totalFrames is > 0 && _frameSeriesDuration > 0 ? _frameSeriesDuration : null,
                     _audioGlitches, _judderEpisodes, _hypotheses.Finish(summaryCount), _attributions.Finish(summaryCount)) : null,

@@ -16,8 +16,40 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.DoesNotContain(header.Descendants(), e => (string?)e.Attribute("Text") is "{Binding CurrentPage.Title}" or "РАЗДЕЛ" or "Проверка и оптимизация");
         Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Property") == "AutomationProperties.LiveSetting" ||
             (string?)e.Attribute("Style") == "{StaticResource StepCaption}");
-        Assert.Equal(new[] { "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}" },
-            header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
+        Assert.Equal(new[]
+        {
+            "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}", "{Binding QuickMonitor.StopClosedLoopTrialCommand}",
+        }, header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
+
+        // One distinct global trial stop slot, not a new navigation/action group.
+        // Terminal recovery attention can stay visible, but Stop exists only while
+        // the actual actor is active. The old passive monitor header does not compete.
+        var trial = Assert.Single(header.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "GlobalClosedLoopTrial");
+        Assert.Equal("{Binding QuickMonitor.ShowGlobalTrialStatus, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)trial.Attribute("Visibility"));
+        var stop = Assert.Single(trial.Descendants(), e => e.Attribute("Command") is not null);
+        Assert.Equal("StopClosedLoopTrial", (string?)stop.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{Binding QuickMonitor.StopClosedLoopTrialCommand}", (string?)stop.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.IsTrialActive, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)stop.Attribute("Visibility"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)stop.Attribute("FocusVisualStyle"));
+        Assert.Null(stop.Attribute("CommandParameter"));
+        Assert.Null(stop.Attribute("Click"));
+        Assert.Null(stop.Attribute("IsDefault"));
+        var status = Assert.Single(trial.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "ClosedLoopTrialStatus");
+        Assert.Equal("{Binding QuickMonitor.TrialStatusText, NotifyOnTargetUpdated=True}", (string?)status.Attribute("Text"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("OnMonitorStatusUpdated", (string?)status.Attribute("TargetUpdated"));
+        Assert.DoesNotContain(trial.Descendants(), e => e.Name.LocalName == "ProgressBar");
+        var monitor = Assert.Single(header.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "GlobalMonitorStatus");
+        Assert.Contains(monitor.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
+            (string?)e.Attribute("Binding") == "{Binding QuickMonitor.IsTrialActive}" && (string?)e.Attribute("Value") == "True" &&
+            e.Elements().Any(v => (string?)v.Attribute("Property") == "Visibility" && (string?)v.Attribute("Value") == "Collapsed"));
+        Assert.Equal(typeof(bool), typeof(Opti.ViewModels.QuickMonitorViewModel).GetProperty("ShowGlobalTrialStatus")?.PropertyType);
+        Assert.Equal(typeof(bool), typeof(Opti.ViewModels.QuickMonitorViewModel).GetProperty("IsTrialActive")?.PropertyType);
         Assert.DoesNotContain(header.DescendantsAndSelf(), e => (string?)e.Attribute("Focusable") == "True");
         var page = Assert.Single(Window.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "CurrentPage");

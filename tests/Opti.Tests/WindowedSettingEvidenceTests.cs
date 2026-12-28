@@ -127,7 +127,7 @@ public class WindowedSettingEvidenceTests
         p.Displays = support.Select((s, i) => new DisplayInfo
         {
             IsPrimary = i == 0, DeviceName = $"DISPLAY{i + 1}", VrrSupported = s,
-            Width = 1920, Height = 1080, CurrentHz = 144, MaxHzAtCurrentResolution = 144,
+            Width = 1920, Height = 1080, CurrentHz = 144, MaxHzAtCurrentResolution = 144, CompatibleRefreshModeBitsPerPixel = 32,
         }).ToList();
         return p;
     }

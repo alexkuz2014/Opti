@@ -11,7 +11,7 @@ public sealed class PrimaryDisplayEvidenceTests
     private static DisplayInfo Screen(string id, int current, int max, bool primary = false) => new()
     {
         DeviceName = id, FriendlyName = "Monitor", Width = 1920, Height = 1080, IsPrimary = primary,
-        CurrentHz = current, MaxHzAtCurrentResolution = max,
+        CurrentHz = current, MaxHzAtCurrentResolution = max, CompatibleRefreshModeBitsPerPixel = 32,
     };
 
     private static DisplayInfo Primary() => Screen("DISPLAY1", 60, 60, true);

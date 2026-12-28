@@ -65,6 +65,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             Displays = [new DisplayInfo { DeviceName = DisplayName, Width = 1920, Height = 1080,
                 CurrentHz = int.TryParse(display.Value, out int hz) ? hz : 0, MaxHzAtCurrentResolution = 120, VrrSupported = true }],
         };
+        TestProfiles.CaptureSyntheticCurrentDisplays(profile);
         return profile;
     }
 
@@ -79,6 +80,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         host.Profile.Graphics.VrrOptimizationsEnabled = true;
         host.Profile.Displays = [new DisplayInfo { DeviceName = DisplayName, Width = 1920, Height = 1080, CurrentHz = 60,
             MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+        TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
         host.Map[ChangeType.Registry].Seed(GameModeTarget, StateValue.DWord(0));
         host.Map[ChangeType.Display].Seed(DisplayTarget, StateValue.Str("60"));
         host.MonitoringAnalysisFixture = _ =>
@@ -216,6 +218,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
     [InlineData("missing-mode")]
     [InlineData("stale-profile")]
     [InlineData("display-topology")]
+    [InlineData("display-depth")]
     [InlineData("collector-error")]
     public async Task FreshReadMustBeIndependentExactAndExplicit_NotCollectorDefaultsOrDrift(string issue)
     {
@@ -228,6 +231,14 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             if (issue == "stale-profile") return Task.FromResult<AnalysisResult?>(Analyze(host.Profile));
             var p = FreshRead(host);
             if (issue == "display-topology") p.Displays[0].Width = 1280;
+            if (issue == "display-depth")
+            {
+                // Independent compatible list at a different reported display-mode depth, not a
+                // mutation masquerading as the old local receipt. Same screen name, geometry/max Hz.
+                p.Displays[0].CompatibleRefreshModeBitsPerPixel = 24;
+                p.Displays[0].CaptureLocalCompatibleRefreshObservation();
+                Assert.True(p.Displays[0].HasLocalCompatibleRefreshObservation);
+            }
             if (issue == "collector-error") p.CollectorErrors.Add("PRIVATE-FIXTURE-ERROR");
             return Task.FromResult<AnalysisResult?>(Analyze(p));
         };
@@ -254,7 +265,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             Assert.Equal(AdaptiveSettingReadbackState.Unavailable, mode.ReadbackState);
             Assert.Null(mode.Observed);
         }
-        if (issue == "display-topology")
+        if (issue is "display-topology" or "display-depth")
             Assert.Equal(AdaptiveSettingReadbackState.Unavailable, receipt.Settings.Single(r => r.Kind == AdaptiveSettingKind.DisplayRefresh).ReadbackState);
         if (issue == "stale-profile") Assert.Null(receipt.RecheckedUtc);
         Assert.DoesNotContain("PRIVATE-FIXTURE", System.Text.Json.JsonSerializer.Serialize(receipt));

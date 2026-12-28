@@ -35,10 +35,10 @@ public sealed partial class TuneWorkflow
                 if (fix is DisplayMaxHzFix && topology is not null)
                 {
                     var displays = profile.Displays.Where(d => (long)d.MaxHzAtCurrentResolution - d.CurrentHz >= 2).Take(2).ToArray();
-                    if (displays is not [var display]) return null;
+                    if (displays is not [var display] || !display.HasLocalCompatibleRefreshObservation || display.CompatibleRefreshMaximumHz is not int compatibleMax) return null;
                     rows.Add(new(AdaptiveSettingKind.DisplayRefresh, FixIds.DisplayMaxHz, ChangeType.Display,
                         Targets.DisplayRefresh(display.DeviceName), new(RefreshHz: display.CurrentHz),
-                        new(RefreshHz: display.MaxHzAtCurrentResolution), "Видеокарты и экраны", display.DeviceName));
+                        new(RefreshHz: compatibleMax), "Видеокарты и экраны", display.DeviceName));
                 }
                 else if (fix is GameModeOnFix && profile.Graphics.GameModeEnabled == false)
                     rows.Add(new(AdaptiveSettingKind.GameMode, FixIds.GameModeOn, ChangeType.Registry,

@@ -52,6 +52,20 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- One primary approval if a qualified trial is actually offered; the existing
+             manual plan remains a secondary choice and is primary again when no offer exists. -->
+        <Style x:Key="HomeReviewPlanButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Main.QuickMonitor.HasTrialApproval}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+                    <Setter Property="Padding" Value="14,8"/>
+                    <Setter Property="MinHeight" Value="36"/>
+                    <Setter Property="FontWeight" Value="Normal"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <!-- The same command remains available after completion, but cannot compete with a real review plan. -->
         <Style x:Key="HomeNextObservationButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
             <Setter Property="Content" Value="Ускорить"/>
@@ -190,6 +204,32 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
+                <!-- A single immutable card with the exact displayed opaque offer.
+                     No card is rendered from read-only eligibility evidence alone. -->
+                <ContentControl Content="{Binding Main.QuickMonitor.TrialApprovalCard}" Focusable="False" Margin="0,8,0,4"
+                                AutomationProperties.AutomationId="ClosedLoopTrialApproval"
+                                Visibility="{Binding Main.QuickMonitor.HasTrialApproval, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Callout}">
+                                <StackPanel>
+                                    <TextBlock Text="Короткая проба" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,8"
+                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                    <Button Content="Разрешить пробу" Style="{StaticResource HomePrimaryButton}" HorizontalAlignment="Left"
+                                            Command="{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                            CommandParameter="{Binding Offer}" FocusVisualStyle="{StaticResource FocusRing}"
+                                            AutomationProperties.AutomationId="ApproveClosedLoopTrial"
+                                            AutomationProperties.HelpText="{Binding Description}"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+                <TextBlock Text="{Binding Main.QuickMonitor.TrialReceiptText, NotifyOnTargetUpdated=True}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,8,0,4"
+                           AutomationProperties.AutomationId="ClosedLoopTrialReceipt" AutomationProperties.LiveSetting="Polite"
+                           TargetUpdated="OnTrialReceiptUpdated" Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                           Visibility="{Binding Main.QuickMonitor.TrialReceiptText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                 <TextBlock Text="{Binding Main.QuickMonitor.PlanText}" Style="{StaticResource Strong}" TextWrapping="Wrap" Margin="0,8,0,4"
                            AutomationProperties.AutomationId="MonitorPlanStatus"
                            Visibility="{Binding Main.QuickMonitor.PlanText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
@@ -225,9 +265,9 @@
                            AutomationProperties.AutomationId="BrainPersonalMemory"
                            Visibility="{Binding Main.QuickMonitor.PersonalMemoryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                 <!-- These are review/export actions, never automatic application or automatic sharing. -->
-                <Button Content="Посмотреть исправления" Style="{StaticResource HomePrimaryButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
+                <Button Content="Посмотреть исправления" Style="{StaticResource HomeReviewPlanButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
                         Visibility="{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                        MinHeight="48" HorizontalAlignment="Left" Margin="0,8,0,8" FocusVisualStyle="{StaticResource FocusRing}"
+                        HorizontalAlignment="Left" Margin="0,8,0,8" FocusVisualStyle="{StaticResource FocusRing}"
                         AutomationProperties.AutomationId="ReviewMonitorPlan" AutomationProperties.Name="Посмотреть исправления"
                         AutomationProperties.HelpText="Посмотреть подготовленный план. Настройки не меняются, пока вы не подтвердите действие."/>
                 <!-- The Brain view model supplies only the actual current owner's bounded practical cards.

@@ -1,6 +1,10 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Workflow.Stutter;
+using Opti.Workflow.Reports;
+#if DEV
+using Opti.Workflow.Dev;
+#endif
 
 namespace Opti.ViewModels;
 
@@ -8,6 +12,108 @@ public sealed partial class StutterViewModel
 {
     private CancellationTokenSource? _stuttometerImport;
     private bool _stuttometerUserCancelled;
+    private StuttometerImportSummary? _localStuttometerSummary;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(StuttometerFocusText))]
+    private StuttometerLocalProcessRow? _selectedStuttometerProcess;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanImportStuttometerReport)), NotifyCanExecuteChangedFor(nameof(OpenStuttometerHtmlCommand), nameof(StartCommand))]
+    private bool _isSavingStuttometerHtml;
+    public IReadOnlyList<StuttometerLocalProcessRow> StuttometerProcessOptions => _localStuttometerSummary?.LocalDetails?.Rows ?? [];
+    public bool HasStuttometerLocalDetails => _localStuttometerSummary?.LocalDetails is not null;
+    public bool HasStuttometerProcessRows => StuttometerProcessOptions.Count > 0;
+    public string? StuttometerProcessOverview => _localStuttometerSummary?.LocalDetails is { } details
+        ? StuttometerDetailPresentation.LocalOverview(details) : null;
+    public string? StuttometerNextChecks => _localStuttometerSummary?.LocalDetails is { } details ? StuttometerDetailPresentation.NextChecks(details) : null;
+    partial void OnIsSavingStuttometerHtmlChanged(bool value) => OfflineLab.NotifyOwnerAvailability();
+    private StuttometerLocalProcessRow? CurrentFocus => StuttometerProcessOptions.FirstOrDefault(row => ReferenceEquals(row, SelectedStuttometerProcess));
+    public string? StuttometerFocusText => CurrentFocus is { } row
+        ? StuttometerDetailPresentation.Focus(row) : HasStuttometerProcessRows ? "Выберите процесс из отчёта, чтобы рассмотреть только его записи. Идентичность запущенной игры не подтверждается." : null;
+
+    private void SetLocalStuttometerSummary(StuttometerImportSummary? summary)
+    {
+        _localStuttometerSummary = summary;
+        SelectedStuttometerProcess = null; // suggestion is never auto-selected or verified target
+        OnPropertyChanged(nameof(StuttometerProcessOptions));
+        OnPropertyChanged(nameof(HasStuttometerLocalDetails));
+        OnPropertyChanged(nameof(HasStuttometerProcessRows));
+        OnPropertyChanged(nameof(StuttometerProcessOverview));
+        OnPropertyChanged(nameof(StuttometerNextChecks));
+        OnPropertyChanged(nameof(StuttometerFocusText));
+        OpenStuttometerHtmlCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanOpenStuttometerHtml() => HasStuttometerLocalDetails && !IsSavingStuttometerHtml && CanImportStuttometerReport;
+
+    // Nav[3] may temporarily resolve to Home too, while the comparison route is disabled.
+    // Use the exact Home rail entry, not a lookup by arbitrary resolved page or title.
+    private NavItem? StuttometerHomeRoute() => Main.Nav.Count > 0 && Main.Nav[0] is { IsEnabled: true } home &&
+        ReferenceEquals(home.Page(), Main.Home) ? home : null;
+
+    private bool HasCurrentStuttometerCheckContext => HasStuttometerLocalDetails && CanImportStuttometerReport;
+
+    public bool CanOpenStuttometerBrainCheck => HasCurrentStuttometerCheckContext &&
+        !Main.QuickMonitor.IsRunning && Main.CanBeginMonitoring() && StuttometerHomeRoute() is not null;
+
+    [RelayCommand(CanExecute = nameof(CanOpenStuttometerBrainCheck))]
+    private void OpenStuttometerBrainCheck()
+    {
+        if (!HasCurrentStuttometerCheckContext || Main.QuickMonitor.IsRunning ||
+            StuttometerHomeRoute() is not { } home) return;
+        // The standard rail gate handles any other busy operation or navigation refusal
+        // that occurs between rendering and invoking the link. Never start the check here.
+        Main.NavigateToCommand.Execute(home);
+    }
+
+    private void NotifyStuttometerBrainCheck()
+    {
+        OnPropertyChanged(nameof(CanOpenStuttometerBrainCheck));
+        OpenStuttometerBrainCheckCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool _stuttometerBrainCheckBound;
+    private void BindStuttometerBrainCheck()
+    {
+        if (_stuttometerBrainCheckBound) return;
+        _stuttometerBrainCheckBound = true;
+        // These view models and rail items share the lifetime of Main. OnShown runs
+        // only after Main has constructed QuickMonitor and its navigation collection.
+        Main.Home.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(HomeViewModel.IsAnalyzing)) NotifyStuttometerBrainCheck();
+        };
+        Main.QuickMonitor.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(QuickMonitorViewModel.IsRunning)) NotifyStuttometerBrainCheck();
+        };
+        Main.Nav[0].PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(NavItem.IsEnabled)) NotifyStuttometerBrainCheck();
+        };
+    }
+
+    [RelayCommand(CanExecute = nameof(CanOpenStuttometerHtml))]
+    private async Task OpenStuttometerHtmlAsync()
+    {
+        if (!CanOpenStuttometerHtml() || _localStuttometerSummary is not { } summary) return;
+        int? focusedOrdinal = CurrentFocus?.Ordinal;
+        var reportId = Guid.NewGuid().ToString("N");
+        IsSavingStuttometerHtml = true;
+        try
+        {
+            var html = StuttometerDetailPresentation.BuildRedactedHtml(summary, focusedOrdinal);
+            string path = await Task.Run(() => FullHtmlReportFile.Save(Main.Services.ReportsDir, FullHtmlReportKind.StuttometerImport, reportId, html));
+            if (!ReferenceEquals(Main.CurrentPage, this) || !ReferenceEquals(_localStuttometerSummary, summary) || IsRunning || IsImportingStuttometer || OfflineLab.IsBusy) return;
+            var opened = Main.Services.RequestOpenFullReport(path, FullHtmlReportKind.StuttometerImport, reportId);
+            Main.ShowMessage(opened == LocalReportOpenResult.Requested
+                ? "Обезличенный HTML сохранён; запрос открытия передан браузеру."
+                : "Обезличенный HTML сохранён, но не удалось передать запрос открытия; файл остаётся в локальной папке отчётов.");
+        }
+        catch (Exception)
+        {
+            if (ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(_localStuttometerSummary, summary)) Main.ShowMessage("Не удалось подтвердить сохранение отчёта HTML.", error: true);
+        }
+        finally { IsSavingStuttometerHtml = false; }
+    }
+
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanImportStuttometerReport)),
         NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(CancelStuttometerImportCommand))]
@@ -28,9 +134,9 @@ public sealed partial class StutterViewModel
     }
 
     public bool CanImportStuttometerReport =>
-        ReferenceEquals(Main.CurrentPage, this) && !IsRunning && !IsImportingStuttometer && !OfflineLab.IsBusy;
+        ReferenceEquals(Main.CurrentPage, this) && !IsRunning && !IsImportingStuttometer && !IsSavingStuttometerHtml && !OfflineLab.IsBusy;
 
-    partial void OnIsImportingStuttometerChanged(bool value) => OfflineLab.NotifyOwnerAvailability();
+    partial void OnIsImportingStuttometerChanged(bool value) { OfflineLab.NotifyOwnerAvailability(); OpenStuttometerHtmlCommand.NotifyCanExecuteChanged(); }
 
     [RelayCommand]
     private Task OpenStuttometerReportAsync() => ImportStuttometerReportAsync(Main.Services.ChooseStuttometerReport);
@@ -43,10 +149,14 @@ public sealed partial class StutterViewModel
         _stuttometerImport = import;
         _stuttometerUserCancelled = false;
         IsImportingStuttometer = true;
+#if DEV
+        DevUiIssueCode? importIssue = null;
+#endif
         try
         {
             var path = choosePath();
             if (path is null || !OwnsStuttometerImport(import)) return;
+            SetLocalStuttometerSummary(null);
             ShowStuttometerFeedback("Читаем отчёт…");
             // Bounded progress is posted to the current WPF synchronization context only.
             // Late callbacks cannot replace the final result or a different page's state.
@@ -66,8 +176,14 @@ public sealed partial class StutterViewModel
                 ? StuttometerReportFile.ReadAsync(path, progress, import.Token)
                 : readReport(path, import.Token), import.Token);
             if (OwnsStuttometerImport(import))
+            {
+                SetLocalStuttometerSummary(result is { Status: StuttometerImportStatus.Success, Summary: { } parsed } ? parsed : null);
                 ShowStuttometerFeedback(FormatStuttometerResult(result),
                     result is { Status: StuttometerImportStatus.Success, Summary: not null } ? "Отчёт прочитан." : null);
+#if DEV
+                importIssue = StuttometerImportIssue(result);
+#endif
+            }
         }
         catch (OperationCanceledException) when (import.IsCancellationRequested)
         {
@@ -77,16 +193,51 @@ public sealed partial class StutterViewModel
             or NotSupportedException or InvalidOperationException or System.ComponentModel.Win32Exception
             or System.Security.SecurityException)
         {
-            if (OwnsStuttometerImport(import)) ShowStuttometerFeedback(StuttometerUnreadable);
+            if (OwnsStuttometerImport(import))
+            {
+                // In particular, a picker exception is not a canceled picker:
+                // do not leave earlier details/actions next to a failed import.
+                SetLocalStuttometerSummary(null);
+                ShowStuttometerFeedback(StuttometerUnreadable);
+#if DEV
+                importIssue = DevUiIssueCode.StuttometerImportUnreadable;
+#endif
+            }
         }
         finally
         {
+#if DEV
+            // One terminal notification, only while this accepted import still owns the
+            // visible page. The shared ledger limits immediate reports and counts repeats.
+            // Neither the selected path, parsed contents nor exception text reach DEV.
+            if (importIssue is { } issue && OwnsStuttometerImport(import))
+                Main.RecordUiIssue(issue);
+#endif
             if (_stuttometerUserCancelled && ReferenceEquals(Main.CurrentPage, this))
                 ShowStuttometerFeedback("Чтение отчёта отменено.");
             _stuttometerImport = null;
             IsImportingStuttometer = false;
         }
     }
+
+#if DEV
+    private static DevUiIssueCode? StuttometerImportIssue(StuttometerImportResult? result)
+    {
+        if (result is { Status: StuttometerImportStatus.Success, Summary: not null }) return null;
+        return result?.Status switch
+        {
+            StuttometerImportStatus.InvalidJson => DevUiIssueCode.StuttometerImportInvalidJson,
+            StuttometerImportStatus.UnsupportedSchema => DevUiIssueCode.StuttometerImportUnsupportedSchema,
+            StuttometerImportStatus.InvalidShape => DevUiIssueCode.StuttometerImportInvalidShape,
+            StuttometerImportStatus.TooLarge => DevUiIssueCode.StuttometerImportTooLarge,
+            StuttometerImportStatus.TooManyReports => DevUiIssueCode.StuttometerImportTooManyReports,
+            StuttometerImportStatus.TokenTooLarge => DevUiIssueCode.StuttometerImportTokenTooLarge,
+            StuttometerImportStatus.TooManyTokens => DevUiIssueCode.StuttometerImportTooManyTokens,
+            StuttometerImportStatus.SourceChanged => DevUiIssueCode.StuttometerImportSourceChanged,
+            _ => DevUiIssueCode.StuttometerImportUnreadable,
+        };
+    }
+#endif
 
     private bool OwnsStuttometerImport(CancellationTokenSource import) =>
         ReferenceEquals(_stuttometerImport, import) && !import.IsCancellationRequested && ReferenceEquals(Main.CurrentPage, this);
@@ -107,13 +258,14 @@ public sealed partial class StutterViewModel
     {
         _stuttometerUserCancelled = false;
         _stuttometerImport?.Cancel();
+        SetLocalStuttometerSummary(null);
         StuttometerReportText = null;
         StuttometerReportAnnouncement = "Отчёт не выбран.";
         OnPropertyChanged(nameof(CanImportStuttometerReport));
         CancelStuttometerImportCommand.NotifyCanExecuteChanged();
     }
 
-    private const string StuttometerUnreadable = "Не удалось открыть локальный файл JSON. Проверьте доступ к файлу и выберите его снова.";
+    private const string StuttometerUnreadable = "Не удалось открыть локальный отчёт JSON или TXT. Проверьте формат и доступ к файлу, затем выберите его снова.";
 
     private static string FormatStuttometerResult(StuttometerImportResult? result)
     {
@@ -126,7 +278,8 @@ public sealed partial class StutterViewModel
             const string coverage = "Сводка и подробные записи могут охватывать разные события. Полноту подробных записей проверить нельзя.";
             return $"{schema}{total} Подробных записей в файле: {summary.DetailCount}.\n"
                 + coverage + "\nFPS: неизвестен. Импорт отчёта не устанавливает причину фризов."
-                + FormatReportedBenchmark(summary.ReportedBenchmark);
+                + FormatReportedBenchmark(summary.ReportedBenchmark)
+                + (summary.LocalDetails is { } details ? "\n\n" + StuttometerDetailPresentation.Coverage(details) : "");
         }
 
         return result?.Status switch
@@ -182,30 +335,6 @@ public sealed partial class StutterViewModel
         return "\n\n" + string.Join("\n", lines);
     }
 
-    private static string ReportedCategoryText(StuttometerReportedCategory category) => category switch
-    {
-        StuttometerReportedCategory.DpcIsrSpike => "DPC/ISR",
-        StuttometerReportedCategory.DiskIoStall => "Ввод-вывод диска",
-        StuttometerReportedCategory.ContextSwitchInterference => "Переключение контекста",
-        StuttometerReportedCategory.GpuPipelineStall => "Графический конвейер",
-        StuttometerReportedCategory.DwmCompositorStall => "Композитор Windows",
-        StuttometerReportedCategory.PageFaultStall => "Страничные ошибки памяти",
-        StuttometerReportedCategory.ThermalThrottle => "Температурное ограничение",
-        StuttometerReportedCategory.AntimalwareInterference => "Сканирование защиты",
-        StuttometerReportedCategory.D3d12ShaderPsoCompilationStall => "Компиляция шейдеров/PSO D3D12",
-        StuttometerReportedCategory.VramExhaustionPagingStall => "Подкачка видеопамяти",
-        StuttometerReportedCategory.VirtualMemoryAllocationStall => "Выделение виртуальной памяти",
-        StuttometerReportedCategory.LowMemoryWorkingSetTrimStall => "Сокращение рабочего набора памяти",
-        StuttometerReportedCategory.PhysicalMemoryAllocationLatency => "Выделение физической памяти",
-        StuttometerReportedCategory.FramePacingJudder => "Неровный ритм кадров",
-        StuttometerReportedCategory.UnprofiledHardwareOrSmiStall => "Непрофилированная аппаратная пауза / SMI",
-        StuttometerReportedCategory.InsufficientEvidence => "Недостаточно данных",
-        StuttometerReportedCategory.OtherHypothesis => "Прочее по классификатору",
-        StuttometerReportedCategory.GameEngine => "Игровой движок",
-        StuttometerReportedCategory.DwmComposition => "Композиция рабочего стола",
-        StuttometerReportedCategory.ExternalContention => "Внешняя нагрузка",
-        StuttometerReportedCategory.UnknownAttribution => "Неизвестная атрибуция",
-        _ => "Неизвестная категория",
-    };
+    private static string ReportedCategoryText(StuttometerReportedCategory category) => StuttometerDetailPresentation.CategoryText(category);
 
 }

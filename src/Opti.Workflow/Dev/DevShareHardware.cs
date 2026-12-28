@@ -15,7 +15,8 @@ internal sealed record SafeGpu(int Ordinal, GpuVendor Vendor, ReportedGpuFamily 
     bool? ReportedIntegrated, bool SoftwareAdapter, bool BasicDriverReported, bool? ReportedDrivesDisplay, SafeDriverVersion? DriverVersion);
 internal sealed record SafeDriverVersion(int Major, int Minor, int? Build, int? Revision);
 internal sealed record SafeDisplay(int Ordinal, int? Width, int? Height, int? RefreshHz, int? MaxRefreshAtResolutionHz,
-    bool IsPrimary, bool? IsInternal, bool? HdrEnabled, bool? VrrSupported);
+    bool IsPrimary, bool? IsInternal, bool? HdrEnabled, bool? VrrSupported,
+    int? CompatibleModeBitsPerPixel, bool LocalModeEnumerationObserved);
 internal sealed record SafeMemory(long? TotalMiB, long? AvailableMiB, double? ReportedCommitUsedPercent,
     int? ModuleRows, int? ChannelsReported, int? TotalSlots, int? MinConfiguredMtS, int? MaxConfiguredMtS,
     int? MinRatedMtS, int? MaxRatedMtS, bool? PageFileDisabled);
@@ -160,9 +161,10 @@ internal static class DevShareHardware
         var width = Positive(d.Width, 32_768); var height = Positive(d.Height, 32_768);
         if (width is null || height is null) { width = null; height = null; }
         var hz = d.CurrentHz >= 2 ? Positive(d.CurrentHz, 2000) : null;
-        var max = d.MaxHzAtCurrentResolution >= 2 ? Positive(d.MaxHzAtCurrentResolution, 2000) : null;
-        if (width is null || height is null || hz.HasValue && max.HasValue && max < hz) max = null;
-        return new(ordinal, width, height, hz, max, d.IsPrimary, d.IsInternal, d.HdrEnabled, d.VrrSupported);
+        var max = d.CompatibleRefreshMaximumHz;
+        if (width is null || height is null || hz is null) max = null;
+        return new(ordinal, width, height, hz, max, d.IsPrimary, d.IsInternal, d.HdrEnabled, d.VrrSupported,
+            max.HasValue ? d.CompatibleRefreshModeBitsPerPixel : null, max.HasValue && d.HasLocalCompatibleRefreshObservation);
     }
     private static SafeMemory? Memory(MemoryInfo? memory)
     {

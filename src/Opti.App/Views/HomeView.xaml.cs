@@ -1,7 +1,10 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Data;
+using System.Windows.Threading;
 using Opti.ViewModels;
 
 namespace Opti.App.Views;
@@ -18,6 +21,18 @@ public partial class HomeView : UserControl
             || DataContext is not HomeViewModel home || !home.Main.QuickMonitor.HasResult) return;
         MonitorResultPanel.BringIntoView();
         Keyboard.Focus(MonitorResultReading);
+    }
+
+    // Announce a terminal receipt without stealing focus from a user who is
+    // working elsewhere. Phase changes are announced by the global shell.
+    private void OnTrialReceiptUpdated(object sender, DataTransferEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsLoaded) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (element.IsLoaded && element.IsVisible)
+                UIElementAutomationPeer.CreatePeerForElement(element)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }));
     }
 
     // Считаем доступное место после меню и полосы прокрутки, а не физическую ширину экрана.

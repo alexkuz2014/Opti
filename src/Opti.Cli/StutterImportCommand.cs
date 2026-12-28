@@ -9,11 +9,11 @@ internal static class StutterImportCommand
     public static async Task<int> RunAsync(string[] args)
     {
         if (args.Length != 2 || args[1].StartsWith("--", StringComparison.Ordinal))
-            return Failure("Использование: opti-cli stutter-import <report.json>");
+            return Failure("Использование: opti-cli stutter-import <report.json|report.txt>");
 
         // Dispatches before normal CLI startup; no consent, session creation, probes or changes.
         var result = await StuttometerReportFile.ReadAsync(args[1]).ConfigureAwait(false);
-        if (result is null) return Failure("Не удалось прочитать локальный отчёт JSON.");
+        if (result is null) return Failure("Не удалось прочитать локальный отчёт JSON (.json или .txt).");
         if (result.Status != StuttometerImportStatus.Success || result.Summary is not { } summary)
         {
             return Failure(result.Status switch
@@ -42,6 +42,17 @@ internal static class StutterImportCommand
             isPartial = summary.IsPartial,
             framesPerSecond = summary.FramesPerSecond,
             reportedBenchmark = summary.ReportedBenchmark,
+            detailBreakdown = summary.LocalDetails is { } details ? new
+            {
+                // Explicit redacted allowlist: names, PIDs, arguments and raw paths are not serialized.
+                details.FrameLikeReports, details.AudioReports, details.OtherOrUnrecognizedReports,
+                details.NamedFrameReports, details.UnattributedFrameReports, details.OmittedFrameReports,
+                details.AudioRowsWithKnownGlitchCount, details.SumReportedGlitchCount,
+                details.DetailTimestampsKnown, details.ObservedDetailSpanSeconds,
+                details.SuggestedFocus, details.SuggestedOrdinal, details.IsVerifiedTarget,
+                processRows = details.Rows.Select(row => new { row.Ordinal, row.FrameLikeCount, row.KnownGapCount,
+                    row.MaxReportedGapMs, row.Hypotheses, row.UnknownHypothesisCount }),
+            } : null,
             diagnosticsOnly = true,
         }, new JsonSerializerOptions
         {

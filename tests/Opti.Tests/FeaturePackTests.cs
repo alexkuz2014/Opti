@@ -169,8 +169,8 @@ public sealed class FeaturePackTests : IDisposable
         var p = TestProfiles.Load("desktop-rtx");
         p.Displays = new()
         {
-            new DisplayInfo { DeviceName = "1", Width = 1920, Height = 1080, CurrentHz = 60, MaxHzAtCurrentResolution = 60, IsPrimary = true },
-            new DisplayInfo { DeviceName = "2", Width = 2560, Height = 1440, CurrentHz = 165, MaxHzAtCurrentResolution = 165 },
+            new DisplayInfo { DeviceName = "1", Width = 1920, Height = 1080, CurrentHz = 60, MaxHzAtCurrentResolution = 60, CompatibleRefreshModeBitsPerPixel = 32, IsPrimary = true },
+            new DisplayInfo { DeviceName = "2", Width = 2560, Height = 1440, CurrentHz = 165, MaxHzAtCurrentResolution = 165, CompatibleRefreshModeBitsPerPixel = 32 },
         };
         var ids = Ids(p);
         Assert.Contains("DISP_PRIMARY_SLOW", ids);
@@ -182,7 +182,7 @@ public sealed class FeaturePackTests : IDisposable
         Assert.Contains("DISP_60HZ_CAP_TIP", ids);
 
         var igpu = TestProfiles.Load("laptop-igpu");
-        igpu.Displays = new() { new DisplayInfo { DeviceName = "1", Width = 2560, Height = 1600, CurrentHz = 60, MaxHzAtCurrentResolution = 60, IsPrimary = true } };
+        igpu.Displays = new() { new DisplayInfo { DeviceName = "1", Width = 2560, Height = 1600, CurrentHz = 60, MaxHzAtCurrentResolution = 60, CompatibleRefreshModeBitsPerPixel = 32, IsPrimary = true } };
         Assert.Contains("DISP_RES_HEAVY", Ids(igpu));
         igpu.Displays[0].Width = 1920; igpu.Displays[0].Height = 1080;
         Assert.DoesNotContain("DISP_RES_HEAVY", Ids(igpu));

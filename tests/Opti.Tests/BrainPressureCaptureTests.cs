@@ -146,6 +146,7 @@ public sealed class BrainPressureCaptureTests
         host.Profile.Graphics.VrrOptimizationsEnabled = true;
         host.Profile.Displays = [new() { DeviceName = "PRIVATE_DISPLAY_FIXTURE", Width = 1920, Height = 1080,
             CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+        TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
         host.Profile.CollectorErrors.Clear();
         host.MonitoringAnalysisFixture = _ =>
         {
@@ -447,6 +448,30 @@ public sealed class BrainPressureCaptureTests
         Assert.Contains("private commit: 11 ГиБ", html);
         Assert.DoesNotContain("Отдельный замер после системного окна", html);
         Assert.NotNull(workload.CompactCard(null)); // useful even if late average/profile is quiet
+    }
+
+    [Fact]
+    public async Task EarlierPressurePriorityUsesActualCohortNotQuietFinalMeanOrFixedApp()
+    {
+        var clock = new PressureClock();
+        var source = new PressureSource(_ =>
+        {
+            var start = clock.GetUtcNow(); clock.Advance(TimeSpan.FromMilliseconds(2200));
+            return Task.FromResult<WorkloadResourceEvidence?>(BrainObservationTests.PriorityEvidence(start, clock.GetUtcNow(), "resident"));
+        });
+        var result = await RunCore(clock, new(false), new(source, 26100, default), i => Poll(i < 3), default, source);
+        Assert.Equal(1, source.Calls);
+        Assert.Equal(BrainPressureCaptureState.Accepted, result.PressureCapture!.State);
+        var final = Assert.IsType<MonitoringResult>(result.LastWindow);
+        Assert.True(final.Metrics.Single(m => m.Metric == MonitoringMetric.MemoryUsedPercent).Average < 85);
+        var report = BrainMonitoringReport.Capture(result, null, final, null, clock.GetUtcNow())!;
+        var card = Assert.IsType<PracticalResolutionCard>(report.WorkloadPracticalCard());
+        Assert.Contains("большее значение у OBS: 7 ГиБ", card.Observed);
+        Assert.Contains("не тот же опрос",card.Observed);
+        Assert.Contains("рабочие вкладки, удалённую сессию, запись и звук включёнными",card.Tradeoff);
+        Assert.Contains("не доказанная причина",card.Tradeoff);
+        Assert.Contains(card.Observed, report.WorkloadDetailLines());
+        Assert.Contains(card.Observed, System.Net.WebUtility.HtmlDecode(MonitoringHtmlReport.Build(final,brain:report)));
     }
 
     [Theory]

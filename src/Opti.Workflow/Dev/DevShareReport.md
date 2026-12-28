@@ -68,7 +68,14 @@ Interpretation:
   qualified mean read/write latency in milliseconds (unknown if no qualifying
   same-interval operations), and CPU utility relative to nominal capacity (can
   exceed 100%, not busy percent or clock frequency). Neither rates nor those
-  aggregate means establish a cause. GPU-counter unavailability, missing target frame evidence, and no established
+  aggregate means establish a cause. Optional `powerSourceSlots` contains only
+  validated fixed counts of AC, battery, unknown (and offline-but-unconfirmed
+  battery subset), adjacent known pairs and directional observed changes. Unknown
+  pairs produce null changes, not a measured zero. Overall cancellation and
+  planned/attempted/skipped/unscheduled slots remain separate in the same section.
+  No extra collection, continuous power claim, source durations, exact switching
+  time, battery level/lifetime, flags, identity or raw per-slot data is included;
+  legacy/malformed receipts omit this field. GPU-counter unavailability, missing target frame evidence, and no established
   cause are visible. A saved monitoring summary remains an immutable individual
   snapshot; later unrelated events do not re-publish it. Same 256 KiB and 16
   immutable portable slots; cap is visible and no old/unowned files are removed.

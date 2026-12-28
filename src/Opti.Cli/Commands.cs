@@ -37,7 +37,7 @@ internal static class Commands
               measure  [--mode game|synthetic|presentmon] [--phase before|after] [--runs 3] [--duration 60] [--warmup 10]
                        [--process game.exe] [--out file.json]                Замер (в текущую сессию или в файл)
               presentmon-evidence <file.csv>                                 Чтение CSV --v2_metrics в JSON, без замера и сравнения
-              stutter-import <report.json>                                   Краткая сводка Stuttometer, только чтение
+              stutter-import <report.json|report.txt>                                   Краткая сводка Stuttometer, только чтение
               stutter-demo <game|app|pc>                                     Синтетический пример диагностики, не замер
               stutter-trial-demo <improved|unchanged|incomplete|conflict|cancelled>  Пробное изменение только в симуляции
               stutter-events <report.ndjson>                                Краткая сводка событий v3, только чтение
@@ -639,7 +639,7 @@ internal static class Commands
         foreach (var g in p.Gpus)
             Console.WriteLine($"  GPU: {g.Name} ({(g.IsIntegrated ? "встроенная" : "дискретная")}, драйвер {g.DriverVersion} от {g.DriverDate:yyyy-MM-dd})");
         foreach (var d in p.Displays)
-            Console.WriteLine($"  Экран: {d.FriendlyName ?? d.DeviceName} {d.Width}×{d.Height} @ {d.CurrentHz} Гц (макс. {d.MaxHzAtCurrentResolution}){(d.IsInternal == true ? ", встроенный" : "")}");
+            Console.WriteLine($"  Экран: {d.FriendlyName ?? d.DeviceName} {(d.Width > 0 && d.Height > 0 ? $"{d.Width}×{d.Height} @ " : "")}{DisplayRefreshEvidence.HzText(d.CurrentHz)} (макс. в списке режимов с той же глубиной: {DisplayRefreshEvidence.CompatibleMaximumText(d)}){(d.IsInternal == true ? ", встроенный" : "")}");
         var memory = p.Memory.TotalMb > 0 ? $"{p.Memory.TotalMb / 1024.0:0.#} ГБ" : "объём неизвестен";
         var available = p.Memory.AvailablePercent is { } percent ? $"{percent:0.#} %" : "нет данных";
         Console.WriteLine($"  ОЗУ: {memory}, свободно: {available}, модулей {p.Memory.Modules.Count}");
@@ -656,6 +656,9 @@ internal static class Commands
         var session = new TuneSession { Profile = r.Profile, Findings = r.Findings, Goal = ParseGoal(a.Get("goal"), settings.DefaultGoal) };
         var plan = wf.BuildPlan(session);
         Output.PrintPlan(plan, AutoFixPolicy.IsUnattended);
+        if (r.Profile.Displays is { Count: > 0 } displays && displays.Any(d => d?.HasLocalCompatibleRefreshObservation != true))
+            Console.WriteLine("Экран: перед сменой частоты заново проверьте текущий режим в Opti. " +
+                (a.Get("profile") is not null ? "Сохранённый профиль не подтверждает текущую совместимость." : "Совместимые режимы не подтверждены текущей проверкой."));
 
         // Some real backends capture backup files on read. Preview from the profile only.
         var backends = ProfileSeeder.CreateEmulation(r.Profile, out _);

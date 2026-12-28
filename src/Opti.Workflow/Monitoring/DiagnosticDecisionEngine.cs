@@ -644,8 +644,7 @@ public static class DiagnosticDecisionEngine
         {
             if (plan.Device != DeviceClassification.From(profile)) return [];
             bool knownDisplay = profile.Displays is { Count: > 0 and <= 16 } && profile.Displays.All(d => d is not null &&
-                d.CurrentHz is >= 2 and <= 2000 && d.MaxHzAtCurrentResolution is >= 2 and <= 2000 &&
-                d.Width is > 0 and <= 65536 && d.Height is > 0 and <= 65536);
+                d.HasLocalCompatibleRefreshObservation);
             Check(DiagnosticReviewFix.DisplayMaxHz, DiagnosticDecisionReason.ExplicitDisplayRefreshMismatch, "DISP_LOW_HZ",
                 new DisplayMaxHzFix(), "Видеокарты и экраны",
                 knownDisplay && profile.Displays.Count(d => d.MaxHzAtCurrentResolution - d.CurrentHz >= 2) == 1);

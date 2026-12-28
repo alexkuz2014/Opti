@@ -104,6 +104,18 @@ public static class MonitoringHtmlReport
             html.Append("</tr>");
         }
         html.Append("</tbody></table></div><p class=\"note\">Источники: системные счётчики PDH, локальные показатели памяти и пассивные байтовые счётчики сетевых интерфейсов. Нет данных частоты кадров, GPU и индивидуальных процессов. Среднее по выборке не является средней за все пропущенные интервалы или средневзвешенной задержкой каждой операции.</p></section>");
+        // A separate accepted-slot categorical source, not a reconstruction from post-scan hardware snapshots.
+        var decision = PracticalMonitoringResolution.EvaluateSnapshot(result,reliability);
+        bool earlierStabilityOrUnknown = brain is not null && brain.Matches(result,reliability) &&
+            (brain.RetainedEvents?.Coverage == BrainReliabilityCoverage.Invalid ||
+             brain.RetainedEvents?.Earlier?.Any(row => row.Source is ReliabilitySource.Hardware or ReliabilitySource.Disk or
+                 ReliabilitySource.StorageController or ReliabilitySource.FileSystem) == true);
+        html.Append("<section aria-labelledby=\"power-source-title\"><h2 id=\"power-source-title\">Источник питания в принятых опросах</h2><ul>");
+        foreach (var line in PowerSourceEvidence.DetailLines(PowerSourceEvidence.Assess(result),
+            !earlierStabilityOrUnknown && decision is not null && !decision.StabilityStop &&
+            !decision.NextSteps.Any(s => s.Priority == DiagnosticStepPriority.StabilityFirst)))
+        { html.Append("<li>"); Text(html, line); html.Append("</li>"); }
+        html.Append("</ul></section>");
         // A separate source receipt from the original runner, never reconstructed from unrelated means.
         html.Append("<section aria-labelledby=\"memory-read-title\"><h2 id=\"memory-read-title\">Совместные опросы памяти и чтения диска</h2><ul>");
         foreach (var line in MemoryReadEvidence.DetailLines(MemoryReadEvidence.Assess(result)))
@@ -111,7 +123,6 @@ public static class MonitoringHtmlReport
         html.Append("</ul>");
         // Historical report: evaluate a strictly bounded snapshot of this completed source window, not today's clock.
         // Reuse the same decision for joint evidence and practical resolutions.
-        var decision = PracticalMonitoringResolution.EvaluateSnapshot(result,reliability);
         if (result.MemoryReadSlots is not null && decision is not null)
         {
             if (decision.StabilityStop)
@@ -123,21 +134,48 @@ public static class MonitoringHtmlReport
             }
         }
         html.Append("</section>");
+        var workloadChoice = brain is not null && brain.Matches(result, reliability) ? brain.WorkloadPracticalCard() : null;
         if (brain is not null && brain.Matches(result, reliability)) AppendBrain(html, brain);
         AppendReliability(html, result, reliability, validated);
         if (browserMemory is not null) AppendBrowserMemory(html, BrowserMemoryReportProjection.Project(browserMemory));
         AppendReview(html, findings, reviewedActions, postAction);
         if (adaptive is not null) AdaptiveFeedbackHtml.Append(html, adaptive);
-        PracticalMonitoringResolution.AppendHtml(html, PracticalMonitoringResolution.FromDecision(decision));
+        PracticalMonitoringResolution.AppendHtml(html, PracticalMonitoringResolution.FromDecision(decision, includeGenericResourceChoices: workloadChoice is null), workloadChoice is not null);
         html.Append("<section aria-labelledby=\"limits-title\"><h2 id=\"limits-title\">Что означает этот отчёт</h2><ul><li>Отдельные показатели характеризуют наблюдаемые системные ресурсы; совпадение по времени не устанавливает причину проблемы.</li><li>Недоступные, ошибочные и пропущенные измерения не заменены нулями.</li><li>");
         Text(html, postAction?.Effect.State is ReportEffectState.ComparableBetter or ReportEffectState.ComparableWithinNoise or ReportEffectState.ComparableWorse
             ? "Выше приведена отдельная сопоставимая серия измерений. Она не доказывает причину или прирост FPS в других условиях."
             : "Сопоставимое измерение до и после изменений не предоставлено: эффект, прирост FPS и восстановление производительности не подтверждены.");
-        html.Append("</li><li>Отчёт не включает исходные журналы, сообщения событий, имена приложений, пользователей, устройств, сетевые адреса или файловые пути.</li></ul></section><footer>Статический локальный отчёт. Для просмотра не требуется подключение к интернету.</footer></main></body></html>");
+        html.Append("</li><li>Отчёт не включает исходные журналы, сообщения событий, произвольные имена приложений, пользователей, устройств, сетевые адреса или файловые пути.</li></ul></section><footer>Статический локальный отчёт. Для просмотра не требуется подключение к интернету.</footer></main></body></html>");
         var output = html.ToString();
         if (Encoding.UTF8.GetByteCount(output) > MaximumUtf8Bytes)
             throw new InvalidOperationException("Monitoring HTML exceeded its fixed UTF-8 output limit.");
         return output;
+    }
+
+    private static void AppendOwnProcess(StringBuilder html, BrainOwnProcessOverhead own)
+    {
+        html.Append("<h3>Нагрузка самого процесса Opti</h3>")
+            .Append("<p>Отдельные снимки во время пассивного вызова Brain. Учитывается весь процесс Opti, включая интерфейс, работу среды выполнения и сборку мусора; последующие анализ и экспорт не входят в этот интервал.</p>")
+            .Append("<p>Корректные точки чтения: ");
+        Text(html, Int(own.ValidCheckpoints) + " из " + Int(own.AttemptedCheckpoints));
+        html.Append(".</p>");
+        if (own.ObservationInterrupted)
+            html.Append("<p class=\"note\">Наблюдение не завершено штатно. Доступная пара отражает только время до возврата источника; завершение всех фоновых чтений из неё не следует.</p>");
+        if (own.State == BrainOwnProcessOverhead.ReceiptState.Unavailable)
+        {
+            html.Append("<p class=\"note\">Нагрузка процесса не подтверждена: подходящей пары чтений нет. Неизвестное значение не равно нулю.</p>");
+            return;
+        }
+        static string Precise(double? value) => value.HasValue ? value.Value.ToString("0.###", Ru) : "Не подтверждено";
+        static string MiB(long? bytes) => Precise(bytes / (1024d * 1024d)) + " МиБ";
+        html.Append("<dl class=\"summary\">");
+        Field(html, "Интервал между чтениями", Precise(own.ElapsedSeconds) + " с");
+        Field(html, "Суммарное процессорное время Opti", Precise(own.CpuMilliseconds) + " мс");
+        Field(html, "Процессорное время на секунду", Precise(own.CpuMillisecondsPerSecond) + " мс/с");
+        Field(html, "Частная память на старте", MiB(own.FirstPrivateBytes));
+        Field(html, "Частная память в конце", MiB(own.LastPrivateBytes));
+        Field(html, "Максимум среди прочитанных точек", MiB(own.MaximumObservedPrivateBytes));
+        html.Append("</dl><p class=\"note\">Это не дополнительная стоимость именно мониторинга, не процент загрузки всего ПК и не замер кадров. Частная память (Private Bytes) не равна резидентной ОЗУ; максимум точек не является пиком за весь сеанс или доказательством утечки.</p>");
     }
 
     private static void AppendBrain(StringBuilder html, BrainMonitoringReport report)
@@ -146,6 +184,13 @@ public static class MonitoringHtmlReport
         if (report.Reason is { } reason)
         {
             html.Append("<p>"); Text(html, BrainObservationPlanner.ReasonText(reason)); html.Append("</p>");
+        }
+        if (report.OwnProcessOverhead is { } own) AppendOwnProcess(html, own);
+        if (report.GameEligibility is { } eligibility)
+        {
+            html.Append("<h3>Игровой контекст (без изменений)</h3>");
+            foreach (var line in BrainGameEligibilityEvidence.DetailLines(eligibility))
+            { html.Append("<p>"); Text(html, line); html.Append("</p>"); }
         }
         if (report.Quality != BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds)
         {
@@ -161,6 +206,10 @@ public static class MonitoringHtmlReport
         Field(html, "Начало последнего окна (UTC)", Utc(report.FinalWindowStartedUtc!.Value));
         Field(html, "Конец завершённых окон (UTC)", Utc(report.OverallEndedUtc!.Value));
         html.Append("</dl><p>Общий интервал включает промежутки между окнами. Он не означает непрерывное покрытие счётчиков. Таблицы системных показателей и событий последнего окна не суммируются по всему сеансу.</p>");
+        if (report.PowerComparison is { } powerComparison)
+        {
+            html.Append("<p class=\"note\">"); Text(html, PowerSourceEvidence.ComparisonText(powerComparison)); html.Append("</p>");
+        }
         if (report.RetainedEvents is { } events)
         {
             html.Append("<h3>События до последнего окна</h3>");
@@ -193,10 +242,10 @@ public static class MonitoringHtmlReport
                 html.Append("<p>Это записи, не отдельные сбои и не доказательство причины. Они могут описывать одно событие.</p>");
             }
         }
-        if (report.WorkloadResources is { } workload)
+        if (report.WorkloadResources is not null)
         {
             html.Append("<h3>Отдельный замер ресурсов приложений</h3>");
-            foreach (var line in workload.DetailLines())
+            foreach (var line in report.WorkloadDetailLines())
             {
                 html.Append("<p>"); Text(html, line); html.Append("</p>");
             }

@@ -176,7 +176,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         var dialog = new OpenFileDialog
         {
             Title = "Открыть отчёт Stuttometer",
-            Filter = "Отчёты JSON (*.json)|*.json",
+            Filter = "Отчёты Stuttometer (*.json, *.txt)|*.json;*.txt",
             Multiselect = false,
             CheckFileExists = true,
             DereferenceLinks = false,

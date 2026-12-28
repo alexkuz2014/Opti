@@ -89,7 +89,7 @@ public sealed class HtmlReportEvidenceTests
             Profile = new()
             {
                 Gpus = [new() { Name = "Example" }], Memory = new() { TotalMb = 8192 },
-                Displays = [new() { Width = 1920, Height = 1080, CurrentHz = 144, MaxHzAtCurrentResolution = 144 }],
+                Displays = [new() { Width = 1920, Height = 1080, CurrentHz = 144, MaxHzAtCurrentResolution = 144, CompatibleRefreshModeBitsPerPixel = 32 }],
             },
         };
         foreach (bool share in new[] { true, false })
