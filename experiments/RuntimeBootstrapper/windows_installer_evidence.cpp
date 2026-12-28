@@ -216,7 +216,7 @@ bool verified_microsoft_publisher(HANDLE file,const wchar_t* path) noexcept {
     trust.dwUnionChoice=WTD_CHOICE_FILE; trust.pFile=&info; trust.dwStateAction=WTD_STATEACTION_VERIFY;
     trust.dwProvFlags=WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
     GUID action=WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    const auto verified=WinVerifyTrust(INVALID_HANDLE_VALUE,&action,&trust);
+    const auto verified=WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE),&action,&trust);
     bool publisher=false;
     if(verified==ERROR_SUCCESS && trust.hWVTStateData) {
         const auto data=WTHelperProvDataFromStateData(trust.hWVTStateData);
@@ -228,7 +228,7 @@ bool verified_microsoft_publisher(HANDLE file,const wchar_t* path) noexcept {
     }
     if(trust.hWVTStateData) {
         trust.dwStateAction=WTD_STATEACTION_CLOSE;
-        if(WinVerifyTrust(INVALID_HANDLE_VALUE,&action,&trust)!=ERROR_SUCCESS) publisher=false;
+        if(WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE),&action,&trust)!=ERROR_SUCCESS) publisher=false;
     }
     return publisher;
 }
