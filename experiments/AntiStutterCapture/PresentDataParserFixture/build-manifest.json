@@ -1,0 +1,58 @@
+{
+  "scope": "separate engineering-only public-repository source PR, not product or release; real pinned parser synthetic proof only; upstream source/binaries remain isolated in the ephemeral hosted runner",
+  "base": {
+    "commit": "3bab992f2ceacfae00c67a5c2372aabb780b49cc",
+    "tree": "c4a30e0da08f6ad5fedc79524c672538612fb055",
+    "equivalent_local_commit": "11dbabc8a84a7490cd77bbe7bf15449ab90337a1",
+    "branch": "dots/opti-2.3.5-framelab-proof-20261228"
+  },
+  "engineering_branch": "dots/opti-2.3.5-presentdata-parser-proof-20261228",
+  "presentmon": {
+    "repository": "https://github.com/GameTechDev/PresentMon",
+    "release": "v2.6.1",
+    "commit": "95d0312ab564d89f4b98278a3501ba347259f6cb",
+    "tree": "88504671cba4be84da821bf0648c63b11f0366c1"
+  },
+  "source_lock": "source-lock.json",
+  "source_lock_sha256": "ac85664970794c304249cd399fbfec9e0bdcdff2bc433f127b0a821cd1163730",
+  "source_selection": {
+    "translation_units": 32,
+    "presentdata": 7,
+    "commonutilities": 25,
+    "exact_headers": 63,
+    "root_notices": 2,
+    "independent_compile_manifest": "PrivatePresentDataAdapter.vcxproj",
+    "explicitly_excluded": [
+      "PresentMonTraceSession.cpp and header",
+      "CommonUtilities/ref/GeneratedReflection.cpp and ref/gen/GeneratedReflection.h (would include restricted vendor ControlLib/IGCL header)",
+      "CommonUtilities CLI, named pipe, Boost.Asio pipe and unrelated telemetry/process collectors",
+      "all full upstream projects, console, service, SDK implementation, ControlLib, CEF, tracked tool executables"
+    ]
+  },
+  "header_archives_lock": "header-archives-lock.json",
+  "header_archives_lock_sha256": "33d1f69908c239866122459198ab18459f138ec2e9293968c0b7e34fca2fc3b0",
+  "dependency_route": "actual narrow include closure requires two header-only sources. Pins from reviewed vcpkg portfiles at 120deac3062162151622ca4860575a33844ba10b, source bytes verified; no vcpkg, CMake, Boost/CLI11, bootstrap or any external script/install executed. Do not silently restore dependencies or add vendor sources if linker rejects.",
+  "hosted_runner": "GitHub-hosted Windows 2022 x64 only, exact installed VS2022 v143 /MT toolchain and Windows SDK 10.0 x64 TDH printed in receipt; no new SDK/VS install",
+  "default_execution": "exact same-repo head+base PR guard, verified public upstream tag, locked per-file raw bytes/sha256+Git blob, two source archives SHA512+SHA256/member lock, custom MSBuild actual source link, static import/map/export checks, then bounded synthetic inert-child parser test; no user PC, live ETW, service, promotion or binary upload",
+  "linked_parser_entry": "PMTraceConsumer::HandleDXGIEvent and DequeuePresentEvents, verified installed metadata cache",
+  "source_admission": {
+    "synthetic_no_etw": true,
+    "owned_live_warp": false,
+    "product": false
+  },
+  "verification_in_Dot_cloud": {
+    "pin_and_tree": true,
+    "reviewed_source_include_graph": true,
+    "two_actual_source_archives_sha512": true,
+    "remote_raw_hydration_verified": true,
+    "local_hydration_verified": true,
+    "portable_c_cpp_abi": true,
+    "xml_json_project_set": true,
+    "windows_msvc_compile_link": false,
+    "actual_linked_parser_test": false,
+    "installed_stop_metadata": false,
+    "native_capture_qualified": false,
+    "redistribution_cleared": false
+  },
+  "next_gate": "Exact reviewed same-repo hosted Windows engineering proof only. Missing native toolchain, unresolved symbol, installed Start/Stop mismatch, extra source, stock control import or nonzero synthetic parser exit is a blockade (including exit 77), not a permission to activate anything."
+}

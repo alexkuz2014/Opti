@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations"><ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration></ItemGroup>
+  <PropertyGroup Label="Globals"><VCProjectVersion>17.0</VCProjectVersion><ProjectGuid>{D4A21E1D-BAF8-45E4-936F-89F3E4F47E9D}</ProjectGuid><Keyword>Win32Proj</Keyword><RootNamespace>PrivatePresentDataFixtureTest</RootNamespace><ImportDirectoryBuildProps>false</ImportDirectoryBuildProps><ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration" Condition="'$(Configuration)|$(Platform)'=='Release|x64'"><ConfigurationType>Application</ConfigurationType><PlatformToolset>v143</PlatformToolset><UseDebugLibraries>false</UseDebugLibraries><CharacterSet>Unicode</CharacterSet></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup><OutDir>$(FixtureBuildRoot)\fixture\</OutDir><IntDir>$(FixtureBuildRoot)\test-obj\</IntDir><TargetName>PrivatePresentDataFixtureTest</TargetName><VcpkgEnabled>false</VcpkgEnabled><VcpkgManifestInstall>false</VcpkgManifestInstall></PropertyGroup>
+  <ItemDefinitionGroup><ClCompile><LanguageStandard>stdcpplatest</LanguageStandard><RuntimeLibrary>MultiThreaded</RuntimeLibrary><ConformanceMode>true</ConformanceMode><WarningLevel>Level4</WarningLevel><ExceptionHandling>Sync</ExceptionHandling><PreprocessorDefinitions>_WIN32_WINNT=0x0A00;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions><ControlFlowGuard>Guard</ControlFlowGuard></ClCompile><Link><SubSystem>Console</SubSystem><AdditionalDependencies>tdh.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateMapFile>true</GenerateMapFile><MapFileName>$(OutDir)PrivatePresentDataFixtureTest.map</MapFileName></Link></ItemDefinitionGroup>
+  <ItemGroup><ClInclude Include="opti_pm_fixture.h" /><ClCompile Include="opti_pm_fixture_test.cpp" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="PrivatePresentDataAdapter.vcxproj"><Project>{36A9A804-1988-4997-B55C-D9C195CA4260}</Project></ProjectReference></ItemGroup>
+  <Target Name="GuardPrivateBuild" BeforeTargets="PrepareForBuild"><Error Condition="'$(Configuration)|$(Platform)'!='Release|x64' or '$(PresentMonRoot)'=='' or '$(VerifiedHeaderRoot)'=='' or '$(FixtureBuildRoot)'=='' or '$(PrivateFixtureApproved)'!='true' or '$(VcpkgEnabled)'!='false' or '$(VcpkgManifestInstall)'!='false'" Text="Only explicitly approved private x64 fixture compile with verified source/header inputs." /></Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
