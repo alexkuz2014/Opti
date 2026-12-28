@@ -25,9 +25,9 @@ void unknown(const RuntimeObservation& r) {
 void versions() {
     static_assert(!native_activation_available && !native_hostfxr_available && !native_download_available &&
         !native_install_available && !native_payload_launch_available);
-    CHECK(stable_10(L"10.0.0")->patch==0);
-    CHECK(stable_10(L"10.0.16")->patch==16);
-    CHECK(stable_10(L"10.0.99999")->patch==99999);
+    CHECK(stable_10(L"10.0.0")->patch==0u);
+    CHECK(stable_10(L"10.0.16")->patch==16u);
+    CHECK(stable_10(L"10.0.99999")->patch==99999u);
     for(auto invalid:{L"",L"10.0",L"10.1.16",L"11.0.16",L"10.0.16-preview",L"10.0.01",L"10.0.-1",
         L"10.0.100000",L"10.0.16four",L"10.0.16.0",L"10.0.16 ",L"10.0.+16"})
         CHECK(!stable_10(invalid));
@@ -53,14 +53,14 @@ void versions() {
     CHECK(assess(receipt(valid(),0,true,2,0,true,true,Platform::Unsupported))==Assessment::Unsupported);
 }
 void progress() {
-    CHECK(content_length(L"1")==1); CHECK(content_length(L"268435456")==max_installer_bytes);
+    CHECK(content_length(L"1")==std::uint64_t{1}); CHECK(content_length(L"268435456")==max_installer_bytes);
     for(auto invalid:{L"",L"0",L"-1",L"+1",L"01",L" 10",L"10 ",L"10,10",L"268435457",L"9999999999",L"9.1"})
         CHECK(!content_length(invalid));
     TransferLedger known;
     CHECK(!known.receive(1)); CHECK(!known.begin(0)); CHECK(known.begin(100));
-    CHECK(!known.begin(100)); CHECK(known.percent()==0); CHECK(known.receive(40)); CHECK(known.percent()==40);
+    CHECK(!known.begin(100)); CHECK(known.percent()==0u); CHECK(known.receive(40)); CHECK(known.percent()==40u);
     CHECK(!known.receive(0)); CHECK(!known.receive(61)); CHECK(!known.complete(true));
-    CHECK(known.receive(60)); CHECK(known.percent()==100);
+    CHECK(known.receive(60)); CHECK(known.percent()==100u);
     CHECK(!known.complete(false)); CHECK(known.complete(true)); CHECK(!known.receive(1));
     CHECK(!known.request_cancel()); CHECK(known.phase()==TransferPhase::Complete);
     TransferLedger unknown_length;
