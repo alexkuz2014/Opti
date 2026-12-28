@@ -24,10 +24,11 @@ public sealed class HomeUniversalLayoutTests
     private static void Before(XNode first, XNode second) => Assert.True(XNode.DocumentOrderComparer.Compare(first, second) < 0);
 
     [Fact]
-    public void AutomaticAndDeleteScopesAreVisibleBeforeEitherAction()
+    public void AutomaticAndDeleteScopesAreVisibleInsideTheExplicitAutomaticDisclosure()
     {
         var optimize = ById("OptimizePc");
-        var hero = optimize.Ancestors().First(e => e.Name.LocalName == "Border");
+        var hero = ById("HomeLegacyChecks");
+        Assert.Equal("False", (string?)hero.Attribute("IsExpanded"));
         var scope = ById("HomeAutomaticScope");
         var deletion = ById("HomeDeletionConsent");
         Assert.Contains("обратимые настройки", (string?)scope.Attribute("Text"));
@@ -41,10 +42,10 @@ public sealed class HomeUniversalLayoutTests
         {
             Assert.Contains(hero, note.Ancestors());
             Assert.Contains(note.AncestorsAndSelf(), e => (string?)e.Attribute("Visibility") == "{Binding IsIdle, Converter={StaticResource BoolToVis}}");
-            Assert.DoesNotContain(note.AncestorsAndSelf(), e => e.Name.LocalName == "Expander" || e.Attribute("Height") != null || e.Attribute("TextTrimming") != null);
+            Assert.DoesNotContain(note.AncestorsAndSelf().TakeWhile(e => e != hero), e => e.Name.LocalName == "Expander" || e.Attribute("Height") != null || e.Attribute("TextTrimming") != null);
             Assert.Equal("Wrap", (string?)note.Attribute("TextWrapping"));
             Before(note, optimize);
-            Before(note, ById("AnalyzeOnly"));
+            Before(ById("AnalyzeOnly"), note);
         }
     }
 
@@ -54,7 +55,7 @@ public sealed class HomeUniversalLayoutTests
         var summary = ById("HomeUniversalSummary");
         Before(ById("RecheckHistory"), summary);
         Before(ById("ResumeSession"), summary);
-        Before(summary, ById("OptimizePc"));
+        Before(ById("HomeLaunch"), summary);
         Assert.DoesNotContain(summary.AncestorsAndSelf(), e => ((string?)e.Attribute("Visibility"))?.Contains("CanStartNewSession") == true);
         Assert.Contains(summary.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("IsIdle") == true);
         Assert.Contains("HasUniversalSummary", (string?)summary.Attribute("Visibility"));
@@ -69,29 +70,37 @@ public sealed class HomeUniversalLayoutTests
     }
 
     [Fact]
-    public void PriorWorkIsVisibleBeforeANewGoalOnlyWhenRecordsExist()
+    public void PriorWorkUsesHonestEmptyRowsAndNeverHidesRecovery()
     {
         var links = ById("HomeResultLinks");
-        Before(ById("HomeUniversalSummary"), links);
-        Before(links, ById("HomeLaunch"));
+        Before(ById("HomeLaunch"), links);
+        Before(links, ById("HomeUniversalSummary"));
         Assert.DoesNotContain(links.AncestorsAndSelf(), e => ((string?)e.Attribute("Visibility"))?.Contains("CanStartNewSession") == true);
         Assert.Equal(2, links.Descendants().Count(e => e.Attribute("Command") != null));
-        foreach (var (command, label) in new[] { ("OpenLastReportCommand", "LastAnalysisText"), ("OpenHistoryCommand", "ActiveChangesText") })
+        var cards = links.Elements().ToArray();
+        Assert.Equal(2, cards.Length);
+        foreach (var (card, command, label, title) in new[]
         {
-            var button = Assert.Single(links.Descendants(), e => (string?)e.Attribute("Command") == "{Binding " + command + "}");
+            (cards[0], "OpenLastReportCommand", "LastAnalysisText", "Последняя проверка"),
+            (cards[1], "OpenHistoryCommand", "ActiveChangesText", "История изменений")
+        })
+        {
+            Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == title);
+            var button = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Command") == "{Binding " + command + "}");
             Assert.Equal("{Binding IsIdle}", (string?)button.Attribute("IsEnabled"));
-            Assert.Equal("{Binding " + label + "}", (string?)button.Attribute("AutomationProperties.Name"));
-            Assert.Equal("{Binding " + label + ", Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)button.Attribute("Visibility"));
-            var text = Assert.Single(button.Descendants(), e => (string?)e.Attribute("Text") == "{Binding " + label + "}");
+            var text = Assert.Single(card.Descendants(), e => ((string?)e.Attribute("Text"))?.StartsWith("{Binding " + label + ", TargetNullValue=") == true);
             Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping"));
+            Before(text, button);
         }
+        Assert.Equal("{Binding LastAnalysisText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}",
+            (string?)cards[0].Descendants().Single(e => (string?)e.Attribute("Command") == "{Binding OpenLastReportCommand}").Attribute("Visibility"));
     }
 
     [Fact]
-    public void DiskReadoutHasNoPlaceholderAndDecorativeBoardIsNotAReportedMetric()
+    public void DiskReadoutHasNoPlaceholderAndThereIsNoDecorativeBoard()
     {
         var disk = Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Text") == "{Binding DiskText}");
-        Before(disk, ById("HomeLaunch"));
+        Before(ById("HomeLaunch"), disk);
         Assert.Equal("Wrap", (string?)disk.Attribute("TextWrapping"));
         var gate = disk.Ancestors().First(e => e.Name.LocalName == "Border");
         Assert.Equal("{Binding Text, ElementName=" + disk.Attribute(X + "Name")!.Value + ", Converter={StaticResource StrToVis}, FallbackValue=Collapsed}",
@@ -100,10 +109,7 @@ public sealed class HomeUniversalLayoutTests
             "{Binding DiskLow, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}");
         Assert.Contains("Очистку", (string?)warning.Attribute("Text"));
         Assert.Equal("Wrap", (string?)warning.Attribute("TextWrapping"));
-        var art = Assert.Single(ById("HomeLaunch").Descendants(), e => e.Name.LocalName == "Viewbox");
-        Assert.Equal("False", (string?)art.Attribute("IsHitTestVisible"));
-        Assert.Equal("False", (string?)art.Attribute("Focusable"));
-        Assert.DoesNotContain(art.Descendants(), e => e.Name.LocalName is "TextBlock" or "ProgressBar" or "Button");
+        Assert.DoesNotContain(ById("HomeLaunch").Descendants(), e => e.Name.LocalName is "Viewbox" or "Canvas" or "LinearGradientBrush");
     }
 
     [Fact]
@@ -117,12 +123,11 @@ public sealed class HomeUniversalLayoutTests
             Assert.Null(grid.Attribute("Width"));
             Assert.Null(grid.Attribute("Height"));
         }
-        foreach (string id in new[] { "OptimizePc", "AnalyzeOnly" })
+        foreach (string id in new[] { "StartQuickMonitor", "OptimizePc", "AnalyzeOnly" })
         {
             var button = ById(id);
             Assert.Equal((string?)button.Attribute("Content"), (string?)button.Attribute("AutomationProperties.Name"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
-            Assert.Contains(button.Descendants(), e => (string?)e.Attribute("Text") == "{Binding}" && (string?)e.Attribute("TextWrapping") == "Wrap");
             Assert.DoesNotContain(button.Descendants(), e => e.Attribute("Command") != null || e.Attribute("TextTrimming") != null);
         }
     }

@@ -182,6 +182,9 @@ public sealed class MemoryInfo
     public int? TotalSlots { get; set; }
     /// <summary>Предполагаемое число активных каналов, если удалось определить.</summary>
     public int? ChannelsPopulated { get; set; }
+    /// <summary>Read-only private resident/commit/browser evidence. Null for older snapshots.</summary>
+    public ProcessMemorySnapshot? ProcessMemory { get; set; }
+    /// <summary>Legacy shared-inclusive working-set observations. New collection does not generate arbitrary process names.</summary>
     public List<ProcessUsage> TopConsumers { get; set; } = new();
     /// <summary>Файл подкачки отключён полностью.</summary>
     public bool? PageFileDisabled { get; set; }

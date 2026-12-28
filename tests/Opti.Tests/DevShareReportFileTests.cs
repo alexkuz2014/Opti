@@ -156,12 +156,17 @@ public sealed class DevShareReportFileTests : IDisposable
     {
         var file = DevShareReportFile.Prepare(Report());
         File.WriteAllText(Folder, "owned by fixture user");
-        Assert.Equal(DevShareReportSaveStatus.InvalidDestination, file.SavePortableSnapshot(Exe).Status);
+        var collision = file.SavePortableSnapshot(Exe);
+        Assert.Equal(DevShareReportSaveStatus.InvalidDestination, collision.Status);
+        Assert.Equal(DevShareDestinationIssue.ReportFolderOccupied, collision.DestinationIssue);
         Assert.Equal("owned by fixture user", File.ReadAllText(Folder));
         Assert.False(DevShareReportFile.InspectPortableReportFolder(Exe).Available);
         File.Delete(Folder); // only our fixture resets its own synthetic input
         Directory.CreateDirectory(Snapshot(1));
-        Assert.Equal(DevShareReportSaveStatus.InvalidDestination, file.SavePortableSnapshot(Exe).Status);
+        var wrongSlot = file.SavePortableSnapshot(Exe);
+        Assert.Equal(DevShareReportSaveStatus.InvalidDestination, wrongSlot.Status);
+        Assert.Equal(DevShareDestinationIssue.ReservedSlotUnsafe, wrongSlot.DestinationIssue);
+        Assert.NotEqual(collision.SafeMessage, wrongSlot.SafeMessage);
         Assert.Equal(Snapshot(1), Assert.Single(Directory.GetFileSystemEntries(Folder)));
         Assert.Empty(Directory.GetFileSystemEntries(Snapshot(1)));
     }
@@ -175,7 +180,9 @@ public sealed class DevShareReportFileTests : IDisposable
         string protectedFile = Path.Combine(outside, "fixture.txt");
         File.WriteAllText(protectedFile, "unrelated fixture");
         Directory.CreateSymbolicLink(Folder, outside);
-        Assert.Equal(DevShareReportSaveStatus.InvalidDestination, file.SavePortableSnapshot(Exe).Status);
+        var linkedFolder = file.SavePortableSnapshot(Exe);
+        Assert.Equal(DevShareReportSaveStatus.InvalidDestination, linkedFolder.Status);
+        Assert.Equal(DevShareDestinationIssue.ReparseOrSpecialEntry, linkedFolder.DestinationIssue);
         Assert.False(DevShareReportFile.InspectPortableReportFolder(Exe).Available);
         Assert.Equal(protectedFile, Assert.Single(Directory.GetFileSystemEntries(outside)));
         Directory.Delete(Folder); // our own synthetic link only; not the linked directory contents
@@ -198,7 +205,141 @@ public sealed class DevShareReportFileTests : IDisposable
         var file = DevShareReportFile.Prepare(Report());
         var receipt = file.SavePortableSnapshot(Path.Combine(link, "Opti.Dev.exe"));
         Assert.Equal(DevShareReportSaveStatus.InvalidDestination, receipt.Status);
+        Assert.Equal(DevShareDestinationIssue.ReparseOrSpecialEntry, receipt.DestinationIssue);
         Assert.Equal(actualExe, Assert.Single(Directory.GetFileSystemEntries(actual)));
         Assert.Equal("fixture executable path only", File.ReadAllText(actualExe));
     }
+
+    [Fact]
+    public void Fixed_failure_categories_keep_path_shape_missing_executable_and_missing_parent_distinct()
+    {
+        var file = DevShareReportFile.Prepare(Report());
+        var missing = Path.Combine(_root.FullName, "missing.exe");
+        var missingParent = Path.Combine(_root.FullName, "unused-fixture-parent", "Opti.Dev.exe");
+        var relative = file.SavePortableSnapshot("Opti.Dev.exe");
+        var missingExe = file.SavePortableSnapshot(missing);
+        var missingDir = file.SavePortableSnapshot(missingParent);
+        Assert.Equal(DevShareDestinationIssue.UnsupportedExecutablePath, relative.DestinationIssue);
+        Assert.Equal(DevShareDestinationIssue.ExecutableMissing, missingExe.DestinationIssue);
+        Assert.Equal(DevShareDestinationIssue.AncestorMissingOrNotDirectory, missingDir.DestinationIssue);
+        foreach (var receipt in new[] { relative, missingExe, missingDir })
+        {
+            Assert.Equal(DevShareReportSaveStatus.InvalidDestination, receipt.Status);
+            Assert.Null(receipt.SnapshotFileName);
+            Assert.DoesNotContain(_root.FullName, receipt.SafeMessage);
+            Assert.Contains("Другая папка не используется", receipt.SafeMessage);
+        }
+        Assert.Equal(3, new[] { relative.SafeMessage, missingExe.SafeMessage, missingDir.SafeMessage }.Distinct().Count());
+        var inspect = DevShareReportFile.InspectPortableReportFolder(Exe);
+        Assert.False(inspect.Available);
+        Assert.Equal(DevShareDestinationIssue.ReportFolderMissing, inspect.DestinationIssue);
+        AssertRootUntouched(); // neither inspecting nor reporting a failed path creates a fallback
+    }
+
+    [Fact]
+    public async Task Ordinary_missing_report_folder_is_recreated_on_next_completion_no_reuse_of_moved_files()
+    {
+        var original = DevShareReportFile.Prepare(Report());
+        Assert.True(original.SavePortableSnapshot(Exe).Saved);
+        var moved = Path.Combine(_root.FullName, "operator-moved-fixture-reports");
+        Directory.Move(Folder, moved); // synthetic owner moving its own folder after publication
+        string old = Path.Combine(moved, "report-01.json");
+        var marker = Path.Combine(moved, "keep-fixture.txt");
+        File.WriteAllText(marker, Secret);
+        Assert.Equal(PreviewBytes(original), File.ReadAllBytes(old));
+        Assert.Equal(DevShareDestinationIssue.ReportFolderMissing, DevShareReportFile.InspectPortableReportFolder(Exe).DestinationIssue);
+        Assert.False(Directory.Exists(Folder)); // opening/inspecting never recreates
+        var next = DevShareReportFile.Prepare(DevShareReport.Build(null, DevShareBuildIdentity.Unknown, Created.AddMinutes(1)));
+        Assert.NotEqual(original.PreviewText, next.PreviewText);
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => next.SavePortableSnapshot(Exe))));
+        Assert.All(results, result => Assert.True(result.Saved, result.SafeMessage));
+        Assert.Equal(4, results.Select(r => r.SnapshotFileName).Distinct().Count());
+        Assert.Equal(4, Directory.GetFiles(Folder).Length);
+        Assert.All(Directory.GetFiles(Folder), path => Assert.Equal(PreviewBytes(next), File.ReadAllBytes(path)));
+        Assert.Equal(PreviewBytes(original), File.ReadAllBytes(old));
+        Assert.Equal(Secret, File.ReadAllText(marker));
+        Assert.Equal(2, Directory.GetFiles(moved).Length);
+        Directory.Delete(Folder, recursive: true); // synthetic owner removes its new temporary fixture folder
+        var recreated = next.SavePortableSnapshot(Exe);
+        Assert.True(recreated.Saved);
+        Assert.Equal("report-01.json", recreated.SnapshotFileName);
+        Assert.Equal(PreviewBytes(next), File.ReadAllBytes(Assert.Single(Directory.GetFiles(Folder))));
+        Assert.Equal(PreviewBytes(original), File.ReadAllBytes(old));
+    }
+
+    [Fact]
+    public void Report_folder_identity_is_relative_to_each_exact_ordinary_executable_not_a_previous_location()
+    {
+        var first = DevShareReportFile.Prepare(Report());
+        Assert.True(first.SavePortableSnapshot(Exe).Saved);
+        var other = Directory.CreateDirectory(Path.Combine(_root.FullName, "second-portable-fixture"));
+        var otherExe = Path.Combine(other.FullName, "Opti.Dev.exe");
+        File.WriteAllText(otherExe, "second text fixture only");
+        var second = DevShareReportFile.Prepare(DevShareReport.Build(null, DevShareBuildIdentity.Unknown, Created.AddMinutes(2)));
+        var saved = second.SavePortableSnapshot(otherExe);
+        Assert.True(saved.Saved, saved.SafeMessage);
+        Assert.Equal("report-01.json", saved.SnapshotFileName);
+        var secondFolder = Path.Combine(other.FullName, DevShareReportFile.PortableFolderName);
+        Assert.Equal(PreviewBytes(second), File.ReadAllBytes(Assert.Single(Directory.GetFiles(secondFolder))));
+        Assert.Equal(PreviewBytes(first), File.ReadAllBytes(Assert.Single(Directory.GetFiles(Folder))));
+        Assert.Equal(secondFolder, DevShareReportFile.InspectPortableReportFolder(otherExe).FolderPath);
+        Assert.Equal(Folder, DevShareReportFile.InspectPortableReportFolder(Exe).FolderPath);
+        Assert.Equal("second text fixture only", File.ReadAllText(otherExe));
+    }
+
+
+    [Fact]
+    public void Missing_folder_before_reservation_rechecks_exactly_once_and_missing_twice_does_not_loop()
+    {
+        // Receipt fixtures only. The existing actual temp-folder tests verify directory creation and
+        // immutable publication; no race or hostile filesystem behavior is reproduced here.
+        var missing = new DevShareReportSaveResult(DevShareReportSaveStatus.InvalidDestination)
+            { DestinationIssue = DevShareDestinationIssue.ReportFolderMissing };
+        int calls = 0;
+        var firstThenSaved = DevShareReportFile.RetryMissingFolderOnce(() => ++calls == 1 ? missing
+            : new DevShareReportSaveResult(DevShareReportSaveStatus.Saved, 1), CancellationToken.None);
+        Assert.Equal(2, calls);
+        Assert.True(firstThenSaved.Saved);
+        calls = 0;
+        var twiceMissing = DevShareReportFile.RetryMissingFolderOnce(() => { calls++; return missing; }, CancellationToken.None);
+        Assert.Equal(2, calls);
+        Assert.Same(missing, twiceMissing);
+    }
+
+    [Theory]
+    [InlineData(DevShareReportSaveStatus.Incomplete, DevShareDestinationIssue.ReportFolderMissing)]
+    [InlineData(DevShareReportSaveStatus.Failed, DevShareDestinationIssue.ReportFolderMissing)]
+    [InlineData(DevShareReportSaveStatus.InvalidDestination, DevShareDestinationIssue.ReparseOrSpecialEntry)]
+    [InlineData(DevShareReportSaveStatus.InvalidDestination, DevShareDestinationIssue.ReportFolderOccupied)]
+    [InlineData(DevShareReportSaveStatus.InvalidDestination, DevShareDestinationIssue.ReservedSlotUnsafe)]
+    [InlineData(DevShareReportSaveStatus.InvalidDestination, DevShareDestinationIssue.AccessDenied)]
+    [InlineData(DevShareReportSaveStatus.InvalidDestination, DevShareDestinationIssue.IoFailure)]
+    [InlineData(DevShareReportSaveStatus.CapacityReached, null)]
+    [InlineData(DevShareReportSaveStatus.Cancelled, null)]
+    [InlineData(DevShareReportSaveStatus.Saved, null)]
+    public void No_retry_when_reservation_might_have_occurred_or_other_issue_reported(DevShareReportSaveStatus status,
+        DevShareDestinationIssue? issue)
+    {
+        var first = new DevShareReportSaveResult(status) { DestinationIssue = issue };
+        int calls = 0;
+        var receipt = DevShareReportFile.RetryMissingFolderOnce(() => { calls++; return first; }, CancellationToken.None);
+        Assert.Equal(1, calls);
+        Assert.Same(first, receipt);
+    }
+
+    [Fact]
+    public void Cancellation_prevents_even_the_single_missing_folder_retry()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var first = new DevShareReportSaveResult(DevShareReportSaveStatus.InvalidDestination)
+            { DestinationIssue = DevShareDestinationIssue.ReportFolderMissing };
+        int calls = 0;
+        var result = DevShareReportFile.RetryMissingFolderOnce(() => { calls++; cancellation.Cancel(); return first; }, cancellation.Token);
+        Assert.Equal(1, calls);
+        Assert.Same(first, result);
+        var alreadyCancelled = DevShareReportFile.RetryMissingFolderOnce(() => { calls++; return first; }, cancellation.Token);
+        Assert.Equal(1, calls);
+        Assert.Equal(DevShareReportSaveStatus.Cancelled, alreadyCancelled.Status);
+    }
+
 }

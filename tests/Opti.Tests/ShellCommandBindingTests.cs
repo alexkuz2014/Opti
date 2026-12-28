@@ -54,9 +54,18 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
         }
         else if (chain.Any(e => e.Name == Wpf + "DataTemplate")) return null; // item, not the page
 
-        var property = model.GetProperty(path, BindingFlags.Instance | BindingFlags.Public);
-        return property?.GetMethod is { IsPublic: true } && property.GetIndexParameters().Length == 0 &&
-            typeof(ICommand).IsAssignableFrom(property.PropertyType) ? path : null;
+        // Walk the exact view-model chain, including nested monitoring commands.
+        // Do not invoke getters or accept an unverified prefix/suffix.
+        var current = model;
+        foreach (var segment in path.Split('.'))
+        {
+            if (string.IsNullOrEmpty(segment)) return null;
+            var property = current.GetProperty(segment, BindingFlags.Instance | BindingFlags.Public);
+            if (property?.GetMethod is not { IsPublic: true, IsStatic: false } ||
+                property.GetIndexParameters().Length != 0) return null;
+            current = property.PropertyType;
+        }
+        return typeof(ICommand).IsAssignableFrom(current) ? path : null;
     }
 
     [Fact]
@@ -104,6 +113,19 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             files.Order());
         output.WriteLine($"Shell + {files.Count} pages: {actions.Count} bindings, {actions.Count(a => a.Nested)} in templates, " +
             $"{actions.DistinctBy(a => (a.Model, a.Name)).Count()} compiled commands.");
+    }
+
+    [Theory]
+    [InlineData("{Binding Main.MainNotAPropertyCommand}", false)]
+    [InlineData("{Binding Main..NavigateToCommand}", false)]
+    [InlineData("{Binding Main.NavigateToCommand.Bad}", false)]
+    [InlineData("{Binding Main.NavigateToCommand}", true)]
+    [InlineData("{Binding Main.Home}", false)]
+    public void ValidatesEveryNestedPropertyBeforeFinalCommand(string binding, bool expected)
+    {
+        var button = new XElement(Wpf + "Button", new XAttribute("Command", binding));
+        _ = new XElement(Wpf + "UserControl", button);
+        Assert.Equal(expected, Resolve(button, typeof(HomeViewModel)) is not null);
     }
 
     [Theory]

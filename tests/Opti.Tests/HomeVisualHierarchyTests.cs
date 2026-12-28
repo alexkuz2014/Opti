@@ -23,7 +23,7 @@ public sealed class HomeVisualHierarchyTests
     private static XElement Style(string key) =>
         Assert.Single(Resources.Descendants(), e => (string?)e.Attribute(X + "Key") == key);
 
-    private static XElement By(XElement view, string property, string value) =>
+    private static XElement By(XElement view, XName property, string value) =>
         Assert.Single(view.Descendants(), e => (string?)e.Attribute(property) == value);
 
     [Fact]
@@ -43,49 +43,48 @@ public sealed class HomeVisualHierarchyTests
                 or "AutomationProperties.HeadingLevel" or "TextWrapping");
         }
 
-        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Home, "Text", "Оптимизация ПК").Attribute("Style"));
+        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Home, "Text", "Сделаем ПК быстрее?").Attribute("Style"));
         Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Analysis, "Text", "Результаты анализа").Attribute("Style"));
         Assert.Equal("{StaticResource WorkspaceCardTitle}", (string?)By(Analysis, "Text", "Снимок ПК и цель отчёта").Attribute("Style"));
     }
 
     [Fact]
-    public void LaunchHeadingGetsTheWideColumnAndOrnamentCannotBecomeAnAction()
+    public void ColdHomeHasOneSolidReadOnlyPrimaryAndNoDecorativeHero()
     {
         var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
-        var heading = By(launch, "Text", "{Binding GoalText}");
-        var art = Assert.Single(launch.Descendants(), e => e.Name.LocalName == "Viewbox");
-        var grid = art.Parent!;
-        var columns = Assert.Single(grid.Elements(), e => e.Name.LocalName == "Grid.ColumnDefinitions");
-        Assert.Equal(new[] { "4*", "*" }, columns.Elements().Select(c => (string?)c.Attribute("Width")));
-        Assert.Contains(grid, heading.Ancestors());
-        Assert.Null(art.Attribute("Width"));
-        Assert.Equal("DownOnly", (string?)art.Attribute("StretchDirection"));
-        Assert.Equal("1", (string?)art.Attribute("Grid.Column"));
-        Assert.Equal("False", (string?)art.Attribute("IsHitTestVisible"));
-        Assert.Equal("False", (string?)art.Attribute("Focusable"));
-        Assert.DoesNotContain(art.Descendants(), e => e.Attribute("Command") is not null || e.Attribute("Text") is not null);
-        Assert.Equal("Wrap", (string?)heading.Attribute("TextWrapping"));
-        Assert.Equal("Polite", (string?)heading.Attribute("AutomationProperties.LiveSetting"));
+        var primary = By(launch, "AutomationProperties.AutomationId", "StartQuickMonitor");
+        Assert.Equal("Ускорить", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding Main.QuickMonitor.StartQuickCommand}", (string?)primary.Attribute("Command"));
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)primary.Attribute("Style"));
+        Assert.Equal("48", (string?)primary.Attribute("MinHeight"));
+        Assert.DoesNotContain(launch.Descendants(), e => e.Name.LocalName is "Canvas" or "Viewbox" or "LinearGradientBrush");
+        Assert.Contains("Ничего не меняем без подтверждения", (string?)By(launch, "AutomationProperties.AutomationId", "QuickMonitorScope").Attribute("Text"));
+        var style = By(Home, X + "Key", "HomePrimaryButton");
+        Assert.Contains(style.Elements(), e => (string?)e.Attribute("Property") == "Background" &&
+            ((string?)e.Attribute("Value"))?.Contains("SystemColors.HighlightBrushKey") == true);
+        Assert.Contains(style.Elements(), e => (string?)e.Attribute("Property") == "Foreground" &&
+            ((string?)e.Attribute("Value"))?.Contains("SystemColors.HighlightTextBrushKey") == true);
     }
 
     [Fact]
-    public void BothLaunchChoicesCanWrapAsWholeEqualGroupsWithoutMovingTheirConsent()
+    public void StaticInspectionAndAutomaticActionAreSeparateFromThePrimaryAndKeepConsent()
     {
-        var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
-        var apply = By(launch, "AutomationProperties.AutomationId", "OptimizePc");
-        var inspect = By(launch, "AutomationProperties.AutomationId", "AnalyzeOnly");
-        var parent = apply.Parent!.Parent!;
-        Assert.Same(parent, inspect.Parent!.Parent);
-        Assert.Equal("WrapPanel", parent.Name.LocalName);
-        Assert.Equal(apply.Parent!.Attribute("MinWidth")!.Value, inspect.Parent!.Attribute("MinWidth")!.Value);
-        Assert.Equal(apply.Attribute("MinHeight")!.Value, inspect.Attribute("MinHeight")!.Value);
+        var disclosure = By(Home, "AutomationProperties.AutomationId", "HomeLegacyChecks");
+        var apply = By(disclosure, "AutomationProperties.AutomationId", "OptimizePc");
+        var inspect = By(Home, "AutomationProperties.AutomationId", "AnalyzeOnly");
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        Assert.Equal("{Binding AnalyzeCommand}", (string?)inspect.Attribute("Command"));
+        Assert.Equal("{Binding MaximumCommand}", (string?)apply.Attribute("Command"));
+        Assert.DoesNotContain(inspect.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Null(apply.Attribute("Style"));
+        Assert.Equal("{StaticResource LinkButton}", (string?)inspect.Attribute("Style"));
         foreach (var button in new[] { apply, inspect })
         {
-            Assert.Null(button.Parent!.Attribute("Width"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
             Assert.Null(button.Attribute("IsDefault"));
         }
-        var consent = By(launch, "AutomationProperties.AutomationId", "HomeDeletionConsent");
-        Assert.True(XNode.DocumentOrderComparer.Compare(consent, parent) < 0);
+        var consent = By(disclosure, "AutomationProperties.AutomationId", "HomeDeletionConsent");
+        Assert.True(XNode.DocumentOrderComparer.Compare(consent, apply) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(inspect, consent) < 0);
     }
 }

@@ -115,7 +115,7 @@ public sealed class StuttometerSessionImportTests
         Assert.True(stream.CanRead);
         using var output = JsonDocument.Parse(JsonSerializer.Serialize(result));
         var summary = output.RootElement.GetProperty("Summary");
-        Assert.Equal(new[] { "DetailCount", "ExportedUtc", "FramesPerSecond", "IsPartial", "SchemaVersion", "SummaryCount", "ToolVersion" },
+        Assert.Equal(new[] { "DetailCount", "ExportedUtc", "FramesPerSecond", "IsPartial", "ReportedBenchmark", "SchemaVersion", "SummaryCount", "ToolVersion" },
             summary.EnumerateObject().Select(x => x.Name).Order(StringComparer.Ordinal));
         string returned = output.RootElement.GetRawText();
         foreach (var forbidden in new[] { privateMarker, "fixture-host", "fixture-only", "fixture-sid", "проверка" })
@@ -156,10 +156,16 @@ public sealed class StuttometerSessionImportTests
         var summary = Assert.IsType<StuttometerImportSummary>(result.Summary);
         Assert.Equal(3, summary.DetailCount);
         Assert.Equal(7, summary.SummaryCount);
-        Assert.True(summary.IsPartial);
+        Assert.Null(summary.IsPartial);
         Assert.Equal("0.16.2", summary.ToolVersion);
         Assert.Equal(new DateTimeOffset(2031, 2, 3, 4, 5, 6, TimeSpan.Zero).AddTicks(1234567), summary.ExportedUtc);
         Assert.Null(summary.FramesPerSecond);
+        var benchmark = Assert.IsType<StuttometerReportedBenchmark>(summary.ReportedBenchmark);
+        Assert.Equal(StuttometerReportScope.SingleTargetReported, benchmark.TargetScope);
+        Assert.Equal(240L, benchmark.FrameCount);
+        Assert.Equal(4000.5, benchmark.FrameSeriesDurationMs);
+        Assert.Null(benchmark.Hypotheses);
+        Assert.Null(benchmark.Attributions);
     }
 
     [Theory]
@@ -178,7 +184,7 @@ public sealed class StuttometerSessionImportTests
     [InlineData(0, 0)]
     [InlineData(2, 2)]
     [InlineData(1_000_000_000, 3)]
-    public async Task CountBasedCoveragePreservesZeroAndDistinguishesPartialDetails(int total, int details)
+    public async Task IndependentCountsPreserveZeroAndNeverClaimCoverage(int total, int details)
     {
         var result = await Read("{\"session_schema\":1.1,\"benchmark_summary\":{\"schema_version\":\"1.5\",\"total_triggers\":" +
             total.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"total_frames\":0,\"target_pid\":0,\"duration_ms\":0},\"reports\":[" +
@@ -186,7 +192,7 @@ public sealed class StuttometerSessionImportTests
         Assert.Equal(StuttometerImportStatus.Success, result.Status);
         Assert.Equal((long)total, result.Summary!.SummaryCount);
         Assert.Equal(details, result.Summary.DetailCount);
-        Assert.Equal(total > details, result.Summary.IsPartial);
+        Assert.Null(result.Summary.IsPartial);
         Assert.Null(result.Summary.FramesPerSecond);
     }
 
@@ -267,11 +273,115 @@ public sealed class StuttometerSessionImportTests
         Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.InvalidShape), result);
     }
 
-    [Fact]
-    public async Task DeclaredKnownTotalCannotBeLessThanRepresentedDetailCount()
+    [Theory]
+    // Independent synthetic populations: audio accounts for the numerical difference in one case;
+    // target/context filtering can make the populations differ even when audio is absent or not equal.
+    [InlineData(12, 9, 3)]
+    [InlineData(14, 9, 2)]
+    [InlineData(4, 0, 0)]
+    [InlineData(9, 9, 2)]
+    public async Task MoreOrEqualExportedObjectsThanBenchmarkTriggersIsNotInvalidOrComplete(int details, int triggers, int audio)
     {
-        var result = await Read("""{"session_schema":"1.1","benchmark_summary":{"schema_version":"1.5","total_triggers":1},"reports":[{},{}]}""");
-        Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.InvalidShape), result);
+        var result = await Read("{\"session_schema\":\"1.1\",\"benchmark_summary\":{\"schema_version\":\"1.5\",\"total_triggers\":" +
+            triggers + ",\"audio_glitches_detected\":" + audio + ",\"total_frames\":0,\"duration_ms\":0,\"target_pid\":0},\"reports\":[" +
+            string.Join(',', Enumerable.Repeat("{}", details)) + "]}");
+        Assert.Equal(StuttometerImportStatus.Success, result.Status);
+        Assert.Equal(details, result.Summary!.DetailCount);
+        Assert.Equal((long)triggers, result.Summary.SummaryCount);
+        Assert.Equal((long)audio, result.Summary.ReportedBenchmark!.AudioGlitchCount);
+        Assert.Null(result.Summary.IsPartial);
+        Assert.Null(result.Summary.FramesPerSecond);
+        Assert.Null(result.Summary.ReportedBenchmark.FrameSeriesDurationMs);
+    }
+
+    [Fact]
+    public async Task ReportedCategoriesAndScopeRemainSeparateFromEvidenceAndPrivateFields()
+    {
+        const string input = """
+            {"session_schema":"1.1","reports":[{"diagnoses":[{"hypothesis":"gpu_pipeline_stall","count":9999}]}],
+             "benchmark_summary":{"culprits":[
+               {"hypothesis":"gpu_pipeline_stall","count":8,"top_driver":"private-driver-name","avg_confidence_pct":99,
+                 "nested":{"hypothesis":"disk_io_stall","count":9999}},
+               {"hypothesis":"virtual_memory_allocation_stall","count":2},
+               {"hypothesis":"private-unknown-label","count":1},
+               {"hypothesis":"Other","count":1}],
+               "tag_stats":[{"tag":"GAME_ENGINE","count":9},{"tag":"EXTERNAL_CONTENTION","count":2}],
+               "target_process":"private-process-name","target_pid":0,"total_frames":0,"duration_ms":0,
+               "audio_glitches_detected":3,"judder_episodes":1,"total_triggers":12,"schema_version":"1.5"}}
+            """;
+        using var stream = new FragmentedStream(Encoding.UTF8.GetBytes(input), 5);
+        var result = await StuttometerSessionImport.ReadAsync(stream);
+        Assert.Equal(StuttometerImportStatus.Success, result.Status);
+        Assert.Equal(1, result.Summary!.DetailCount);
+        Assert.Equal(12L, result.Summary.SummaryCount);
+        Assert.Null(result.Summary.FramesPerSecond);
+        var b = Assert.IsType<StuttometerReportedBenchmark>(result.Summary.ReportedBenchmark);
+        Assert.Equal(StuttometerReportScope.NoFixedTarget, b.TargetScope);
+        Assert.Equal(0L, b.FrameCount);
+        Assert.Null(b.FrameSeriesDurationMs);
+        Assert.Equal(3L, b.AudioGlitchCount);
+        Assert.Equal(1L, b.JudderEpisodeCount);
+        Assert.Equal(StuttometerReportedCountsStatus.Reported, b.Hypotheses!.Status);
+        Assert.Equal(1, b.Hypotheses.OmittedUnknownRows);
+        Assert.Equal(new[] {
+            new StuttometerReportedCategoryCount(StuttometerReportedCategory.GpuPipelineStall, 8),
+            new StuttometerReportedCategoryCount(StuttometerReportedCategory.VirtualMemoryAllocationStall, 2),
+            new StuttometerReportedCategoryCount(StuttometerReportedCategory.OtherHypothesis, 1),
+        }, b.Hypotheses.Rows);
+        Assert.Equal(new[] {
+            new StuttometerReportedCategoryCount(StuttometerReportedCategory.GameEngine, 9),
+            new StuttometerReportedCategoryCount(StuttometerReportedCategory.ExternalContention, 2),
+        }, b.Attributions!.Rows);
+        string published = JsonSerializer.Serialize(result);
+        foreach (string forbidden in new[] { "private-", "target_pid", "target_process", "driver", "confidence", "9999" })
+            Assert.DoesNotContain(forbidden, published, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall","count":1},{"hypothesis":"gpu_pipeline_stall","count":1}]""")]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall","count":11}]""")]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall","count":1,"count":2}]""")]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall"}]""")]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall","count":-1}]""")]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall","count":"1"}]""")]
+    [InlineData("""[{"hypothesis":3,"count":1}]""")]
+    [InlineData("""[{"hypothesis":"gpu_pipeline_stall","count":5},{"hypothesis":"private-unknown","count":7}]""")]
+    [InlineData("""[[]]""")]
+    [InlineData("""{}""")]
+    public async Task InvalidOrContradictoryReportedCategoryTableDoesNotPublishPrefix(string table)
+    {
+        var result = await Read("{\"session_schema\":1.1,\"reports\":[],\"benchmark_summary\":{\"schema_version\":\"1.5\",\"total_triggers\":10,\"culprits\":" + table + "}}");
+        Assert.Equal(StuttometerImportStatus.Success, result.Status);
+        var counts = result.Summary!.ReportedBenchmark!.Hypotheses!;
+        Assert.Equal(StuttometerReportedCountsStatus.MalformedOrOverLimit, counts.Status);
+        Assert.Null(counts.Rows);
+        Assert.Null(counts.OmittedUnknownRows);
+        Assert.Null(result.Summary.FramesPerSecond);
+    }
+
+    [Fact]
+    public async Task CategoryRowBoundIncludesUnknownLabelsWithoutRetainingThem()
+    {
+        var row = """{"hypothesis":"private-unmapped","count":0}""";
+        string table = "[" + string.Join(',', Enumerable.Repeat(row, StuttometerSessionImport.MaximumClassificationRows + 1)) + "]";
+        var result = await Read("{\"session_schema\":1.1,\"reports\":[],\"benchmark_summary\":{\"schema_version\":\"1.5\",\"total_triggers\":0,\"culprits\":" + table + "}}");
+        Assert.Equal(StuttometerImportStatus.Success, result.Status);
+        Assert.Equal(StuttometerReportedCountsStatus.MalformedOrOverLimit, result.Summary!.ReportedBenchmark!.Hypotheses!.Status);
+        Assert.DoesNotContain("private-unmapped", JsonSerializer.Serialize(result));
+    }
+
+    [Fact]
+    public async Task UnconfirmedBenchmarkVersionDoesNotPromoteScopeOrCategoryRows()
+    {
+        var result = await Read("""
+            {"session_schema":"1.1","reports":[{}],"benchmark_summary":{"schema_version":"1.6",
+              "target_pid":42,"total_frames":20,"duration_ms":50,"total_triggers":3,
+              "culprits":[{"hypothesis":"gpu_pipeline_stall","count":3}]}}
+            """);
+        Assert.Equal(StuttometerImportStatus.Success, result.Status);
+        Assert.Null(result.Summary!.ReportedBenchmark);
+        Assert.Null(result.Summary.FramesPerSecond);
+        Assert.Null(result.Summary.SummaryCount);
     }
 
     [Fact]
@@ -298,29 +408,39 @@ public sealed class StuttometerSessionImportTests
     public async Task ByteLimitAppliesToStreamingInputWithoutLengthAfterValidPrefix()
     {
         byte[] prefix = "{\"session_schema\":1.1,\"reports\":[]}"u8.ToArray();
-        byte[] bytes = new byte[StuttometerSessionImport.MaximumBytes + 30];
-        Array.Fill(bytes, (byte)' ');
-        prefix.CopyTo(bytes, 0);
-        using var stream = new FragmentedStream(bytes, 5431);
+        using var stream = new GeneratedStream(prefix, " "u8.ToArray(),
+            StuttometerSessionImport.MaximumBytes + 30L - prefix.Length, [], false, 5431);
         var result = await StuttometerSessionImport.ReadAsync(stream);
 
         Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.TooLarge), result);
-        Assert.Equal(StuttometerSessionImport.MaximumBytes + 1, stream.BytesRead);
+        Assert.Equal(StuttometerSessionImport.MaximumBytes + 1L, stream.BytesRead);
     }
 
     [Fact]
     public async Task ExactFileLimitAndCurrentPositionAreAcceptedWhenJsonIsComplete()
     {
-        using var stream = new MemoryStream(StuttometerSessionImport.MaximumBytes + 7);
-        stream.Write("offset:"u8);
-        stream.Write("{\"session_schema\":1.1,\"reports\":[]}"u8);
-        byte[] tail = new byte[checked(StuttometerSessionImport.MaximumBytes + 7 - (int)stream.Position)];
-        Array.Fill(tail, (byte)' ');
-        stream.Write(tail);
+        byte[] prefix = "offset:{\"session_schema\":1.1,\"reports\":[]}"u8.ToArray();
+        using var stream = new GeneratedStream(prefix, " "u8.ToArray(),
+            StuttometerSessionImport.MaximumBytes + 7L - prefix.Length, [], true, 16 * 1024);
         stream.Position = 7;
-        var result = await StuttometerSessionImport.ReadAsync(stream);
+        var progress = new List<StuttometerImportProgress>();
+        var result = await StuttometerSessionImport.ReadAsync(stream, new InlineProgress(progress.Add), CancellationToken.None);
         Assert.Equal(StuttometerImportStatus.Success, result.Status);
         Assert.Equal(stream.Length, stream.Position);
+        Assert.Equal(new StuttometerImportProgress(0, StuttometerSessionImport.MaximumBytes), progress[0]);
+        Assert.Equal(new StuttometerImportProgress(StuttometerSessionImport.MaximumBytes, StuttometerSessionImport.MaximumBytes), progress[^1]);
+        Assert.InRange(progress.Count, 2, 65);
+        Assert.All(progress.Zip(progress.Skip(1)), pair => Assert.True(pair.First.BytesRead < pair.Second.BytesRead));
+    }
+
+    [Fact]
+    public async Task SeekableFileOverLimitIsRejectedBeforeReadingAnyBytes()
+    {
+        byte[] prefix = "{\"session_schema\":1.1,\"reports\":[]}"u8.ToArray();
+        using var input = new GeneratedStream(prefix, " "u8.ToArray(),
+            StuttometerSessionImport.MaximumBytes + 1L - prefix.Length, [], true, 4096);
+        Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.TooLarge), await StuttometerSessionImport.ReadAsync(input));
+        Assert.Equal(0L, input.BytesRead);
     }
 
     [Fact]
@@ -328,7 +448,116 @@ public sealed class StuttometerSessionImportTests
     {
         var result = await Read("{\"session_schema\":1.1,\"reports\":[],\"fixture\":\"" +
             new string('x', StuttometerSessionImport.MaximumTokenBufferBytes + 1) + "\"}");
-        Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.TooLarge), result);
+        Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.TokenTooLarge), result);
+    }
+
+    [Fact]
+    public async Task GlobalTokenBudgetAppliesToIgnoredJsonWithoutPublishingPartialSummary()
+    {
+        using var input = new GeneratedStream("{\"session_schema\":1.1,\"reports\":[],\"fixture\":["u8.ToArray(),
+            "0,"u8.ToArray(), StuttometerSessionImport.MaximumTokens, "0]}"u8.ToArray(), false, 16384);
+        var result = await StuttometerSessionImport.ReadAsync(input);
+        Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.TooManyTokens), result);
+        Assert.True(input.BytesRead < StuttometerSessionImport.MaximumBytes);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task ChangedSeekableSourceRejectsEvenOtherwiseCompleteJson(int delta)
+    {
+        byte[] prefix = "{\"session_schema\":1.1,\"reports\":[]}"u8.ToArray();
+        using var input = new GeneratedStream(prefix, " "u8.ToArray(), 1024, [], true, 4096);
+        input.AfterRead = (source, bytes) =>
+        {
+            if (bytes == 0) source.ReportedLength += delta;
+        };
+        var result = await StuttometerSessionImport.ReadAsync(input);
+        Assert.Equal(new StuttometerImportResult(StuttometerImportStatus.SourceChanged), result);
+    }
+
+    [Fact]
+    public async Task BoundedProgressCanCancelAStreamingReadWithoutPublishingPrefix()
+    {
+        byte[] prefix = "{\"session_schema\":1.1,\"reports\":[]}"u8.ToArray();
+        using var input = new GeneratedStream(prefix, " "u8.ToArray(), 12 * 1024 * 1024, [], false, 4096);
+        using var cancel = new CancellationTokenSource();
+        var reports = new List<StuttometerImportProgress>();
+        var progress = new InlineProgress(p =>
+        {
+            reports.Add(p);
+            if (p.BytesRead >= 1024 * 1024) cancel.Cancel();
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => StuttometerSessionImport.ReadAsync(input, progress, cancel.Token));
+        Assert.All(reports, p => Assert.Null(p.TotalBytes));
+        Assert.InRange(input.BytesRead, 1024 * 1024L, 1024 * 1024L + 4096);
+        Assert.True(input.CanRead);
+    }
+
+    // Repeat an explicitly synthetic byte pattern on demand. The 64 MiB boundary tests
+    // do not allocate another 64 MiB array/MemoryStream or depend on the input filesystem.
+    private sealed class InlineProgress(Action<StuttometerImportProgress> report) : IProgress<StuttometerImportProgress>
+    {
+        public void Report(StuttometerImportProgress value) => report(value);
+    }
+
+    private sealed class GeneratedStream(byte[] prefix, byte[] pattern, long repeats, byte[] suffix, bool seekable, int maximumChunk) : Stream
+    {
+        private readonly long _dataLength = prefix.Length + pattern.Length * repeats + suffix.Length;
+        private long _position;
+        public long ReportedLength { get; set; } = prefix.Length + pattern.Length * repeats + suffix.Length;
+        public long BytesRead { get; private set; }
+        public Action<GeneratedStream, int>? AfterRead { get; set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => seekable;
+        public override bool CanWrite => false;
+        public override long Length => seekable ? ReportedLength : throw new NotSupportedException();
+        public override long Position
+        {
+            get => seekable ? _position : throw new NotSupportedException();
+            set { if (!seekable || value < 0 || value > _dataLength) throw new NotSupportedException(); _position = value; }
+        }
+        public override int Read(byte[] buffer, int offset, int count) => Fill(buffer.AsSpan(offset, count));
+        private int Fill(Span<byte> buffer)
+        {
+            int take = (int)Math.Min(Math.Min(buffer.Length, maximumChunk), _dataLength - _position);
+            int i = 0;
+            while (i < take)
+            {
+                if (_position < prefix.Length)
+                {
+                    int n = (int)Math.Min(take - i, prefix.Length - _position);
+                    prefix.AsSpan((int)_position, n).CopyTo(buffer[i..]); i += n; _position += n; continue;
+                }
+                long relative = _position - prefix.Length, patternSize = pattern.Length * repeats;
+                if (relative < patternSize)
+                {
+                    int n = (int)Math.Min(take - i, patternSize - relative);
+                    if (pattern.Length == 1) buffer.Slice(i, n).Fill(pattern[0]);
+                    else for (int j = 0; j < n; j++) buffer[i + j] = pattern[(int)((relative + j) % pattern.Length)];
+                    i += n; _position += n; continue;
+                }
+                int tail = (int)Math.Min(take - i, _dataLength - _position);
+                suffix.AsSpan((int)(relative - patternSize), tail).CopyTo(buffer[i..]);
+                i += tail; _position += tail;
+            }
+            BytesRead += take;
+            AfterRead?.Invoke(this, take);
+            return take;
+        }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(Fill(buffer.Span));
+        }
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            Position = origin switch { SeekOrigin.Begin => offset, SeekOrigin.Current => _position + offset, SeekOrigin.End => _dataLength + offset, _ => throw new ArgumentOutOfRangeException(nameof(origin)) };
+            return _position;
+        }
+        public override void Flush() => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [Fact]

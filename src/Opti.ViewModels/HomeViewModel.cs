@@ -69,7 +69,7 @@ public sealed partial class HomeViewModel : PageViewModel
     /// <summary>Не показываем путь или содержимое повреждённой записи даже после закрытия уведомления.</summary>
     public void ReportHistoryIssue() => HistoryIssue =
         "Не удалось проверить все сохранённые сессии. Проверьте, не открыта ли другая копия Opti. " +
-        "Оптимизация приостановлена." + (CanStartNewSession ? " «Только проверить» покажет отчёт без сохранения." : "");
+        "Оптимизация приостановлена." + (CanStartNewSession ? " «Проверить настройки» покажет отчёт без сохранения." : "");
 
     // Не открываем временные файлы и не перечитываем всю историю при каждом показе главной.
     private void CheckPendingHistory()
@@ -405,7 +405,14 @@ public sealed partial class HomeViewModel : PageViewModel
     }
 
     // Новая сессия не должна подменять ту, которая продолжится после входа в Windows.
-    private bool CanAnalyze() => IsIdle && !Main.History.IsBusy && !BlocksNewSession(NextFor(Main.Session));
+    private bool CanAnalyzeCore() => IsIdle && !Main.History.IsBusy && !BlocksNewSession(NextFor(Main.Session));
+    private bool CanAnalyze() => CanAnalyzeCore() && !Main.QuickMonitor.IsRunning;
+    internal void OnMonitoringChanged()
+    {
+        AnalyzeCommand.NotifyCanExecuteChanged();
+        OptimizeCommand.NotifyCanExecuteChanged();
+        MaximumCommand.NotifyCanExecuteChanged();
+    }
     private bool CanOptimize() => CanAnalyze() && HistoryIssue is null;
 
     [RelayCommand(CanExecute = nameof(CanAnalyze))]
@@ -418,6 +425,39 @@ public sealed partial class HomeViewModel : PageViewModel
     /// <summary>«Оптимизировать ПК»: анализ, тест, рекомендованные исправления и обратимые настройки, повторный тест.</summary>
     [RelayCommand(CanExecute = nameof(CanOptimize))]
     private Task MaximumAsync() => RunAsync(HomeAction.Maximum);
+
+    /// <summary>One read-only follow-up on the original Home context. No active probes, measures or changes.
+    /// A navigation/session change or pending recovery makes it ineligible, leaving the independent observation intact.</summary>
+    internal async Task<(TuneSession Session, Opti.Analysis.AnalysisResult Analysis)?> ReadMonitoringPlanAsync(TuneSession? expectedOwner, CancellationToken token)
+    {
+        if (!Main.CanPrepareMonitoringPlan(expectedOwner) || !CanAnalyzeCore()) return null;
+        CheckPendingHistory();
+        if (HistoryIssue is not null || token.IsCancellationRequested) return null;
+        var goal = Main.SelectedGoal;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _cts = cts;
+        IsAnalyzing = true;
+        try
+        {
+            var progress = new Progress<string>(_ => { }); // Status is owned by the shared monitor, not raw collector text.
+            var result = await Main.Services.AnalyzeForMonitoringAsync(progress, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (result is null || Main.CurrentPage != this || !ReferenceEquals(Main.Session, expectedOwner) ||
+                BlocksNewSession(NextFor(expectedOwner)) || Main.History.IsBusy) return null;
+            CheckPendingHistory();
+            if (HistoryIssue is not null) return null;
+            cts.Token.ThrowIfCancellationRequested();
+            var session = Main.Services.Workflow.StartSession(result, goal);
+            _checkedSession = session;
+            Main.Session = session;
+            Main.Analysis.Load(session, result.Timings.Select(t => t.Error is null ? null : $"{t.Name}: {t.Error}").OfType<string>().ToList());
+            // A compound monitor publishes exactly one terminal DEV snapshot with this accepted analysis.
+            return (session, result);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { return null; }
+        catch (Exception) { return null; } // the passive result remains usable, no raw error forwarded
+        finally { _cts = null; IsAnalyzing = false; }
+    }
 
     private async Task RunAsync(HomeAction action)
     {

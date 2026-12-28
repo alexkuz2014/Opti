@@ -5,6 +5,7 @@ using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow.Dev;
 using Opti.Workflow.Game;
+using Opti.Workflow.Monitoring;
 using Opti.Workflow.Stutter;
 
 namespace Opti.App.Services;
@@ -59,6 +60,12 @@ internal sealed class DevShareSession
 
     public void AnalysisCompleted(AnalysisResult result)
     {
+        AcceptAnalysisContext(result);
+        Publish(DevShareStage.AnalysisCompleted);
+    }
+
+    private void AcceptAnalysisContext(AnalysisResult result)
+    {
         _analysis = result;
         _collectedAt = result.Profile.CollectedAt.ToUniversalTime();
         // A new accepted analysis is a fresh context. Previous published snapshots stay unchanged.
@@ -67,7 +74,6 @@ internal sealed class DevShareSession
         _rollback = null;
         _demo = null;
         _observation = null;
-        Publish(DevShareStage.AnalysisCompleted);
     }
 
     public void MeasurementCompleted(IReadOnlyList<MeasurementRun> runs)
@@ -100,15 +106,29 @@ internal sealed class DevShareSession
         Publish(DevShareStage.SyntheticDemoCompleted);
     }
 
-    private void Publish(DevShareStage stage)
+    // Once after an ordinary terminal monitoring result and its optional accepted follow-up analysis.
+    // The compound operation adopts a fresh analysis context but never consumes a separate Analysis slot.
+    // With no accepted follow-up, publish the independently timed monitor only; other ordinary operations
+    // may still use the previously retained analysis context, but it does not describe this monitoring run.
+    public void MonitoringCompleted(MonitoringResult result, ReliabilityResult? reliability = null, AnalysisResult? analysis = null)
+    {
+        if (result is null || (result.AttemptedSamples <= 0 && analysis is null)) return;
+        if (analysis is not null) AcceptAnalysisContext(analysis);
+        Publish(DevShareStage.MonitoringCompleted, monitoring: result, reliability: reliability, includeContext: analysis is not null);
+    }
+
+    private void Publish(DevShareStage stage, MonitoringResult? monitoring = null, ReliabilityResult? reliability = null,
+        bool includeContext = true)
     {
         Saved = false;
         PreviewText = null;
         try
         {
-            var report = DevShareReport.Build(_analysis, _build, DateTimeOffset.UtcNow, _collectedAt,
-                stage: stage, measurements: _measurements, applyReport: _apply, rollbackReport: _rollback,
-                demo: _demo, observation: _observation);
+            var report = DevShareReport.Build(includeContext ? _analysis : null, _build, DateTimeOffset.UtcNow,
+                includeContext ? _collectedAt : null, stage: stage, measurements: includeContext ? _measurements : null,
+                applyReport: includeContext ? _apply : null, rollbackReport: includeContext ? _rollback : null,
+                demo: includeContext ? _demo : null, observation: includeContext ? _observation : null,
+                monitoring: monitoring, reliability: reliability);
             var prepared = DevShareReportFile.Prepare(report);
             if (prepared.IsReady) PreviewText = prepared.PreviewText;
             var result = prepared.SavePortableSnapshot(_executablePath);

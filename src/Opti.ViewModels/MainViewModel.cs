@@ -50,6 +50,7 @@ public sealed partial class MainViewModel : ObservableObject
         Game = new GameViewModel(this);
         Stutter = new StutterViewModel(this);
         Resources = new ResourcesViewModel(this);
+        QuickMonitor = new QuickMonitorViewModel(this);
         Nav = new ObservableCollection<NavItem>
         {
             // Значки — глифы шрифта Segoe Fluent Icons / Segoe MDL2 Assets
@@ -84,10 +85,18 @@ public sealed partial class MainViewModel : ObservableObject
     public GameViewModel Game { get; }
     public StutterViewModel Stutter { get; }
     public ResourcesViewModel Resources { get; }
+    public QuickMonitorViewModel QuickMonitor { get; }
+#if DEV
+    public bool ShowDeveloperTools => true;
+#else
+    public bool ShowDeveloperTools => false;
+#endif
     public CompareViewModel? Compare { get; private set; }
     public ObservableCollection<NavItem> Nav { get; }
     public IEnumerable<NavItem> NavTop => Nav.Where(n => !n.IsFooter);
     public IEnumerable<NavItem> NavBottom => Nav.Where(n => n.IsFooter);
+    public IEnumerable<NavItem> NavPrimary => Nav.Take(4);
+    public IEnumerable<NavItem> NavTools => Nav.Skip(4).Where(n => !n.IsFooter);
     public string WindowTitle => $"Opti {Services.AppVersion}";
 
     [ObservableProperty] private PageViewModel _currentPage;
@@ -112,6 +121,7 @@ public sealed partial class MainViewModel : ObservableObject
         Nav[3].IsEnabled = false;
         Nav[4].IsEnabled = value?.Profile is not null;
         Home.Refresh();
+        QuickMonitor.RefreshPlanState();
     }
 
     public void Navigate(PageViewModel page)
@@ -291,6 +301,12 @@ public sealed partial class MainViewModel : ObservableObject
             or ApplyViewModel { RollbackCommand.IsRunning: true }
             or CompareViewModel { RollbackSessionCommand.IsRunning: true }
             or CompareViewModel { RollbackFixCommand.IsRunning: true };
+
+    // Monitoring is passive and does not block navigation. Starting it during another Opti operation is refused.
+    internal bool CanBeginMonitoring() => !Home.IsAnalyzing && !IsOperationBusy;
+    internal bool CanPrepareMonitoringPlan(TuneSession? expectedOwner) => MainAtHome() && ReferenceEquals(Session, expectedOwner)
+        && !Home.IsAnalyzing && !IsOperationBusy;
+    private bool MainAtHome() => ReferenceEquals(CurrentPage, Home);
 
     private const string WaitingMessage = "Сначала перезагрузите компьютер или откатите изменения в «Истории».";
     private const string AbMeasurementMessage = "Сначала завершите A/B-замер или откатите изменения в «Истории».";

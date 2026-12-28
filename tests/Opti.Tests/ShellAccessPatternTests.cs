@@ -42,7 +42,7 @@ public sealed class ShellAccessPatternTests
             Assert.Equal("Continue", (string?)group.Attribute(tab));
             Assert.Equal("Ctrl+Tab", (string?)group.Attribute("AutomationProperties.AcceleratorKey"));
         });
-        Assert.Contains(groups[0].Descendants(), e => ((string?)e.Attribute("Text"))?.Contains("Ctrl+Tab") == true);
+        Assert.Contains("Ctrl+Tab", (string?)groups[0].Attribute("AutomationProperties.HelpText"));
         foreach (string binding in new[] { "UpdateMessage", "Toast" })
         {
             var banner = Assert.Single(shell.Descendants(), e => e.Name.LocalName == "Border" &&

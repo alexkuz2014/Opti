@@ -19,6 +19,10 @@ public sealed class BackgroundCollector(
         folder => Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify),
         Directory.EnumerateFiles, Process.GetProcesses) { }
 
+    /// <summary>Automatic monitoring follow-up: local registry/process metadata, no redirected startup directories.</summary>
+    [SupportedOSPlatform("windows")]
+    public static BackgroundCollector CreateMonitoringOnly() => new(WindowsValues, _ => "", _ => Array.Empty<string>(), Process.GetProcesses);
+
     public string Name => "Фоновые программы";
 
     private const string Explorer = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";

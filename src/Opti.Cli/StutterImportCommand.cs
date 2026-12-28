@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Opti.Workflow.Stutter;
 
 namespace Opti.Cli;
@@ -18,8 +19,11 @@ internal static class StutterImportCommand
             return Failure(result.Status switch
             {
                 StuttometerImportStatus.UnsupportedSchema => "Версия формата отчёта пока не поддерживается.",
-                StuttometerImportStatus.TooLarge => "Файл превышает лимит размера.",
-                StuttometerImportStatus.TooManyReports => "В файле слишком много подробных записей.",
+                StuttometerImportStatus.TooLarge => $"Файл превышает лимит {StuttometerSessionImport.MaximumBytes / (1024 * 1024)} МиБ.",
+                StuttometerImportStatus.TooManyReports => $"В файле слишком много подробных записей (лимит {StuttometerSessionImport.MaximumReports}).",
+                StuttometerImportStatus.TokenTooLarge => $"Отдельный элемент JSON превышает лимит буфера {StuttometerSessionImport.MaximumTokenBufferBytes / 1024} КиБ.",
+                StuttometerImportStatus.TooManyTokens => "В файле слишком много элементов JSON.",
+                StuttometerImportStatus.SourceChanged => "Файл изменился во время чтения. Откройте полностью сохранённый отчёт.",
                 _ => "Повреждённый или неподдерживаемый отчёт JSON.",
             });
         }
@@ -32,9 +36,17 @@ internal static class StutterImportCommand
             toolVersion = summary.ToolVersion,
             exportedUtc = summary.ExportedUtc,
             detailCount = summary.DetailCount,
+            detailCountKind = "exportedReportObjects",
             summaryCount = summary.SummaryCount,
+            summaryCountKind = "reportedStutterTriggers",
+            isPartial = summary.IsPartial,
             framesPerSecond = summary.FramesPerSecond,
+            reportedBenchmark = summary.ReportedBenchmark,
             diagnosticsOnly = true,
+        }, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
         }));
         return 0;
     }

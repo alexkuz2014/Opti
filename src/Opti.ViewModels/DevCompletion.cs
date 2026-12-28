@@ -16,6 +16,7 @@ public interface IDevShareCompletionSink
     void RollbackCompleted(RollbackReport result);
     void SystemObservationCompleted(StutterResult result);
     void SyntheticDemoCompleted(AntiStutterLabResult result);
+    void MonitoringCompleted(Opti.Workflow.Monitoring.MonitoringResult result, Opti.Workflow.Monitoring.ReliabilityResult? reliability = null, AnalysisResult? analysis = null) { }
 }
 
 internal static class DevCompletion
@@ -33,5 +34,6 @@ internal static class DevCompletion
     public static void Rollback(IAppServices services, RollbackReport result) => Try(services, s => s.RollbackCompleted(result));
     public static void Observation(IAppServices services, StutterResult result) => Try(services, s => s.SystemObservationCompleted(result));
     public static void Demo(IAppServices services, AntiStutterLabResult result) => Try(services, s => s.SyntheticDemoCompleted(result));
+    public static void Monitoring(IAppServices services, Opti.Workflow.Monitoring.MonitoringResult result, Opti.Workflow.Monitoring.ReliabilityResult? reliability, AnalysisResult? analysis) => Try(services, s => s.MonitoringCompleted(result, reliability, analysis));
 }
 #endif

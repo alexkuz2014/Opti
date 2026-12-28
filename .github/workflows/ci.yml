@@ -162,3 +162,46 @@ jobs:
           $digest = 'sha256:' + ($env:ARTIFACT_DIGEST -creplace '^sha256:', '')
           @("Exact FDD test artifact ID: $env:ARTIFACT_ID", "Actions digest: $digest", "Primary ZIP SHA-256: $($receipt.archiveSha256)",
             'Both actual same-source Windows smoke-tested EXEs are retained only in notice-complete archives. This is a test artifact, not release approval.') >> $env:GITHUB_STEP_SUMMARY
+
+  diagnostics-native-smoke:
+    # Exact same-repo PR head only. An isolated Windows runner executes passive diagnostics; never a release trigger.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Actual read-only five-minute diagnostics on isolated Windows
+        env:
+          OPTI_MONITORING_WINDOWS_FULL: '1'
+        run: dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --filter 'FullyQualifiedName~WindowsDiagnosticsNativeSmokeTests' --logger 'console;verbosity=detailed'
+      - name: Actual Windows counter smoke and bounded local log query
+        env:
+          OPTI_MONITORING_WINDOWS_SMOKE: '1'
+        run: dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --no-build --filter 'FullyQualifiedName~OptInIsolatedWindowsCounterSmoke|FullyQualifiedName~NativeLocalLogRead_ReportsOnlyBoundedKnownIds' --logger 'console;verbosity=detailed'
+
+  diagnostics-owned-etw-fixture:
+    # Native engineering proof only. The ordinary and DEV builds remain hard-off for live ETW.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Owned user-mode ETW custom marker and read-only DXGI schema
+        shell: pwsh
+        env:
+          OPTI_NATIVE_ETW_SMOKE_AUTHORIZED: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./tests/windows-owned-etw-smoke.ps1 -ExpectedCommit $env:EXPECTED_HEAD

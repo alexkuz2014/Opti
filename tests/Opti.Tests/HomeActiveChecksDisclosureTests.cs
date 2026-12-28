@@ -9,7 +9,7 @@ public sealed class HomeActiveChecksDisclosureTests
     private const string Checks = "{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}";
     private static readonly XElement Page = Load();
     private static readonly XElement Status = Find("Text", Checks);
-    private static readonly XElement Card = Assert.Single(Status.Ancestors(), e => e.Name.LocalName == "Expander");
+    private static readonly XElement Card = Find("AutomationProperties.Name", "Данные и сеть");
 
     private static XElement Load()
     {
@@ -38,15 +38,21 @@ public sealed class HomeActiveChecksDisclosureTests
         Assert.Equal("Данные и сеть", (string?)Card.Attribute("AutomationProperties.Name"));
         Assert.Equal("Wrap", (string?)Status.Attribute("TextWrapping"));
         Assert.Equal("Polite", (string?)Status.Attribute("AutomationProperties.LiveSetting"));
-        Assert.Contains(Status.Ancestors(), e => e.Name.LocalName == "Expander.Header");
+        Assert.DoesNotContain(Status.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Contains(hero, Status.Ancestors());
         Before(Find("Text", "{Binding GoalText}"), Card);
         var warning = Assert.Single(hero.Descendants(), e => ((string?)e.Attribute("Text"))?.StartsWith("В один клик") == true);
-        Assert.Same(Card.Parent, warning.Parent);
+        Assert.Contains(warning.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeLegacyChecks" && (string?)e.Attribute("IsExpanded") == "False");
         Before(Card, warning);
         foreach (var command in new[] { "MaximumCommand", "AnalyzeCommand" })
         {
             var launch = Find("Command", "{Binding " + command + "}");
-            Before(warning, launch);
+            Before(Status, launch);
+            if (command == "MaximumCommand")
+            {
+                Before(Card, launch);
+                Before(warning, launch);
+            }
             Assert.DoesNotContain(Card, launch.Ancestors());
         }
     }
@@ -57,9 +63,9 @@ public sealed class HomeActiveChecksDisclosureTests
         Assert.Equal("Continue", (string?)Card.Attribute("KeyboardNavigation.TabNavigation"));
         var details = Assert.Single(Card.Elements(), e => e.Name.LocalName == "StackPanel");
         XElement Line(string phrase) => Assert.Single(details.Elements(), e => ((string?)e.Attribute("Text"))?.Contains(phrase) == true);
-        Assert.Contains("«Только проверить»", (string?)Line("локальной истории").Attribute("Text"));
+        Assert.Contains("«Проверить настройки»", (string?)Line("локальной истории").Attribute("Text"));
         var probes = (string?)Line("Если сетевые тесты включены").Attribute("Text");
-        foreach (string phrase in new[] { "оба режима", "пинг", "DNS", "TCP", "локальные параметры сети" })
+        foreach (string phrase in new[] { "проверка настроек и оптимизация", "пинг", "DNS", "TCP", "локальные параметры сети" })
             Assert.Contains(phrase, probes);
         var updates = Line("GitHub");
         Assert.Contains("отдельно", (string?)updates.Attribute("Text"));

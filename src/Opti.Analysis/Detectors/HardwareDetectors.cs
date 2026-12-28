@@ -112,9 +112,26 @@ public sealed class RamPressureDetector : DetectorBase
             f.Evidence.Add($"Доступно {m.AvailableMb} МБ из {m.TotalMb} МБ");
         if (committed.HasValue)
             f.Evidence.Add($"Выделено (commit) {Mb(reading!.CommitTotalBytes!.Value)} МБ из текущего предела {Mb(reading.CommitLimitBytes!.Value)} МБ ({committed:0.#} %).");
-        if (lowRam)
-            foreach (var c in m.TopConsumers.Where(c => c.WorkingSetMb > 0 && !string.IsNullOrWhiteSpace(c.Name)).Take(8))
-                f.Evidence.Add($"{c.Name}: рабочие наборы {c.WorkingSetMb} МБ. Общие страницы могут учитываться несколько раз; это не объём освобождаемой ОЗУ.");
+        if (m.ProcessMemory is not null)
+        {
+            foreach (var line in ProcessMemoryEvidence.Describe(m.ProcessMemory)) f.Evidence.Add(line);
+            if (ProcessMemoryEvidence.HasMeasuredChrome(m.ProcessMemory))
+            {
+                f.ManualSteps.Add(ProcessMemoryEvidence.ChromeReviewHint);
+                f.ManualSteps.Add("В Chrome → Настройки → Производительность можно вручную попробовать экономию памяти; не закрывайте вкладки с несохранённой работой. Расширения проверяйте по одному, только по собственному выбору.");
+                f.ManualSteps.Add("Сравните Chrome до/после либо другой браузер на одинаковой нагрузке (те же вкладки, время и фон). Снимите новый анализ и сравните частную ОЗУ, private commit и системные «Доступно»/«Выделено». Это не замер прироста FPS.");
+                f.Links.Add("https://support.google.com/chrome/answer/1385029");
+                f.Links.Add("https://support.google.com/chrome/answer/12929150");
+                f.Links.Add("https://support.google.com/chrome/answer/157179");
+            }
+        }
+        else if (lowRam && m.TopConsumers is { Count: <= ProcessMemorySnapshot.MaximumProcesses })
+        {
+            int ordinal = 0;
+            foreach (var c in m.TopConsumers.Where(c => c is not null && c.WorkingSetMb > 0 &&
+                c.WorkingSetMb <= ProcessMemorySnapshot.MaximumPerProcessBytes / mib).Take(8))
+                f.Evidence.Add($"{ProcessMemoryEvidence.LegacyLabel(c.Name, ++ordinal)}: рабочие наборы {c.WorkingSetMb} МБ (старый снимок). Общие страницы могут учитываться несколько раз; это не объём освобождаемой ОЗУ.");
+        }
         yield return f;
     }
 }

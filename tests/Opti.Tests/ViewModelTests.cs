@@ -85,6 +85,15 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Native.CpuSetTopology? ReadCpuSetTopology() => ReadCpuSetsFixture?.Invoke();
         public Opti.Workflow.Maximum.IDriverUpdater? DriverUpdater { get; set; }
         public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; set; }
+        public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; set; }
+        public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; set; }
+        public bool ReturnMonitoringAnalysis { get; set; }
+        public int MonitoringAnalyses { get; private set; }
+        public Task<AnalysisResult?> AnalyzeForMonitoringAsync(IProgress<string> progress, CancellationToken ct)
+        {
+            MonitoringAnalyses++;
+            return Task.FromResult<AnalysisResult?>(ReturnMonitoringAnalysis ? SystemAnalyzer.FromProfile(Profile) : null);
+        }
         public Opti.Core.Profile.DpcLatencyInfo? Dpc { get; set; }
         public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) => Task.FromResult(Dpc);
         public int KeepAwakeCalls { get; private set; }

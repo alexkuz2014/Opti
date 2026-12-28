@@ -12,16 +12,19 @@ public sealed class GuidedOptimizeTests : IDisposable
     public void Dispose() => _dir.Delete(recursive: true);
 
     [Fact]
-    public void HomeHasOnePrimaryReadOnlyCheckAndASeparateOptimizationAction()
+    public void HomeHasOnePrimaryReadOnlyMonitorAndSeparateStaticAnalysisAndOptimization()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "Opti.App"))) root = root.Parent;
         Assert.NotNull(root);
         var view = XDocument.Load(Path.Combine(root.FullName, "src", "Opti.App", "Views", "HomeView.xaml"));
         var buttons = view.Descendants().Where(e => e.Name.LocalName == "Button").ToArray();
-        var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource AccentButton}");
-        Assert.Equal("Только проверить", (string?)primary.Attribute("Content"));
-        Assert.Equal("{Binding AnalyzeCommand}", (string?)primary.Attribute("Command"));
+        var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("Ускорить", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding Main.QuickMonitor.StartQuickCommand}", (string?)primary.Attribute("Command"));
+        var staticCheck = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding AnalyzeCommand}");
+        Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
+        Assert.DoesNotContain(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander");
         Assert.DoesNotContain(buttons, b => (string?)b.Attribute("Command") == "{Binding OptimizeCommand}");
         var optimization = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding MaximumCommand}");
         Assert.Equal("Оптимизировать ПК", (string?)optimization.Attribute("Content"));

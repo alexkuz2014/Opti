@@ -4,6 +4,7 @@ Set OPTI_CLI_DLL for a build with a custom artifacts path. For a separately
 built engineering controller artifact, set OPTI_EXPECT_EXPERIMENTAL_CAPTURE=1;
 the expected marker is false by default. No live collectors or write commands.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,16 +62,25 @@ class ReadOnlyCli(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="opti-stutter-cli-") as tmp:
             work = Path(tmp)
             valid, malformed, old = (work / name for name in ("private-report.json", "broken.json", "unsupported.json"))
-            reports = [{"window": "synthetic private window", "note": "report text only"} for _ in range(500)]
+            # Exercise the actual CLI with a structured synthetic session above the superseded 8 MiB limit.
+            detail = {"window": "synthetic private window", "note": "report text only",
+                      "samples": [{"interval_ms": 16.67, "state": "synthetic sample", "counter": 2}] * 420}
+            reports = [detail for _ in range(500)]
             files = {
                 valid: json.dumps({
                     "session_schema": "1.1", "tool_version": "0.16.2", "exported_utc": "2025-01-02T03:04:05Z",
-                    "reports": reports, "benchmark_summary": {"schema_version": "1.5", "total_triggers": 1119,
-                                                                "total_frames": 0, "duration_ms": 0.0, "target_pid": 0},
+                    "reports": reports, "benchmark_summary": {"schema_version": "1.5", "total_triggers": 496,
+                                                                 "total_frames": 0, "duration_ms": 0.0, "target_pid": 0,
+                            "target_process": "synthetic private target", "audio_glitches_detected": 2, "judder_episodes": 1,
+                            "culprits": [{"hypothesis": "gpu_pipeline_stall", "count": 16, "top_driver": "synthetic private driver"},
+                                         {"hypothesis": "dpc_isr_spike", "count": 2},
+                                         {"hypothesis": "private-unrecognized", "count": 1}],
+                            "tag_stats": [{"tag": "GAME_ENGINE", "count": 16}, {"tag": "EXTERNAL_CONTENTION", "count": 2}]},
                 }).encode(),
                 malformed: b'{"session_schema":"1.1","reports":[',
                 old: b'{"session_schema":"0.9","reports":[]}',
             }
+            self.assertGreater(len(files[valid]), 10 * 1024 * 1024)
             for path, content in files.items():
                 path.write_bytes(content)
             state = work / "data"
@@ -87,6 +97,8 @@ class ReadOnlyCli(unittest.TestCase):
                     self.assertNotIn(path.name, proc.stderr + proc.stdout)
                 self.assertNotIn("synthetic private window", proc.stdout + proc.stderr)
                 self.assertNotIn("report text only", proc.stdout + proc.stderr)
+                for marker in ("synthetic private target", "synthetic private driver", "private-unrecognized", "target_pid", "top_driver"):
+                    self.assertNotIn(marker, proc.stdout + proc.stderr)
                 self.assertEqual(set(work.iterdir()), set(files) | ({state} if existing_state else set()))
                 if existing_state:
                     self.assertEqual(set(state.iterdir()), {state / "sentinel.txt"})
@@ -96,7 +108,19 @@ class ReadOnlyCli(unittest.TestCase):
             self.assertEqual(json.loads(run(valid)), {
                 "source": "Stuttometer", "schemaVersion": "1.1", "toolVersion": "0.16.2",
                 "exportedUtc": "2025-01-02T03:04:05+00:00", "detailCount": 500,
-                "summaryCount": 1119, "framesPerSecond": None, "diagnosticsOnly": True,
+                "detailCountKind": "exportedReportObjects", "summaryCount": 496,
+                "summaryCountKind": "reportedStutterTriggers", "isPartial": None,
+                "framesPerSecond": None, "diagnosticsOnly": True,
+                "reportedBenchmark": {
+                    "targetScope": "noFixedTarget", "frameCount": 0, "frameSeriesDurationMs": None,
+                    "audioGlitchCount": 2, "judderEpisodeCount": 1,
+                    "hypotheses": {"status": "reported", "rows": [
+                        {"category": "gpuPipelineStall", "count": 16}, {"category": "dpcIsrSpike", "count": 2}
+                    ], "omittedUnknownRows": 1},
+                    "attributions": {"status": "reported", "rows": [
+                        {"category": "gameEngine", "count": 16}, {"category": "externalContention", "count": 2}
+                    ], "omittedUnknownRows": 0},
+                },
             })
             for args in ((malformed,), (old,), (), (valid, "--apply")):
                 self.assertEqual(run(*args, expected=2), "")
@@ -104,6 +128,56 @@ class ReadOnlyCli(unittest.TestCase):
             (state / "sentinel.txt").write_bytes(b"synthetic existing state")
             self.assertEqual(json.loads(run(valid, existing_state=True))["detailCount"], 500)
 
+
+    def test_stutter_import_exact_64mib_and_one_byte_over_are_distinct(self):
+        self.assertTrue(CLI.is_file(), f"Build Opti.Cli first or set OPTI_CLI_DLL: {CLI}")
+        with tempfile.TemporaryDirectory(prefix="opti-stutter-boundary-") as tmp:
+            work = Path(tmp)
+            report = work / "synthetic-boundary.json"
+            state = work / "data"
+            # Structurally valid small report followed by legal JSON whitespace. No oversized token.
+            prefix = b'{"session_schema":"1.1","reports":[{},{}],"benchmark_summary":{"schema_version":"1.5","total_triggers":1}}'
+            cap = 64 * 1024 * 1024
+            padding = b" " * (64 * 1024)
+            with report.open("xb") as f:
+                f.write(prefix)
+                left = cap - len(prefix)
+                while left:
+                    amount = min(len(padding), left)
+                    f.write(padding[:amount])
+                    left -= amount
+            env = dict(os.environ, OPTI_DATA_DIR=str(state), TMPDIR=tmp,
+                       DOTNET_EnableDiagnostics="0", DOTNET_CLI_TELEMETRY_OPTOUT="1")
+
+            def digest():
+                with report.open("rb") as f:
+                    sha = hashlib.sha256()
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        sha.update(chunk)
+                    return sha.hexdigest()
+
+            def run(expected, size):
+                self.assertEqual(report.stat().st_size, size)
+                original = digest()
+                proc = subprocess.run(["dotnet", CLI, "stutter-import", report], env=env, cwd=work,
+                                      stdin=subprocess.DEVNULL, capture_output=True,
+                                      encoding="utf-8", timeout=60)
+                self.assertEqual(proc.returncode, expected, proc.stderr + proc.stdout)
+                self.assertEqual(digest(), original)
+                self.assertEqual(set(work.iterdir()), {report})
+                self.assertNotIn(report.name, proc.stderr + proc.stdout)
+                return proc
+
+            accepted = json.loads(run(0, cap).stdout)
+            self.assertEqual(accepted["detailCount"], 2)
+            self.assertEqual(accepted["summaryCount"], 1)
+            self.assertIsNone(accepted["isPartial"])
+            self.assertIsNone(accepted["framesPerSecond"])
+            with report.open("ab") as f:
+                f.write(b" ")
+            oversized = run(2, cap + 1)
+            self.assertEqual(oversized.stdout, "")
+            self.assertIn("64 МиБ", oversized.stderr)
 
     def test_built_in_stutter_demo_does_not_create_state_or_fetch_any_tool(self):
         self.assertTrue(CLI.is_file(), f"Build Opti.Cli first or set OPTI_CLI_DLL: {CLI}")

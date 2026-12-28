@@ -29,6 +29,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     void IDevShareCompletionSink.RollbackCompleted(RollbackReport result) => DevShare?.RollbackCompleted(result);
     void IDevShareCompletionSink.SystemObservationCompleted(Opti.Workflow.Game.StutterResult result) => DevShare?.SystemObservationCompleted(result);
     void IDevShareCompletionSink.SyntheticDemoCompleted(Opti.Workflow.Stutter.AntiStutterLabResult result) => DevShare?.SyntheticDemoCompleted(result);
+    void IDevShareCompletionSink.MonitoringCompleted(Opti.Workflow.Monitoring.MonitoringResult result, Opti.Workflow.Monitoring.ReliabilityResult? reliability, AnalysisResult? analysis) => DevShare?.MonitoringCompleted(result, reliability, analysis);
 #endif
     private readonly SqliteChangeJournal _journal;
 
@@ -52,6 +53,8 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         Opti.Analysis.Collectors.MemoryCollector.ReadCurrentPressure();
     public Opti.Native.CpuSetTopology? ReadCpuSetTopology() => Opti.Native.CpuSetTopologyNative.Read();
     public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; } = new Opti.Analysis.Collectors.WmiStutterSampler();
+    public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; } = new Opti.Workflow.Monitoring.WindowsMonitoringService();
+    public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; } = new Opti.Workflow.Monitoring.WindowsReliabilityEvidence();
     public Opti.Core.Stutter.IStallProbe? StallProbe { get; } = new Opti.Measure.Capture.SpinStallProbe();
     public string? DpcCaptureUnavailableReason => LegacyEtwPolicy.DpcUnavailableReason;
     public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) =>
@@ -91,6 +94,9 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
             var result = SystemAnalyzer.Collect(OrdinaryAnalysis.CreateCollectors(Settings), progress.Report, ct);
             return result;
         }, ct);
+
+    public Task<AnalysisResult?> AnalyzeForMonitoringAsync(IProgress<string> progress, CancellationToken ct) =>
+        Task.Run<AnalysisResult?>(() => SystemAnalyzer.Collect(OrdinaryAnalysis.CreateMonitoringCollectors(), progress.Report, ct), ct);
 
     public bool IsModeAvailable(MeasureMode mode) => mode switch
     {

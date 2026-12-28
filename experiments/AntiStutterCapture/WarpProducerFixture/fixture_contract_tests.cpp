@@ -1,0 +1,133 @@
+#include "fixture_contract.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+using namespace opti::warp_fixture;
+namespace {
+int checks{};
+#define CHECK(expression) do { ++checks; if (!(expression)) throw std::runtime_error(#expression); } while (false)
+
+// Constructed *synthetic* manifest. Numeric raw TDH types here are fixture-only, not an installed schema receipt.
+ManifestReceipt manifest() {
+    ManifestReceipt s{};
+    s.provider=candidate_dxgi; s.descriptor=candidate_start;
+    s.manifest_xml=true; s.regular_event_template=true; s.raw_template_flags=1;
+    s.property_count=3; s.top_level_count=3;
+    s.fields={{
+        {Field::SwapChainOpaque,ScalarEncoding::Pointer64,OutputEncoding::DefaultNumeric,16,0,0,1,0,false},
+        {Field::Flags,ScalarEncoding::Unsigned32,OutputEncoding::HexNumeric,8,18,0,1,4,false},
+        {Field::SyncInterval,ScalarEncoding::Signed32,OutputEncoding::SignedNumeric,7,7,0,1,4,false}
+    }};
+    return s;
+}
+struct Example {
+    ManifestReceipt schema=manifest();
+    ProducerReceipt producer{};
+    std::array<CandidateEvent,present_count> events{};
+    std::size_t count=present_count;
+    std::uint32_t pid=123;
+    std::uint64_t frequency=1'000'000;
+    LossReceipt loss=LossReceipt::ReportedZero;
+    Example() {
+        producer.calls=present_count;
+        producer.qpc_frequency=frequency;
+        std::int64_t tick=1'000'000;
+        for (std::size_t i=0;i<events.size();++i) {
+            if (i) tick += i % 2 ? 30'000 : 70'000;
+            producer.attempts[i]={tick-20,tick+80,0};
+            events[i]={candidate_dxgi,candidate_start,pid,tick,0x1234,present_flags,sync_interval};
+        }
+    }
+    CadenceReceipt run() const {
+        return normalize_candidate_fixture(schema,producer,events,count,pid,frequency,loss);
+    }
+};
+void rejected(const Example& e, FixtureResult why) {
+    auto result=e.run();
+    CHECK(result.result==why);
+    CHECK(result.calls==0 && result.intervals==0 && result.minimum_ms==0 && result.average_ms==0 && result.maximum_ms==0);
+    CHECK(!result.native_capture());
+}
+void schema_cases() {
+    static_assert(!native_fixture_approved);
+    auto s=manifest();
+    CHECK(candidate_shape(s));
+    CHECK(exact_schema(s,manifest()));
+    CHECK(named_field("pIDXGISwapChain")==Field::SwapChainOpaque);
+    CHECK(named_field("Flags")==Field::Flags);
+    CHECK(named_field("SyncInterval")==Field::SyncInterval);
+    CHECK(named_field("flags")==Field::Unknown);
+    CHECK(named_field("SwapChain")==Field::Unknown);
+    s.provider.data1=0; CHECK(!candidate_shape(s));
+    s=manifest(); ++s.descriptor.version; CHECK(!candidate_shape(s));
+    s=manifest(); s.descriptor.keyword=0; CHECK(!candidate_shape(s));
+    s=manifest(); s.manifest_xml=false; CHECK(!candidate_shape(s));
+    s=manifest(); s.raw_template_flags=2; CHECK(!candidate_shape(s));
+    s=manifest(); s.regular_event_template=false; CHECK(!candidate_shape(s));
+    s=manifest(); s.property_count=4; CHECK(!candidate_shape(s));
+    s=manifest(); s.top_level_count=2; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[0]=s.fields[1]; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[1].flags=1; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[0].has_map=true; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[1].count=2; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[1].length=8; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[0].encoding=ScalarEncoding::Unsigned32; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[1].output=OutputEncoding::Unsupported; CHECK(!candidate_shape(s));
+    s=manifest(); s.fields[0].raw_in_type=0; CHECK(!candidate_shape(s));
+    s=manifest(); std::swap(s.fields[0],s.fields[1]); CHECK(candidate_shape(s)); CHECK(!exact_schema(s,manifest()));
+    s=manifest(); s.fields[0].length=8; CHECK(candidate_shape(s)); CHECK(!exact_schema(s,manifest()));
+    s=manifest(); s.fields[1].raw_out_type++; CHECK(!exact_schema(s,manifest()));
+}
+void cadence_cases() {
+    Example e;
+    auto r=e.run();
+    CHECK(r.result==FixtureResult::FixtureCadenceOnly && !r.native_capture());
+    CHECK(r.calls==16 && r.intervals==15);
+    CHECK(std::abs(r.minimum_ms-30)<1e-8 && std::abs(r.maximum_ms-70)<1e-8);
+    CHECK(std::abs(r.average_ms-(8*30.0+7*70.0)/15)<1e-8);
+    e=Example{}; e.schema.descriptor.id=43; rejected(e,FixtureResult::InvalidSchema);
+    e=Example{}; --e.count; rejected(e,FixtureResult::CountMismatch);
+    e=Example{}; ++e.count; rejected(e,FixtureResult::CountMismatch);
+    e=Example{}; --e.producer.calls; rejected(e,FixtureResult::CountMismatch);
+    e=Example{}; e.loss=LossReceipt::Unknown; rejected(e,FixtureResult::LossNotConfirmedZero);
+    e=Example{}; e.loss=LossReceipt::ReportedNonzero; rejected(e,FixtureResult::LossNotConfirmedZero);
+    e=Example{}; e.pid=0; rejected(e,FixtureResult::InvalidEvidence);
+    e=Example{}; ++e.frequency; rejected(e,FixtureResult::InvalidEvidence);
+    e=Example{}; e.frequency=e.producer.qpc_frequency=0; rejected(e,FixtureResult::InvalidEvidence);
+    e=Example{}; e.frequency=e.producer.qpc_frequency=maximum_qpc_frequency+1; rejected(e,FixtureResult::InvalidEvidence);
+    // Exact S_OK, no synthetic success from other successful HRESULT statuses or a failed attempt.
+    e=Example{}; e.producer.attempts[3].result=1; rejected(e,FixtureResult::IncompleteCall);
+    e=Example{}; e.producer.attempts[3].result=-1; rejected(e,FixtureResult::IncompleteCall);
+    e=Example{}; e.producer.attempts[0].before_qpc=0; rejected(e,FixtureResult::IncompleteCall);
+    e=Example{}; e.producer.attempts[0].after_qpc=0; rejected(e,FixtureResult::IncompleteCall);
+    e=Example{}; e.producer.attempts[1].before_qpc=e.producer.attempts[0].after_qpc; rejected(e,FixtureResult::IncompleteCall);
+    e=Example{}; ++e.events[2].pid; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; ++e.events[2].provider.data1; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; ++e.events[2].descriptor.version; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; e.events[2].flags|=1; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; ++e.events[2].sync; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; e.events[2].raw_qpc=e.producer.attempts[2].before_qpc-1; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; e.events[2].raw_qpc=e.producer.attempts[2].after_qpc+1; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; std::swap(e.events[2],e.events[3]); rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; e.events[2].raw_qpc=e.events[1].raw_qpc; rejected(e,FixtureResult::UnexpectedEvent);
+    e=Example{}; ++e.events[2].opaque_stream; rejected(e,FixtureResult::AmbiguousStream);
+    e=Example{}; e.events[0].opaque_stream=0; rejected(e,FixtureResult::AmbiguousStream);
+    // Contiguous positive QPC bounds are required; extreme raw values must not produce accepted timing.
+    e=Example{}; e.events.back().raw_qpc=std::numeric_limits<std::int64_t>::max()-1;
+    e.producer.attempts.back()={e.events.back().raw_qpc-1,e.events.back().raw_qpc+1,0};
+    rejected(e,FixtureResult::InvalidEvidence);
+}
+}
+int main() {
+    try {
+        schema_cases(); cadence_cases();
+        std::cout << checks << " portable fixture assertions passed; no native capture, Windows or measured frames\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "portable assertion failed: " << e.what() << '\n';
+        return 1;
+    }
+}

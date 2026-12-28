@@ -33,7 +33,7 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         });
         Assert.Contains("Схема 1.1", page.StuttometerReportText);
         Assert.Contains("Подробных записей в файле: 2", page.StuttometerReportText);
-        Assert.Contains("Число событий в сводке неизвестно", page.StuttometerReportText);
+        Assert.Contains("Число срабатываний фризов в сводке неизвестно", page.StuttometerReportText);
         Assert.Contains("Полноту подробных записей проверить нельзя", page.StuttometerReportText);
         Assert.Contains("FPS: неизвестен", page.StuttometerReportText);
         Assert.Contains("не устанавливает причину", page.StuttometerReportText);
@@ -63,10 +63,41 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(sample));
             return await StuttometerSessionImport.ReadAsync(stream, ct);
         });
-        Assert.Contains("Всего событий по сводке: 7", page.StuttometerReportText);
+        Assert.Contains("Срабатываний фризов по сводке Stuttometer: 7", page.StuttometerReportText);
         Assert.Contains("Подробных записей в файле: 1", page.StuttometerReportText);
-        Assert.Contains("Остальные события не восстановлены", page.StuttometerReportText);
+        Assert.Contains("Сводка и подробные записи могут охватывать разные события", page.StuttometerReportText);
+        Assert.Contains("Полноту подробных записей проверить нельзя", page.StuttometerReportText);
+        Assert.DoesNotContain("Остальные события не восстановлены", page.StuttometerReportText);
         Assert.Contains("FPS: неизвестен", page.StuttometerReportText);
+        Assert.Empty(page.Findings);
+        Assert.Null(main.Session);
+    }
+
+    [Fact]
+    public async Task ReportedClassifierAndNoTargetArePresentedWithoutDiagnosticClaims()
+    {
+        var main = Main(); var page = main.Stutter;
+        await page.ImportStuttometerReportAsync(() => "synthetic.json", async (_, ct) =>
+        {
+            const string sample = """
+                {"session_schema":"1.1","reports":[{}],"benchmark_summary":{"schema_version":"1.5",
+                  "target_pid":0,"target_process":"private-name","total_frames":0,"duration_ms":0,"total_triggers":12,
+                  "culprits":[{"hypothesis":"gpu_pipeline_stall","count":7,"top_driver":"private-driver"},
+                              {"hypothesis":"vram_exhaustion_paging_stall","count":2}],
+                  "tag_stats":[{"tag":"GAME_ENGINE","count":9}]}}
+                """;
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(sample));
+            return await StuttometerSessionImport.ReadAsync(stream, ct);
+        });
+        Assert.Contains("Цель не закреплена", page.StuttometerReportText);
+        Assert.Contains("Кадров в сводке: 0", page.StuttometerReportText);
+        Assert.Contains("FPS: неизвестен", page.StuttometerReportText);
+        Assert.Contains("Классификация Stuttometer (не доказанная причина)", page.StuttometerReportText);
+        Assert.Contains("Графический конвейер: 7", page.StuttometerReportText);
+        Assert.Contains("Подкачка видеопамяти: 2", page.StuttometerReportText);
+        Assert.Contains("Игровой движок: 9", page.StuttometerReportText);
+        Assert.DoesNotContain("private-", page.StuttometerReportText);
+        Assert.False(page.HasResult);
         Assert.Empty(page.Findings);
         Assert.Null(main.Session);
     }
@@ -91,12 +122,64 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
     [InlineData(StuttometerImportStatus.InvalidShape, "не похож на отчёт")]
     [InlineData(StuttometerImportStatus.TooLarge, "слишком большой")]
     [InlineData(StuttometerImportStatus.TooManyReports, "слишком много подробных записей")]
+    [InlineData(StuttometerImportStatus.TokenTooLarge, "256 КиБ")]
+    [InlineData(StuttometerImportStatus.TooManyTokens, "слишком много элементов JSON")]
+    [InlineData(StuttometerImportStatus.SourceChanged, "изменился во время чтения")]
     public async Task ExpectedImportFailuresUseFixedLocalCopy(StuttometerImportStatus status, string message)
     {
         var page = Main().Stutter;
         await page.ImportStuttometerReportAsync(() => "synthetic.json",
             (_, _) => Task.FromResult<StuttometerImportResult?>(new(status)));
         Assert.Contains(message, page.StuttometerReportText);
+    }
+
+    [Fact]
+    public async Task DistinctReportAndBenchmarkPopulationsRemainAReadOnlyPreview()
+    {
+        var main = Main();
+        var page = main.Stutter;
+        await page.ImportStuttometerReportAsync(() => "synthetic.json", async (_, ct) =>
+        {
+            const string sample = """
+                {"session_schema":"1.1","reports":[{},{},{},{},{}],
+                 "benchmark_summary":{"schema_version":"1.5","total_triggers":2,"total_frames":0,
+                    "duration_ms":0,"target_pid":0,"audio_glitches_detected":3}}
+                """;
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(sample));
+            return await StuttometerSessionImport.ReadAsync(stream, ct);
+        });
+        Assert.Contains("Срабатываний фризов по сводке Stuttometer: 2", page.StuttometerReportText);
+        Assert.Contains("Подробных записей в файле: 5", page.StuttometerReportText);
+        Assert.Contains("Аудиособытия по сводке: 3 (отдельный счётчик)", page.StuttometerReportText);
+        Assert.Contains("Полноту подробных записей проверить нельзя", page.StuttometerReportText);
+        Assert.Contains("FPS: неизвестен", page.StuttometerReportText);
+        Assert.DoesNotContain("не похож на отчёт", page.StuttometerReportText);
+        Assert.Empty(page.Findings);
+        Assert.Null(main.Session);
+        Assert.False(page.HasResult);
+    }
+
+    [Fact]
+    public async Task ActualDefaultImportRouteAcceptsLargeLocalJsonWithoutStartingDiagnostics()
+    {
+        var path = Path.Combine(_temp.FullName, "synthetic-large.json");
+        await StuttometerReportFileTests.WriteLargeFixtureAsync(path);
+        var main = Main();
+        var page = main.Stutter;
+        await page.ImportStuttometerReportAsync(() => path);
+        Assert.Contains("Срабатываний фризов по сводке Stuttometer: 1200", page.StuttometerReportText);
+        Assert.Contains("Подробных записей в файле: 500", page.StuttometerReportText);
+        Assert.Contains("Сводка и подробные записи могут охватывать разные события", page.StuttometerReportText);
+        Assert.Contains("Полноту подробных записей проверить нельзя", page.StuttometerReportText);
+        Assert.DoesNotContain("Остальные события не восстановлены", page.StuttometerReportText);
+        Assert.Contains("FPS: неизвестен", page.StuttometerReportText);
+        Assert.DoesNotContain("synthetic-large", page.StuttometerReportText);
+        Assert.DoesNotContain("synthetic sample", page.StuttometerReportText);
+        Assert.False(page.IsImportingStuttometer);
+        Assert.True(page.CanImportStuttometerReport);
+        Assert.False(page.HasResult);
+        Assert.Empty(page.Findings);
+        Assert.Null(main.Session);
     }
 
     [Theory]

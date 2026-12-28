@@ -8,17 +8,21 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Демонстрация Anti-Stutter, импорт и системный опрос">
+                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Системный опрос и импорт отчёта">
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Фризы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
                 <TextBlock Style="{StaticResource Secondary}"
                            Text="Системный опрос показывает нагрузку и паузы тестового потока. При доступности отдельно записывается DPC/ISR. Это не запись кадров выбранной цели: FPS и причина рывков не определяются. Настройки не меняются."/>
 
-                <v:AntiStutterLabPanel DataContext="{Binding OfflineLab}" Margin="0,14,0,0"/>
+                <Expander Header="Учебная демонстрация — DEV" IsExpanded="False" Margin="0,12,0,0"
+                          AutomationProperties.AutomationId="DevStutterDemo"
+                          Visibility="{Binding Main.ShowDeveloperTools, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                    <v:AntiStutterLabPanel DataContext="{Binding OfflineLab}"/>
+                </Expander>
 
-                <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="14,10">
+                <Border Margin="0,12,0,0" Padding="0,6">
                     <StackPanel>
-                        <TextBlock Text="Отчёт Stuttometer" Style="{StaticResource Strong}"
+                        <TextBlock Text="Импорт отчёта Stuttometer" Style="{StaticResource Strong}"
                                    AutomationProperties.HeadingLevel="Level2"/>
                         <TextBlock Text="Opti только читает выбранный файл. Настройки не меняются."
                                    Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>

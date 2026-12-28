@@ -9,18 +9,20 @@ public sealed class ShellWorkspaceLayoutTests
     private static readonly XElement App = Load("App.xaml");
 
     [Fact]
-    public void HeaderReportsTheCurrentSectionAndKeepsNavigationKeyboardGroupsIntact()
+    public void HeaderOnlyReportsActualOperationsAndKeepsNavigationKeyboardGroupsIntact()
     {
         var header = Assert.Single(Window.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "WorkspaceHeader");
-        Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Text") == "{Binding CurrentPage.Title}");
+        Assert.DoesNotContain(header.Descendants(), e => (string?)e.Attribute("Text") is "{Binding CurrentPage.Title}" or "РАЗДЕЛ" or "Проверка и оптимизация");
         Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Property") == "AutomationProperties.LiveSetting" ||
             (string?)e.Attribute("Style") == "{StaticResource StepCaption}");
-        Assert.DoesNotContain(header.DescendantsAndSelf(), e => e.Attribute("Command") is not null ||
-            (string?)e.Attribute("Focusable") == "True");
+        Assert.Equal(new[] { "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}" },
+            header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
+        Assert.DoesNotContain(header.DescendantsAndSelf(), e => (string?)e.Attribute("Focusable") == "True");
         var page = Assert.Single(Window.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "CurrentPage");
         Assert.Equal("Once", (string?)page.Attribute("KeyboardNavigation.ControlTabNavigation"));
+        Assert.Equal("{Binding CurrentPage.Title}", (string?)page.Attribute("AutomationProperties.Name"));
         Assert.True(XNode.DocumentOrderComparer.Compare(header, page) < 0);
     }
 

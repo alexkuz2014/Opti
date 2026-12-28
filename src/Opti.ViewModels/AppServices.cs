@@ -18,6 +18,8 @@ public interface IAppServices
     string DataDir { get; }
 
     Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct);
+    // The automatic follow-up of passive monitoring must not depend on optional active network probes.
+    Task<AnalysisResult?> AnalyzeForMonitoringAsync(IProgress<string> progress, CancellationToken ct) => Task.FromResult<AnalysisResult?>(null);
     bool IsModeAvailable(MeasureMode mode);
     string? MeasureModeUnavailableReason(MeasureMode mode) => null;
     IMeasureRunner CreateRunner(MeasureMode mode);
@@ -39,6 +41,9 @@ public interface IAppServices
     int OsBuild => 0;
     /// <summary>Счётчики для проверки фризов; null — недоступно.</summary>
     Opti.Core.Stutter.IStutterSampler? StutterSampler => null;
+    /// <summary>Пассивная проверка, без ETW или изменения настроек Windows.</summary>
+    Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring => null;
+    Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
     Opti.Core.Stutter.IStallProbe? StallProbe => null;
     /// <summary>Один локальный замер памяти по явной команде. Ничего не освобождает и не настраивает.</summary>
     Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => null;

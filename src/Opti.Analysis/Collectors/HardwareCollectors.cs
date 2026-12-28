@@ -267,6 +267,11 @@ public sealed partial class MemoryCollector : ICollector
             return (os?.Long("TotalVisibleMemorySize"), os?.Long("FreePhysicalMemory"));
         });
 
+        // A separate bounded read of process counters, not a reconstruction from WorkingSet64 or private commit.
+        p.Memory.TopConsumers = [];
+        p.Memory.ProcessMemory = ProcessMemoryCollector.Collect(() => OperatingSystem.IsWindows()
+            ? ProcessMemoryNative.ReadSnapshot(p.Os.Build, p.Os.Ubr) : null, TimeProvider.System);
+
         var channels = new HashSet<string>();
         foreach (var m in Wmi.Query("SELECT Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, BankLabel, PartNumber, Manufacturer FROM Win32_PhysicalMemory"))
         {
@@ -286,11 +291,7 @@ public sealed partial class MemoryCollector : ICollector
         p.Memory.ChannelsPopulated = channels.Count > 0 && channels.Count <= p.Memory.Modules.Count ? channels.Count : null;
         p.Memory.TotalSlots = (int?)Wmi.Query("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray").Sum(a => a.Long("MemoryDevices") ?? 0);
 
-        p.Memory.TopConsumers = Process.GetProcesses()
-            .Select(pr => { try { return (pr.ProcessName, pr.WorkingSet64); } catch { return (pr.ProcessName, 0L); } finally { pr.Dispose(); } })
-            .GroupBy(x => x.ProcessName, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new ProcessUsage { Name = g.Key, WorkingSetMb = g.Sum(x => x.Item2) / (1024 * 1024) })
-            .OrderByDescending(x => x.WorkingSetMb).Take(10).ToList();
+
     }
 
     /// <summary>Один локальный замер, без новых запросов WMI и без изменения настроек.</summary>

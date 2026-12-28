@@ -11,6 +11,8 @@ using Opti.Core.Tweaks;
 using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow.Game;
+using Opti.Workflow.Monitoring;
+using Opti.Workflow.Reports;
 using Opti.Workflow.Stutter;
 
 namespace Opti.Workflow.Dev;
@@ -19,14 +21,14 @@ namespace Opti.Workflow.Dev;
 public enum DevShareSections
 {
     None=0, Hardware=1, CollectorStatus=2, Diagnostics=4, Measurements=8,
-    Actions=16, SyntheticDemo=32, SystemObservation=64,
-    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation,
+    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512,
+    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory,
 }
 
 public enum DevShareStage
 {
     Unknown, Startup, AnalysisCompleted, MeasurementCompleted, ActionCompleted,
-    RollbackCompleted, StartupFailed, ManualPreview, SystemObservationCompleted, SyntheticDemoCompleted, RuntimeFailed,
+    RollbackCompleted, StartupFailed, ManualPreview, SystemObservationCompleted, SyntheticDemoCompleted, RuntimeFailed, MonitoringCompleted,
 }
 
 /// <summary>Immutable, local, allowlisted snapshot of already supplied diagnostic results.
@@ -56,7 +58,7 @@ public sealed class DevShareReport
         DateTimeOffset? collectedAt=null, DevShareSections sections=DevShareSections.All,
         DevShareStage stage=DevShareStage.ManualPreview, IReadOnlyList<MeasurementRun>? measurements=null,
         ApplyReport? applyReport=null, RollbackReport? rollbackReport=null, AntiStutterLabResult? demo=null,
-        StutterResult? observation=null)
+        StutterResult? observation=null, MonitoringResult? monitoring=null, ReliabilityResult? reliability=null)
     {
         sections &= DevShareSections.All;
         bool Include(DevShareSections s) => (sections & s)==s;
@@ -74,12 +76,20 @@ public sealed class DevShareReport
             Include(DevShareSections.Actions) && (applyReport is not null || rollbackReport is not null)
                 ? new(Actions(applyReport), Rollback(rollbackReport)) : null,
             Include(DevShareSections.SyntheticDemo) && demo is not null ? Demo(demo) : null,
-            Include(DevShareSections.SystemObservation) && observation is not null ? Observation(observation) : null));
+            Include(DevShareSections.SystemObservation) && observation is not null ? Observation(observation) : null,
+            Include(DevShareSections.Monitoring) && monitoring is not null ? DevShareMonitoring.Project(monitoring, creation) : null,
+            Include(DevShareSections.ReliabilityEvidence) && monitoring is not null && reliability is not null
+                ? DevShareReliability.Project(reliability, monitoring, creation) : null,
+            Include(DevShareSections.BrowserMemory) && analysis?.Profile?.Memory?.ProcessMemory is { } browserMemory
+                ? BrowserMemoryReportProjection.Project(browserMemory, creation) : null));
     }
     private sealed record ReportDto(string Schema, DateTimeOffset? CreatedAtUtc, DateTimeOffset? AnalysisCollectedAtUtc,
         DevShareStage Stage, DevShareBuildIdentity Build, DevShareSections IncludedSections, SafeHardware? Hardware,
         CollectorSummary? CollectorStatus, DiagnosticSummary? Diagnostics, MeasurementSummary? Measurements,
-        ActionSummary? Actions, SyntheticSummary? SyntheticDemo, ObservationSummary? SystemObservation);
+        ActionSummary? Actions, SyntheticSummary? SyntheticDemo, ObservationSummary? SystemObservation,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareMonitoring.Summary? Monitoring,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareReliability.Summary? ReliabilityEvidence,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BrowserMemoryReportProjection.Summary? BrowserMemory);
 
     private static DateTimeOffset? Utc(DateTimeOffset? value) => value is { } v && v.UtcDateTime.Year is >=2000 and <=2100 ? v.ToUniversalTime() : null;
     private static int? Count(int? n, int max=MaxCount) => n is >=0 && n<=max ? n : null;
@@ -236,14 +246,28 @@ public sealed class DevShareReport
     private sealed record ActionSummary(ApplySummary? Apply,RollbackSummary? Rollback);
     private sealed record ApplySummary(int? ResultRows,int? UnknownFixRows,IReadOnlyList<ApplyRow>? Rows,bool InputLimitReached,
         bool ReportedRebootRequired,bool RestorePointReceiptPresent,bool RestorePointWarningPresent,int? UnrecordedReadbackCount);
-    private sealed record ApplyRow(string? CatalogFixId,FixOutcome? Outcome,int? ChangeRows,int? UnverifiedRows,bool ErrorReported,RollbackSummary? Compensation);
+    private sealed record ApplyRow(string? CatalogFixId,FixOutcome? Outcome,int? ChangeRows,int? UnverifiedRows,bool ErrorReported,RollbackSummary? Compensation,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BcdFailureSummary? BcdFailure);
+    private sealed record BcdFailureSummary(BcdFailurePhase Phase,BcdFailureReason Reason,int? ProcessExitCode);
+    private static BcdFailureSummary? BcdFailure(FixApplyResult result)
+    {
+        // Only supported catalog BCD fixes with an actual failing/unverified outcome, defined enums and a bounded exit value.
+        if (result.FixId is not (FixIds.BcdTimersReset or FixIds.BcdBootLimitsReset) ||
+            result.Outcome is not (FixOutcome.Failed or FixOutcome.Unverified) ||
+            result.BcdFailure is not { } failure || !Enum.IsDefined(failure.Phase) || !Enum.IsDefined(failure.Reason)) return null;
+        var code = BcdFailureEvidence.BoundedExitCode(failure.ProcessExitCode);
+        // Only a process result supplies a numeric status. Do not retain contradictory or invented codes.
+        code = failure.Reason == BcdFailureReason.NonzeroExit && code > 0 ? code :
+            failure.Reason is BcdFailureReason.OutputUnusable or BcdFailureReason.SnapshotUnrecognized or BcdFailureReason.InvalidRequest && code == 0 ? code : null;
+        return new(failure.Phase,failure.Reason,code);
+    }
     private sealed record RollbackSummary(int? RestoredRows,int? SkippedSupersededRows,int? SkippedExternallyChangedRows,int? ErrorRows,bool RequiresReview);
     private static ApplySummary? Actions(ApplyReport? report)
     {
         if(report is null) return null;
         bool limit=report.Results.Count>MaxActionRows;
         ApplyRow[]? rows=limit || report.Results.Any(r=>r is null) ? null : report.Results.Select(r=>new ApplyRow(
-            KnownId(AllowedFixIds,r.FixId),KnownEnum(r.Outcome),Count(r.Changes?.Count),Count(r.Unverified?.Count),r.Error is not null,Rollback(r.Compensation))).ToArray();
+            KnownId(AllowedFixIds,r.FixId),KnownEnum(r.Outcome),Count(r.Changes?.Count),Count(r.Unverified?.Count),r.Error is not null,Rollback(r.Compensation),BcdFailure(r))).ToArray();
         return new(limit ? null : report.Results.Count,rows?.Count(r=>r.CatalogFixId is null),rows,limit,report.RebootRequired,
             !string.IsNullOrWhiteSpace(report.RestorePoint),report.RestorePointWarning is not null,Count(report.UnrecordedReadbackCount));
     }

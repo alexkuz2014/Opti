@@ -291,6 +291,9 @@ public sealed partial class AnalysisViewModel : PageViewModel
         ProfileLines.Add("Память: " + memory.Physical);
         ProfileLines.Add("Выделено (commit, не объём занятой ОЗУ): " + memory.Commit);
         ProfileLines.Add(memory.Standby);
+        foreach (var line in Opti.Analysis.Detectors.ProcessMemoryEvidence.Describe(p.Memory.ProcessMemory)) ProfileLines.Add(line);
+        if (Opti.Analysis.Detectors.ProcessMemoryEvidence.HasMeasuredChrome(p.Memory.ProcessMemory))
+            ProfileLines.Add(Opti.Analysis.Detectors.ProcessMemoryEvidence.ChromeReviewHint);
         if (p.SystemDisk is { } sd) ProfileLines.Add($"Системный диск: {sd.Model} ({sd.MediaType}), {VolumeSpace.SystemText(p)}");
         ProfileLines.Add($"Питание: {(p.Power.OnAcPower == true ? "от сети" : p.Power.OnAcPower == false ? "от батареи" : "?")}; игр найдено: {p.Games.Count}");
         LoadNetwork(s);

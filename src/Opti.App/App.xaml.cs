@@ -194,6 +194,7 @@ public partial class App : Application
     {
         try
         {
+            _vm?.QuickMonitor.Shutdown();
             _vm?.Game.Shutdown();
             _services?.Dispose();
         }

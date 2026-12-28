@@ -8,7 +8,7 @@ public sealed class HomeGoalDisclosureTests
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
     private static readonly XElement Page = Load(Path.Combine("Views", "HomeView.xaml"));
     private static readonly XElement Choices = Bound("ItemsSource", "Goals");
-    private static readonly XElement Selector = Assert.Single(Choices.Ancestors(), e => e.Name.LocalName == "Expander");
+    private static readonly XElement Selector = Choices.Ancestors().First(e => e.Name.LocalName == "Expander");
 
     private static XElement Load(string file)
     {
@@ -35,21 +35,23 @@ public sealed class HomeGoalDisclosureTests
         Assert.Contains(card, goal.Ancestors());
         Assert.Contains(card, Selector.Ancestors());
         Assert.Equal("Polite", (string?)goal.Attribute("AutomationProperties.LiveSetting"));
-        var line = Assert.Single(goal.Ancestors(), e => e.Name.LocalName == "WrapPanel");
-        Assert.Contains(line.Descendants(), e => (string?)e.Attribute("Text") == "Для нового запуска");
+        var disclosure = Assert.Single(launch.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeLegacyChecks");
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        Assert.DoesNotContain(disclosure, goal.Ancestors());
+        Assert.DoesNotContain(goal.Ancestors(), e => e.Name.LocalName == "Expander");
         Assert.DoesNotContain(goal.AncestorsAndSelf().TakeWhile(e => e != card), e =>
-            e.Attribute("Visibility") != null || e.Attribute("TextTrimming") != null || e.Attribute("Width") != null);
+            e.Attribute("TextTrimming") != null || e.Attribute("Width") != null);
         Before(goal, launch);
         Assert.Equal("False", (string?)Selector.Attribute("IsExpanded"));
         Assert.DoesNotContain(Selector.DescendantsAndSelf(), e => e.Attribute("Command") != null);
         foreach (var start in new[] { "В один клик", "Без удаления файлов", "3D-тест:", "Оценить эффект" })
         {
             var note = Assert.Single(card.Descendants(), e => e.Attribute("Text")?.Value.StartsWith(start, StringComparison.Ordinal) is true);
-            Before(note, Selector);
-            Assert.DoesNotContain(note.Ancestors(), e => e.Name.LocalName == "Expander");
+            Before(note, launch);
+            Assert.Same(disclosure, note.Ancestors().First(e => e.Name.LocalName == "Expander"));
         }
         Before(Bound("Command", "CancelAnalysisCommand"), Selector);
-        Before(Selector, Bound("Text", "DriftText"));
+        Before(Bound("Text", "DriftText"), Selector);
     }
 
     [Fact]

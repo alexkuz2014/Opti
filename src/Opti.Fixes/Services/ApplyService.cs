@@ -19,6 +19,8 @@ public sealed record FixApplyResult(string FixId, FixOutcome Outcome, IReadOnlyL
     public IReadOnlyList<ChangeRecord> Unverified { get; init; } = Array.Empty<ChangeRecord>();
     /// <summary>При ошибке после записи — результат попытки отката. В Changes остаются только неснятые записи.</summary>
     public RollbackReport? Compensation { get; init; }
+    /// <summary>Observed BCD failure/readback phase, never an inferred cause from localized output.</summary>
+    public BcdFailureEvidence? BcdFailure { get; init; }
     public bool CompensationIncomplete => Outcome == FixOutcome.Failed && (Changes.Count > 0
         || Compensation is { Errors.Count: > 0 } or { SkippedChangedExternally.Count: > 0 });
 }
@@ -99,7 +101,7 @@ public sealed class ApplyService
                 result = ctx.Unverified.Count > 0
                     ? new FixApplyResult(fix.Id, FixOutcome.Unverified, changes,
                         $"Не подтверждено повторным чтением: {ctx.Unverified.Count} из {changes.Length}.")
-                        { Unverified = ctx.Unverified.ToArray() }
+                        { Unverified = ctx.Unverified.ToArray(), BcdFailure = ctx.BcdFailure }
                     : new FixApplyResult(fix.Id, changes.Length > 0 ? FixOutcome.Applied : FixOutcome.NothingToChange, changes);
             }
             catch (Exception ex)
@@ -143,7 +145,9 @@ public sealed class ApplyService
 
     private FixApplyResult Compensate(ChangeContext ctx, Exception failure)
     {
-        if (ctx.Records.Count == 0) return new FixApplyResult(ctx.FixId, FixOutcome.Failed, [], failure.Message);
+        var bcdFailure = ctx.BcdFailure ?? (failure as ChangeAbortedException)?.BcdFailure ??
+            (ctx.FixId is FixIds.BcdTimersReset or FixIds.BcdBootLimitsReset ? new(BcdFailurePhase.Unknown, BcdFailureReason.Unknown) : null);
+        if (ctx.Records.Count == 0) return new FixApplyResult(ctx.FixId, FixOutcome.Failed, [], failure.Message) { BcdFailure = bcdFailure };
 
         var partial = new RollbackReport();
         var remaining = ctx.Records.ToArray();
@@ -173,6 +177,7 @@ public sealed class ApplyService
         return new FixApplyResult(ctx.FixId, FixOutcome.Failed, remaining, message)
         {
             Compensation = partial,
+            BcdFailure = bcdFailure,
             Unverified = ctx.Unverified.Where(r => remaining.Any(left => left.Id == r.Id)).ToArray(),
         };
     }

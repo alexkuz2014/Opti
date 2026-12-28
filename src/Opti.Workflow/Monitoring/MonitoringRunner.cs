@@ -1,0 +1,213 @@
+using System.Runtime.InteropServices;
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Opti.Tests")]
+
+namespace Opti.Workflow.Monitoring;
+
+/// <summary>One explicitly started, passive x64 Windows monitoring session at a time.</summary>
+public sealed class WindowsMonitoringService : IMonitoringService
+{
+    private static int _active;
+
+    public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        MonitoringRunner.Validate(duration);
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            throw new PlatformNotSupportedException("Windows x64 monitoring is not available on this platform.");
+        if (Interlocked.CompareExchange(ref _active, 1, 0) != 0)
+            throw new InvalidOperationException("A monitoring session or its previous native read is still active.");
+        // No native IO in constructors. The worker holds the process-wide lease through actual provider cleanup,
+        // including a query abandoned by a timed-out/cancelled UI. Never close its handle concurrently.
+        var worker = new MonitoringWorker(new WindowsMonitoringProbe(), () => Volatile.Write(ref _active, 0));
+        try
+        {
+            return await new MonitoringRunner(TimeProvider.System).RunAsync(duration, worker.TryStart, progress, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally { worker.Finish(); }
+    }
+}
+
+internal sealed class MonitoringWorker(IMonitoringProbe probe, Action released)
+{
+    private readonly CancellationTokenSource _stop = new();
+    private Task<MonitoringSample>? _active;
+    private int _finished;
+
+    // Called only by one runner; if a platform provider unexpectedly blocks, no new work is queued.
+    public Task<MonitoringSample>? TryStart()
+    {
+        if (Volatile.Read(ref _finished) != 0 || _active is { IsCompleted: false }) return null;
+        return _active = Task.Run(() =>
+        {
+            try { return probe.Read(_stop.Token); }
+            catch (Exception) { return MonitoringSample.Failed(); } // no exception message or raw data leaves the worker
+        });
+    }
+
+    public void Finish()
+    {
+        if (Interlocked.Exchange(ref _finished, 1) != 0) return;
+        _stop.Cancel();
+        if (_active is { IsCompleted: false } inFlight)
+        {
+            // Caller returns promptly. A late value is discarded, and the next session is blocked until cleanup.
+            _ = inFlight.ContinueWith(_ => Close(), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        else _ = Task.Run(Close);
+    }
+
+    private void Close()
+    {
+        try { probe.Dispose(); }
+        catch (Exception) { /* best-effort closure of an owned read-only query; no raw exception output */ }
+        finally { _stop.Dispose(); released(); }
+    }
+}
+
+internal sealed class MonitoringRunner(TimeProvider clock,
+    Func<TimeSpan, CancellationToken, Task>? delay = null,
+    Func<Task<MonitoringSample>, TimeSpan, CancellationToken, Task<MonitoringSample>>? wait = null)
+{
+    internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan SampleBudget = TimeSpan.FromSeconds(4);
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? ((d, ct) => Task.Delay(d, clock, ct));
+    private readonly Func<Task<MonitoringSample>, TimeSpan, CancellationToken, Task<MonitoringSample>> _wait =
+        wait ?? ((task, timeout, ct) => task.WaitAsync(timeout, clock, ct));
+
+    internal static TimeSpan Validate(MonitoringDuration duration) => duration switch
+    {
+        MonitoringDuration.Minutes5 or MonitoringDuration.Minutes20 or MonitoringDuration.Minutes30 or MonitoringDuration.Minutes60
+            => TimeSpan.FromMinutes((int)duration),
+        _ => throw new ArgumentOutOfRangeException(nameof(duration))
+    };
+
+    internal async Task<MonitoringResult> RunAsync(MonitoringDuration duration, Func<Task<MonitoringSample>?> tryStart,
+        IProgress<MonitoringProgress>? progress, CancellationToken cancellationToken)
+    {
+        var requested = Validate(duration);
+        var startUtc = clock.GetUtcNow();
+        var start = clock.GetTimestamp();
+        int expected = (int)(requested.Ticks / Interval.Ticks), attempted = 0, skipped = 0, slot = 0;
+        bool cancelled = cancellationToken.IsCancellationRequested;
+        var accumulators = Enum.GetValues<MonitoringMetric>().Select(m => new MetricAccumulator(m)).ToArray();
+        TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
+        async Task WaitUntil(TimeSpan due)
+        {
+            // Timers can return before the requested boundary because of granularity. Recheck the
+            // monotonic clock, avoiding early samples/falsely completed windows and zero-delay spinning.
+            var minimumDelay = TimeSpan.FromMilliseconds(1);
+            while (due - Elapsed() is var remaining && remaining > TimeSpan.Zero)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await _delay(remaining < minimumDelay ? minimumDelay : remaining, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        IReadOnlyList<MonitoringMetricSummary> Snapshot() => Array.AsReadOnly(accumulators.Select(a => a.Snapshot(expected)).ToArray());
+        void Report()
+        {
+            try { progress?.Report(new(duration, Elapsed(), expected, attempted, skipped, Snapshot())); }
+            catch (Exception) { /* a faulty observer cannot alter or restart the session */ }
+        }
+        void Record(MonitoringSample sample)
+        {
+            foreach (var accumulator in accumulators) accumulator.Add(sample[accumulator.Metric]);
+        }
+
+        try
+        {
+            while (slot < expected && !cancellationToken.IsCancellationRequested)
+            {
+                var due = Interval * slot;
+                var elapsed = Elapsed();
+                // No catch-up bursts after a slow read, suspension or scheduling delay.
+                if (elapsed < due) await WaitUntil(due).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                elapsed = Elapsed();
+                if (elapsed >= requested) { skipped += expected - slot; slot = expected; break; }
+                int currentSlot = Math.Min(expected - 1, Math.Max(slot, (int)(elapsed.Ticks / Interval.Ticks)));
+                skipped += currentSlot - slot;
+                slot = currentSlot + 1;
+                var budget = requested - elapsed;
+                if (budget > SampleBudget) budget = SampleBudget;
+                if (budget <= TimeSpan.Zero) { skipped++; break; }
+                Task<MonitoringSample>? task;
+                try { task = tryStart(); }
+                catch (Exception) { task = Task.FromResult(MonitoringSample.Failed()); }
+                if (task is null) { skipped++; Report(); continue; }
+                attempted++;
+                var readStart = Elapsed();
+                MonitoringSample sample;
+                try
+                {
+                    sample = await _wait(task, budget, cancellationToken).ConfigureAwait(false);
+                    // A completed callback outside the allotted observation window is not a valid slot sample.
+                    if (Elapsed() - readStart > budget) sample = MonitoringSample.Failed();
+                    if (cancellationToken.IsCancellationRequested) { sample = MonitoringSample.Unknown(); cancelled = true; }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                { sample = MonitoringSample.Unknown(); cancelled = true; }
+                catch (Exception) { sample = MonitoringSample.Failed(); }
+                Record(sample);
+                Report();
+                if (cancelled) break;
+            }
+            if (!cancelled && !cancellationToken.IsCancellationRequested)
+            {
+                await WaitUntil(requested).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { cancelled = true; }
+        cancelled |= cancellationToken.IsCancellationRequested;
+        // On normal completion, every planned slot is accounted for. Cancellation leaves future slots unscheduled.
+        if (!cancelled) skipped = expected - attempted;
+        Report();
+        return new(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot());
+    }
+}
+
+internal sealed class MetricAccumulator(MonitoringMetric metric)
+{
+    public MonitoringMetric Metric { get; } = metric;
+    private int _valid, _unknown, _unavailable, _failed;
+    private double _minimum, _maximum, _mean;
+    internal static bool IsPercentage(MonitoringMetric value) => value is MonitoringMetric.CpuPercent or
+        MonitoringMetric.DpcPercent or MonitoringMetric.InterruptPercent or MonitoringMetric.MemoryUsedPercent or
+        MonitoringMetric.CommitUsedPercent or MonitoringMetric.GpuUtilizationPercent;
+
+    internal static bool IsValidValue(MonitoringMetric metric, double value) => double.IsFinite(value) && value >= 0 &&
+        (!IsPercentage(metric) || value <= 100) &&
+        (metric != MonitoringMetric.CpuUtilityPercentOfNominalCapacity || value <= 1000);
+
+    public void Add(MetricReading reading)
+    {
+        switch (reading.Availability)
+        {
+            case MonitoringAvailability.Available when reading.Value is double x && IsValidValue(Metric, x):
+                if (++_valid == 1) _minimum = _maximum = _mean = x;
+                else
+                {
+                    _minimum = Math.Min(_minimum, x);
+                    _maximum = Math.Max(_maximum, x);
+                    _mean += (x - _mean) / _valid;
+                }
+                break;
+            case MonitoringAvailability.Unavailable: _unavailable++; break;
+            case MonitoringAvailability.Failed: _failed++; break;
+            default: _unknown++; break;
+        }
+    }
+
+    public MonitoringMetricSummary Snapshot(int expected)
+    {
+        var availability = _valid > 0
+            ? (_valid == expected ? MonitoringAvailability.Available : MonitoringAvailability.Partial)
+            : _failed > 0 ? MonitoringAvailability.Failed : _unknown > 0 ? MonitoringAvailability.Unknown
+            : _unavailable > 0 ? MonitoringAvailability.Unavailable : MonitoringAvailability.Unknown;
+        return new(Metric, availability, _valid, _unavailable, _unknown, _failed,
+            _valid == 0 ? null : _minimum, _valid == 0 ? null : _mean, _valid == 0 ? null : _maximum,
+            100.0 * _valid / expected);
+    }
+}

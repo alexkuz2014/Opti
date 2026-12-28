@@ -154,6 +154,33 @@ public sealed class DevShareReportTests
     }
 
     [Fact]
+    public void BcdFailureSharesOnlyTypedCatalogEvidenceAndBoundedExitCode()
+    {
+        var apply = new ApplyReport { SessionId = Secret, RestorePointWarning = Secret };
+        var known = new BcdFailureEvidence(BcdFailurePhase.Write, BcdFailureReason.NonzeroExit, 5);
+        apply.Results.Add(new(FixIds.BcdTimersReset,FixOutcome.Failed,[],Secret) { BcdFailure = known });
+        apply.Results.Add(new(FixIds.BcdBootLimitsReset,FixOutcome.Unverified,[],Secret)
+            { BcdFailure = new(BcdFailurePhase.Readback,BcdFailureReason.OutputUnusable,65536) });
+        apply.Results.Add(new(FixIds.DisplayMaxHz,FixOutcome.Failed,[],Secret) { BcdFailure = known });
+        apply.Results.Add(new(FixIds.BcdTimersReset,FixOutcome.NothingToChange,[]) { BcdFailure = known });
+        apply.Results.Add(new(FixIds.BcdTimersReset,FixOutcome.Failed,[],Secret)
+            { BcdFailure = new((BcdFailurePhase)999,BcdFailureReason.Unknown) });
+        var report = DevShareReport.Build(null,BuildIdentity(),Created,stage:DevShareStage.ActionCompleted,applyReport:apply);
+        var json = report.ToJson();
+        Assert.DoesNotContain(Secret,json);
+        using var doc = JsonDocument.Parse(json);
+        var action = doc.RootElement.GetProperty("actions").GetProperty("apply");
+        Assert.True(action.GetProperty("restorePointWarningPresent").GetBoolean());
+        var rows = action.GetProperty("rows");
+        var observed = rows[0].GetProperty("bcdFailure");
+        Assert.Equal("write",observed.GetProperty("phase").GetString());
+        Assert.Equal("nonzeroExit",observed.GetProperty("reason").GetString());
+        Assert.Equal(5,observed.GetProperty("processExitCode").GetInt32());
+        Assert.Equal(JsonValueKind.Null,rows[1].GetProperty("bcdFailure").GetProperty("processExitCode").ValueKind);
+        for (int i = 2; i < rows.GetArrayLength(); i++) Assert.False(rows[i].TryGetProperty("bcdFailure",out _));
+    }
+
+    [Fact]
     public void Missing_invalid_or_incompatible_measurement_values_are_not_relabelled_as_evidence()
     {
         var unknown=Run(Secret);

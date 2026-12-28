@@ -27,7 +27,6 @@ public sealed partial class StutterViewModel
         Func<string, CancellationToken, Task<StuttometerImportResult?>>? readReport = null)
     {
         if (!CanImportStuttometerReport) return;
-        readReport ??= StuttometerReportFile.ReadAsync;
         using var import = new CancellationTokenSource();
         _stuttometerImport = import;
         _stuttometerUserCancelled = false;
@@ -37,8 +36,23 @@ public sealed partial class StutterViewModel
             var path = choosePath();
             if (path is null || !OwnsStuttometerImport(import)) return;
             StuttometerReportText = "Читаем отчёт…";
+            // Bounded progress is posted to the current WPF synchronization context only.
+            // Late callbacks cannot replace the final result or a different page's state.
+            IProgress<StuttometerImportProgress>? progress = readReport is null && SynchronizationContext.Current is not null
+                ? new Progress<StuttometerImportProgress>(value =>
+                {
+                    if (OwnsStuttometerImport(import))
+                    {
+                        const double mib = 1024d * 1024;
+                        StuttometerReportText = value.TotalBytes is int total && value.BytesRead <= total
+                            ? $"Читаем отчёт… {value.BytesRead / mib:0.0} / {total / mib:0.0} МиБ"
+                            : $"Читаем отчёт… {value.BytesRead / mib:0.0} МиБ";
+                    }
+                }) : null;
             // Even the local file checks should not run on the UI thread.
-            var result = await Task.Run(() => readReport(path, import.Token), import.Token);
+            var result = await Task.Run(() => readReport is null
+                ? StuttometerReportFile.ReadAsync(path, progress, import.Token)
+                : readReport(path, import.Token), import.Token);
             if (OwnsStuttometerImport(import)) StuttometerReportText = FormatStuttometerResult(result);
         }
         catch (OperationCanceledException) when (import.IsCancellationRequested)
@@ -91,19 +105,13 @@ public sealed partial class StutterViewModel
         if (result is { Status: StuttometerImportStatus.Success, Summary: { } summary })
         {
             var schema = summary.SchemaVersion == "1.1" ? "Схема 1.1. " : "";
-            var total = summary.SummaryCount is long count ? $"Всего событий по сводке: {count}." : "Число событий в сводке неизвестно.";
-            var coverage = summary.SummaryCount switch
-            {
-                null => "Полноту подробных записей проверить нельзя.",
-                long expected when summary.DetailCount < expected =>
-                    "В файле есть только часть подробных записей. Остальные события не восстановлены.",
-                long expected when summary.DetailCount > expected =>
-                    "Число подробных записей не совпадает с числом событий в сводке.",
-                _ => "",
-            };
-            var note = string.IsNullOrEmpty(coverage) ? "" : coverage + "\n";
+            var total = summary.SummaryCount is long count
+                ? $"Срабатываний фризов по сводке Stuttometer: {count}."
+                : "Число срабатываний фризов в сводке неизвестно.";
+            const string coverage = "Сводка и подробные записи могут охватывать разные события. Полноту подробных записей проверить нельзя.";
             return $"{schema}{total} Подробных записей в файле: {summary.DetailCount}.\n"
-                + note + "FPS: неизвестен. Импорт отчёта не устанавливает причину фризов.";
+                + coverage + "\nFPS: неизвестен. Импорт отчёта не устанавливает причину фризов."
+                + FormatReportedBenchmark(summary.ReportedBenchmark);
         }
 
         return result?.Status switch
@@ -111,9 +119,78 @@ public sealed partial class StutterViewModel
             StuttometerImportStatus.InvalidJson => "Не удалось прочитать отчёт: повреждённый или неполный JSON.",
             StuttometerImportStatus.UnsupportedSchema => "Эта версия отчёта не поддерживается. Сейчас можно открыть отчёт схемы 1.1.",
             StuttometerImportStatus.InvalidShape => "Файл не похож на отчёт Stuttometer схемы 1.1.",
-            StuttometerImportStatus.TooLarge => "Файл слишком большой. Выберите более короткий отчёт.",
-            StuttometerImportStatus.TooManyReports => "В файле слишком много подробных записей. Выберите более короткий отчёт.",
+            StuttometerImportStatus.TooLarge => $"Файл слишком большой (лимит {StuttometerSessionImport.MaximumBytes / (1024 * 1024)} МиБ). Выберите более короткий отчёт.",
+            StuttometerImportStatus.TooManyReports => $"В файле слишком много подробных записей (лимит {StuttometerSessionImport.MaximumReports}). Выберите более короткий отчёт.",
+            StuttometerImportStatus.TokenTooLarge => $"Отдельный элемент JSON слишком большой (лимит буфера {StuttometerSessionImport.MaximumTokenBufferBytes / 1024} КиБ).",
+            StuttometerImportStatus.TooManyTokens => "В файле слишком много элементов JSON. Выберите более короткий отчёт.",
+            StuttometerImportStatus.SourceChanged => "Файл изменился во время чтения. Дождитесь сохранения отчёта и откройте его снова.",
             _ => StuttometerUnreadable,
         };
     }
+    private static string FormatReportedBenchmark(StuttometerReportedBenchmark? benchmark)
+    {
+        if (benchmark is null) return "";
+        var lines = new List<string>
+        {
+            benchmark.TargetScope switch
+            {
+                StuttometerReportScope.NoFixedTarget => "Цель не закреплена: отчёт не подтверждает замер одной игры.",
+                StuttometerReportScope.SingleTargetReported => "В отчёте указана цель; её идентичность не подтверждена.",
+                _ => "Цель неизвестна.",
+            },
+            benchmark.FrameCount switch
+            {
+                0 => "Кадров в сводке: 0 (кадровый замер отсутствует).",
+                long count => $"Кадров по сводке: {count}.",
+                _ => "Число кадров неизвестно.",
+            },
+        };
+        if (benchmark.FrameSeriesDurationMs is double duration)
+            lines.Add($"Длительность кадровой серии по сводке: {duration / 1000:0.###} с.");
+        if (benchmark.AudioGlitchCount is long audio) lines.Add($"Аудиособытия по сводке: {audio} (отдельный счётчик).");
+        if (benchmark.JudderEpisodeCount is long judder) lines.Add($"Эпизоды неровного ритма по сводке: {judder} (отдельный счётчик).");
+        void AddCounts(StuttometerReportedCounts? counts, string title)
+        {
+            if (counts is null) return;
+            lines.Add(title);
+            if (counts.Status != StuttometerReportedCountsStatus.Reported || counts.Rows is null)
+            {
+                lines.Add("Список категорий недоступен: неоднозначные данные или превышен лимит.");
+                return;
+            }
+            if (counts.Rows.Count == 0) lines.Add("Нет распознанных записей в списке.");
+            foreach (var row in counts.Rows) lines.Add($"• {ReportedCategoryText(row.Category)}: {row.Count}");
+            if (counts.OmittedUnknownRows is > 0) lines.Add($"Нераспознанных строк пропущено: {counts.OmittedUnknownRows}.");
+        }
+        AddCounts(benchmark.Hypotheses, "Классификация Stuttometer (не доказанная причина):");
+        AddCounts(benchmark.Attributions, "Группы атрибуции Stuttometer (не доказанная причина):");
+        return "\n\n" + string.Join("\n", lines);
+    }
+
+    private static string ReportedCategoryText(StuttometerReportedCategory category) => category switch
+    {
+        StuttometerReportedCategory.DpcIsrSpike => "DPC/ISR",
+        StuttometerReportedCategory.DiskIoStall => "Ввод-вывод диска",
+        StuttometerReportedCategory.ContextSwitchInterference => "Переключение контекста",
+        StuttometerReportedCategory.GpuPipelineStall => "Графический конвейер",
+        StuttometerReportedCategory.DwmCompositorStall => "Композитор Windows",
+        StuttometerReportedCategory.PageFaultStall => "Страничные ошибки памяти",
+        StuttometerReportedCategory.ThermalThrottle => "Температурное ограничение",
+        StuttometerReportedCategory.AntimalwareInterference => "Сканирование защиты",
+        StuttometerReportedCategory.D3d12ShaderPsoCompilationStall => "Компиляция шейдеров/PSO D3D12",
+        StuttometerReportedCategory.VramExhaustionPagingStall => "Подкачка видеопамяти",
+        StuttometerReportedCategory.VirtualMemoryAllocationStall => "Выделение виртуальной памяти",
+        StuttometerReportedCategory.LowMemoryWorkingSetTrimStall => "Сокращение рабочего набора памяти",
+        StuttometerReportedCategory.PhysicalMemoryAllocationLatency => "Выделение физической памяти",
+        StuttometerReportedCategory.FramePacingJudder => "Неровный ритм кадров",
+        StuttometerReportedCategory.UnprofiledHardwareOrSmiStall => "Непрофилированная аппаратная пауза / SMI",
+        StuttometerReportedCategory.InsufficientEvidence => "Недостаточно данных",
+        StuttometerReportedCategory.OtherHypothesis => "Прочее по классификатору",
+        StuttometerReportedCategory.GameEngine => "Игровой движок",
+        StuttometerReportedCategory.DwmComposition => "Композиция рабочего стола",
+        StuttometerReportedCategory.ExternalContention => "Внешняя нагрузка",
+        StuttometerReportedCategory.UnknownAttribution => "Неизвестная атрибуция",
+        _ => "Неизвестная категория",
+    };
+
 }
