@@ -1,0 +1,124 @@
+name: Owned resume task engineering proof
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: ['dots/opti-2.3.5-brain-preview-20261228']
+
+permissions:
+  contents: read
+
+# Do not cancel an in-progress native fixture during a branch update. The job
+# below is limited to a separately approved exact engineering tree.
+concurrency:
+  group: opti-owned-resume-proof-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  owned-resume-task-native-proof:
+    # Not a release, default-branch push, fork, reopened PR, ready-for-review PR,
+    # workflow dispatch, or rerun. The test only gets the opt-in below after
+    # verifying the trusted stacked base, exact head and source blobs.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_id == '1449877776' &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-resume-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-brain-preview-20261228' &&
+      github.event.pull_request.base.sha == '50520c90f85e8dd526b8dd41e76d177a4a902d2b' &&
+      github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify repository, exact reviewed source and disposable runner
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr = $event.pull_request
+          $base = '50520c90f85e8dd526b8dd41e76d177a4a902d2b'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+              $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $event.action -cnotin @('opened', 'synchronize') -or $pr.draft -ne $true -or
+              $pr.head.repo.id -ne 1449877776 -or $pr.base.repo.id -ne 1449877776 -or
+              $pr.head.ref -cne 'dots/opti-2.3.5-resume-proof-20261228' -or
+              $pr.base.ref -cne 'dots/opti-2.3.5-brain-preview-20261228' -or $pr.base.sha -cne $base -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture).ToString() -cne 'X64') {
+            throw 'Not the explicitly approved same-repository draft or isolated Windows x64 hosted runner.'
+          }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD) { throw 'Wrong immutable PR head.' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'The verified stacked base is not an ancestor.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Cannot verify source tree.' }
+          # These are reviewed Git blob IDs from the separate scheduler candidate.
+          # Compare objects, not working-tree line endings; a source change needs
+          # a deliberate new review and matching pin before native execution.
+          $reviewed = @{
+            'src/Opti.Workflow/Sessions/ResumeScheduler.cs' = '896dfc0b6a80387568b9e8d41791092d3dac7f72'
+            'src/Opti.Workflow/Sessions/ResumeTaskComBackend.cs' = 'aa1b3ad987b44b3a3b0197d12a163d9543d55c1d'
+            'tests/Opti.Tests/WindowsResumeTaskNativeSmokeTests.cs' = '67c18bf07d90a93b06ffaecae8656d306c8517d2'
+          }
+          foreach ($path in $reviewed.Keys) {
+            $blob = git rev-parse "HEAD:$path"
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $reviewed[$path]) { throw 'Reviewed native scheduler source changed.' }
+          }
+          $dirty = git status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Checkout is not clean.' }
+          @("Exact scheduler proof HEAD: $actual", "Exact source tree: $tree",
+            'Dedicated disposable Windows x64 runner; no product task or publication.') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Build exact fixture without native execution
+        shell: pwsh
+        run: |
+          Remove-Item Env:OPTI_RESUME_TASK_WINDOWS_SMOKE -ErrorAction SilentlyContinue
+          dotnet build tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture compile failed.' }
+
+      - name: Actual owned inert task receipt and verified cleanup
+        timeout-minutes: 4
+        shell: pwsh
+        env:
+          OPTI_RESUME_TASK_WINDOWS_SMOKE: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          $dirty = git status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD -or $dirty -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Exact isolated native fixture context changed.'
+          }
+          $log = Join-Path $env:RUNNER_TEMP 'opti-owned-resume-proof.log'
+          # One invocation only. The test owns a unique disabled no-trigger task,
+          # never starts it, and refuses cleanup without matching identity.
+          # Failures do not trigger a retry or a workflow cleanup command.
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo --filter 'FullyQualifiedName=Opti.Tests.WindowsResumeTaskNativeSmokeTests.OptInOwnDisabledInertTaskRegistrationReadbackCleanup' --logger 'console;verbosity=detailed' | Tee-Object -FilePath $log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) { throw 'Native fixture failed or cleanup was not confirmed. No retry.' }
+          $marker = 'PASS: actual isolated own disabled no-trigger task create-only registration, exact COM readback, trusted identity, delete and verified absence. No task execution.'
+          if (@(Get-Content -LiteralPath $log | Where-Object { $_.Trim() -ceq $marker }).Count -ne 1) {
+            throw 'Exact emitted positive native receipt missing. A disabled/no-op test is not a pass.'
+          }
+          @('Actual native inert task receipt: PASS.',
+            'One isolated unique disabled no-trigger task registered without replacement, exact COM readback, deleted and absence verified.',
+            'No task launched, no product resume task, no public artifact or release.') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
