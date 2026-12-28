@@ -10,7 +10,11 @@ $event=Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH|ConvertFrom-Json
 if($event.repository.id -ne 1449877776 -or $event.repository.full_name -ne 'alexkuz2014/Opti' -or $event.pull_request.head.repo.id -ne 1449877776 -or $event.pull_request.base.repo.id -ne 1449877776 -or $event.pull_request.head.ref -ne $headBranch -or $event.pull_request.base.ref -ne $baseBranch -or $event.pull_request.head.sha -ne $ExpectedCommit -or $event.pull_request.base.sha -ne $base){throw 'Not exact same-repository stacked engineering head/base.'}
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $fixture=Join-Path $repo 'experiments\AntiStutterCapture\PresentDataParserFixture'
-$git=(Get-Command git.exe -CommandType Application).Source
+# actions/checkout used this exact preinstalled Git on windows-2022. Multiple
+# Git aliases on the hosted PATH must never turn into an array command name.
+$git=Join-Path $env:ProgramFiles 'Git\bin\git.exe'
+if(!(Test-Path -LiteralPath $git -PathType Leaf)){throw 'Preinstalled hosted Git unavailable.'}
+$git=(Resolve-Path -LiteralPath $git).Path
 if((& $git -C $repo rev-parse HEAD).Trim() -ne $ExpectedCommit -or (& $git -C $repo status --porcelain --untracked-files=no)){throw 'Checkout is not exact clean engineering head.'}
 & $git -C $repo merge-base --is-ancestor $base $ExpectedCommit
 if($LASTEXITCODE -ne 0){throw 'Not a descendant of pinned #15.'}
@@ -25,8 +29,14 @@ $work=Join-Path $root "opti-presentdata-$($ExpectedCommit.Substring(0,12))"
 if(Test-Path -LiteralPath $work){throw 'Private scratch must be absent.'}
 New-Item -ItemType Directory -Path $work|Out-Null
 $inputs=Join-Path $work 'inputs';$build=Join-Path $work 'build'
-$python=(Get-Command python.exe -CommandType Application).Source
-if($python.StartsWith($repo,[StringComparison]::OrdinalIgnoreCase) -or $python.StartsWith($work,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected runner Python path.'}
+# Accept only preinstalled Windows runner tool-cache Python, not checkout,
+# WinApps aliases or a package/installer downloaded by this job.
+$toolCache=(Resolve-Path -LiteralPath $env:RUNNER_TOOL_CACHE).Path
+$pythonPrefix=(Join-Path $toolCache 'Python')+'\'
+$pythonCommand=Get-Command python.exe -CommandType Application -All|Where-Object {$_.Source.StartsWith($pythonPrefix,[StringComparison]::OrdinalIgnoreCase)}|Select-Object -First 1
+if(!$pythonCommand){throw 'Preinstalled hosted Python tool-cache executable unavailable.'}
+$python=(Resolve-Path -LiteralPath $pythonCommand.Source).Path
+if(!$python.StartsWith($pythonPrefix,[StringComparison]::OrdinalIgnoreCase) -or $python.StartsWith($repo,[StringComparison]::OrdinalIgnoreCase) -or $python.StartsWith($work,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected runner Python path.'}
 & $python (Join-Path $fixture 'hydrate_verified_sources.py') $inputs
 if($LASTEXITCODE -ne 0){throw 'Exact official source/header hydration refused.'}
 & $python (Join-Path $fixture 'hydrate_verified_sources.py') $inputs --verify-existing
