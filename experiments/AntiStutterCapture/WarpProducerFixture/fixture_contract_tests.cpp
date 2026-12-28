@@ -1,5 +1,6 @@
 #include "fixture_contract.hpp"
 #include "own_submission_receipt.hpp"
+#include "registration_receipt.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>

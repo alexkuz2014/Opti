@@ -188,15 +188,56 @@ class NativeFixtureSourceContract(unittest.TestCase):
         # The only trace API is a fixed read-only provider registration query, no
         # capture/control/foreign process options, and numeric aggregate receipt only.
         self.assertEqual(code.count("EnumerateTraceGuidsEx(TraceGuidQueryInfo,&provider"),2)
-        self.assertIn("else if(instance.EnableCount!=0)outcome=Registration::AlreadyEnabled", code)
-        self.assertIn("if(++own_matches>1)return Registration::Ambiguous", code)
-        self.assertIn("if(!child.alive())return Registration::StaleChild", code)
+        self.assertIn("else if(instance.EnableCount!=0) {outcome=Registration::AlreadyEnabled;ledger=RegistrationClass::AlreadyEnabled;}", code)
+        self.assertIn("if(++own_matches>1)return finish(Registration::Ambiguous,RegistrationPhase::OwnLedger,RegistrationClass::DuplicateOwn);", code)
+        self.assertIn("if(!child.alive())return finish(Registration::StaleChild,RegistrationPhase::HeldTerminal,RegistrationClass::Stale);", code)
         for forbidden in ("EnableTraceEx2(","StartTraceW(","ControlTraceW(","OpenTraceW(","ProcessTrace(","CloseTrace(",
                           "TerminateProcess(","OpenProcess(","SuspendThread(","SetPriorityClass(","SetProcessAffinityMask("):
             self.assertNotIn(forbidden,code)
         for path in ROOT.rglob("*.csproj"):
             if not any(seg in {"obj", "bin", ".git"} for seg in path.parts):
                 self.assertNotIn("own_render_supervisor", path.read_text(encoding="utf-8-sig"), str(path))
+
+    def test_framelab_registration_failure_receipt_preserves_read_only_guards(self):
+        warp=ROOT / "experiments/AntiStutterCapture/WarpProducerFixture"
+        native=(warp / "own_render_supervisor.cpp").read_text(encoding="utf-8")
+        types=(warp / "registration_receipt.hpp").read_text(encoding="utf-8")
+        script=(ROOT / "tests/windows-framelab-own-render-smoke.ps1").read_text(encoding="utf-8")
+        registration=native.split("RegistrationReceipt read_own_registration",1)[1].split("void print_registration",1)[0]
+        emit=native.split("void print_registration",1)[1].split("bool validate_receipt",1)[0]
+        # Exactly ordinary size/read query; no fallback, retry or new provider operation.
+        self.assertEqual(registration.count("EnumerateTraceGuidsEx(TraceGuidQueryInfo,&provider"),2)
+        self.assertIn("receipt.size_status=size_status;receipt.required=needed",registration)
+        self.assertIn("receipt.read_status=read_status;receipt.returned=used",registration)
+        self.assertIn("size_status!=ERROR_INSUFFICIENT_BUFFER",registration)
+        self.assertIn("needed<sizeof(TRACE_GUID_INFO)||needed>max_bytes",registration)
+        self.assertIn("read_status!=ERROR_SUCCESS",registration)
+        self.assertIn("used<sizeof(TRACE_GUID_INFO)||used>needed",registration)
+        self.assertIn("header.Reserved||header.InstanceCount>max_instances||(!header.InstanceCount&&used!=sizeof(header))",registration)
+        self.assertIn("instance.EnableCount>(remaining-sizeof(instance))/sizeof(TRACE_ENABLE_INFO)",registration)
+        self.assertIn("instance.NextOffset<block||instance.NextOffset>remaining||instance.NextOffset%alignof(std::uint64_t)",registration)
+        self.assertIn("instance.NextOffset!=0||remaining!=block",registration)
+        self.assertIn("receipt.live_after?outcome:Registration::StaleChild",registration)
+        self.assertIn("registration_api_class(read_status)",registration)
+        self.assertIn("RegistrationPhase::ReadCall,registration_api_class(read_status)",registration)
+        self.assertIn("RegistrationClass ledger=header.InstanceCount?RegistrationClass::MissingOwn:RegistrationClass::EmptyLedger",registration)
+        self.assertIn("if(outcome==Registration::ModernUnused&&other_uncertain)",registration)
+        for forbidden in ("child.pid", "instance.Pid", "LoggerId", "EnableProperty", "MatchAnyKeyword", "provider", "TRACEHANDLE"):
+            self.assertNotIn(forbidden,emit)
+        self.assertIn("case 2: case 1168: return RegistrationClass::ApiNotFound",types)
+        self.assertIn("case 50: case 120: return RegistrationClass::ApiUnsupported",types)
+        self.assertIn("case 5: case 1314: return RegistrationClass::ApiDenied",types)
+        self.assertIn("case 122: return RegistrationClass::ApiBufferChanged",types)
+        pattern=re.compile(re.search(r"\$regPattern='([^']+)'",script).group(1).replace("(?<", "(?P<"))
+        good=" registration=0 regPhase=size-call regClass=api-not-found regSizeStatus=1168 regReadStatus=4294967295 regRequired=0 regReturned=0 regLiveBefore=1 regLiveAfter=1"
+        self.assertIsNotNone(pattern.fullmatch(good))
+        for bad in (good+" pid=15",good.replace("regClass=api-not-found","regClass=arbitrary"),good.replace("regPhase=size-call","regPhase=foreign"),good.replace("regRequired=0","regRequired=-1"),good.replace("regLiveAfter=1","regLiveAfter=2")):
+            self.assertIsNone(pattern.fullmatch(bad))
+        self.assertIn("$sizeStatus -ne 122 -or $readStatus -ne 0",script)
+        self.assertIn("$phase -ceq 'classified' -and $ledger -ceq 'modern-unused'",script)
+        self.assertIn("'api-empty-status' { return ($nativeStatus -eq 4306) }",script)
+        self.assertIn("'api-unsupported' { return ($nativeStatus -in @(50,120)) }",script)
+        self.assertIn("-not (Test-RegistrationFields $fields $true)",script)
 
     def test_receipt_labels_and_privacy_allowlist(self):
         labels = set(re.findall(r'receipt\("([a-z0-9-]+)"', CODE))

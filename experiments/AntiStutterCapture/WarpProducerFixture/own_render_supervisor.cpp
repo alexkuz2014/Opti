@@ -10,6 +10,7 @@
 #define NOMINMAX
 #include "warp_producer_native.hpp"
 #include "own_submission_receipt.hpp"
+#include "registration_receipt.hpp"
 #include <evntrace.h>
 #include <array>
 #include <cerrno>
@@ -104,41 +105,64 @@ int child_main(int argc,wchar_t** argv) {
 // Read-only bounded registration preflight. It neither enables a provider nor reads
 // any payload, process image, other logger's state or other process handle. Only a
 // typed disposition about our exact still-held WARP child leaves this function.
-enum class Registration : unsigned { Unknown, ModernUnused, MissingOwnRegistration, AlreadyEnabled,
-    LegacyOrPreEnabled, Ambiguous, StaleChild };
-Registration read_own_registration(const OwnChild& child) {
-    if(!child.alive())return Registration::StaleChild;
+static_assert(ERROR_FILE_NOT_FOUND==2&&ERROR_NOT_FOUND==1168&&ERROR_EMPTY==4306&&ERROR_NOT_SUPPORTED==50&&
+    ERROR_CALL_NOT_IMPLEMENTED==120&&ERROR_ACCESS_DENIED==5&&ERROR_PRIVILEGE_NOT_HELD==1314&&ERROR_INSUFFICIENT_BUFFER==122);
+RegistrationReceipt read_own_registration(const OwnChild& child) {
+    RegistrationReceipt receipt{};
+    receipt.live_before=child.alive();
+    auto finish=[&](Registration outcome,RegistrationPhase phase,RegistrationClass ledger) {
+        receipt.live_after=child.alive(); // retained original identity, even after an unsuccessful native query
+        receipt.outcome=receipt.live_after?outcome:Registration::StaleChild;
+        receipt.phase=phase;receipt.ledger=receipt.live_after?ledger:RegistrationClass::Stale;
+        return receipt;
+    };
+    if(!receipt.live_before)return finish(Registration::StaleChild,RegistrationPhase::HeldBefore,RegistrationClass::Stale);
     GUID provider{0xca11c036,0x0102,0x4a2d,{0xa6,0xad,0xf0,0x3c,0xfe,0xd5,0xd3,0xc9}};
     constexpr ULONG max_bytes=65536, max_instances=256;
     ULONG needed{};
     const auto size_status=EnumerateTraceGuidsEx(TraceGuidQueryInfo,&provider,static_cast<ULONG>(sizeof(provider)),nullptr,0,&needed);
-    if(size_status!=ERROR_INSUFFICIENT_BUFFER || needed<sizeof(TRACE_GUID_INFO)||needed>max_bytes)return Registration::Unknown;
+    receipt.size_status=size_status;receipt.required=needed;
+    if(size_status!=ERROR_INSUFFICIENT_BUFFER)return finish(Registration::Unknown,RegistrationPhase::SizeCall,registration_api_class(size_status));
+    if(needed<sizeof(TRACE_GUID_INFO)||needed>max_bytes)return finish(Registration::Unknown,RegistrationPhase::SizeBounds,
+        needed>max_bytes?RegistrationClass::OverBudget:RegistrationClass::Malformed);
+    if(!child.alive())return finish(Registration::StaleChild,RegistrationPhase::HeldAfterSize,RegistrationClass::Stale);
     std::vector<std::uint64_t> buffer;
-    try { buffer.resize((needed+7u)/8u); } catch(const std::bad_alloc&) { return Registration::Unknown; }
+    try { buffer.resize((needed+7u)/8u); } catch(const std::bad_alloc&) {
+        return finish(Registration::Unknown,RegistrationPhase::Allocation,RegistrationClass::AllocationUnavailable);
+    }
     ULONG used{};
-    if(EnumerateTraceGuidsEx(TraceGuidQueryInfo,&provider,static_cast<ULONG>(sizeof(provider)),buffer.data(),needed,&used)!=ERROR_SUCCESS ||
-        used<sizeof(TRACE_GUID_INFO)||used>needed)return Registration::Unknown;
-    if(!child.alive())return Registration::StaleChild;
+    const auto read_status=EnumerateTraceGuidsEx(TraceGuidQueryInfo,&provider,static_cast<ULONG>(sizeof(provider)),buffer.data(),needed,&used);
+    receipt.read_status=read_status;receipt.returned=used;
+    if(read_status!=ERROR_SUCCESS)return finish(Registration::Unknown,RegistrationPhase::ReadCall,registration_api_class(read_status));
+    if(used<sizeof(TRACE_GUID_INFO)||used>needed)return finish(Registration::Unknown,RegistrationPhase::ReadBounds,RegistrationClass::Malformed);
+    if(!child.alive())return finish(Registration::StaleChild,RegistrationPhase::HeldAfterRead,RegistrationClass::Stale);
     const auto* bytes=reinterpret_cast<const unsigned char*>(buffer.data());
     TRACE_GUID_INFO header{};std::memcpy(&header,bytes,sizeof(header));
-    if(header.Reserved||header.InstanceCount>max_instances||(!header.InstanceCount&&used!=sizeof(header)))return Registration::Unknown;
+    if(header.Reserved||header.InstanceCount>max_instances||(!header.InstanceCount&&used!=sizeof(header)))
+        return finish(Registration::Unknown,RegistrationPhase::Header,header.InstanceCount>max_instances?RegistrationClass::OverBudget:RegistrationClass::Malformed);
     std::size_t offset=sizeof(header); unsigned own_matches=0; bool other_uncertain=false;
     Registration outcome=Registration::MissingOwnRegistration;
+    RegistrationClass ledger=header.InstanceCount?RegistrationClass::MissingOwn:RegistrationClass::EmptyLedger;
     for(ULONG i=0;i<header.InstanceCount;++i) {
-        if(offset>used||used-offset<sizeof(TRACE_PROVIDER_INSTANCE_INFO))return Registration::Unknown;
+        if(offset>used||used-offset<sizeof(TRACE_PROVIDER_INSTANCE_INFO))
+            return finish(Registration::Unknown,RegistrationPhase::InstanceBounds,RegistrationClass::Malformed);
         TRACE_PROVIDER_INSTANCE_INFO instance{};std::memcpy(&instance,bytes+offset,sizeof(instance));
         const auto remaining=static_cast<std::size_t>(used)-offset;
-        if(instance.EnableCount>(remaining-sizeof(instance))/sizeof(TRACE_ENABLE_INFO))return Registration::Unknown;
+        if(instance.EnableCount>(remaining-sizeof(instance))/sizeof(TRACE_ENABLE_INFO))
+            return finish(Registration::Unknown,RegistrationPhase::EnableBounds,RegistrationClass::Malformed);
         const auto block=sizeof(instance)+static_cast<std::size_t>(instance.EnableCount)*sizeof(TRACE_ENABLE_INFO);
         if(i+1<header.InstanceCount) {
-            if(instance.NextOffset<block||instance.NextOffset>remaining||instance.NextOffset%alignof(std::uint64_t))return Registration::Unknown;
-        } else if(instance.NextOffset!=0||remaining!=block)return Registration::Unknown;
+            if(instance.NextOffset<block||instance.NextOffset>remaining||instance.NextOffset%alignof(std::uint64_t))
+                return finish(Registration::Unknown,RegistrationPhase::NextOffset,RegistrationClass::Malformed);
+        } else if(instance.NextOffset!=0||remaining!=block)
+            return finish(Registration::Unknown,RegistrationPhase::LastExtent,RegistrationClass::Malformed);
         if(instance.Pid==child.pid) {
-            if(++own_matches>1)return Registration::Ambiguous;
-            if(instance.Flags&(TRACE_PROVIDER_FLAG_LEGACY|TRACE_PROVIDER_FLAG_PRE_ENABLE))outcome=Registration::LegacyOrPreEnabled;
-            else if(instance.Flags!=0)outcome=Registration::Ambiguous;
-            else if(instance.EnableCount!=0)outcome=Registration::AlreadyEnabled;
-            else outcome=Registration::ModernUnused;
+            if(++own_matches>1)return finish(Registration::Ambiguous,RegistrationPhase::OwnLedger,RegistrationClass::DuplicateOwn);
+            if(instance.Flags&(TRACE_PROVIDER_FLAG_LEGACY|TRACE_PROVIDER_FLAG_PRE_ENABLE)) {
+                outcome=Registration::LegacyOrPreEnabled;ledger=RegistrationClass::LegacyOrPreEnabled;
+            } else if(instance.Flags!=0) {outcome=Registration::Ambiguous;ledger=RegistrationClass::UnknownOwnFlags;}
+            else if(instance.EnableCount!=0) {outcome=Registration::AlreadyEnabled;ledger=RegistrationClass::AlreadyEnabled;}
+            else {outcome=Registration::ModernUnused;ledger=RegistrationClass::ModernUnused;}
         } else if(instance.Flags!=0) {
             // No other identity/enabler is output or dereferenced. Uncertain provider
             // registration/flavor is a reason to withhold a *future* enable decision.
@@ -146,9 +170,17 @@ Registration read_own_registration(const OwnChild& child) {
         }
         offset+=instance.NextOffset;
     }
-    if(!child.alive())return Registration::StaleChild;
-    if(outcome==Registration::ModernUnused&&other_uncertain)return Registration::Ambiguous;
-    return outcome; // point-in-time only, not proof of manifest/event-ID filter or future slots
+    if(!child.alive())return finish(Registration::StaleChild,RegistrationPhase::HeldTerminal,RegistrationClass::Stale);
+    if(outcome==Registration::ModernUnused&&other_uncertain) {
+        outcome=Registration::Ambiguous;ledger=RegistrationClass::OtherUncertain;
+    }
+    return finish(outcome,RegistrationPhase::Classified,ledger); // observation only, never provider-control authority
+}
+void print_registration(const RegistrationReceipt& r) {
+    std::printf(" registration=%u regPhase=%s regClass=%s regSizeStatus=%u regReadStatus=%u regRequired=%u regReturned=%u regLiveBefore=%u regLiveAfter=%u",
+        static_cast<unsigned>(r.outcome),registration_phase_name(r.phase),registration_class_name(r.ledger),
+        static_cast<unsigned>(r.size_status),static_cast<unsigned>(r.read_status),static_cast<unsigned>(r.required),
+        static_cast<unsigned>(r.returned),r.live_before?1u:0u,r.live_after?1u:0u);
 }
 
 bool validate_receipt(const CompletedRenderReceipt& r,std::uint64_t frequency,std::int64_t first_tick,std::int64_t last_tick,OwnSubmissionCadence& out) {
@@ -199,7 +231,7 @@ int run_supervisor() {
     std::array<HANDLE,6> values{signals[0].h,signals[1].h,signals[2].h,signals[3].h,signals[4].h,mapping.h};
     OwnChild child;
     const char* stage="launch";
-    Registration registration=Registration::Unknown;
+    RegistrationReceipt registration{};
     OwnSubmissionCadence cadence{};
     bool qualified=false;
     if(launch_child(values,nul.h,child)) {
@@ -207,7 +239,7 @@ int run_supervisor() {
         if(child.wait_signal(values[0],ready_wait_ms)) {
             stage="registration";
             registration=read_own_registration(child);
-            if(child.alive()&&registration!=Registration::StaleChild) {
+            if(child.alive()&&registration.outcome!=Registration::StaleChild) {
                 stage="done";
                 LARGE_INTEGER first{},last{},frequency{};
                 if(QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0&&QueryPerformanceCounter(&first)&&
@@ -232,13 +264,14 @@ int run_supervisor() {
         if(!released||!exit_confirmed||child_exit!=0)qualified=false;
     } else qualified=false;
     if(!qualified) {
-        std::printf("FRAME-LAB own-render failed stage=%s childExit=%lu exitConfirmed=%u registration=%u\n",
-            stage,child_exit,exit_confirmed?1u:0u,static_cast<unsigned>(registration));
+        std::printf("FRAME-LAB own-render failed stage=%s childExit=%lu exitConfirmed=%u",stage,child_exit,exit_confirmed?1u:0u);
+        print_registration(registration);std::putchar('\n');
         return failure;
     }
     // Only measured own API attempt-spacing aggregate, never rendered/displayed FPS.
-    std::printf("FRAME-LAB own-render pass calls=%u intervals=%u minSubmissionUs=%u meanSubmissionUs=%u maxSubmissionUs=%u registration=%u lifetime=1 retired=1 nativeCapture=0\n",
-        cadence.count,cadence.intervals,cadence.low_us,cadence.mean_us,cadence.high_us,static_cast<unsigned>(registration));
+    std::printf("FRAME-LAB own-render pass calls=%u intervals=%u minSubmissionUs=%u meanSubmissionUs=%u maxSubmissionUs=%u",
+        cadence.count,cadence.intervals,cadence.low_us,cadence.mean_us,cadence.high_us);
+    print_registration(registration);std::puts(" lifetime=1 retired=1 nativeCapture=0");
     return 0;
 }
 } // namespace

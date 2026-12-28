@@ -78,6 +78,64 @@ try {
     Write-Output 'PASS: no-argument render test executable hard-off (exit 77).'
 } finally { $gate.Dispose() }
 
+# The registration receipt has just fixed diagnostic fields, no provider instance
+# count/list, foreign IDs, map values or arbitrary native strings. Treat all API errors
+# as Unknown even when Win32 identifies the failure as not-found or unsupported.
+$regPattern=' registration=(?<registration>[0-6]) regPhase=(?<phase>not-queried|held-before|size-call|size-bounds|allocation|held-after-size|read-call|read-bounds|held-after-read|header|instance-bounds|enable-bounds|next-offset|last-extent|own-ledger|held-terminal|classified) regClass=(?<ledger>not-queried|stale|api-not-found|api-empty-status|api-unsupported|api-denied|api-buffer-changed|api-unexpected|over-budget|malformed|allocation-unavailable|empty-ledger|missing-own|modern-unused|already-enabled|legacy-or-preenabled|unknown-own-flags|duplicate-own|other-uncertain) regSizeStatus=(?<sizeStatus>[0-9]{1,10}) regReadStatus=(?<readStatus>[0-9]{1,10}) regRequired=(?<required>[0-9]{1,10}) regReturned=(?<returned>[0-9]{1,10}) regLiveBefore=(?<before>[01]) regLiveAfter=(?<after>[01])'
+function Test-RegistrationFields([hashtable]$Fields,[bool]$RenderPassed) {
+    try {
+        $reg=[int]$Fields.registration;$phase=$Fields.phase;$ledger=$Fields.ledger
+        $sizeStatus=[uint32]$Fields.sizeStatus;$readStatus=[uint32]$Fields.readStatus
+        $required=[uint32]$Fields.required;$returned=[uint32]$Fields.returned
+        $before=[int]$Fields.before;$after=[int]$Fields.after
+    } catch { return $false }
+    $notCalled=[uint32]::MaxValue
+    if ($RenderPassed -and ($before -ne 1 -or $after -ne 1 -or $reg -eq 6 -or $phase -ceq 'not-queried')) { return $false }
+    if ($phase -ceq 'not-queried') {
+        return (-not $RenderPassed -and $reg -eq 0 -and $ledger -ceq 'not-queried' -and $before -eq 0 -and $after -eq 0 -and
+            $sizeStatus -eq $notCalled -and $readStatus -eq $notCalled -and $required -eq 0 -and $returned -eq 0)
+    }
+    if ($reg -eq 6) { return (-not $RenderPassed -and $ledger -ceq 'stale') }
+    if ($before -ne 1 -or $after -ne 1) { return $false }
+    if ($reg -ne 0) {
+        # Positive ledger categories require a complete successful bounded API read;
+        # no absent/unsupported/denied API status may become eligible registration.
+        if ($sizeStatus -ne 122 -or $readStatus -ne 0 -or $required -lt 8 -or $required -gt 65536 -or $returned -lt 8 -or $returned -gt $required) { return $false }
+        switch ($reg) {
+            1 { return ($phase -ceq 'classified' -and $ledger -ceq 'modern-unused') }
+            2 { return ($phase -ceq 'classified' -and $ledger -cin @('empty-ledger','missing-own')) }
+            3 { return ($phase -ceq 'classified' -and $ledger -ceq 'already-enabled') }
+            4 { return ($phase -ceq 'classified' -and $ledger -ceq 'legacy-or-preenabled') }
+            5 { return (($phase -ceq 'classified' -and $ledger -cin @('unknown-own-flags','other-uncertain')) -or ($phase -ceq 'own-ledger' -and $ledger -ceq 'duplicate-own')) }
+            default { return $false }
+        }
+    }
+    if ($phase -cin @('size-call','read-call')) {
+        $nativeStatus=$sizeStatus
+        if ($phase -ceq 'size-call') {
+            if ($readStatus -ne $notCalled -or $returned -ne 0 -or $sizeStatus -eq 122) { return $false }
+        } else {
+            if ($sizeStatus -ne 122 -or $required -lt 8 -or $required -gt 65536 -or $readStatus -eq 0) { return $false }
+            $nativeStatus=$readStatus
+        }
+        switch -CaseSensitive ($ledger) {
+            'api-not-found' { return ($nativeStatus -in @(2,1168)) }
+            'api-empty-status' { return ($nativeStatus -eq 4306) }
+            'api-unsupported' { return ($nativeStatus -in @(50,120)) }
+            'api-denied' { return ($nativeStatus -in @(5,1314)) }
+            'api-buffer-changed' { return ($phase -ceq 'read-call' -and $nativeStatus -eq 122) }
+            'api-unexpected' { return ($nativeStatus -notin @(2,1168,4306,50,120,5,1314,122)) }
+            default { return $false }
+        }
+    }
+    switch -CaseSensitive ($ledger) {
+        'over-budget' { return ($phase -cin @('size-bounds','header')) }
+        'malformed' { return ($phase -cin @('size-bounds','read-bounds','header','instance-bounds','enable-bounds','next-offset','last-extent')) }
+        'allocation-unavailable' { return ($phase -ceq 'allocation') }
+        default { return $false }
+    }
+}
+
 $stdout=Join-Path $work 'own-render-receipt.txt'
 $stderr=Join-Path $work 'own-render-stderr.txt'
 # No PID/path/external game args. Test uses software WARP on a fixture-owned small window.
@@ -89,15 +147,18 @@ try {
     Write-Host "FrameLab own-render supervisor exit=$code receiptBytes=$($out.Size) stderrBytes=$($err.Size)"
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $hash) { throw 'FrameLab native executable changed.' }
     if (-not $out.Valid -or -not $err.Valid -or $err.Size -ne 0) { throw 'FrameLab own-render receipt invalid or incomplete.' }
-    $success='^FRAME-LAB own-render pass calls=16 intervals=15 minSubmissionUs=(?<min>[1-9][0-9]{0,6}) meanSubmissionUs=(?<mean>[1-9][0-9]{0,6}) maxSubmissionUs=(?<max>[1-9][0-9]{0,6}) registration=[0-6] lifetime=1 retired=1 nativeCapture=0$'
-    $failure='^FRAME-LAB own-render failed stage=(launch|ready|registration|done|receipt|retire) childExit=[0-9]{1,10} exitConfirmed=[01] registration=[0-6]$'
+    $success='^FRAME-LAB own-render pass calls=16 intervals=15 minSubmissionUs=(?<min>[1-9][0-9]{0,6}) meanSubmissionUs=(?<mean>[1-9][0-9]{0,6}) maxSubmissionUs=(?<max>[1-9][0-9]{0,6})'+$regPattern+' lifetime=1 retired=1 nativeCapture=0$'
+    $failure='^FRAME-LAB own-render failed stage=(launch|ready|registration|done|receipt|retire) childExit=[0-9]{1,10} exitConfirmed=[01]'+$regPattern+'$'
     if ($code -eq 0 -and $out.Text -cmatch $success) {
-        $min=[uint32]$Matches.min;$mean=[uint32]$Matches.mean;$max=[uint32]$Matches.max
-        if ($min -gt $mean -or $mean -gt $max -or $max -gt 5000000) { throw 'Invalid bounded FrameLab attempt-spacing receipt.' }
+        $fields=$Matches.Clone()
+        $min=[uint32]$fields.min;$mean=[uint32]$fields.mean;$max=[uint32]$fields.max
+        if ($min -gt $mean -or $mean -gt $max -or $max -gt 5000000 -or -not (Test-RegistrationFields $fields $true)) { throw 'Invalid bounded FrameLab attempt-spacing/registration receipt.' }
         Write-Output $out.Text
         Write-Output "PASS: exact own WARP API submission attempts only; source $ExpectedCommit, executable SHA-256 $hash. No ETW activation, FPS or game capability."
     } else {
-        if ($out.Text -cmatch $failure -or $out.Text -cin @('FRAME-LAB own-render setup failed','FRAME-LAB own-render mapping failed','FRAME-LAB own-render supervisor exception; completion unconfirmed')) { Write-Host $out.Text }
+        if ($out.Text -cmatch $failure) {
+            if (Test-RegistrationFields $Matches $false) { Write-Host $out.Text }
+        } elseif ($out.Text -cin @('FRAME-LAB own-render setup failed','FRAME-LAB own-render mapping failed','FRAME-LAB own-render supervisor exception; completion unconfirmed')) { Write-Host $out.Text }
         throw 'FrameLab own-render proof unavailable/failed. No capture is approved.'
     }
 } finally { $process.Dispose() }
