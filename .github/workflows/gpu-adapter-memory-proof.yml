@@ -1,0 +1,208 @@
+name: DXCore adapter memory engineering proof
+
+on:
+  pull_request:
+    branches: [dots/opti-2.3.5-brain-preview-20261228]
+    types: [opened]
+
+permissions:
+  contents: read
+
+jobs:
+  disposable-gpu-observation:
+    # Exact same-repository, one opened engineering draft. No product activation or published artifact.
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-dxcore-memory-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-brain-preview-20261228' &&
+      github.event.pull_request.base.sha == '50520c90f85e8dd526b8dd41e76d177a4a902d2b'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify immutable source parent, exact base, allowed changes and hosted runner
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $source = '132e55a482062bf91d1a0549ce3c7777f285fccd'
+          $base = '50520c90f85e8dd526b8dd41e76d177a4a902d2b'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Incorrect proof runner or attempt.' }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Incorrect checkout.' }
+          $parent = git show -s --format=%P HEAD
+          if ($LASTEXITCODE -ne 0 -or $parent -cne $source) { throw 'Unapproved source parent.' }
+          $sourceParent = git show -s --format=%P $source
+          if ($LASTEXITCODE -ne 0 -or $sourceParent -cne $base) { throw 'Unapproved base parent.' }
+          $sourceTree = git rev-parse "${source}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $sourceTree -cne 'aad8869a5277b8d251dd0b74a2cae195ecc5eb45') { throw 'Wrong immutable GPU source tree.' }
+          $baseTree = git rev-parse "${base}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $baseTree -cne '20bebcd48d4421fa7f867716c90ac1fd341b47ff') { throw 'Wrong delivered preview base tree.' }
+          $sourcePaths = @(
+            "A`tdocs/engineering/opti-brain-gpu-adapter-memory.md", "A`texperiments/GpuAdapterMemorySmoke/Opti.GpuAdapterMemorySmoke.csproj",
+            "A`texperiments/GpuAdapterMemorySmoke/Program.cs", "A`tsrc/Opti.Native/GpuAdapterMemoryObservation.cs",
+            "A`tsrc/Opti.Native/WindowsGpuAdapterMemoryNative.cs", "A`tsrc/Opti.Workflow/Monitoring/GpuResourceObservationService.cs",
+            "A`ttests/Opti.Tests/GpuAdapterMemoryObservationTests.cs"
+          )
+          $actualPaths = @(git diff --name-status $base $source --)
+          if ($LASTEXITCODE -ne 0 -or $actualPaths.Count -ne $sourcePaths.Count -or
+              @(Compare-Object -ReferenceObject $sourcePaths -DifferenceObject $actualPaths -CaseSensitive).Count -ne 0) { throw 'Unexpected GPU source paths.' }
+          $controlPaths = @(git diff --name-status $source HEAD --)
+          if ($LASTEXITCODE -ne 0 -or $controlPaths.Count -ne 1 -or $controlPaths[0] -cne "A`t.github/workflows/gpu-adapter-memory-proof.yml") { throw 'Unexpected proof-control paths.' }
+          $dirty = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Proof checkout is not clean.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Unknown proof tree.' }
+          @("Exact proof HEAD: $head", "Proof tree: $tree", "Immutable source: $source / $sourceTree", 'Hosted Windows Server 2025 x64; no user PC, product activation or release.') | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile exact read-only proof and verify nine synthetic contract cases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $PSNativeCommandUseErrorActionPreference = $false
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -cne '10.0.405') { throw 'Unexpected SDK.' }
+          $resultDir = Join-Path $env:RUNNER_TEMP 'opti-dxcore-synthetic-exact'
+          if (Test-Path -LiteralPath $resultDir) { throw 'Expected a fresh test directory.' }
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --filter 'FullyQualifiedName~GpuAdapterMemoryObservationTests' --logger 'trx;LogFileName=dxcore-synthetic.trx' --results-directory $resultDir
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic GPU contract test failed.' }
+          [xml]$result = Get-Content -LiteralPath (Join-Path $resultDir 'dxcore-synthetic.trx') -Raw
+          $counters = @($result.SelectNodes("//*[local-name()='Counters']"))
+          if ($counters.Count -ne 1 -or $counters[0].GetAttribute('total') -cne '9' -or $counters[0].GetAttribute('passed') -cne '9' -or
+              $counters[0].GetAttribute('failed') -cne '0' -or $counters[0].GetAttribute('executed') -cne '9') { throw 'Expected exactly nine passing synthetic cases.' }
+          dotnet build experiments/GpuAdapterMemorySmoke/Opti.GpuAdapterMemorySmoke.csproj -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Proof compilation failed.' }
+          Write-Host 'DXCORE_SYNTHETIC_PASS 9/9; compiled the exact standalone source.'
+      - name: One guarded adapter memory observation (positive or explicit N/A)
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $head = git rev-parse HEAD
+          $dirty = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD -or $dirty.Count -ne 0 -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Lost exact proof context.' }
+          $assembly = Join-Path (Get-Location).Path 'experiments/GpuAdapterMemorySmoke/bin/Release/net10.0/Opti.GpuAdapterMemorySmoke.dll'
+          if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Compiled proof assembly missing.' }
+          $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+          function Invoke-OwnedProof([bool] $approved, [string] $argument) {
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = $dotnet
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.ArgumentList.Add($assembly)
+            $start.ArgumentList.Add($argument)
+            foreach ($name in @('OPTI_DXCORE_MEMORY_PROOF_AUTHORIZED','OPTI_DXCORE_MEMORY_PROOF_APPROVED_HEAD','OPTI_DXCORE_MEMORY_PROOF_SOURCE_HEAD')) { $null = $start.Environment.Remove($name) }
+            if ($approved) {
+              $start.Environment['OPTI_DXCORE_MEMORY_PROOF_AUTHORIZED'] = '1'
+              $start.Environment['OPTI_DXCORE_MEMORY_PROOF_APPROVED_HEAD'] = $head
+              $start.Environment['OPTI_DXCORE_MEMORY_PROOF_SOURCE_HEAD'] = $head
+            }
+            $process = [System.Diagnostics.Process]::new()
+            $process.StartInfo = $start
+            try {
+              if (!$process.Start()) { throw 'Owned proof process did not start.' }
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              if (!$process.WaitForExit(15000)) {
+                # Only this exact locally created proof process, never an externally chosen PID/process tree.
+                try { $process.Kill(); $null = $process.WaitForExit(2000) } catch [System.InvalidOperationException] { }
+                throw 'Owned proof process exceeded deadline; no repeat.'
+              }
+              return @{ Exit = $process.ExitCode; Stdout = $stdout.GetAwaiter().GetResult(); Stderr = $stderr.GetAwaiter().GetResult() }
+            } finally { $process.Dispose() }
+          }
+          $locked = Invoke-OwnedProof $false '--observe-adapter-memory-only'
+          $wrong = Invoke-OwnedProof $true '--not-an-observation'
+          foreach ($check in @($locked,$wrong)) {
+            if ($check.Exit -ne 77 -or ![string]::IsNullOrWhiteSpace($check.Stdout) -or ![string]::IsNullOrWhiteSpace($check.Stderr)) { throw 'Native gate did not remain locked.' }
+          }
+          Write-Host 'DXCORE_LOCKED_PASS (no native call without exact argument and explicit approval).'
+          # The only authorized native read. On timeout, unsupported hardware or unknown outcome never retry.
+          $actual = Invoke-OwnedProof $true '--observe-adapter-memory-only'
+          if ($actual.Exit -notin @(0,2,3) -or ![string]::IsNullOrWhiteSpace($actual.Stderr) -or
+              [string]::IsNullOrWhiteSpace($actual.Stdout) -or $actual.Stdout.Length -gt 8194) { throw 'Missing bounded GPU receipt; no repeat.' }
+          $line = $actual.Stdout.Trim()
+          if ($line.Contains("`n") -or $line.Contains("`r")) { throw 'Expected a single JSON receipt.' }
+          $receipt = $line | ConvertFrom-Json -AsHashtable -Depth 20
+          function Assert-Keys($map, [string[]]$keys) {
+            if ($map -isnot [System.Collections.IDictionary] -or $map.Count -ne $keys.Count -or
+                @($map.Keys | Where-Object { $_ -cnotin $keys }).Count -ne 0) { throw 'Unexpected fixed receipt fields.' }
+          }
+          function Assert-Int($value, [long]$min, [long]$max) {
+            if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt $min -or $value -gt $max) { throw 'Receipt number outside fixed bounds.' }
+          }
+          function Read-Segment($segment) {
+            Assert-Keys $segment @('Availability','CommittedBytes','ResidentBytes')
+            if ($segment.Availability -ceq 'Available') {
+              Assert-Int $segment.CommittedBytes 0 17592186044416
+              Assert-Int $segment.ResidentBytes 0 17592186044416
+              return 1
+            }
+            if ($segment.Availability -cnotin @('Unavailable','Unknown','Failed') -or $null -ne $segment.CommittedBytes -or $null -ne $segment.ResidentBytes) { throw 'Unconfirmed values must be null.' }
+            return 0
+          }
+          Assert-Keys $receipt @('schema','snapshot')
+          if ($receipt.schema -cne 'opti.dxcore.adapter-memory-proof.v1') { throw 'Wrong receipt schema.' }
+          $snap = $receipt.snapshot
+          Assert-Keys $snap @('Availability','Reason','CapturedAtUtc','Coverage','Rows','HasTargetAssociation','HasNativeFrameEvidence','GpuUtilizationAvailability','GpuUtilizationPercent')
+          if ($snap.HasTargetAssociation -isnot [bool] -or $snap.HasTargetAssociation -or $snap.HasNativeFrameEvidence -isnot [bool] -or $snap.HasNativeFrameEvidence -or
+              $snap.GpuUtilizationAvailability -cne 'Unavailable' -or $null -ne $snap.GpuUtilizationPercent -or $snap.Rows -isnot [array] -or $snap.Rows.Count -gt 16 -or
+              $snap.Availability -cnotin @('Available','Partial','Unavailable','Unknown','Failed') -or
+              $snap.Reason -cnotin @('None','PlatformUnavailable','ApiUnavailable','Busy','BudgetElapsed','EnumerationFailed','TopologyChanged','BoundsExceeded','NoCompatibleHardware','IncompleteAdapterEnumeration','SegmentQueriesUnavailable')) { throw 'GPU capability or scope claims invalid.' }
+          $dedicated = 0; $shared = 0
+          if ($null -eq $snap.Coverage) {
+            if ($snap.Rows.Count -ne 0 -or $null -ne $snap.CapturedAtUtc) { throw 'Unconfirmed enumeration has rows.' }
+          } else {
+            $c = $snap.Coverage
+            Assert-Keys $c @('EnumeratedLogical','ConfirmedHardwareLogical','ExcludedSoftwareLogical','UnresolvedLogical','EnumeratedPhysical','ValidDedicated','ValidShared')
+            Assert-Int $c.EnumeratedLogical 0 8
+            foreach($key in @('ConfirmedHardwareLogical','ExcludedSoftwareLogical','UnresolvedLogical')) { Assert-Int $c[$key] 0 $c.EnumeratedLogical }
+            Assert-Int $c.EnumeratedPhysical 0 16
+            Assert-Int $c.ValidDedicated 0 $c.EnumeratedPhysical
+            Assert-Int $c.ValidShared 0 $c.EnumeratedPhysical
+            if ($c.EnumeratedPhysical -ne $snap.Rows.Count -or $null -eq $snap.CapturedAtUtc -or
+                $c.ConfirmedHardwareLogical + $c.ExcludedSoftwareLogical -gt $c.EnumeratedLogical -or
+                $c.UnresolvedLogical -gt ($c.EnumeratedLogical - $c.ExcludedSoftwareLogical)) { throw 'Inconsistent enumeration coverage.' }
+            $seen = [System.Collections.Generic.HashSet[string]]::new()
+            foreach ($row in $snap.Rows) {
+              Assert-Keys $row @('LogicalOrdinal','PhysicalOrdinal','LogicalVendor','LogicalIntegrated','Dedicated','Shared')
+              Assert-Int $row.LogicalOrdinal 1 $c.EnumeratedLogical
+              Assert-Int $row.PhysicalOrdinal 1 8
+              if (!$seen.Add("$($row.LogicalOrdinal):$($row.PhysicalOrdinal)") -or $row.LogicalVendor -cnotin @('Unknown','Amd','Nvidia','Intel','Other') -or
+                  ($null -ne $row.LogicalIntegrated -and $row.LogicalIntegrated -isnot [bool])) { throw 'Invalid adapter-local row.' }
+              $dedicated += Read-Segment $row.Dedicated
+              $shared += Read-Segment $row.Shared
+            }
+            if ($dedicated -ne $c.ValidDedicated -or $shared -ne $c.ValidShared) { throw 'Segment count inconsistent.' }
+          }
+          $valid = $dedicated + $shared
+          # Print only the validated fixed receipt. Never print raw failure output or other machine data.
+          Write-Host "DXCORE_RECEIPT $line"
+          if ($actual.Exit -eq 0 -and $snap.Availability -cin @('Available','Partial') -and $valid -gt 0) {
+            Write-Host "DXCORE_NATIVE_POSITIVE confirmed segments=$valid; separate adapter-wide memory only."
+            'Native adapter-memory observation: POSITIVE. At least one real DXCore memory segment was read. No GPU occupancy, target association, FPS or performance effect was measured.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } elseif ($actual.Exit -eq 3 -and $valid -eq 0 -and $snap.Availability -ceq 'Unavailable' -and
+              $snap.Reason -cin @('PlatformUnavailable','ApiUnavailable','NoCompatibleHardware','SegmentQueriesUnavailable')) {
+            Write-Host "DXCORE_NATIVE_NA $($snap.Reason); no positive segment."
+            'Native adapter-memory observation: N/A on this runner. The compile, nine synthetic contract checks and locked gates passed; native positive memory evidence was NOT obtained. No repeat.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } else {
+            'Native adapter-memory observation: INCONCLUSIVE/FAILED. No positive evidence accepted; no repeat.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            throw 'Native GPU memory observation inconclusive or failed; no repeat.'
+          }
