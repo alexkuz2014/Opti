@@ -20,7 +20,9 @@ if((& $git -C $repo rev-parse HEAD).Trim() -ne $ExpectedCommit -or (& $git -C $r
 if($LASTEXITCODE -ne 0){throw 'Not a descendant of pinned #15.'}
 if((& $git -C $repo rev-parse "${base}^{tree}").Trim() -ne 'c4a30e0da08f6ad5fedc79524c672538612fb055'){throw 'Pinned #15 base tree mismatch.'}
 $changed=@(& $git -C $repo diff --name-only $base $ExpectedCommit)
-if($changed.Count -lt 3 -or @($changed|Where-Object {$_ -notlike 'experiments/AntiStutterCapture/PresentDataParserFixture/*' -and $_ -ne 'tests/windows-presentdata-parser-proof.ps1' -and $_ -ne '.github/workflows/presentdata-parser-engineering.yml'}).Count -ne 0){throw 'Unexpected change outside isolated engineering scope.'}
+if($changed.Count -lt 3 -or @($changed|Where-Object {$_ -notlike 'experiments/AntiStutterCapture/PresentDataParserFixture/*' -and $_ -ne 'tests/windows-presentdata-parser-proof.ps1' -and $_ -ne '.github/workflows/presentdata-parser-engineering.yml' -and $_ -ne '.github/workflows/ci.yml'}).Count -ne 0){throw 'Unexpected change outside isolated engineering scope.'}
+# The only additional permission is the exact reviewed inherited-job exclusion blob.
+if((& $git -C $repo rev-parse "${ExpectedCommit}:.github/workflows/ci.yml").Trim() -ne 'f4b4e84d638edc86394a4ffd76eaa2e9da239350'){throw 'Unexpected inherited CI workflow; refuse diagnostic.'}
 $env:GIT_TERMINAL_PROMPT='0'
 $tag=@(& $git -c credential.helper= -c http.extraHeader= ls-remote --exit-code 'https://github.com/GameTechDev/PresentMon.git' refs/tags/v2.6.1)
 if($LASTEXITCODE -ne 0 -or $tag.Count -ne 1 -or $tag[0] -ne "95d0312ab564d89f4b98278a3501ba347259f6cb`trefs/tags/v2.6.1"){throw 'Upstream release tag verification failed.'}
@@ -80,12 +82,36 @@ $map=Get-Content -Raw -LiteralPath (Join-Path $build 'fixture\PrivatePresentData
 $testImports=(& $dumpbin /nologo /imports $test|Out-String);if($LASTEXITCODE -ne 0){throw 'Test import audit failed.'}
 $forbiddenSession='(?i)(?:^|[^A-Za-z0-9])(?:StartTrace[AW]?|ControlTrace[AW]?|EnableTrace(?:Ex2|Ex)?|OpenTrace[AW]?|CloseTrace|ProcessTrace|StopTrace[AW]?|QueryAllTraces[AW]?|EventRegister|EventUnregister|EventWrite(?:Ex|Transfer|String)?|RegisterTraceGuids[AW]?|UnregisterTraceGuids|TraceEvent)(?:[^A-Za-z0-9]|$)|PMTraceSession|PresentMonTraceSession|StopNamedTraceSession|GeneratedReflection|ControlLib|igcl_api|PresentMonService|PresentMonAPI2\.dll'
 $forbiddenAdapter='(?i)(?:^|[^A-Za-z0-9])(?:OpenProcess|TerminateProcess|CreateProcess[AW]?|ShellExecute(?:Ex)?[AW]?|AdjustTokenPrivileges|CreateService[AW]?)(?:[^A-Za-z0-9]|$)'
+# Diagnostic-only receipt for the exact existing denial regexes. Emit only
+# fixed literal policy tokens and bounded non-overlapping regex match counts,
+# never raw match values, import/map lines, paths or additional source text.
+$sessionTokens=@('StartTrace','StartTraceA','StartTraceW','ControlTrace','ControlTraceA','ControlTraceW','EnableTrace','EnableTraceEx','EnableTraceEx2','OpenTrace','OpenTraceA','OpenTraceW','CloseTrace','ProcessTrace','StopTrace','StopTraceA','StopTraceW','QueryAllTraces','QueryAllTracesA','QueryAllTracesW','EventRegister','EventUnregister','EventWrite','EventWriteEx','EventWriteTransfer','EventWriteString','RegisterTraceGuids','RegisterTraceGuidsA','RegisterTraceGuidsW','UnregisterTraceGuids','TraceEvent','PMTraceSession','PresentMonTraceSession','StopNamedTraceSession','GeneratedReflection','ControlLib','igcl_api','PresentMonService','PresentMonAPI2.dll')
+$adapterTokens=@('OpenProcess','TerminateProcess','CreateProcess','CreateProcessA','CreateProcessW','ShellExecute','ShellExecuteA','ShellExecuteW','ShellExecuteEx','ShellExecuteExA','ShellExecuteExW','AdjustTokenPrivileges','CreateService','CreateServiceA','CreateServiceW')
+function Get-ForbiddenMatchReceipt([string]$Category,[string]$Value,[string]$Pattern,[string[]]$FixedTokens){
+ $counts=[ordered]@{};foreach($literal in $FixedTokens){$counts[$literal]=[long]0}
+ $total=[long]0;$unclassified=[long]0;$cap=[long]1000000
+ foreach($hit in [regex]::Matches($Value,$Pattern)){
+  $total=[Math]::Min($cap,$total+1L)
+  $trimmed=$hit.Value -replace '^[^A-Za-z0-9]+|[^A-Za-z0-9]+$',''
+  $canonical=$FixedTokens|Where-Object {[string]::Equals($_,$trimmed,[StringComparison]::OrdinalIgnoreCase)}|Select-Object -First 1
+  if($canonical){$counts[$canonical]=[Math]::Min($cap,$counts[$canonical]+1L)}else{$unclassified=[Math]::Min($cap,$unclassified+1L)}
+ }
+ $symbols=@(foreach($literal in $FixedTokens){if($counts[$literal] -gt 0){[ordered]@{token=$literal;count=$counts[$literal]}}})
+ return [ordered]@{category=$Category;nonoverlappingMatches=$total;unclassifiedMatches=$unclassified;symbols=$symbols}
+}
+$guardReceipt=[ordered]@{schema='presentdata-static-deny-diagnostic-v1';head=$ExpectedCommit;captureExecuted=$false;fixtureExecuted=$false;countCap=1000000;checks=@(
+ (Get-ForbiddenMatchReceipt -Category 'adapter-import-session-provider' -Value $imports -Pattern $forbiddenSession -FixedTokens $sessionTokens),
+ (Get-ForbiddenMatchReceipt -Category 'adapter-map-session-provider' -Value $map -Pattern $forbiddenSession -FixedTokens $sessionTokens),
+ (Get-ForbiddenMatchReceipt -Category 'fixture-import-session-provider' -Value $testImports -Pattern $forbiddenSession -FixedTokens $sessionTokens),
+ (Get-ForbiddenMatchReceipt -Category 'adapter-import-process-privilege' -Value $imports -Pattern $forbiddenAdapter -FixedTokens $adapterTokens)
+)}
+Write-Host ('PRESENTDATA_STATIC_DENY_RECEIPT '+($guardReceipt|ConvertTo-Json -Compress -Depth 6))
 if($imports -match $forbiddenSession -or $map -match $forbiddenSession -or $testImports -match $forbiddenSession -or $imports -match $forbiddenAdapter){throw 'Stock session/privilege/external process control references present; no test execution.'}
 $inbox=@('kernel32.dll','kernelbase.dll','ntdll.dll','advapi32.dll','sechost.dll','tdh.dll','user32.dll','shell32.dll','ole32.dll','oleaut32.dll','combase.dll','dbghelp.dll','gdi32.dll','bcrypt.dll','rpcrt4.dll','psapi.dll','version.dll','shlwapi.dll','crypt32.dll','ucrtbase.dll')
 foreach($text in @($imports,$testImports)){
  foreach($line in ($text -split "`r?`n")){
   if($line -match '^\s{2,}([A-Za-z0-9_.-]+\.dll)\s*$'){
-   $dll=$Matches[1].ToLowerInvariant();if($dll -notin $inbox -and $dll -ne 'privatepresentdataadapter.dll' -and $dll -notmatch '^(api|ext)-ms-win-[a-z0-9-]+\.dll$'){throw "Unexpected native import $dll; no test execution."}
+   $dll=$Matches[1].ToLowerInvariant();if($dll -notin $inbox -and $dll -ne 'privatepresentdataadapter.dll' -and $dll -notmatch '^(api|ext)-ms-win-[a-z0-9-]+\.dll$'){throw "Unexpected native import; no test execution."}
   }
  }
 }
@@ -95,12 +121,7 @@ $expectedExports=@('opti_pm_fixture_begin','opti_pm_fixture_ingest','opti_pm_fix
 if($symbols.Count -ne 4 -or @(Compare-Object ($symbols|Sort-Object) ($expectedExports|Sort-Object)).Count -ne 0){throw 'Exact private C ABI export audit failed.'}
 $adapterHash=(Get-FileHash -LiteralPath $adapter -Algorithm SHA256).Hash;$testHash=(Get-FileHash -LiteralPath $test -Algorithm SHA256).Hash
 Write-Host "STATIC LINK/IMPORT/EXPORT PROOF PASS adapterSha256=$adapterHash fixtureSha256=$testHash"
-# EXACT hosted synthetic test only. Source gate permanently rejects OwnedWarp;
-# test has no live provider calls and launches one inert same-exe child with an
-# explicit inherited event. No external/foreign process or user data.
-Push-Location (Split-Path $test -Parent)
-try{& $test; $code=$LASTEXITCODE}finally{Pop-Location}
-if($code -eq 77){throw 'UNVERIFIED: installed Start/Stop schema unavailable; not a pass.'}
-if($code -ne 0){throw "Synthetic actual linked parser fixture failed with code $code."}
-Write-Host "PRESENTDATA PRIVATE SYNTHETIC PARSER PASS head=$ExpectedCommit captureAuthenticated=false displayedEvidence=false renderedEvidence=false"
+# Diagnostic revision stops unconditionally at the static audit. Native fixture,
+# parser execution, provider/session activity and product admission are not authorized.
+Write-Host "PRESENTDATA COMPILE-LINK-ONLY AUDIT PASS head=$ExpectedCommit fixtureExecuted=false captureAuthenticated=false displayedEvidence=false renderedEvidence=false"
 # Intentionally no publish/upload of binary, native source, raw records or private data.

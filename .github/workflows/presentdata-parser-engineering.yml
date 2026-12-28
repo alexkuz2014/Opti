@@ -28,10 +28,10 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Pin and compile actual source, then synthetic-only parser proof
+      - name: Compile and link exact pinned source; static audit only (no fixture execution)
         shell: pwsh
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           OPTI_PRESENTDATA_APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: ./tests/windows-presentdata-parser-proof.ps1 -ExpectedCommit $env:EXPECTED_HEAD
-      # No artifact publication, no live ETW, no package install, no secrets.
+      # No fixture execution, artifact publication, live ETW, package install or secrets.
