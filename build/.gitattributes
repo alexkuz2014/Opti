@@ -1,0 +1,4 @@
+# Policy hashes bind committed bytes to the Windows promotion verifier.
+# Do not convert these exact JSON paths on checkout or check-in.
+/preview-fdd-approval.json -text
+/preview-fdd-promotion-approval.json -text

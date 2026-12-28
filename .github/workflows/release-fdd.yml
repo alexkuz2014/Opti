@@ -1,5 +1,7 @@
-name: Promote reviewed FDD preview (manual only)
+name: Promote reviewed FDD preview (explicit authorization)
 on:
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       expected_commit:
@@ -26,12 +28,65 @@ permissions:
   contents: read
   actions: read
 jobs:
+  authorize:
+    # Default-branch issue_comment only. Expression is a coarse filter; the read-only
+    # guard checks exact command, authenticated current comment, merged PR, Git/trees and policy.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository_id == '1449877776' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+        github.run_attempt == 1 && github.actor_id == '75032967' &&
+        github.event.issue.number == 11 && github.event.issue.pull_request &&
+        github.event.comment.user.id == 75032967 && github.event.comment.author_association == 'OWNER' &&
+        github.event.comment.body == '/opti-promote v2.2.0-preview'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    outputs:
+      source_commit: ${{ steps.resolve.outputs.source_commit }}
+      ci_run: ${{ steps.resolve.outputs.ci_run }}
+      request_kind: ${{ steps.resolve.outputs.request_kind }}
+      stage_run: ${{ steps.resolve.outputs.stage_run }}
+      stage_artifact: ${{ steps.resolve.outputs.stage_artifact }}
+      stage_digest: ${{ steps.resolve.outputs.stage_digest }}
+      zip_sha: ${{ steps.resolve.outputs.zip_sha }}
+      retention_control: ${{ steps.resolve.outputs.retention_control }}
+      stage_attempt: ${{ steps.resolve.outputs.stage_attempt }}
+      stage_event: ${{ steps.resolve.outputs.stage_event }}
+      public_assets: ${{ steps.resolve.outputs.public_assets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve verified control authorization (never execute comment content)
+        id: resolve
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_COMMIT: ${{ inputs.expected_commit }}
+          REQUESTED_STAGE_RUN: ${{ inputs.staging_run_id }}
+          REQUESTED_STAGE_ARTIFACT: ${{ inputs.staging_artifact_id }}
+          REQUESTED_STAGE_DIGEST: ${{ inputs.staging_artifact_digest }}
+          REQUESTED_ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+        run: ./build/resolve-fdd-workflow-authorization.ps1 -Mode promote
   promote:
-    if: github.ref == 'refs/heads/main'
+    needs: authorize
+    if: needs.authorize.result == 'success'
     runs-on: windows-latest
     permissions:
       contents: write
       actions: read
+      pull-requests: read
+      issues: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,47 +100,90 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
-          STAGING_RUN: ${{ inputs.staging_run_id }}
-          STAGING_ARTIFACT: ${{ inputs.staging_artifact_id }}
-          STAGING_DIGEST: ${{ inputs.staging_artifact_digest }}
-          ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+          EXPECTED_COMMIT: ${{ needs.authorize.outputs.source_commit }}
+          STAGING_RUN: ${{ needs.authorize.outputs.stage_run }}
+          STAGING_ARTIFACT: ${{ needs.authorize.outputs.stage_artifact }}
+          STAGING_DIGEST: ${{ needs.authorize.outputs.stage_digest }}
+          ZIP_SHA: ${{ needs.authorize.outputs.zip_sha }}
+          RETENTION_CONTROL: ${{ needs.authorize.outputs.retention_control }}
+          APPROVED_STAGE_ATTEMPT: ${{ needs.authorize.outputs.stage_attempt }}
+          APPROVED_STAGE_EVENT: ${{ needs.authorize.outputs.stage_event }}
+          APPROVED_CI_RUN: ${{ needs.authorize.outputs.ci_run }}
+          REQUEST_KIND: ${{ needs.authorize.outputs.request_kind }}
         run: |
           if ($env:EXPECTED_COMMIT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:STAGING_RUN -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:STAGING_ARTIFACT -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:STAGING_DIGEST -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or $env:ZIP_SHA -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Exact SHA, run, artifact and digest required.' }
           $policy = 'build/preview-fdd-approval.json'
           if (-not (Test-Path -LiteralPath $policy -PathType Leaf)) { throw 'No reviewed FDD distribution policy.' }
           $p = Get-Content -LiteralPath $policy -Raw | ConvertFrom-Json
-          ./build/preview-fdd-ci-proof.ps1 -Policy $policy -ExpectedCommit $env:EXPECTED_COMMIT -CiRun $p.ci.runId | Out-Null
+          if ($p.ci.runId -cne $env:APPROVED_CI_RUN -or $env:RETENTION_CONTROL -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Approved control/CI identity differs.' }
+          ./build/preview-fdd-ci-proof.ps1 -Policy $policy -ExpectedCommit $env:EXPECTED_COMMIT -CiRun $env:APPROVED_CI_RUN | Out-Null
           $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:STAGING_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or [string]$run.id -cne $env:STAGING_RUN -or $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'main' -or $run.path -cnotmatch '^\.github/workflows/preview-fdd-stage\.yml(?:@.*)?$' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.head_sha -cne $env:GITHUB_SHA -or $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY) { throw 'Exact trusted retention workflow did not succeed on this control commit.' }
+          if ($LASTEXITCODE -ne 0 -or [string]$run.id -cne $env:STAGING_RUN -or
+              $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY) { throw 'Exact retained run did not succeed.' }
+          if (($env:APPROVED_STAGE_ATTEMPT -and [string]$run.run_attempt -cne $env:APPROVED_STAGE_ATTEMPT) -or
+              ($env:APPROVED_STAGE_EVENT -and $run.event -cne $env:APPROVED_STAGE_EVENT)) { throw 'Approved stage attempt/event differs.' }
+          if ($run.event -ceq 'pull_request') {
+            # Same already-built CI artifact, never a second retention build. Only a separate owner
+            # promotion manifest/pure Git/authentication proof can authorize this path.
+            if ($env:REQUEST_KIND -cnotin @('owner-comment','owner-manual-ci') -or $env:APPROVED_STAGE_EVENT -cne 'pull_request' -or
+                $env:STAGING_RUN -cne $p.ci.runId -or [string]$run.run_attempt -cne $p.ci.runAttempt -or
+                $run.head_sha -cne $env:EXPECTED_COMMIT -or $run.head_branch -cne 'roadmap/2.2.0-preview' -or
+                $p.reviewedHeadRef -cne 'roadmap/2.2.0-preview' -or $run.path -cnotmatch '^\.github/workflows/ci\.yml(?:@.*)?$' -or
+                $env:STAGING_ARTIFACT -ceq $p.ci.artifactId -or $env:STAGING_DIGEST -ceq $p.ci.artifactDigest) {
+              throw 'Approved exact CI test package identity differs.'
+            }
+            $artifactName = "opti-preview-fdd-test-$env:EXPECTED_COMMIT"
+          } else {
+            if ($run.event -cnotin @('workflow_dispatch','issue_comment') -or $run.head_branch -cne 'main' -or
+                $run.path -cnotmatch '^\.github/workflows/preview-fdd-stage\.yml(?:@.*)?$' -or
+                $run.head_sha -cne $env:RETENTION_CONTROL) { throw 'Exact trusted retention workflow did not succeed on this control commit.' }
+            $artifactName = "opti-reviewed-fdd-$env:EXPECTED_COMMIT-a$($run.run_attempt)"
+          }
           $artifact = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:STAGING_ARTIFACT" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or [string]$artifact.id -cne $env:STAGING_ARTIFACT -or [string]$artifact.workflow_run.id -cne $env:STAGING_RUN -or $artifact.name -cne "opti-reviewed-fdd-$env:EXPECTED_COMMIT-a$($run.run_attempt)" -or $artifact.expired -or $artifact.digest -cne $env:STAGING_DIGEST) { throw 'Retained reviewed artifact differs.' }
+          if ($LASTEXITCODE -ne 0 -or [string]$artifact.id -cne $env:STAGING_ARTIFACT -or [string]$artifact.workflow_run.id -cne $env:STAGING_RUN -or $artifact.name -cne $artifactName -or $artifact.expired -or $artifact.digest -cne $env:STAGING_DIGEST) { throw 'Retained reviewed artifact differs.' }
           "stage-attempt=$($run.run_attempt)" >> $env:GITHUB_OUTPUT
           "ci-run=$($p.ci.runId)" >> $env:GITHUB_OUTPUT
+          "stage-event=$($run.event)" >> $env:GITHUB_OUTPUT
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: ${{ inputs.staging_artifact_id }}
-          run-id: ${{ inputs.staging_run_id }}
+          artifact-ids: ${{ needs.authorize.outputs.stage_artifact }}
+          run-id: ${{ needs.authorize.outputs.stage_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/opti-reviewed-fdd
           merge-multiple: true
       - name: Verify exact ZIP, reviewed notices, source and tested bytes without building
         shell: pwsh
         env:
-          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
-          STAGING_RUN: ${{ inputs.staging_run_id }}
+          EXPECTED_COMMIT: ${{ needs.authorize.outputs.source_commit }}
+          STAGING_RUN: ${{ needs.authorize.outputs.stage_run }}
           STAGING_ATTEMPT: ${{ steps.proof.outputs.stage-attempt }}
           CI_RUN: ${{ steps.proof.outputs.ci-run }}
-          ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+          ZIP_SHA: ${{ needs.authorize.outputs.zip_sha }}
+          REQUEST_KIND: ${{ needs.authorize.outputs.request_kind }}
+          APPROVED_PUBLIC_ASSETS: ${{ needs.authorize.outputs.public_assets }}
+          STAGE_EVENT: ${{ steps.proof.outputs.stage-event }}
+          STAGING_ARTIFACT: ${{ needs.authorize.outputs.stage_artifact }}
+          STAGING_DIGEST: ${{ needs.authorize.outputs.stage_digest }}
         run: |
-          python -B build/preview-fdd-release-gate.py verify --policy build/preview-fdd-approval.json --commit $env:EXPECTED_COMMIT --ci-run $env:CI_RUN --stage-run $env:STAGING_RUN --stage-attempt $env:STAGING_ATTEMPT --zip-sha $env:ZIP_SHA --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd')
+          if ($env:STAGE_EVENT -ceq 'pull_request') {
+            if ($env:REQUEST_KIND -cnotin @('owner-comment','owner-manual-ci')) { throw 'Separate reviewed immutable CI test artifact approval required.' }
+            python -B build/preview-fdd-release-gate.py verify-ci-promote --policy build/preview-fdd-approval.json --approval build/preview-fdd-promotion-approval.json --commit $env:EXPECTED_COMMIT --ci-run $env:CI_RUN --ci-attempt $env:STAGING_ATTEMPT --artifact-id $env:STAGING_ARTIFACT --artifact-digest $env:STAGING_DIGEST --zip-sha $env:ZIP_SHA --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd')
+          } else {
+            python -B build/preview-fdd-release-gate.py verify --policy build/preview-fdd-approval.json --commit $env:EXPECTED_COMMIT --ci-run $env:CI_RUN --stage-run $env:STAGING_RUN --stage-attempt $env:STAGING_ATTEMPT --zip-sha $env:ZIP_SHA --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd')
+          }
           if ($LASTEXITCODE -ne 0) { throw 'FDD promotion gate failed.' }
+          if ($env:REQUEST_KIND -cin @('owner-comment','owner-manual-ci')) {
+            $approved = $env:APPROVED_PUBLIC_ASSETS | ConvertFrom-Json -AsHashtable
+            $receipt = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd/release.json') -Raw | ConvertFrom-Json -AsHashtable
+            if (@(Compare-Object @($approved.Keys) @($receipt.publicAssets.Keys) -CaseSensitive).Count -ne 0) { throw 'Approved public asset set differs.' }
+            foreach ($n in $approved.Keys) { if ($approved[$n] -cne $receipt.publicAssets[$n]) { throw 'Approved public asset bytes differ.' } }
+          }
       - name: Create-only exact prerelease (complete reviewed ZIP, no rebuild)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
-          ZIP_SHA: ${{ inputs.expected_zip_sha256 }}
+          EXPECTED_COMMIT: ${{ needs.authorize.outputs.source_commit }}
+          ZIP_SHA: ${{ needs.authorize.outputs.zip_sha }}
         run: |
           $tag = 'v2.2.0-preview'
           $name = 'Opti-2.2.0-preview-win-x64-desktop-runtime.zip'
@@ -96,6 +194,7 @@ jobs:
             catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return }; throw }
             throw 'Tag or release already exists; no replacement performed.'
           }
+          ./build/assert-live-fdd-control.ps1 -Mode promote
           RequireAbsent "$api/git/ref/tags/$tag"
           RequireAbsent "$api/releases/tags/$tag"
           $payload = Join-Path $env:RUNNER_TEMP 'opti-reviewed-fdd'

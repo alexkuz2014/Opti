@@ -318,15 +318,41 @@ class FddWorkflowSourceTests(unittest.TestCase):
         still_present=copy.deepcopy(inventory);still_present["variants"]["dev"]["manifestMembers"]["arm64/SYSTEM.DIAGNOSTICS.EVENTLOG.MESSAGES.DLL"]={}
         with self.assertRaises(ValueError):F.select_notice_source(source,still_present)
 
-    def test_manual_only_no_raw_upload_no_rebuild(self):
+    def test_comment_guard_and_archive_gate_allow_exact_same_public_assets(self):
+        spec=importlib.util.spec_from_file_location("comment_guard",ROOT/"build/preview-fdd-comment-guard.py")
+        guard=importlib.util.module_from_spec(spec);spec.loader.exec_module(guard)
+        self.assertEqual(guard.PUBLIC_ASSETS,F.PUBLIC_ASSETS)
+        self.assertEqual(guard.LEGAL,F.LEGAL)
+        self.assertEqual(guard.PRIMARY_ZIP,F.PACKAGE)
+
+    def test_owner_comment_or_manual_never_raw_upload_or_rebuild(self):
         stage=(ROOT/".github/workflows/preview-fdd-stage.yml").read_text(encoding="utf-8")
         promote=(ROOT/".github/workflows/release-fdd.yml").read_text(encoding="utf-8")
         for text in (stage,promote):
             self.assertIn("  workflow_dispatch:",text)
+            self.assertIn("  issue_comment:\n    types: [created]",text)
+            self.assertIn("github.actor_id == '75032967'",text)
+            self.assertIn("github.repository_id == '1449877776'",text)
+            self.assertIn("github.event.issue.number == 11",text)
+            self.assertIn("github.event.comment.author_association == 'OWNER'",text)
+            self.assertIn("github.run_attempt == 1",text)
+            self.assertIn("needs: authorize",text)
+            self.assertIn("assert-live-fdd-control.ps1",text)
+            self.assertNotIn("${{ github.event.comment.body }}",text)
             self.assertNotIn("  push:",text)
             self.assertNotIn("  pull_request:",text)
             self.assertIn("github.ref == 'refs/heads/main'",text)
             self.assertIn("artifact-ids:",text)
+        self.assertIn("/opti-stage v2.2.0-preview",stage)
+        self.assertIn("/opti-promote v2.2.0-preview",promote)
+        self.assertIn("APPROVED_PUBLIC_ASSETS",promote)
+        self.assertIn("RETENTION_CONTROL",promote)
+        self.assertIn("verify-ci-promote",promote)
+        self.assertIn("owner-manual-ci",promote)
+        resolver=(ROOT/"build/resolve-fdd-workflow-authorization.ps1").read_text(encoding="utf-8")
+        self.assertIn("--manual-ci-promote",resolver)
+        self.assertIn("stageEvent",resolver)
+        self.assertIn("opti-preview-fdd-test-$env:EXPECTED_COMMIT",promote)
         self.assertIn("opti-reviewed-fdd/",stage)
         self.assertNotIn("opti-fdd-retention/binaries",stage)
         self.assertNotIn("dotnet publish",promote)
