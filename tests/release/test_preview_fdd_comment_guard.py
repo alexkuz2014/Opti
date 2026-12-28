@@ -283,22 +283,44 @@ class LocalGitProof(unittest.TestCase):
             self.assertEqual(control.read_bytes(),control_bytes.replace(b"\n",b"\r\n"))
 
     def test_actual_local_tree_and_sole_promotion_addition(self):
-        with tempfile.TemporaryDirectory() as temp:
+        # Exercise the runner's inherited autocrlf setting on every OS, including
+        # an actual CRLF marker. Neither mode changes the host Git configuration.
+        for autocrlf in ("false", "true"):
+            with self.subTest(inherited_autocrlf=autocrlf):
+                self._assert_local_tree_and_sole_promotion_addition(autocrlf)
+
+    def _assert_local_tree_and_sole_promotion_addition(self, inherited_autocrlf):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(
+                os.environ, GIT_CONFIG_GLOBAL=str(Path(temp) / "gitconfig"), GIT_CONFIG_NOSYSTEM="1"):
+            config = Path(temp) / "gitconfig"
+            config.write_bytes(f"[core]\n\tautocrlf = {inherited_autocrlf}\n".encode("ascii"))
             root = Path(temp) / "repo"
             root.mkdir()
+            # Mirror the guard's clean Git environment except the explicitly
+            # simulated global setting. Local config controls the fixture's bytes.
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=str(Path(temp) / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+                       GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
             def git(*args):
-                return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL).decode().strip()
+                return subprocess.check_output(["git", "-C", str(root), *args], env=env,
+                                               stderr=subprocess.DEVNULL).decode().strip()
             def commit(message):
                 git("add", ".")
                 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message)
                 return git("rev-parse", "HEAD")
             git("init", "-q", "-b", "main")
-            (root/"marker.txt").write_text("base synthetic fixture\n", encoding="utf-8")
+            self.assertEqual(git("config", "--global", "--get", "core.autocrlf"), inherited_autocrlf)
+            git("config", "--local", "core.autocrlf", "false")
+            git("config", "--local", "core.eol", "lf")
+            self.assertEqual(git("config", "--get", "core.autocrlf"), "false")
+            marker_eol = b"\r\n" if inherited_autocrlf == "true" else b"\n"
+            (root/"marker.txt").write_bytes(b"base synthetic fixture" + marker_eol)
             commit("base")
             git("switch", "-qc", "reviewed")
-            (root/"marker.txt").write_text("reviewed synthetic fixture\n", encoding="utf-8")
+            (root/"marker.txt").write_bytes(b"reviewed synthetic fixture" + marker_eol)
             source = commit("reviewed")
             tree = git("rev-parse", "HEAD^{tree}")
+            self.assertEqual(G.git(root, "show", "HEAD:marker.txt"), b"reviewed synthetic fixture" + marker_eol)
             git("switch", "-q", "main")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "merge", "--no-ff", "-qm", "merge fixture", "reviewed")
             merge = git("rev-parse", "HEAD")
@@ -308,7 +330,7 @@ class LocalGitProof(unittest.TestCase):
             p["source"]["commit"], p["source"]["tree"] = source, tree
             path = root/G.POLICY
             path.parent.mkdir()
-            path.write_text(json.dumps(p), encoding="utf-8")
+            path.write_bytes(json.dumps(p).encode("utf-8"))
             retained = commit("trusted control policy")
             p_from_git, p_hash = G.tracked_json(root, retained, G.POLICY, True)
             self.assertEqual(p_from_git, p)
@@ -326,7 +348,7 @@ class LocalGitProof(unittest.TestCase):
                 args = ["guard"]
                 for name, value in (("event", event), ("pr", pr), ("comment", comment)):
                     file = Path(temp) / (command + "-" + name + ".json")
-                    file.write_text(json.dumps(value), encoding="utf-8")
+                    file.write_bytes(json.dumps(value).encode("utf-8"))
                     args += ["--" + name, str(file)]
                 output = Path(temp) / (command + "-decision.json")
                 args += ["--repo", str(root), "--command", command, "--output", str(output)]
@@ -350,7 +372,7 @@ class LocalGitProof(unittest.TestCase):
             manifest["retentionControlCommit"] = retained
             manifest.update(stageEvent="pull_request", stageRunId=p["ci"]["runId"],
                             stageAttempt=p["ci"]["runAttempt"])
-            (root/G.PROMOTION).write_text(json.dumps(manifest), encoding="utf-8")
+            (root/G.PROMOTION).write_bytes(json.dumps(manifest).encode("utf-8"))
             promotion = commit("only manifest added")
             proof = G.collect_git_proof(root, promotion, source, merge, manifest)
             self.assertEqual(proof["controlParents"], [retained])
@@ -377,7 +399,7 @@ class LocalGitProof(unittest.TestCase):
                 "staging_artifact_digest":manifest["stageArtifactDigest"],"expected_zip_sha256":manifest["primaryZipSha256"]}}
             args=["guard","--manual-ci-promote"]
             for name,value in (("event",event),("pr",pr)):
-                file=Path(temp)/("manual-"+name+".json");file.write_text(json.dumps(value),encoding="utf-8")
+                file=Path(temp)/("manual-"+name+".json");file.write_bytes(json.dumps(value).encode("utf-8"))
                 args += ["--"+name,str(file)]
             output=Path(temp)/"manual-decision.json"
             args += ["--repo",str(root),"--command","promote","--output",str(output)]
@@ -385,7 +407,7 @@ class LocalGitProof(unittest.TestCase):
                 self.assertEqual(G.main(),0)
                 self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["stageEvent"],"pull_request")
 
-            (root/"marker.txt").write_text("different synthetic file\n", encoding="utf-8")
+            (root/"marker.txt").write_bytes(b"different synthetic file" + marker_eol)
             with self.assertRaises(G.Denied):
                 G.collect_git_proof(root, promotion, source, merge, manifest)
 
