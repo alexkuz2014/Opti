@@ -87,3 +87,28 @@ closed setup/route stage and category codes, never raw exception text, paths
 or stack traces. The parser tests can run on any supported .NET host; a separately
 reviewed first-attempt Windows proof of this revision is still required. Do not
 retry the old workflow or claim the original native result passed.
+
+## Second hosted result and local observation-clock correction
+
+The second approved #23 attempt (job 161526723234) passed the exact source
+preflight, Windows build, and five XML regressions. Real bound CTA invocation
+declined and then accepted the fake consent; the synthetic monitor started once
+and the actual running Stop control was bound. The fixture then failed at
+[PublishResult] [synthetic-result-published] with no positive full-route marker.
+
+The previous fake returned a five-minute aggregate after the gate released in
+seconds, backdating StartedUtc and using the real MonitoringClock. The unchanged
+Brain runner rejects pre-request starts or declared elapsed duration differing
+from its independently observed monotonic time by more than five seconds. The
+portable VM regression proves that an internally consistent but backdated,
+one-second fake window is rejected, leaving no result; the same metric rows
+with a shared synthetic wall/monotonic clock advanced by exactly five minutes
+produce one accepted RadarUnavailable window, visible-result state and an
+explicit local HTML request through the fake boundary, with no tuning owner or
+settings writes.
+
+The corrected standalone fixture uses that same tested fake clock/provider.
+It is not a native performance measurement, does not alter Windows time, and
+does not weaken the real observation validation. Neither prior hosted failure
+is a pass; a further native attempt would need separate approval and exact
+updated workflow pins.

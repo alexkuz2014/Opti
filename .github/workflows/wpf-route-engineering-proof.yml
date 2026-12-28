@@ -14,14 +14,14 @@ concurrency:
 
 jobs:
   wpf-bound-route-proof:
-    # Exactly one reviewed corrective append on draft #23, not a workflow
-    # rerun of its preserved initial failure. Never a release, a fork run,
-    # an ordinary product App startup, or an unapproved further retry.
+    # One final reviewed corrective append on draft #23, not a workflow
+    # rerun of either preserved failed proof. Never a release, a fork run,
+    # an ordinary product App startup, or any further retry.
     if: >-
       github.event_name == 'pull_request' &&
       github.repository_id == '1449877776' &&
       github.event.number == 23 &&
-      github.event.before == 'db8867a2ed360a0e408b7867c3fee8b89bc18ad9' &&
+      github.event.before == '3f65e42b861cf59f941e3cd24001836470c4a23a' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.head.repo.id == 1449877776 &&
       github.event.pull_request.base.repo.id == 1449877776 &&
@@ -39,7 +39,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
 
       - name: Verify exact reviewed source and disposable runner
         shell: pwsh
@@ -50,8 +50,10 @@ jobs:
           $pr = $event.pull_request
           $base = '7cf263f174696bbfb78397c5e8413934f66921ac'
           $baseTree = 'c9ec11cb6004d05b83b35ba6decd6ddee442c96b'
-          $previous = 'db8867a2ed360a0e408b7867c3fee8b89bc18ad9'
-          $previousTree = '882ba69bc6bab4910f498b8cc12527a17803c7ba'
+          $first = 'db8867a2ed360a0e408b7867c3fee8b89bc18ad9'
+          $firstTree = '882ba69bc6bab4910f498b8cc12527a17803c7ba'
+          $previous = '3f65e42b861cf59f941e3cd24001836470c4a23a'
+          $previousTree = '00433ab9d6ae98160f4dc8efe2123b98e6d637bd'
           if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
               $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $event.action -cne 'synchronize' -or $event.number -ne 23 -or $pr.draft -ne $true -or
@@ -69,9 +71,13 @@ jobs:
           $parents = git rev-list --parents -n 1 HEAD
           if ($LASTEXITCODE -ne 0 -or $parents -cne "$actual $previous") { throw 'Corrective proof must append one commit to the preserved failed proof.' }
           $previousParents = git rev-list --parents -n 1 $previous
-          if ($LASTEXITCODE -ne 0 -or $previousParents -cne "$previous $base") { throw 'Unexpected previous engineering parent.' }
+          if ($LASTEXITCODE -ne 0 -or $previousParents -cne "$previous $first") { throw 'Unexpected second engineering parent.' }
+          $firstParents = git rev-list --parents -n 1 $first
+          if ($LASTEXITCODE -ne 0 -or $firstParents -cne "$first $base") { throw 'Unexpected first engineering parent.' }
+          $actualFirstTree = git rev-parse "$first^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $actualFirstTree -cne $firstTree) { throw 'Wrong preserved first proof tree.' }
           $actualPreviousTree = git rev-parse "$previous^{tree}"
-          if ($LASTEXITCODE -ne 0 -or $actualPreviousTree -cne $previousTree) { throw 'Wrong preserved first proof tree.' }
+          if ($LASTEXITCODE -ne 0 -or $actualPreviousTree -cne $previousTree) { throw 'Wrong preserved second proof tree.' }
           $actualBaseTree = git rev-parse "$base^{tree}"
           if ($LASTEXITCODE -ne 0 -or $actualBaseTree -cne $baseTree) { throw 'Wrong immutable product base tree.' }
           $tree = git rev-parse 'HEAD^{tree}'
@@ -80,11 +86,13 @@ jobs:
           # the sole other changed file is this corrective workflow.
           $reviewed = @{
             'tests/Opti.Tests/UiRouteSmokeFriend.cs' = '2e7a6363ca15f9bdc892dd02fd658a83b79aabed'
+            'tests/Opti.Tests/UiRouteFixtureMonitor.cs' = '28391ac94a3839a16f43eb391912f2b1a9fcea01'
+            'tests/Opti.Tests/UiRouteObservationClockPostmortemTests.cs' = 'c25226f1410890a151d9f73ff668416f1e6f5985'
             'tests/Opti.Tests/UiRouteResourceSource.cs' = '480de28477197f5b3199fab591289ea1b39496d9'
             'tests/Opti.Tests/UiRouteResourceSourceTests.cs' = 'dc7e6cb5d0b1d23eaffffc27087ac82ea01485be'
             'tests/Opti.UiRouteSmoke/Opti.UiRouteSmoke.csproj' = 'fc31fd4cbcd45050ad11b9e4dfeacfdfd78a87c8'
-            'tests/Opti.UiRouteSmoke/Program.cs' = '97360636a122c0618896b37c1d3745524d49e0b8'
-            'tests/Opti.UiRouteSmoke/README.md' = 'b1c13b6c9d8f90c1ed57808c32efb9450f7d155e'
+            'tests/Opti.UiRouteSmoke/Program.cs' = 'ce47a996dccd6b8fed6163723245240e1c043fdc'
+            'tests/Opti.UiRouteSmoke/README.md' = 'b149e533473df8a7b36c78cc1e80b362c60bc050'
           }
           foreach ($path in $reviewed.Keys) {
             $blob = git rev-parse "HEAD:$path"
@@ -93,14 +101,14 @@ jobs:
           $expectedChanges = (@($reviewed.Keys) + '.github/workflows/wpf-route-engineering-proof.yml') |
             ForEach-Object { 'A' + [char]9 + $_ } | Sort-Object
           $actualChanges = @(git diff --name-status $base HEAD) | Sort-Object
-          if ($LASTEXITCODE -ne 0 -or @($actualChanges).Count -ne 7 -or
+          if ($LASTEXITCODE -ne 0 -or @($actualChanges).Count -ne 9 -or
               @(Compare-Object @($expectedChanges) @($actualChanges) -CaseSensitive).Count -ne 0) {
-            throw 'Engineering proof must add only its seven reviewed fixture/workflow files to the product base.'
+            throw 'Engineering proof must add only its nine reviewed fixture/workflow files to the product base.'
           }
           $append = @{
             '.github/workflows/wpf-route-engineering-proof.yml' = 'M'
-            'tests/Opti.Tests/UiRouteResourceSource.cs' = 'A'
-            'tests/Opti.Tests/UiRouteResourceSourceTests.cs' = 'A'
+            'tests/Opti.Tests/UiRouteFixtureMonitor.cs' = 'A'
+            'tests/Opti.Tests/UiRouteObservationClockPostmortemTests.cs' = 'A'
             'tests/Opti.UiRouteSmoke/Program.cs' = 'M'
             'tests/Opti.UiRouteSmoke/README.md' = 'M'
           }
@@ -108,13 +116,14 @@ jobs:
           $actualAppend = @(git diff --name-status $previous HEAD) | Sort-Object
           if ($LASTEXITCODE -ne 0 -or @($actualAppend).Count -ne 5 -or
               @(Compare-Object @($expectedAppend) @($actualAppend) -CaseSensitive).Count -ne 0) {
-            throw 'Unexpected changes after the preserved first proof.'
+            throw 'Unexpected changes after the preserved second proof.'
           }
           $dirty = git status --porcelain
           if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Checkout is not clean.' }
           @("WPF route proof HEAD: $actual", "WPF route proof tree: $tree",
             "Immutable product base: $base", "Immutable product base tree: $baseTree",
-            "Preserved failed first proof: $previous", "Preserved first proof tree: $previousTree",
+            "Preserved failed first proof: $first", "Preserved first proof tree: $firstTree",
+            "Preserved failed second proof: $previous", "Preserved second proof tree: $previousTree",
             'Dedicated disposable Windows x64 runner; no product startup or release artifact.') |
               Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
@@ -130,15 +139,18 @@ jobs:
           dotnet build tests/Opti.UiRouteSmoke/Opti.UiRouteSmoke.csproj -c Release --nologo '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiPublicUpdateChannel=false' '-p:DevBuild=false'
           if ($LASTEXITCODE -ne 0) { throw 'Fixture compile failed.' }
 
-      - name: Exact five portable XML correction regression tests
+      - name: Exact nine portable XML and observation-clock regression tests
         timeout-minutes: 2
         shell: pwsh
         run: |
-          $lines = @(& dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiPublicUpdateChannel=false' '-p:DevBuild=false' --filter 'FullyQualifiedName~UiRouteResourceSourceTests' --logger 'console;verbosity=normal' 2>&1)
+          $lines = @(& dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiPublicUpdateChannel=false' '-p:DevBuild=false' --filter 'FullyQualifiedName~UiRouteResourceSourceTests|FullyQualifiedName~UiRouteObservationClockPostmortemTests|FullyQualifiedName~ActualLegacyOnlyBrainRunsOnceAndReviewsOnlyValidCurrentConfiguration' --logger 'console;verbosity=normal' 2>&1)
           $exit = $LASTEXITCODE
           $lines | ForEach-Object { Write-Output $_ }
-          if ($exit -ne 0 -or @($lines | Where-Object { "$_" -cmatch '^\s*Passed Opti\.Tests\.UiRouteResourceSourceTests\.[A-Za-z0-9_]+\s' }).Count -ne 5) {
-            throw 'Exact five pure resource parser tests did not pass; no native invocation.'
+          $xml = @($lines | Where-Object { "$_" -cmatch '^\s*Passed Opti\.Tests\.UiRouteResourceSourceTests\.[A-Za-z0-9_]+\s' })
+          $clock = @($lines | Where-Object { "$_" -cmatch '^\s*Passed Opti\.Tests\.UiRouteObservationClockPostmortemTests\.ActualBrainVmRejectsBackdatedShortFixtureButPublishesCoherentFakeWindow\(coherent: (False|True)\)' })
+          $legacy = @($lines | Where-Object { "$_" -cmatch '^\s*Passed Opti\.Tests\.BrainObservationTests\.ActualLegacyOnlyBrainRunsOnceAndReviewsOnlyValidCurrentConfiguration\(invalid: (False|True)\)' })
+          if ($exit -ne 0 -or $xml.Count -ne 5 -or $clock.Count -ne 2 -or $legacy.Count -ne 2) {
+            throw 'Exact nine portable XML/clock/legacy tests did not pass; no native invocation.'
           }
 
       - name: Invoke actual bound WPF controls once, with fake services only

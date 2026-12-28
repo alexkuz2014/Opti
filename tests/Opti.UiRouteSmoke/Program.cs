@@ -34,43 +34,6 @@ internal static class Program
         protected override void OnExit(ExitEventArgs e) { }
     }
 
-    private sealed class FixtureMonitor : IMonitoringService
-    {
-        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _calls;
-        internal int Calls => Volatile.Read(ref _calls);
-
-        public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
-            CancellationToken cancellationToken = default)
-        {
-            Interlocked.Increment(ref _calls);
-            Require(duration == MonitoringDuration.Minutes5, "unexpected-test-duration");
-            await Release.Task.WaitAsync(cancellationToken);
-            var end = DateTimeOffset.UtcNow;
-            int samples = (int)duration * 12;
-            // Deliberately fixed, synthetic system counters. No hardware query or native frame capture.
-            var rows = Enum.GetValues<MonitoringMetric>().Select(m =>
-            {
-                if (m == MonitoringMetric.GpuUtilizationPercent)
-                    return new MonitoringMetricSummary(m, MonitoringAvailability.Unavailable, 0, samples, 0, 0, null,null,null,0);
-                if (m is MonitoringMetric.DiskAverageReadLatencyMilliseconds or MonitoringMetric.DiskAverageWriteLatencyMilliseconds)
-                    return new MonitoringMetricSummary(m, MonitoringAvailability.Unknown, 0, 0, samples, 0, null,null,null,0);
-                double number = m switch
-                {
-                    MonitoringMetric.CpuPercent or MonitoringMetric.CpuUtilityPercentOfNominalCapacity => 25,
-                    MonitoringMetric.MemoryUsedPercent => 40,
-                    MonitoringMetric.CommitUsedPercent => 35,
-                    MonitoringMetric.MemoryAvailableMiB => 8192,
-                    _ => 0
-                };
-                return new MonitoringMetricSummary(m, MonitoringAvailability.Available,
-                    samples, 0, 0, 0, number, number, number, 100);
-            }).ToArray();
-            return new(duration, end.AddMinutes(-(int)duration), end, TimeSpan.FromMinutes((int)duration),
-                TimeSpan.FromSeconds(5), samples, samples, 0, false, rows);
-        }
-    }
-
     private enum FixtureStage
     {
         RunnerDirectory, FakeServices, ApplicationConstruction, ResourceSourceRead, ResourceTransform,
@@ -168,7 +131,12 @@ internal static class Program
 
             stage = FixtureStage.FakeServices;
             var host = new ViewModelTests.FakeServices(ownedRoot, "desktop-rtx", _ => 16);
-            var monitor = new FixtureMonitor();
+            // The same deterministic fake clock drives both the provider and
+            // Brain's independent elapsed-time/UTC acceptance check. Its simulated
+            // window ends around fixture startup, without changing the OS clock.
+            var clock = new UiRouteFixtureClock(DateTimeOffset.UtcNow.AddMinutes(-5));
+            var monitor = new UiRouteFixtureMonitor(clock);
+            host.MonitoringClock = clock;
             host.SystemMonitoring = monitor;
             host.ReturnMonitoringAnalysis = false;
             int confirmations = 0;
@@ -261,7 +229,7 @@ internal static class Program
     }
 
     private static void RunRoutes(MainWindow window, MainViewModel main, ViewModelTests.FakeServices host,
-        FixtureMonitor monitor, Func<int> confirmations, Action<FixtureStage> setStage)
+        UiRouteFixtureMonitor monitor, Func<int> confirmations, Action<FixtureStage> setStage)
     {
         setStage(FixtureStage.ColdHome);
         Wait(window, () => window.IsLoaded && View<HomeView>(window, main.Home) is not null, "cold-home-layout");
@@ -294,6 +262,9 @@ internal static class Program
         setStage(FixtureStage.PublishResult);
         monitor.Release.TrySetResult();
         Wait(window, () => !main.QuickMonitor.IsRunning && main.QuickMonitor.HasResult, "synthetic-result-published");
+        Require(main.QuickMonitor.BrainObservation is { CompletedWindows: 1, ExtensionApproved: false } observed &&
+            observed.Elapsed == TimeSpan.FromMinutes(5) && ReferenceEquals(observed.LastWindow, monitor.Receipt),
+            "exact-accepted-synthetic-window");
         home = View<HomeView>(window, main.Home)!;
         Require(At<StackPanel>(home, "MonitorResult").IsVisible, "actual-result-panel");
         Require(!main.QuickMonitor.HasReviewPlan && main.Session is null, "synthetic-no-approved-changes");
