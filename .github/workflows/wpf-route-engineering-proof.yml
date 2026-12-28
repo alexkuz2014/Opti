@@ -1,0 +1,136 @@
+name: Bound WPF route engineering proof
+
+on:
+  pull_request:
+    types: [opened]
+    branches: ['dots/opti-2.3.5-feedback-preview-20261228']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opti-wpf-route-proof
+  cancel-in-progress: false
+
+jobs:
+  wpf-bound-route-proof:
+    # Separate first-attempt engineering draft only. Never a release, a
+    # workflow dispatch, a fork run, an ordinary product App startup, or a retry.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_id == '1449877776' &&
+      github.event.pull_request.head.repo.id == 1449877776 &&
+      github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.ref == 'dots/opti-2.3.5-wpf-route-proof-20261228' &&
+      github.event.pull_request.base.ref == 'dots/opti-2.3.5-feedback-preview-20261228' &&
+      github.event.pull_request.base.sha == '7cf263f174696bbfb78397c5e8413934f66921ac' &&
+      github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify exact reviewed source and disposable runner
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr = $event.pull_request
+          $base = '7cf263f174696bbfb78397c5e8413934f66921ac'
+          $baseTree = 'c9ec11cb6004d05b83b35ba6decd6ddee442c96b'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+              $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $event.action -cne 'opened' -or $pr.draft -ne $true -or
+              $pr.head.repo.id -ne 1449877776 -or $pr.base.repo.id -ne 1449877776 -or
+              $pr.head.ref -cne 'dots/opti-2.3.5-wpf-route-proof-20261228' -or
+              $pr.base.ref -cne 'dots/opti-2.3.5-feedback-preview-20261228' -or $pr.base.sha -cne $base -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture).ToString() -cne 'X64') {
+            throw 'Not the explicitly approved same-repository draft or isolated Windows x64 hosted runner.'
+          }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD) { throw 'Wrong immutable PR head.' }
+          $parents = git rev-list --parents -n 1 HEAD
+          if ($LASTEXITCODE -ne 0 -or $parents -cne "$actual $base") { throw 'Proof must be one engineering commit on the exact approved base.' }
+          $actualBaseTree = git rev-parse "$base^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $actualBaseTree -cne $baseTree) { throw 'Wrong immutable product base tree.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Cannot identify engineering source tree.' }
+          # The workflow is the only fifth file; all executable fixture/build
+          # files and the documented procedure must match the reviewed blobs.
+          $reviewed = @{
+            'tests/Opti.Tests/UiRouteSmokeFriend.cs' = '2e7a6363ca15f9bdc892dd02fd658a83b79aabed'
+            'tests/Opti.UiRouteSmoke/Opti.UiRouteSmoke.csproj' = 'fc31fd4cbcd45050ad11b9e4dfeacfdfd78a87c8'
+            'tests/Opti.UiRouteSmoke/Program.cs' = '897861f8c04e7bb45e05d3c1485a80ab040d6047'
+            'tests/Opti.UiRouteSmoke/README.md' = 'b8dda5fc7e04ade678b69d70240191a93467b589'
+          }
+          foreach ($path in $reviewed.Keys) {
+            $blob = git rev-parse "HEAD:$path"
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $reviewed[$path]) { throw 'Reviewed route fixture source changed.' }
+          }
+          $expectedChanges = (@($reviewed.Keys) + '.github/workflows/wpf-route-engineering-proof.yml') |
+            ForEach-Object { 'A' + [char]9 + $_ } | Sort-Object
+          $actualChanges = @(git diff --name-status $base HEAD) | Sort-Object
+          if ($LASTEXITCODE -ne 0 -or @($actualChanges).Count -ne 5 -or
+              @(Compare-Object @($expectedChanges) @($actualChanges) -CaseSensitive).Count -ne 0) {
+            throw 'Engineering proof must add only its five reviewed files.'
+          }
+          $dirty = git status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Checkout is not clean.' }
+          @("WPF route proof HEAD: $actual", "WPF route proof tree: $tree",
+            "Immutable product base: $base", "Immutable product base tree: $baseTree",
+            'Dedicated disposable Windows x64 runner; no product startup or release artifact.') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Build exact standalone engineering fixture (no product launch)
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          Remove-Item Env:OPTI_WPF_ROUTE_SMOKE -ErrorAction SilentlyContinue
+          dotnet build tests/Opti.UiRouteSmoke/Opti.UiRouteSmoke.csproj -c Release --nologo '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiPublicUpdateChannel=false' '-p:DevBuild=false'
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture compile failed.' }
+
+      - name: Invoke actual bound WPF controls once, with fake services only
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          OPTI_WPF_ROUTE_SMOKE: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          $dirty = git status --porcelain
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD -or $dirty -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+            throw 'Exact isolated WPF fixture context changed.'
+          }
+          $fixture = Join-Path $PWD 'tests/Opti.UiRouteSmoke/bin/Release/net10.0-windows/Opti.UiRouteSmoke.dll'
+          if (-not (Test-Path -LiteralPath $fixture -PathType Leaf)) { throw 'Fixture executable missing.' }
+          # Run only the standalone STA fixture. It never constructs the product
+          # Application, a real backend, or injects physical mouse/keyboard input.
+          # No files or screenshots are uploaded; no fallback or second attempt.
+          $lines = @(& dotnet $fixture --ci-wpf-routes 2>&1)
+          $exit = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Output $_ }
+          if ($exit -ne 0) { throw 'Actual WPF route proof failed or did not complete. No retry.' }
+          $marker = 'PASS: actual bound WPF shell/control automation invoked synthetic consent, monitor, result, detail, history and recovery routes; no real backend or settings write.'
+          if (@($lines | Where-Object { "$_".Trim() -ceq $marker }).Count -ne 1) {
+            throw 'Exact positive bound-control receipt missing; an unavailable/no-op test is not a pass.'
+          }
+          @('Actual native WPF bound route proof: PASS.',
+            'Real compiled controls and in-process automation peers with fake services; no real optimization or settings writes.',
+            'Physical input, native consent rendering, screen reader, screenshot, DPI and performance are not established.') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8

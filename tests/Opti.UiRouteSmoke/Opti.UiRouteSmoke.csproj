@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>Opti.UiRouteSmoke</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Opti.App\Opti.App.csproj" />
+    <ProjectReference Include="..\Opti.Tests\Opti.Tests.csproj" />
+    <EmbeddedResource Include="..\..\src\Opti.App\App.xaml" LogicalName="Opti.UiRouteSmoke.Source.App.xaml" />
+    <!-- The real shell contains two application-absolute pack URIs. The separate
+         entry assembly supplies the identical existing assets (no substituted UI). -->
+    <Resource Include="..\..\src\Opti.App\Assets\opti.ico" Link="Assets\opti.ico" />
+    <Resource Include="..\..\src\Opti.App\Assets\opti.png" Link="Assets\opti.png" />
+    <None Include="..\Opti.Tests\Profiles\desktop-rtx.json" Link="Profiles\desktop-rtx.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
