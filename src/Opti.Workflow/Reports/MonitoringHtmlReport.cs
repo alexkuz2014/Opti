@@ -102,6 +102,26 @@ public static class MonitoringHtmlReport
             html.Append("</tr>");
         }
         html.Append("</tbody></table></div><p class=\"note\">Источники: системные счётчики PDH, локальные показатели памяти и пассивные байтовые счётчики сетевых интерфейсов. Нет данных частоты кадров, GPU и индивидуальных процессов. Среднее по выборке не является средней за все пропущенные интервалы или средневзвешенной задержкой каждой операции.</p></section>");
+        // A separate source receipt from the original runner, never reconstructed from unrelated means.
+        html.Append("<section aria-labelledby=\"memory-read-title\"><h2 id=\"memory-read-title\">Совместные опросы памяти и чтения диска</h2><ul>");
+        foreach (var line in MemoryReadEvidence.DetailLines(MemoryReadEvidence.Assess(result)))
+        { html.Append("<li>"); Text(html, line); html.Append("</li>"); }
+        html.Append("</ul>");
+        if (result.MemoryReadSlots is not null)
+        {
+            // Historical report: evaluate this exact completed source window, not today's clock or
+            // any current configuration. No change candidates or claims of comparable improvement.
+            var decision = DiagnosticDecisionEngine.Evaluate(new(result, reliability, null, result.EndedUtc,
+                DiagnosticDecisionScope.SystemMonitorAll));
+            if (decision.StabilityStop)
+                html.Append("<p class=\"note\">Сначала проверьте стабильность по событиям Windows. Рекомендации ниже не являются планом изменений.</p>");
+            foreach (var step in decision.NextSteps.Where(s => s.Evidence.Any(e => e.Source == DiagnosticEvidenceSource.JointPollingReceipt)))
+            {
+                html.Append("<p><strong>"); Text(html, step.Title); html.Append("</strong>. ");
+                Text(html, step.Instruction); html.Append("</p>");
+            }
+        }
+        html.Append("</section>");
         AppendReliability(html, result, reliability, validated);
         if (browserMemory is not null) AppendBrowserMemory(html, BrowserMemoryReportProjection.Project(browserMemory));
         AppendReview(html, findings, reviewedActions, postAction);

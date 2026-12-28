@@ -436,6 +436,47 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         main.QuickMonitor.Shutdown();
     }
 
+    [Theory]
+    [InlineData(LocalReportOpenResult.Failed)]
+    [InlineData(LocalReportOpenResult.NotAccepted)]
+    [InlineData(LocalReportOpenResult.Unavailable)]
+    public async Task HtmlSaveSucceededEvenWhenRequestedOpenIsNotAccepted(LocalReportOpenResult openResult)
+    {
+        var monitor = new Monitor();
+        var host = new ViewModelTests.FakeServices(_dir, "laptop-optimus", _ => 16)
+        {
+            SystemMonitoring = monitor, MonitoringReportOpenResult = openResult,
+        };
+        var main = new MainViewModel(host);
+        var work = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        monitor.Release.SetResult();
+        await work.WaitAsync(TimeSpan.FromSeconds(5));
+        await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+        Assert.Empty(host.Opened);
+        Assert.Contains("HTML сохранён, но открыть его не удалось", main.Toast);
+        Assert.Single(Directory.GetFiles(Path.Combine(host.ReportsDir, "monitoring"), "*.html"));
+        Assert.Empty(host.Journal.GetAll());
+    }
+
+    [Fact]
+    public async Task HtmlFailedSaveDoesNotClaimSavedOrRequestOpen()
+    {
+        var monitor = new Monitor();
+        var host = new ViewModelTests.FakeServices(_dir, "laptop-optimus", _ => 16) { SystemMonitoring = monitor };
+        File.WriteAllText(host.ReportsDir, "blocked fixture");
+        var main = new MainViewModel(host);
+        var work = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        monitor.Release.SetResult();
+        await work.WaitAsync(TimeSpan.FromSeconds(5));
+        await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+        Assert.Empty(host.Opened);
+        Assert.Contains("Не удалось сохранить подробный HTML", main.Toast);
+        Assert.Equal("blocked fixture", File.ReadAllText(host.ReportsDir));
+        Assert.Empty(host.Journal.GetAll());
+    }
+
     [Fact]
     public void NoService_NoMonitorAction()
     {

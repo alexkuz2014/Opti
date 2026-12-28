@@ -199,18 +199,38 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Owned user-mode ETW custom marker and read-only DXGI schema
+      - name: Owned user-mode ETW custom marker and exact lifecycle
         shell: pwsh
         env:
           OPTI_NATIVE_ETW_SMOKE_AUTHORIZED: '1'
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: ./tests/windows-owned-etw-smoke.ps1 -ExpectedCommit $env:EXPECTED_HEAD
 
+  diagnostics-warp-sdk-metadata:
+    # Separate hosted runner: never follow an unconfirmed cleanup on the owned marker runner.
+    # Compile dormant native source; read installed provider descriptors only, no frame capture.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile WARP/TDH dormant fixture and read bounded installed DXGI metadata
+        shell: pwsh
+        env:
+          OPTI_NATIVE_ETW_SMOKE_AUTHORIZED: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./tests/windows-owned-etw-smoke.ps1 -ExpectedCommit $env:EXPECTED_HEAD -SdkAndMetadataOnly
+
   diagnostics-23-preview-test:
     # Deliberately separate from the existing 2.2 release/promotion workflows. The exact
     # same-repository review branch can prove packaging even when ETW engineering fails;
-    # never retain downloadable binaries unless the other three gates actually pass.
-    needs: [test, diagnostics-native-smoke, diagnostics-owned-etw-fixture]
+    # never retain downloadable binaries unless the product and required engineering gates actually pass.
+    needs: [test, diagnostics-native-smoke, diagnostics-owned-etw-fixture, diagnostics-warp-sdk-metadata]
     if: >-
       always() && !cancelled() && github.event_name == 'pull_request' &&
       github.repository_id == '1449877776' && github.event.number == 14 &&
@@ -245,7 +265,7 @@ jobs:
           ./build/stage-23-preview-fdd.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -ExpectedTree $tree -ExpectedHeadRef 'dots/opti-2.3.0-engineering-20261228' -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-23-preview-private')
       - name: Retain verified 2.3 normal and DEV test archives only if every gate passed
         uses: actions/upload-artifact@v4
-        if: success() && needs.test.result == 'success' && needs.diagnostics-native-smoke.result == 'success' && needs.diagnostics-owned-etw-fixture.result == 'success'
+        if: success() && needs.test.result == 'success' && needs.diagnostics-native-smoke.result == 'success' && needs.diagnostics-owned-etw-fixture.result == 'success' && needs.diagnostics-warp-sdk-metadata.result == 'success'
         with:
           name: opti-23-preview-private-test-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/opti-23-preview-private/test-artifacts/

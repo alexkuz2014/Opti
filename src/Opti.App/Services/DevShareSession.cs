@@ -42,6 +42,7 @@ internal sealed class DevShareSession
 
     public string StatusText { get; private set; } = "Отчёт DEV ещё не подготовлен.";
     public string? PreviewText { get; private set; }
+    public DevShareReportSaveResult? LastSaveResult { get; private set; }
     public bool Saved { get; private set; }
     public string SavedNamesText => _lastSavedName is null
         ? "В этом запуске ещё нет подтверждённых сохранённых снимков."
@@ -122,6 +123,7 @@ internal sealed class DevShareSession
     {
         Saved = false;
         PreviewText = null;
+        LastSaveResult = null;
         try
         {
             var report = DevShareReport.Build(includeContext ? _analysis : null, _build, DateTimeOffset.UtcNow,
@@ -132,6 +134,7 @@ internal sealed class DevShareSession
             var prepared = DevShareReportFile.Prepare(report);
             if (prepared.IsReady) PreviewText = prepared.PreviewText;
             var result = prepared.SavePortableSnapshot(_executablePath);
+            LastSaveResult = result;
             Saved = result.Status == DevShareReportSaveStatus.Saved;
             // Keep only successful fixed writer receipts, never infer authorship from the folder contents.
             if (Saved && result.SnapshotFileName is { } name &&

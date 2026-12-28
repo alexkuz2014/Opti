@@ -6,6 +6,9 @@ using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
 
+/// <summary>Local report launch request only; Requested does not prove a browser window opened.</summary>
+public enum LocalReportOpenResult { Unavailable, Requested, NotAccepted, Failed }
+
 /// <summary>Всё, что ViewModel'ям нужно от платформы. В приложении — Windows-реализация, в тестах — эмуляция на профиле.</summary>
 public interface IAppServices
 {
@@ -27,6 +30,8 @@ public interface IAppServices
     string ResumeExePath { get; }
     void RestartComputer();
     void OpenPath(string pathOrUrl);
+    // Only the explicit monitoring HTML action uses this narrow contract. Never fall back to OpenPath.
+    LocalReportOpenResult RequestOpenMonitoringReport(string path) => LocalReportOpenResult.Unavailable;
     /// <summary>Показать файл в Проводнике (выделенным).</summary>
     void RevealFile(string path) => OpenPath(Path.GetDirectoryName(path) ?? path);
     Task<bool> ConfirmAsync(string title, string message);

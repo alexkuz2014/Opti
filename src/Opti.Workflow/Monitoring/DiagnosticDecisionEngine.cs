@@ -21,8 +21,8 @@ public enum DiagnosticDecisionStep
     MeasureNetworkLatencySeparately, ReviewVerifiedConfiguration,
 }
 public enum DiagnosticStepPriority { StabilityFirst, CoverageFirst, NextMeasurement, Context, ConfigurationReview }
-public enum DiagnosticEvidenceSource { WorkflowScope, PassiveMonitoring, RetainedWindowsEvents, StaticProcessMemory, ImportedClassifier, CurrentConfiguration }
-public enum DiagnosticEvidenceStrength { Missing, ObservedCoveredWindow, RepeatedIndependentWindows, TemporalEventClue, ReportedOnly, ConfirmedSettingMismatch, ObservedStaticSnapshot }
+public enum DiagnosticEvidenceSource { WorkflowScope, PassiveMonitoring, RetainedWindowsEvents, StaticProcessMemory, ImportedClassifier, CurrentConfiguration, JointPollingReceipt }
+public enum DiagnosticEvidenceStrength { Missing, ObservedCoveredWindow, RepeatedIndependentWindows, TemporalEventClue, ReportedOnly, ConfirmedSettingMismatch, ObservedStaticSnapshot, CoObservedWithinPolls }
 public enum DiagnosticCoverageKind { None, MonitoringSlots, EnumeratedProcesses, RetainedSources }
 public enum DiagnosticProcessMetric { PrivateResident, PrivateCommit, SharedInclusiveWorkingSet }
 public enum DiagnosticDecisionReason
@@ -36,6 +36,9 @@ public enum DiagnosticDecisionReason
     DisplayResetClue, ResourceExhaustionClue, ApplicationClue, ShutdownClue,
     CurrentBrowserMemorySubset, BrowserPrivateResidentUnavailable, StaleOrUnavailableProcessMemory,
     ExplicitDisplayRefreshMismatch, ExplicitGameModeMismatch, ExplicitWindowedSettingMismatch,
+    MemoryReadJointCoverageMissing, MemoryReadContextInsufficient,
+    PressurePageReadsTogether, PressureWithoutPageReads, PageReadsWithoutHighPressure,
+    ElevatedReadWithPressureAndPageReads, ElevatedReadWithoutPressureOrPageReads, ElevatedReadWithOtherMemorySignals,
 }
 public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations }
 
@@ -46,18 +49,52 @@ public sealed record DiagnosticDecisionEvidence(DiagnosticDecisionReason Reason,
     MonitoringMetric? Metric = null, double? WindowAverage = null, double? WindowMaximum = null,
     ReliabilitySource? EventSource = null, int? EventId = null, int? RetainedRecordCount = null, ReliabilityQueryState? EventSourceCoverage = null,
     BrowserMemoryKind? Browser = null, DiagnosticProcessMetric? ProcessMetric = null, long? ProcessBytes = null,
-    StuttometerReportedCategory? ImportedCategory = null, long? ImportedReportedCount = null);
+    StuttometerReportedCategory? ImportedCategory = null, long? ImportedReportedCount = null,
+    MemoryReadCoverageState? JointCoverageState = null, MemoryPagePattern? JointMemoryPattern = null, int? PatternSlots = null);
 
 public sealed record DiagnosticRecommendation(DiagnosticDecisionStep Step, DiagnosticStepPriority Priority,
     IReadOnlyList<DiagnosticDecisionEvidence> Evidence)
 {
     public string Title => DiagnosticRecommendationText.For(Step).Title;
-    public string Instruction => DiagnosticRecommendationText.For(Step).Instruction;
+    public string Instruction => DiagnosticRecommendationText.InstructionFor(Step, Evidence);
 }
 
 /// <summary>Fixed, actionable measurement instructions; no input text or claim that an unavailable recorder can run.</summary>
 public static class DiagnosticRecommendationText
 {
+    public static string InstructionFor(DiagnosticDecisionStep step, IReadOnlyList<DiagnosticDecisionEvidence> evidence)
+    {
+        bool Has(DiagnosticDecisionReason reason) => evidence.Any(e => e.Reason == reason);
+        if (step == DiagnosticDecisionStep.CheckMemoryAndCommit)
+        {
+            if (Has(DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads))
+                return "В нескольких совместных опросах отмечены высокая занятость RAM/commit, чтение страниц и повышенная по критерию проверки задержка активного чтения. Повторите тот же проблемный участок: сверяйте «Доступно», «Выделено», страницы ввода и активное чтение. Эти счётчики не доказывают подкачку конкретного приложения или причину фриза.";
+            if (Has(DiagnosticDecisionReason.PressurePageReadsTogether))
+                return "Высокая занятость RAM/commit и чтение страниц отмечены в одних опросах. В той же сцене проверьте «Доступно» и «Выделено» и расходы памяти процессов. Чтение страниц может включать обычное чтение файлов; точная причина не установлена.";
+            if (Has(DiagnosticDecisionReason.PressureWithoutPageReads))
+                return "В части совместных опросов RAM/commit были выше порогов проверки, а чтение страниц не зарегистрировано. Проверьте запас памяти и обязательства процессов, не называя это доказанной подкачкой. Повторите сцену в тех же условиях.";
+            if (Has(DiagnosticDecisionReason.PageReadsWithoutHighPressure))
+                return "Чтение страниц отмечено и при RAM/commit ниже порогов проверки. В той же сцене сравните доступную память, commit и ввод страниц; это может быть чтение файловых страниц, а не исчерпание памяти.";
+        }
+        if (step == DiagnosticDecisionStep.CheckActiveStorageIo)
+        {
+            bool coupled = Has(DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads);
+            bool separate = Has(DiagnosticDecisionReason.ElevatedReadWithoutPressureOrPageReads);
+            if (coupled && separate)
+                return "Задержка активного чтения отмечалась как вместе с высоким RAM/commit и вводом страниц, так и при значениях ниже порогов без ввода страниц. Повторите проблемный участок, проверьте активные операции и память отдельно. Ни одна связь не доказывает неисправность или виновный процесс.";
+            if (separate)
+                return "В нескольких опросах задержка активного чтения была повышена по критерию проверки при RAM/commit ниже порогов и без зарегистрированного ввода страниц. Проверяйте активный ввод-вывод отдельно от предположения о памяти; это не подтверждает неисправность диска и не исключает другие причины.";
+            if (coupled)
+                return "Задержка активного чтения отмечена в опросах с высокой занятостью RAM/commit и вводом страниц. Сверьте IOPS и измеренную задержку при повторении той же сцены; общесистемные счётчики не определяют конкретный диск, страницу или виновника.";
+            if (Has(DiagnosticDecisionReason.ElevatedReadWithOtherMemorySignals))
+                return "Задержка активного чтения отмечена в совместных опросах с разными признаками памяти. Сравните активные операции и память при повторении той же сцены, не считая эти признаки причиной рывка.";
+        }
+        if (step == DiagnosticDecisionStep.RepeatProblemScene &&
+            (Has(DiagnosticDecisionReason.MemoryReadJointCoverageMissing) || Has(DiagnosticDecisionReason.MemoryReadContextInsufficient)))
+            return "Повторите тот же проблемный участок и длительность без изменения настроек. Отдельные средние RAM/commit и I/O не показывают, совпадали ли показания; нужны совместные опросы. Сопоставимость нагрузки и эффект изменений пока не подтверждены.";
+        return For(step).Instruction;
+    }
+
     public static (string Title, string Instruction) For(DiagnosticDecisionStep step) => step switch
     {
         DiagnosticDecisionStep.ReviewStabilityFirst => ("Сначала проверьте стабильность",
@@ -264,10 +301,10 @@ public static class DiagnosticDecisionEngine
                 Add(step, DiagnosticStepPriority.NextMeasurement, evidence.ToArray());
             }
             Observe(MonitoringMetric.CpuPercent, DiagnosticDecisionReason.HighMeanCpu, DiagnosticDecisionStep.CheckCpuAndBackground, m => m.Average >= 85);
-            Observe(MonitoringMetric.MemoryUsedPercent, DiagnosticDecisionReason.HighMeanMemoryUsed, DiagnosticDecisionStep.CheckMemoryAndCommit, m => m.Average >= 85);
-            Observe(MonitoringMetric.CommitUsedPercent, DiagnosticDecisionReason.NearCommitLimit, DiagnosticDecisionStep.CheckMemoryAndCommit, m => m.Average >= 90);
-            bool Pressure(Window w) => w.CoveredMetric(MonitoringMetric.MemoryUsedPercent)?.Average >= 85 ||
-                w.CoveredMetric(MonitoringMetric.CommitUsedPercent)?.Average >= 90;
+            Observe(MonitoringMetric.MemoryUsedPercent, DiagnosticDecisionReason.HighMeanMemoryUsed, DiagnosticDecisionStep.CheckMemoryAndCommit, m => m.Average >= MemoryReadEvidence.PhysicalUsedReviewPercent);
+            Observe(MonitoringMetric.CommitUsedPercent, DiagnosticDecisionReason.NearCommitLimit, DiagnosticDecisionStep.CheckMemoryAndCommit, m => m.Average >= MemoryReadEvidence.CommitUsedReviewPercent);
+            bool Pressure(Window w) => w.CoveredMetric(MonitoringMetric.MemoryUsedPercent)?.Average >= MemoryReadEvidence.PhysicalUsedReviewPercent ||
+                w.CoveredMetric(MonitoringMetric.CommitUsedPercent)?.Average >= MemoryReadEvidence.CommitUsedReviewPercent;
             Observe(MonitoringMetric.MemoryPagesInputPerSecond, DiagnosticDecisionReason.RecordedPagesInput, DiagnosticDecisionStep.CheckMemoryAndCommit,
                 m => m.Average > 0, Pressure);
             // These counters report CPU share, not latency or per-driver ISR/DPC duration.
@@ -279,11 +316,63 @@ public static class DiagnosticDecisionEngine
                 m => m.Average >= 3, w => ActiveRead(w) || ActiveWrite(w));
             // 20 ms is a provisional review threshold for a measured active I/O window, not a failing-disk threshold.
             Observe(MonitoringMetric.DiskAverageReadLatencyMilliseconds, DiagnosticDecisionReason.ActiveDiskLatency, DiagnosticDecisionStep.CheckActiveStorageIo,
-                m => m.Average >= 20, ActiveRead);
+                m => m.Average >= MemoryReadEvidence.ReadLatencyReviewMilliseconds, ActiveRead);
             Observe(MonitoringMetric.DiskAverageWriteLatencyMilliseconds, DiagnosticDecisionReason.ActiveDiskLatency, DiagnosticDecisionStep.CheckActiveStorageIo,
-                m => m.Average >= 20, ActiveWrite);
+                m => m.Average >= MemoryReadEvidence.ReadLatencyReviewMilliseconds, ActiveWrite);
             if (!ActiveRead(window) && !ActiveWrite(window))
                 Add(DiagnosticDecisionStep.RepeatProblemScene, DiagnosticStepPriority.Context, Missing(DiagnosticDecisionReason.DiskIdleOrUnverified, window));
+
+            // Unlike independent mean values, these source receipts were accumulated only
+            // from accepted polls with the exact required counters present in that poll.
+            var joint = MemoryReadEvidence.Assess(window.Result, now);
+            var priorJoint = prior.Select(p => (Window: p, Assessment: MemoryReadEvidence.Assess(p.Result, now))).ToArray();
+            void Joint(DiagnosticDecisionReason reason, DiagnosticDecisionStep step, bool requiresRead,
+                MemoryPagePattern pattern, Func<MemoryReadSlotRow, int> count)
+            {
+                bool Qualified(MemoryReadAssessment a) => requiresRead ? a.HasReadCoverage : a.HasMemoryCoverage;
+                int Count(MemoryReadAssessment a) => a.Rows?.FirstOrDefault(r => r.Pattern == pattern) is { } row ? count(row) : 0;
+                if (!Qualified(joint) || Count(joint) < MemoryReadEvidence.MinimumPatternSlots) return;
+                var earlier = priorJoint.FirstOrDefault(p => Qualified(p.Assessment) && Count(p.Assessment) >= MemoryReadEvidence.MinimumPatternSlots);
+                var strength = earlier.Assessment is null ? DiagnosticEvidenceStrength.CoObservedWithinPolls : DiagnosticEvidenceStrength.RepeatedIndependentWindows;
+                DiagnosticDecisionEvidence Evidence(Window w, MemoryReadAssessment a) =>
+                    new(reason, DiagnosticEvidenceSource.JointPollingReceipt, strength, w.Result.StartedUtc, w.Result.EndedUtc,
+                        DiagnosticCoverageKind.MonitoringSlots, requiresRead ? a.ReadContextCoveredSlots : a.MemoryPageCoveredSlots,
+                        a.PlannedSlots, JointCoverageState: a.State, JointMemoryPattern: pattern, PatternSlots: Count(a));
+                var current = Evidence(window, joint);
+                if (earlier.Assessment is { } previous)
+                    Add(step, DiagnosticStepPriority.NextMeasurement, current, Evidence(earlier.Window, previous));
+                else Add(step, DiagnosticStepPriority.NextMeasurement, current);
+            }
+            Joint(DiagnosticDecisionReason.PressurePageReadsTogether, DiagnosticDecisionStep.CheckMemoryAndCommit,
+                false, MemoryPagePattern.PressureAndInput, r => r.Slots);
+            Joint(DiagnosticDecisionReason.PressureWithoutPageReads, DiagnosticDecisionStep.CheckMemoryAndCommit,
+                false, MemoryPagePattern.PressureWithoutInput, r => r.Slots);
+            Joint(DiagnosticDecisionReason.PageReadsWithoutHighPressure, DiagnosticDecisionStep.CheckMemoryAndCommit,
+                false, MemoryPagePattern.InputWithoutPressure, r => r.Slots);
+            Joint(DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads, DiagnosticDecisionStep.CheckMemoryAndCommit,
+                true, MemoryPagePattern.PressureAndInput, r => r.ActiveReadElevatedSlots);
+            Joint(DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads, DiagnosticDecisionStep.CheckActiveStorageIo,
+                true, MemoryPagePattern.PressureAndInput, r => r.ActiveReadElevatedSlots);
+            Joint(DiagnosticDecisionReason.ElevatedReadWithoutPressureOrPageReads, DiagnosticDecisionStep.CheckActiveStorageIo,
+                true, MemoryPagePattern.NeitherAboveReviewThreshold, r => r.ActiveReadElevatedSlots);
+            Joint(DiagnosticDecisionReason.ElevatedReadWithOtherMemorySignals, DiagnosticDecisionStep.CheckActiveStorageIo,
+                true, MemoryPagePattern.PressureWithoutInput, r => r.ActiveReadElevatedSlots);
+            Joint(DiagnosticDecisionReason.ElevatedReadWithOtherMemorySignals, DiagnosticDecisionStep.CheckActiveStorageIo,
+                true, MemoryPagePattern.InputWithoutPressure, r => r.ActiveReadElevatedSlots);
+            bool memoryOrReadClue = Pressure(window) || window.CoveredMetric(MonitoringMetric.MemoryPagesInputPerSecond)?.Average > 0 ||
+                window.CoveredMetric(MonitoringMetric.DiskAverageReadLatencyMilliseconds)?.Average >= MemoryReadEvidence.ReadLatencyReviewMilliseconds ||
+                joint.Rows?.Any(r => r.Pattern != MemoryPagePattern.NeitherAboveReviewThreshold && r.Slots > 0 || r.ActiveReadElevatedSlots > 0) == true;
+            if (memoryOrReadClue && !joint.HasMemoryCoverage)
+                Add(DiagnosticDecisionStep.RepeatProblemScene, DiagnosticStepPriority.Context,
+                    new DiagnosticDecisionEvidence(DiagnosticDecisionReason.MemoryReadJointCoverageMissing, DiagnosticEvidenceSource.JointPollingReceipt,
+                        DiagnosticEvidenceStrength.Missing, window.Result.StartedUtc, window.Result.EndedUtc, DiagnosticCoverageKind.MonitoringSlots,
+                        joint.MemoryPageCoveredSlots, window.Result.ExpectedSamples, JointCoverageState: joint.State));
+            else if (memoryOrReadClue && !joint.HasReadCoverage)
+                Add(DiagnosticDecisionStep.RepeatProblemScene, DiagnosticStepPriority.Context,
+                    new DiagnosticDecisionEvidence(DiagnosticDecisionReason.MemoryReadContextInsufficient, DiagnosticEvidenceSource.JointPollingReceipt,
+                        DiagnosticEvidenceStrength.Missing, window.Result.StartedUtc, window.Result.EndedUtc, DiagnosticCoverageKind.MonitoringSlots,
+                        joint.ReadContextCoveredSlots, window.Result.ExpectedSamples, JointCoverageState: joint.State));
+
 
             foreach (var metric in new[] { MonitoringMetric.NetworkReceivedBytesPerSecond, MonitoringMetric.NetworkSentBytesPerSecond })
                 if (window.CoveredMetric(metric) is { Average: > 0 } activity)
@@ -331,12 +420,17 @@ public static class DiagnosticDecisionEngine
         {
             if (FreshMemory(memory, now, window))
             {
+                bool coObservedPressure = steps.SelectMany(s => s.Evidence).Any(e =>
+                    e.Source == DiagnosticEvidenceSource.JointPollingReceipt &&
+                    e.Reason is DiagnosticDecisionReason.PressurePageReadsTogether or DiagnosticDecisionReason.PressureWithoutPageReads);
                 foreach (var group in memory.Browsers.Where(g => g.StableProcesses > 0))
                 {
+                    var browserPriority = coObservedPressure && (group.PrivateResident.SumBytes > 0 || group.PrivateCommit.SumBytes > 0)
+                        ? DiagnosticStepPriority.NextMeasurement : DiagnosticStepPriority.Context;
                     void BrowserMetric(ProcessMemoryMetric metric, DiagnosticProcessMetric kind, DiagnosticDecisionReason reason)
                     {
                         if (metric.SumBytes is null && kind != DiagnosticProcessMetric.PrivateResident) return;
-                        Add(DiagnosticDecisionStep.CompareBrowserMemory, DiagnosticStepPriority.Context, new DiagnosticDecisionEvidence(reason,
+                        Add(DiagnosticDecisionStep.CompareBrowserMemory, browserPriority, new DiagnosticDecisionEvidence(reason,
                             DiagnosticEvidenceSource.StaticProcessMemory, metric.SumBytes.HasValue ? DiagnosticEvidenceStrength.ObservedStaticSnapshot : DiagnosticEvidenceStrength.Missing,
                             memory.CapturedAt, memory.CapturedAt.AddMilliseconds(memory.ElapsedMilliseconds), DiagnosticCoverageKind.EnumeratedProcesses,
                             metric.CoveredProcesses, group.EnumeratedProcesses, Browser: group.Kind, ProcessMetric: kind, ProcessBytes: metric.SumBytes));

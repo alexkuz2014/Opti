@@ -13,15 +13,7 @@ public static class MonitoringHtmlFile
         ArgumentNullException.ThrowIfNull(observation);
         var bytes = new UTF8Encoding(false, true).GetBytes(MonitoringHtmlReport.Build(observation, reliability, findings, browserMemory: browserMemory, postAction: postAction));
         if (bytes.Length is 0 or > 64 * 1024) throw new InvalidDataException("Invalid report size.");
-        if (!Path.IsPathFullyQualified(reportsDirectory)) throw new IOException("Local report directory required.");
-        var root = Path.GetFullPath(reportsDirectory);
-        if (OperatingSystem.IsWindows())
-        {
-            // No UNC, extended/device namespace or alternate data stream. A fixed local drive only.
-            if (root.Length < 3 || !char.IsAsciiLetter(root[0]) || root[1] != ':' || root[2] != '\\' || root[3..].Contains(':') ||
-                root[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Any(p => p.EndsWith(' ') || p.EndsWith('.')) ||
-                new DriveInfo(Path.GetPathRoot(root)!).DriveType != DriveType.Fixed) throw new IOException("Local fixed volume required.");
-        }
+        var root = LocalRoot(reportsDirectory);
         var dir = Path.Combine(root, "monitoring");
         CheckAncestors(dir, requireAll: false);
         Directory.CreateDirectory(dir);
@@ -52,6 +44,47 @@ public static class MonitoringHtmlFile
             if (!read.AsSpan().SequenceEqual(bytes)) throw new IOException("Report changed.");
         }
         return path;
+    }
+
+    /// <summary>Recheck only the exact generated local monitoring HTML name before an explicit shell-open request.
+    /// A successful check is not a guarantee of later browser launch, file identity, or race-proof custody.</summary>
+    public static bool CanRequestOpen(string reportsDirectory, string path)
+    {
+        try
+        {
+            var dir = Path.Combine(LocalRoot(reportsDirectory), "monitoring");
+            if (!Path.IsPathFullyQualified(path)) return false;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var full = Path.GetFullPath(path);
+            if (!string.Equals(path, full, comparison) || !string.Equals(Path.GetDirectoryName(full), dir, comparison)) return false;
+            var name = Path.GetFileName(full);
+            const string prefix = "Opti-diagnostics-", suffix = ".html";
+            if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.Ordinal)
+                || name.Length != prefix.Length + 32 + suffix.Length
+                || !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out var id)
+                || name != $"{prefix}{id:N}{suffix}") return false;
+            CheckAncestors(dir, requireAll: true);
+            RequireOrdinaryFile(full);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static string LocalRoot(string reportsDirectory)
+    {
+        if (!Path.IsPathFullyQualified(reportsDirectory)) throw new IOException("Local report directory required.");
+        var root = Path.GetFullPath(reportsDirectory);
+        if (OperatingSystem.IsWindows())
+        {
+            // No UNC, extended/device namespace or alternate data stream. A fixed local drive only.
+            if (root.Length < 3 || !char.IsAsciiLetter(root[0]) || root[1] != ':' || root[2] != '\\' || root[3..].Contains(':') ||
+                root[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Any(p => p.EndsWith(' ') || p.EndsWith('.')) ||
+                new DriveInfo(Path.GetPathRoot(root)!).DriveType != DriveType.Fixed) throw new IOException("Local fixed volume required.");
+        }
+        return root;
     }
 
     private static void RequireOrdinaryFile(string path)

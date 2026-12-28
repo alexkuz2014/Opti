@@ -23,11 +23,14 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "owned_trace_mode.hpp"
 
 namespace {
 constexpr int fail = 2, unavailable = 77;
 constexpr DWORD ready_timeout = 8000, marker_timeout = 8000, drain_timeout = 6000;
 constexpr ULONG trace_mode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING;
+static_assert(trace_mode == opti::owned_marker_fixture::requested_trace_mode);
+static_assert(EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN == opti::owned_marker_fixture::returned_shutdown_stop);
 constexpr USHORT marker_id = 1;
 constexpr ULONGLONG marker_keyword = 1;
 
@@ -118,10 +121,11 @@ class OwnedSession {
                (q.p.LoggerNameOffset==offsetof(Properties,logger)?2u:0u) |
                (terminated?4u:0u) | (terminated&&name_==q.logger?8u:0u) |
                (q.p.EnableFlags==0?16u:0u) | ((q.p.LogFileMode & EVENT_TRACE_REAL_TIME_MODE)!=0?32u:0u) |
-               ((q.p.LogFileMode & ~trace_mode)==0?64u:0u);
+               (opti::owned_marker_fixture::exact_returned_trace_mode(q.p.LogFileMode)?64u:0u);
     }
     bool identity(const Properties& q) const {
-        // Exactly the previous seven predicates. The mask is only failure visibility.
+        // Seven receipt predicates, including the exact reviewed returned-mode alternatives.
+        // The mask is only failure visibility.
         // Keep guid_equal(q.p.Wnode.Guid,id_) as an explicit required predicate.
         return guid_equal(q.p.Wnode.Guid,id_) && identity_mask(q)==127u;
     }
@@ -509,7 +513,15 @@ int phase(bool cancelled) {
 // Separately report only the installed, fixed DXGI PresentStart manifest schema. This path
 // never calls a trace control, registers/enables a provider, opens a logger or reads event payload.
 bool manifest_absent(ULONG r) {
-    return r==ERROR_EMPTY || r==ERROR_NOT_FOUND || r==ERROR_FILE_NOT_FOUND || is_denied(r);
+    // These are the three absence statuses specifically documented for both TDH APIs.
+    // Permission/privilege errors, generic unsupported and other failures are not absence.
+    return r==ERROR_EMPTY || r==ERROR_NOT_FOUND || r==ERROR_FILE_NOT_FOUND;
+}
+static_assert(ERROR_FILE_NOT_FOUND==2 && ERROR_NOT_FOUND==1168 && ERROR_EMPTY==4306);
+int manifest_unavailable(ULONG r) {
+    if(!manifest_absent(r))return fail;
+    std::printf("DXGI manifest N/A, status=%lu\n",r);
+    return unavailable;
 }
 bool same_descriptor(const EVENT_DESCRIPTOR& a,const EVENT_DESCRIPTOR& b) {
     return a.Id==b.Id && a.Version==b.Version && a.Channel==b.Channel && a.Level==b.Level &&
@@ -537,14 +549,14 @@ int describe_dxgi_manifest_only() {
     constexpr ULONG max_properties=128;
     ULONG required{};
     ULONG code=TdhEnumerateManifestProviderEvents(&provider,nullptr,&required);
-    if(manifest_absent(code)){std::printf("DXGI manifest N/A, status=%lu\n",code);return unavailable;}
+    if(manifest_absent(code))return manifest_unavailable(code);
     if(code!=ERROR_INSUFFICIENT_BUFFER || required<offsetof(PROVIDER_EVENT_INFO,EventDescriptorsArray) || required>max_bytes)
         return fail;
     const ULONG enumeration_capacity=required;
     std::vector<uint64_t> enumeration((required+sizeof(uint64_t)-1)/sizeof(uint64_t));
     auto* all=reinterpret_cast<PPROVIDER_EVENT_INFO>(enumeration.data());
     code=TdhEnumerateManifestProviderEvents(&provider,all,&required);
-    if(manifest_absent(code))return unavailable;
+    if(manifest_absent(code))return manifest_unavailable(code);
     if(code!=ERROR_SUCCESS || required>enumeration_capacity || required<offsetof(PROVIDER_EVENT_INFO,EventDescriptorsArray) ||
        all->NumberOfEvents>(required-offsetof(PROVIDER_EVENT_INFO,EventDescriptorsArray))/sizeof(EVENT_DESCRIPTOR))return fail;
     unsigned matches{};
@@ -554,18 +566,27 @@ int describe_dxgi_manifest_only() {
         if(++matches>16)return fail;
         ULONG metadata_size{};
         code=TdhGetManifestEventInformation(&provider,&event,nullptr,&metadata_size);
-        if(manifest_absent(code))return unavailable;
+        if(manifest_absent(code))return manifest_unavailable(code);
         if(code!=ERROR_INSUFFICIENT_BUFFER || metadata_size<offsetof(TRACE_EVENT_INFO,EventPropertyInfoArray) || metadata_size>max_bytes)return fail;
         const ULONG metadata_capacity=metadata_size;
         std::vector<uint64_t> buffer((metadata_size+sizeof(uint64_t)-1)/sizeof(uint64_t));
         auto* info=reinterpret_cast<PTRACE_EVENT_INFO>(buffer.data());
         code=TdhGetManifestEventInformation(&provider,&event,info,&metadata_size);
-        if(manifest_absent(code))return unavailable;
+        if(manifest_absent(code))return manifest_unavailable(code);
         if(code!=ERROR_SUCCESS || metadata_size>metadata_capacity || metadata_size<offsetof(TRACE_EVENT_INFO,EventPropertyInfoArray) ||
            !guid_equal(info->ProviderGuid,provider) || !same_descriptor(info->EventDescriptor,event) ||
            info->DecodingSource!=DecodingSourceXMLFile || info->PropertyCount>max_properties ||
            info->TopLevelPropertyCount>info->PropertyCount ||
            info->PropertyCount>(metadata_size-offsetof(TRACE_EVENT_INFO,EventPropertyInfoArray))/sizeof(EVENT_PROPERTY_INFO))return fail;
+        // A reviewed SDK property flag proves that this schema is unsupported, not
+        // that no provider exists. Emit an explicit bounded non-inference receipt
+        // before any field values/names for this descriptor; mixed partial transcripts fail in the wrapper.
+        for(ULONG k=0;k<info->PropertyCount;++k) {
+            if(info->EventPropertyInfoArray[k].Flags&PropertyHasCustomSchema) {
+                std::puts("DXGI PresentStart descriptor 42 unsupported custom schema; no metadata inference.");
+                return unavailable;
+            }
+        }
         std::printf("DXGI manifest event=%u version=%u channel=%u level=%u opcode=%u task=%u keyword=0x%llx properties=%lu topLevel=%lu templateFlags=%lu\n",
             static_cast<unsigned>(event.Id), static_cast<unsigned>(event.Version), static_cast<unsigned>(event.Channel),
             static_cast<unsigned>(event.Level), static_cast<unsigned>(event.Opcode), static_cast<unsigned>(event.Task),
@@ -573,10 +594,6 @@ int describe_dxgi_manifest_only() {
         for(ULONG k=0;k<info->PropertyCount;++k) {
             const auto& property=info->EventPropertyInfoArray[k];
             if(!print_field_name(buffer,metadata_size,property.NameOffset))return fail;
-            if(property.Flags&PropertyHasCustomSchema) {
-                std::printf(" flags=%lu unsupported custom schema; no metadata inference\n",static_cast<ULONG>(property.Flags));
-                return unavailable;
-            }
             if(property.Flags&PropertyStruct) {
                 const ULONG first=property.structType.StructStartIndex,n=property.structType.NumOfStructMembers;
                 if(first>info->PropertyCount || n>info->PropertyCount-first)return fail;

@@ -158,8 +158,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Акцентный текст и ссылки в цветах бренда с достаточным контрастом: на светлом фоне — тёмно-синий,
-    /// на тёмном — светло-бирюзовый. Заливки (кнопки, переключатели) одинаковые в обеих темах.
+    /// Семантические пары Opti: нейтральные поверхности, одно основное действие и
+    /// текстовые статусы. В HC используются текущие системные пары, а не брендовые цвета.
     /// </summary>
     private void ApplyBrandTheme()
     {
@@ -171,23 +171,45 @@ public partial class App : Application
         }
         catch { /* оставляем светлую */ }
         var highContrast = SystemParameters.HighContrast;
-        void Surface(string key, string onLight, string onDark, Brush system)
+        void Paint(string key, string onLight, string onDark, Color system)
         {
-            Resources[key] = highContrast
-                ? system
-                : new SolidColorBrush((Color)ColorConverter.ConvertFromString(light ? onLight : onDark));
+            var color = highContrast ? system : (Color)ColorConverter.ConvertFromString(light ? onLight : onDark);
+            // Converter bindings already hold these instances; update them instead of replacing their
+            // object identity on every theme change. The first startup may replace a frozen XAML fallback.
+            if (Resources[key] is SolidColorBrush existing && !existing.IsFrozen)
+                existing.Color = color;
+            else
+                Resources[key] = new SolidColorBrush(color);
         }
 
-        Surface("OptiRailBrush", "#EAF0F8", "#101827", SystemColors.WindowBrush);
-        Surface("OptiWorkspaceBrush", "#F6F8FD", "#141E2E", SystemColors.WindowBrush);
-        Surface("OptiShellHeaderBrush", "#FDFEFF", "#1A2638", SystemColors.WindowBrush);
-        Surface("OptiRailSelectionBrush", "#DCEBFF", "#253A56", SystemColors.WindowBrush);
-        Surface("OptiRailSelectionStrokeBrush", "#ACC9F4", "#45688F", SystemColors.WindowTextBrush);
-        var text = highContrast ? SystemColors.HotTrackColor
-            : light ? Color.FromRgb(0x0B, 0x5C, 0xD6) : Color.FromRgb(0x4F, 0xD3, 0xF7);
-        Resources["AccentTextFillColorPrimaryBrush"] = new SolidColorBrush(text);
-        Resources["AccentTextFillColorSecondaryBrush"] = new SolidColorBrush(text) { Opacity = 0.9 };
-        Resources["AccentTextFillColorTertiaryBrush"] = new SolidColorBrush(text) { Opacity = 0.8 };
+        Paint("OptiRailBrush", "#F2F3F5", "#14161A", SystemColors.WindowColor);
+        Paint("OptiWorkspaceBrush", "#F7F8FA", "#181A1F", SystemColors.WindowColor);
+        Paint("OptiShellHeaderBrush", "#FFFFFF", "#1C2025", SystemColors.WindowColor);
+        // Navigation/choice content keeps the ordinary text colour. Don't put WindowText on
+        // Highlight in HC; the existing selection edge, shape and text weight identify it.
+        Paint("OptiRailSelectionBrush", "#E9EFF9", "#263142", SystemColors.WindowColor);
+        Paint("OptiRailSelectionStrokeBrush", "#5576B1", "#8AAFFF", SystemColors.WindowTextColor);
+
+        Paint("AccentFillColorDefaultBrush", "#1859CE", "#77ADFF", SystemColors.HighlightColor);
+        Paint("AccentFillColorSecondaryBrush", "#124DB4", "#97C2FF", SystemColors.HighlightColor);
+        Paint("AccentFillColorTertiaryBrush", "#103D91", "#6299E8", SystemColors.HighlightColor);
+        Paint("TextOnAccentFillColorPrimaryBrush", "#FFFFFF", "#111821", SystemColors.HighlightTextColor);
+        Paint("AccentFillColorDisabledBrush", "#E1E5EA", "#30343B", SystemColors.ControlColor);
+        Paint("TextOnAccentFillColorDisabledBrush", "#4E5B68", "#BEC5D0", SystemColors.GrayTextColor);
+        Paint("AccentTextFillColorPrimaryBrush", "#1859CE", "#8CB9FF", SystemColors.HotTrackColor);
+        Paint("AccentTextFillColorSecondaryBrush", "#1859CE", "#8CB9FF", SystemColors.HotTrackColor);
+        Paint("AccentTextFillColorTertiaryBrush", "#1859CE", "#8CB9FF", SystemColors.HotTrackColor);
+
+        Paint("OptiToneGoodBrush", "#23643D", "#83D5A3", SystemColors.WindowTextColor);
+        Paint("OptiToneGoodSoftBrush", "#EAF6EE", "#183328", SystemColors.WindowColor);
+        Paint("OptiToneBadBrush", "#9E2E35", "#FFAAA8", SystemColors.WindowTextColor);
+        Paint("OptiToneBadSoftBrush", "#FDEDEE", "#3B282B", SystemColors.WindowColor);
+        Paint("OptiToneWarnBrush", "#86530A", "#F7CF87", SystemColors.WindowTextColor);
+        Paint("OptiToneWarnSoftBrush", "#FFF5DF", "#352C1B", SystemColors.WindowColor);
+        Paint("OptiToneAccentBrush", "#1859CE", "#8CB9FF", SystemColors.WindowTextColor);
+        Paint("OptiToneAccentSoftBrush", "#E9F1FF", "#203652", SystemColors.WindowColor);
+        Paint("OptiToneNeutralBrush", "#495665", "#B8C0CC", SystemColors.WindowTextColor);
+        Paint("OptiToneNeutralSoftBrush", "#F0F2F5", "#252A31", SystemColors.WindowColor);
     }
 
     protected override void OnExit(ExitEventArgs e)

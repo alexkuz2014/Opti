@@ -19,9 +19,15 @@ public sealed class GuidedOptimizeTests : IDisposable
         Assert.NotNull(root);
         var view = XDocument.Load(Path.Combine(root.FullName, "src", "Opti.App", "Views", "HomeView.xaml"));
         var buttons = view.Descendants().Where(e => e.Name.LocalName == "Button").ToArray();
-        var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
-        Assert.Equal("Ускорить", (string?)primary.Attribute("Content"));
+        var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomeNextObservationButton}");
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var startStyle = Assert.Single(view.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeNextObservationButton");
+        Assert.Equal("Ускорить", (string?)Assert.Single(startStyle.Elements(), e => (string?)e.Attribute("Property") == "Content").Attribute("Value"));
         Assert.Equal("{Binding Main.QuickMonitor.StartQuickCommand}", (string?)primary.Attribute("Command"));
+        var review = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
+        Assert.Contains("HasReviewPlan", (string?)review.Attribute("Visibility"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(review, primary) < 0);
         var staticCheck = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding AnalyzeCommand}");
         Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
         Assert.DoesNotContain(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander");

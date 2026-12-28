@@ -70,6 +70,12 @@ public sealed class ViewModelTests : IDisposable
         public string ResumeExePath => "Opti.exe";
         public void RestartComputer() => Restarted = true;
         public void OpenPath(string pathOrUrl) => Opened.Add(pathOrUrl);
+        public LocalReportOpenResult MonitoringReportOpenResult { get; set; } = LocalReportOpenResult.Requested;
+        public LocalReportOpenResult RequestOpenMonitoringReport(string path)
+        {
+            if (MonitoringReportOpenResult == LocalReportOpenResult.Requested) Opened.Add(path);
+            return MonitoringReportOpenResult;
+        }
         public Func<string, string, Task<bool>>? Confirm { get; set; }
         public Task<bool> ConfirmAsync(string title, string message) => Confirm?.Invoke(title, message) ?? Task.FromResult(ConfirmAnswer);
         public Task<UpdateInfo?> CheckForUpdatesAsync() => Task.FromResult<UpdateInfo?>(new UpdateInfo("9.9.9", "https://example.org", true));

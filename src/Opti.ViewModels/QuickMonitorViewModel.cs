@@ -102,15 +102,24 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         var findings = _lastFindings;
         var browserMemory = _lastBrowserMemory;
         var postAction = PostActionForCurrentOwner();
+        string path;
         try
         {
-            var path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory, postAction: postAction));
-            if (!_shutdown) main.Services.OpenPath(path);
+            path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory, postAction: postAction));
         }
         catch (Exception)
         {
             if (!_shutdown) main.ShowMessage("Не удалось сохранить подробный HTML в локальную папку отчётов. Сведения остаются в Opti.", error: true);
+            return;
         }
+        if (_shutdown) return;
+        LocalReportOpenResult request;
+        try { request = main.Services.RequestOpenMonitoringReport(path); }
+        catch (Exception) { request = LocalReportOpenResult.Failed; }
+        if (request == LocalReportOpenResult.Requested)
+            main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
+        else
+            main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов (monitoring).", error: true);
     }
 
     /// <summary>Closing Opti stops the in-process observer. Never keep sampling or publish after shutdown.</summary>
@@ -326,6 +335,10 @@ internal static class MonitoringPresentation
             }
             all.Add($"{label}: среднее {Value(metric, row.Average!.Value)}, максимум {Value(metric, row.Maximum!.Value)}; данные {row.ValidSamples} из {result.ExpectedSamples} опросов ({row.CoveragePercent:0}% окна).");
         }
+        all.Add("");
+        all.Add("Совместные опросы памяти и чтения диска:");
+        all.AddRange(MemoryReadEvidence.DetailLines(MemoryReadEvidence.Assess(result, now)));
+        all.Add("");
         all.Add("Журналы Windows (только системные коды; записи за 7 дней, 24 часа и время опроса). Записи могут быть связаны между собой. Сохранность всего периода неизвестна.");
         foreach (var source in Enum.GetValues<ReliabilitySource>())
         {
@@ -364,6 +377,7 @@ internal static class MonitoringPresentation
             DiagnosticEvidenceSource.StaticProcessMemory => "отдельный снимок памяти процессов",
             DiagnosticEvidenceSource.ImportedClassifier => "классификация стороннего отчёта",
             DiagnosticEvidenceSource.CurrentConfiguration => "текущие параметры Windows",
+            DiagnosticEvidenceSource.JointPollingReceipt => "совместные опросы памяти и чтения",
             _ => "границы диагностики",
         };
         string strength = e.Strength switch
@@ -374,6 +388,7 @@ internal static class MonitoringPresentation
             DiagnosticEvidenceStrength.ReportedOnly => "сообщённая классификация, не диагноз",
             DiagnosticEvidenceStrength.ConfirmedSettingMismatch => "подтверждено отличие настройки, не эффект",
             DiagnosticEvidenceStrength.ObservedStaticSnapshot => "отдельное измерение, не временной ряд",
+            DiagnosticEvidenceStrength.CoObservedWithinPolls => "показания в одних опросах, не точное совпадение операций",
             _ => "недостаточно данных",
         };
         var parts = new List<string> { source, strength };
@@ -387,6 +402,14 @@ internal static class MonitoringPresentation
                 DiagnosticCoverageKind.EnumeratedProcesses => "процессов из обнаруженных", _ => "источников" };
             parts.Add(e.Covered is int covered ? $"{covered} из {total} {unit}" : $"покрытие не подтверждено, план {total} {unit}");
         }
+        if (e.JointMemoryPattern is { } pattern && e.PatternSlots is int patternSlots)
+            parts.Add(MemoryReadEvidence.PatternLabel(pattern) +
+                (e.Reason is DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads or
+                    DiagnosticDecisionReason.ElevatedReadWithoutPressureOrPageReads or DiagnosticDecisionReason.ElevatedReadWithOtherMemorySignals
+                    ? " и измеренная задержка активного чтения не ниже критерия проверки" : "") +
+                $": {patternSlots} опросов");
+        else if (e.JointCoverageState is { } jointState)
+            parts.Add(MemoryReadEvidence.CoverageLabel(jointState));
         if (e.EventSource is { } eventSource && e.EventId is int eventId && e.RetainedRecordCount is int count)
             parts.Add($"{EventLabel(eventSource)}, код {eventId}, записей {count}" +
                 (e.EventSourceCoverage is { } state ? $" ({SourceState(state)})" : ""));

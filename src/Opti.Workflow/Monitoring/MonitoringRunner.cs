@@ -93,6 +93,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         int expected = (int)(requested.Ticks / Interval.Ticks), attempted = 0, skipped = 0, slot = 0;
         bool cancelled = cancellationToken.IsCancellationRequested;
         var accumulators = Enum.GetValues<MonitoringMetric>().Select(m => new MetricAccumulator(m)).ToArray();
+        var memoryReadSlots = new MemoryReadSlotAccumulator();
         TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
         async Task WaitUntil(TimeSpan due)
         {
@@ -114,6 +115,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         void Record(MonitoringSample sample)
         {
             foreach (var accumulator in accumulators) accumulator.Add(sample[accumulator.Metric]);
+            memoryReadSlots.Record(sample);
         }
 
         try
@@ -164,7 +166,8 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         // On normal completion, every planned slot is accounted for. Cancellation leaves future slots unscheduled.
         if (!cancelled) skipped = expected - attempted;
         Report();
-        return new(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot());
+        return new(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot())
+        { MemoryReadSlots = memoryReadSlots.Snapshot() };
     }
 }
 

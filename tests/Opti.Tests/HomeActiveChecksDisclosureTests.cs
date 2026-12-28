@@ -67,6 +67,7 @@ public sealed class HomeActiveChecksDisclosureTests
         var probes = (string?)Line("Если сетевые тесты включены").Attribute("Text");
         foreach (string phrase in new[] { "проверка настроек и оптимизация", "пинг", "DNS", "TCP", "локальные параметры сети" })
             Assert.Contains(phrase, probes);
+        Assert.Contains("Наблюдение и проверка после него не запускают эти тесты", probes);
         var updates = Line("GitHub");
         Assert.Contains("отдельно", (string?)updates.Attribute("Text"));
         Assert.Equal("{Binding Main.SettingsPage.HasUpdateChannel, Converter={StaticResource BoolToVis}}",

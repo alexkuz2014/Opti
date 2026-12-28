@@ -39,44 +39,35 @@ public sealed class CountToVisibilityConverter : IValueConverter
 }
 
 /// <summary>
-/// Смысловой тон из ViewModel («good», «bad», «warn», «accent», «neutral») → кисть системной темы.
-/// Если в теме нет нужной кисти, берётся нейтральный цвет, читаемый и на светлом, и на тёмном фоне.
+/// Смысловой тон из ViewModel. Приложение хранит пары кистей и изменяет их цвет при
+/// смене темы, поэтому уже связанные статусы не остаются в старой палитре.
 /// </summary>
 public sealed class ToneToBrushConverter : IValueConverter
 {
-    private static readonly Dictionary<string, (string Key, string Fallback)> Map = new()
+    internal static object Resolve(object value, bool soft)
     {
-        ["good"] = ("SystemFillColorSuccessBrush", "#2E9E5B"),
-        ["bad"] = ("SystemFillColorCriticalBrush", "#D13438"),
-        ["warn"] = ("SystemFillColorCautionBrush", "#C27C0E"),
-        ["accent"] = ("AccentTextFillColorPrimaryBrush", "#0F6CBD"),
-        ["neutral"] = ("TextFillColorTertiaryBrush", "#8A8A8A"),
-    };
-
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-    {
-        var tone = value as string ?? "neutral";
-        if (!Map.TryGetValue(tone, out var m)) m = Map["neutral"];
-        if (Application.Current?.TryFindResource(m.Key) is System.Windows.Media.Brush b) return b;
-        return new System.Windows.Media.BrushConverter().ConvertFromString(m.Fallback)!;
+        var key = (value as string) switch
+        {
+            "good" => "OptiToneGood",
+            "bad" => "OptiToneBad",
+            "warn" => "OptiToneWarn",
+            "accent" => "OptiToneAccent",
+            _ => "OptiToneNeutral",
+        };
+        key += soft ? "SoftBrush" : "Brush";
+        if (Application.Current?.TryFindResource(key) is System.Windows.Media.Brush brush)
+            return brush;
+        // No app dictionary (e.g. designer): keep a native paired fallback, not an arbitrary tint.
+        return soft ? SystemColors.WindowBrush : SystemColors.WindowTextBrush;
     }
 
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => Resolve(value, false);
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
 }
 
-/// <summary>Тот же тон, но полупрозрачной заливкой — фон плашек (тегов) и подсказок.</summary>
+/// <summary>Спокойная подложка из той же актуальной семантической пары, без снимка с прозрачностью.</summary>
 public sealed class ToneToSoftBrushConverter : IValueConverter
 {
-    private static readonly ToneToBrushConverter Solid = new();
-
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-    {
-        var b = Solid.Convert(value, targetType, parameter, culture) as System.Windows.Media.SolidColorBrush;
-        var color = b?.Color ?? System.Windows.Media.Colors.Gray;
-        var soft = new System.Windows.Media.SolidColorBrush(color) { Opacity = 0.16 };
-        soft.Freeze();
-        return soft;
-    }
-
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => ToneToBrushConverter.Resolve(value, true);
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
 }

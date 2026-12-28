@@ -31,6 +31,8 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(sample));
             return await StuttometerSessionImport.ReadAsync(stream, ct);
         });
+        Assert.Equal("Отчёт прочитан.", page.StuttometerReportAnnouncement);
+        Assert.Equal(page.StuttometerReportText, page.StuttometerReportDetailText);
         Assert.Contains("Схема 1.1", page.StuttometerReportText);
         Assert.Contains("Подробных записей в файле: 2", page.StuttometerReportText);
         Assert.Contains("Число срабатываний фризов в сводке неизвестно", page.StuttometerReportText);
@@ -110,8 +112,12 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         var first = page.StuttometerReportText;
         await page.ImportStuttometerReportAsync(() => null, (_, _) => throw new Xunit.Sdk.XunitException("Picker was cancelled."));
         Assert.Equal(first, page.StuttometerReportText);
+        Assert.Equal("Отчёт прочитан.", page.StuttometerReportAnnouncement);
         await page.ImportStuttometerReportAsync(() => "synthetic.json", (_, _) => throw new IOException("private-file-path"));
-        Assert.Equal("Не удалось открыть локальный файл JSON.", page.StuttometerReportText);
+        Assert.Equal("Не удалось открыть локальный файл JSON. Проверьте доступ к файлу и выберите его снова.", page.StuttometerReportText);
+        Assert.Equal(page.StuttometerReportText, page.StuttometerReportAnnouncement);
+        Assert.Null(page.StuttometerReportDetailText);
+        Assert.DoesNotContain("private-file-path", page.StuttometerReportAnnouncement);
         Assert.False(page.IsImportingStuttometer);
         Assert.True(page.CanImportStuttometerReport);
     }
@@ -131,6 +137,8 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         await page.ImportStuttometerReportAsync(() => "synthetic.json",
             (_, _) => Task.FromResult<StuttometerImportResult?>(new(status)));
         Assert.Contains(message, page.StuttometerReportText);
+        Assert.Equal(page.StuttometerReportText, page.StuttometerReportAnnouncement);
+        Assert.Null(page.StuttometerReportDetailText);
     }
 
     [Fact]
@@ -202,6 +210,8 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         {
             var token = await started.Task.WaitAsync(Deadline);
             Assert.True(page.IsImportingStuttometer);
+            Assert.Equal("Читаем отчёт…", page.StuttometerReportAnnouncement);
+            Assert.Null(page.StuttometerReportDetailText);
             Assert.False(page.CanImportStuttometerReport);
             page.IsAvailable = true;
             Assert.False(page.StartCommand.CanExecute(null));
@@ -215,11 +225,13 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
                 main.Navigate(main.Home);
                 main.Navigate(page);
                 Assert.Null(page.StuttometerReportText);
+                Assert.Equal("Отчёт не выбран.", page.StuttometerReportAnnouncement);
             }
             else
             {
                 page.CancelStuttometerImportCommand.Execute(null);
                 Assert.Equal("Отменяем чтение отчёта…", page.StuttometerReportText);
+                Assert.Equal(page.StuttometerReportText, page.StuttometerReportAnnouncement);
             }
             Assert.True(token.IsCancellationRequested);
             Assert.False(page.CanImportStuttometerReport);
@@ -233,6 +245,8 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
 
         Assert.True(page.CanImportStuttometerReport);
         Assert.Equal(changeContext ? null : "Чтение отчёта отменено.", page.StuttometerReportText);
+        Assert.Equal(changeContext ? "Отчёт не выбран." : "Чтение отчёта отменено.", page.StuttometerReportAnnouncement);
+        Assert.Null(page.StuttometerReportDetailText);
     }
 
     [Fact]
@@ -271,9 +285,16 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         var card = button.Ancestors().First(e => e.Name.LocalName == "Border");
         Assert.Contains(card.Ancestors(), e => e.Name.LocalName == "ScrollViewer");
         Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == "Opti только читает выбранный файл. Настройки не меняются.");
-        var result = card.Descendants().Single(e => (string?)e.Attribute("Text") == "{Binding StuttometerReportText}");
+        var result = card.Descendants().Single(e => (string?)e.Attribute("Text") == "{Binding StuttometerReportDetailText}");
         Assert.Equal("Wrap", (string?)result.Attribute("TextWrapping"));
-        Assert.Equal("Polite", (string?)result.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Null(result.Attribute("AutomationProperties.LiveSetting")); // Byte progress must not announce repeatedly.
+        var live = card.Descendants().Single(e => (string?)e.Attribute("Text") == "{Binding StuttometerReportAnnouncement, NotifyOnTargetUpdated=True}");
+        Assert.Equal("Polite", (string?)live.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("OnImportStatusUpdated", (string?)live.Attribute("TargetUpdated"));
+        Assert.Equal("True", (string?)live.Attribute("Focusable"));
+        Assert.Equal("False", (string?)live.Attribute("KeyboardNavigation.IsTabStop"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(live,button)<0);
+        Assert.Equal("OnImportOpenEnabledChanged", (string?)button.Attribute("IsEnabledChanged"));
         var cancel = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Command") == "{Binding CancelStuttometerImportCommand}");
         Assert.Equal("{Binding CancelStuttometerImportCommand}", (string?)cancel.Attribute("Command"));
         Assert.Equal("{StaticResource FocusRing}", (string?)cancel.Attribute("FocusVisualStyle"));

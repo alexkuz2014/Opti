@@ -23,7 +23,11 @@ public sealed record MonitoringMetricSummary(MonitoringMetric Metric, Monitoring
 /// <summary>Only fixed-size summaries; no raw samples, identifiers, native paths or error text.</summary>
 public sealed record MonitoringResult(MonitoringDuration Duration, DateTimeOffset StartedUtc, DateTimeOffset EndedUtc,
     TimeSpan Elapsed, TimeSpan SamplingInterval, int ExpectedSamples, int AttemptedSamples, int SkippedSamples,
-    bool Cancelled, IReadOnlyList<MonitoringMetricSummary> Metrics);
+    bool Cancelled, IReadOnlyList<MonitoringMetricSummary> Metrics)
+{
+    // Optional for compatibility with prior reports/fixture producers. Never infer this from means.
+    public MemoryReadSlotSummary? MemoryReadSlots { get; init; }
+}
 
 public sealed record MonitoringProgress(MonitoringDuration Duration, TimeSpan Elapsed, int ExpectedSamples,
     int AttemptedSamples, int SkippedSamples, IReadOnlyList<MonitoringMetricSummary> Metrics);

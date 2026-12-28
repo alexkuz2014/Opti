@@ -13,7 +13,19 @@ public sealed partial class StutterViewModel
         NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(CancelStuttometerImportCommand))]
     private bool _isImportingStuttometer;
 
-    [ObservableProperty] private string? _stuttometerReportText;
+    // Keep progress details separate from the stable, concise live announcement.
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(StuttometerReportDetailText))]
+    private string? _stuttometerReportText;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(StuttometerReportDetailText))]
+    private string _stuttometerReportAnnouncement = "Отчёт не выбран.";
+    public string? StuttometerReportDetailText => StuttometerReportText == StuttometerReportAnnouncement
+        ? null : StuttometerReportText;
+
+    private void ShowStuttometerFeedback(string detail, string? announcement = null)
+    {
+        StuttometerReportText = detail;
+        StuttometerReportAnnouncement = announcement ?? detail;
+    }
 
     public bool CanImportStuttometerReport =>
         ReferenceEquals(Main.CurrentPage, this) && !IsRunning && !IsImportingStuttometer && !OfflineLab.IsBusy;
@@ -35,7 +47,7 @@ public sealed partial class StutterViewModel
         {
             var path = choosePath();
             if (path is null || !OwnsStuttometerImport(import)) return;
-            StuttometerReportText = "Читаем отчёт…";
+            ShowStuttometerFeedback("Читаем отчёт…");
             // Bounded progress is posted to the current WPF synchronization context only.
             // Late callbacks cannot replace the final result or a different page's state.
             IProgress<StuttometerImportProgress>? progress = readReport is null && SynchronizationContext.Current is not null
@@ -45,15 +57,17 @@ public sealed partial class StutterViewModel
                     {
                         const double mib = 1024d * 1024;
                         StuttometerReportText = value.TotalBytes is int total && value.BytesRead <= total
-                            ? $"Читаем отчёт… {value.BytesRead / mib:0.0} / {total / mib:0.0} МиБ"
-                            : $"Читаем отчёт… {value.BytesRead / mib:0.0} МиБ";
+                            ? $"Прочитано {value.BytesRead / mib:0.0} из {total / mib:0.0} МиБ"
+                            : $"Прочитано {value.BytesRead / mib:0.0} МиБ";
                     }
                 }) : null;
             // Even the local file checks should not run on the UI thread.
             var result = await Task.Run(() => readReport is null
                 ? StuttometerReportFile.ReadAsync(path, progress, import.Token)
                 : readReport(path, import.Token), import.Token);
-            if (OwnsStuttometerImport(import)) StuttometerReportText = FormatStuttometerResult(result);
+            if (OwnsStuttometerImport(import))
+                ShowStuttometerFeedback(FormatStuttometerResult(result),
+                    result is { Status: StuttometerImportStatus.Success, Summary: not null } ? "Отчёт прочитан." : null);
         }
         catch (OperationCanceledException) when (import.IsCancellationRequested)
         {
@@ -63,12 +77,12 @@ public sealed partial class StutterViewModel
             or NotSupportedException or InvalidOperationException or System.ComponentModel.Win32Exception
             or System.Security.SecurityException)
         {
-            if (OwnsStuttometerImport(import)) StuttometerReportText = StuttometerUnreadable;
+            if (OwnsStuttometerImport(import)) ShowStuttometerFeedback(StuttometerUnreadable);
         }
         finally
         {
             if (_stuttometerUserCancelled && ReferenceEquals(Main.CurrentPage, this))
-                StuttometerReportText = "Чтение отчёта отменено.";
+                ShowStuttometerFeedback("Чтение отчёта отменено.");
             _stuttometerImport = null;
             IsImportingStuttometer = false;
         }
@@ -84,7 +98,7 @@ public sealed partial class StutterViewModel
     {
         if (!CanCancelStuttometerImport()) return;
         _stuttometerUserCancelled = true;
-        StuttometerReportText = "Отменяем чтение отчёта…";
+        ShowStuttometerFeedback("Отменяем чтение отчёта…");
         _stuttometerImport!.Cancel();
         CancelStuttometerImportCommand.NotifyCanExecuteChanged();
     }
@@ -94,11 +108,12 @@ public sealed partial class StutterViewModel
         _stuttometerUserCancelled = false;
         _stuttometerImport?.Cancel();
         StuttometerReportText = null;
+        StuttometerReportAnnouncement = "Отчёт не выбран.";
         OnPropertyChanged(nameof(CanImportStuttometerReport));
         CancelStuttometerImportCommand.NotifyCanExecuteChanged();
     }
 
-    private const string StuttometerUnreadable = "Не удалось открыть локальный файл JSON.";
+    private const string StuttometerUnreadable = "Не удалось открыть локальный файл JSON. Проверьте доступ к файлу и выберите его снова.";
 
     private static string FormatStuttometerResult(StuttometerImportResult? result)
     {

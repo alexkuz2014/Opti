@@ -53,17 +53,49 @@ public sealed class HomeVisualHierarchyTests
     {
         var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
         var primary = By(launch, "AutomationProperties.AutomationId", "StartQuickMonitor");
-        Assert.Equal("Ускорить", (string?)primary.Attribute("Content"));
+        var next = By(Home, X + "Key", "HomeNextObservationButton");
+        Assert.Equal("Ускорить", Setter(next, "Content"));
+        Assert.Equal("Ускорить", Setter(next, "AutomationProperties.Name"));
         Assert.Equal("{Binding Main.QuickMonitor.StartQuickCommand}", (string?)primary.Attribute("Command"));
-        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)primary.Attribute("Style"));
-        Assert.Equal("48", (string?)primary.Attribute("MinHeight"));
+        Assert.Equal("{StaticResource HomeNextObservationButton}", (string?)primary.Attribute("Style"));
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)next.Attribute("BasedOn"));
+        Assert.Equal("48", Setter(By(Home, X + "Key", "HomePrimaryButton"), "MinHeight"));
         Assert.DoesNotContain(launch.Descendants(), e => e.Name.LocalName is "Canvas" or "Viewbox" or "LinearGradientBrush");
         Assert.Contains("Ничего не меняем без подтверждения", (string?)By(launch, "AutomationProperties.AutomationId", "QuickMonitorScope").Attribute("Text"));
         var style = By(Home, X + "Key", "HomePrimaryButton");
-        Assert.Contains(style.Elements(), e => (string?)e.Attribute("Property") == "Background" &&
-            ((string?)e.Attribute("Value"))?.Contains("SystemColors.HighlightBrushKey") == true);
-        Assert.Contains(style.Elements(), e => (string?)e.Attribute("Property") == "Foreground" &&
-            ((string?)e.Attribute("Value"))?.Contains("SystemColors.HighlightTextBrushKey") == true);
+        Assert.Equal("{DynamicResource AccentFillColorDefaultBrush}", Setter(style, "Background"));
+        Assert.Equal("{DynamicResource TextOnAccentFillColorPrimaryBrush}", Setter(style, "Foreground"));
+    }
+
+    private static string? Setter(XElement scope, string property) =>
+        (string?)Assert.Single(scope.Elements(), e => (string?)e.Attribute("Property") == property).Attribute("Value");
+
+    [Fact]
+    public void PreparedResultTakesPriorityAndRepeatCannotLookLikeAnotherPrimaryAction()
+    {
+        var result = By(Home, "AutomationProperties.AutomationId", "MonitorResult");
+        var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
+        var review = By(result, "AutomationProperties.AutomationId", "ReviewMonitorPlan");
+        Assert.True(XNode.DocumentOrderComparer.Compare(result, launch) < 0);
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)review.Attribute("Style"));
+        Assert.Equal("{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)review.Attribute("Visibility"));
+        Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
+        var next = By(Home, X + "Key", "HomeNextObservationButton");
+        var repeat = Assert.Single(next.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
+            (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasResult}" && (string?)e.Attribute("Value") == "True");
+        Assert.Equal("Повторить наблюдение (5 мин)", Setter(repeat, "Content"));
+        Assert.Equal(Setter(repeat, "Content"), Setter(repeat, "AutomationProperties.Name"));
+        Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(repeat, "Background"));
+        Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(repeat, "Foreground"));
+        Assert.Equal("{DynamicResource CardStrokeColorDefaultBrush}", Setter(repeat, "BorderBrush"));
+        Assert.Equal("36", Setter(repeat, "MinHeight"));
+        Assert.Contains("заменит текущий результат", Setter(repeat, "AutomationProperties.HelpText"));
+        var notice = By(launch, "AutomationProperties.AutomationId", "MonitorRepeatNotice");
+        Assert.Contains("HasResult", (string?)notice.Attribute("Visibility"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(notice, By(launch, "AutomationProperties.AutomationId", "StartQuickMonitor")) < 0);
+        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.StartQuickCommand}");
+        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.ReviewPlanCommand}");
+        Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("IsDefault") == "True");
     }
 
     [Fact]

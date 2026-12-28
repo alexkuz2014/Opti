@@ -33,7 +33,11 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("{Binding Main.QuickMonitor.CanStart}", (string?)primary.Attribute("IsEnabled"));
         Assert.Contains("5 минут", (string?)Id(home, "QuickMonitorScope").Attribute("Text"));
         Assert.Contains("проверка настроек, если доступна", (string?)Id(home, "QuickMonitorScope").Attribute("Text"));
-        Assert.Contains("без сетевых тестов", (string?)primary.Attribute("AutomationProperties.HelpText"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var next = Assert.Single(home.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeNextObservationButton");
+        Assert.Contains("без сетевых тестов", (string?)Assert.Single(next.Elements(), e => (string?)e.Attribute("Property") == "AutomationProperties.HelpText").Attribute("Value"));
+        Assert.Contains("Available", (string?)primary.Attribute("Visibility"));
+        Assert.Contains(primary.Ancestors(), e => (string?)e.Attribute("Visibility") == "{Binding IsIdle, Converter={StaticResource BoolToVis}}");
         Assert.Equal("False", (string?)background.Attribute("IsExpanded"));
         Assert.Contains("Available", (string?)background.Attribute("Visibility"));
         var unavailable = Id(home, "QuickMonitorUnavailable");
@@ -71,6 +75,11 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("{Binding QuickMonitor.ProgressPercent, Mode=OneWay}", (string?)progress.Attribute("Value"));
         var remaining = Assert.Single(global.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.RemainingText}");
         Assert.Null(remaining.Attribute("AutomationProperties.LiveSetting"));
+        var timeGate = Assert.Single(progress.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.StartsWith("{Binding QuickMonitor.RemainingText,") == true);
+        Assert.Contains(timeGate.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.StartsWith("{Binding QuickMonitor.IsStopping,") == true &&
+            ((string?)e.Attribute("Visibility"))?.Contains("InvBoolToVis") == true);
+        Assert.DoesNotContain(timeGate, stop.Ancestors()); // Stop stays reachable during follow-up and cancellation.
+        Assert.DoesNotContain(stop.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("QuickMonitor.IsStopping") == true);
         var status = Assert.Single(global.Descendants(), e => ((string?)e.Attribute("Text"))?.StartsWith("{Binding QuickMonitor.StatusText,") == true);
         Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
         Assert.Equal("OnMonitorStatusUpdated", (string?)status.Attribute("TargetUpdated"));
@@ -86,7 +95,11 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains(result.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
         var detail = Assert.Single(result.Descendants(), e => e.Name.LocalName == "Expander");
         Assert.Equal("False", (string?)detail.Attribute("IsExpanded"));
-        Assert.Contains(detail.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.DetailText}");
+        var detailText = Assert.Single(detail.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.DetailText}");
+        Assert.Equal("True", (string?)detailText.Attribute("Focusable"));
+        Assert.Equal("True", (string?)detailText.Attribute("KeyboardNavigation.IsTabStop"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)detailText.Attribute("FocusVisualStyle"));
+        Assert.Null(detail.Attribute("Visibility")); // HTML is still reachable if textual details are unavailable.
         var plan = Id(result, "MonitorPlanStatus");
         Assert.Equal("{Binding Main.QuickMonitor.PlanText}", (string?)plan.Attribute("Text"));
         Assert.Equal("{Binding Main.QuickMonitor.PlanText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)plan.Attribute("Visibility"));
@@ -97,6 +110,8 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains("не меняются", (string?)review.Attribute("AutomationProperties.HelpText"));
         Before(plan, review);
         var html = Id(result, "OpenMonitorHtml");
+        Assert.Contains(detail, html.Ancestors());
+        Assert.DoesNotContain(detail, review.Ancestors());
         Assert.Equal("{Binding Main.QuickMonitor.OpenHtmlCommand}", (string?)html.Attribute("Command"));
         Assert.Contains("HasResult", (string?)html.Attribute("Visibility"));
         Assert.Contains("локальный", (string?)html.Attribute("AutomationProperties.HelpText"));
@@ -118,6 +133,15 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("{Binding AnalyzeCommand}", (string?)staticCheck.Attribute("Command"));
         Assert.Equal("{StaticResource LinkButton}", (string?)staticCheck.Attribute("Style"));
         Assert.DoesNotContain(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Contains(staticCheck.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("Main.QuickMonitor.IsRunning") == true &&
+            ((string?)e.Attribute("Visibility"))?.Contains("InvBoolToVis") == true);
+        var secondary = Id(home, "HomeSecondaryRoutes");
+        Assert.Contains("Main.QuickMonitor.IsRunning", (string?)secondary.Attribute("Visibility"));
+        Assert.Contains("InvBoolToVis", (string?)secondary.Attribute("Visibility"));
+        Assert.Contains(secondary, Id(home, "RepairRoutes").Ancestors());
+        Assert.Contains(secondary, Id(home, "HomeToolsDisclosure").Ancestors());
+        Assert.DoesNotContain(secondary, Id(home, "OpenHistoryRecovery").Ancestors());
+        Assert.DoesNotContain(secondary, Id(home, "ResumeSession").Ancestors());
         Assert.Equal("False", (string?)automatic.Attribute("IsExpanded"));
         Assert.Contains(automatic, scope.Ancestors());
         Assert.Contains(automatic, Id(home, "OptimizePc").Ancestors());

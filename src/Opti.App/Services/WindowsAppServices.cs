@@ -118,6 +118,18 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         catch (Exception ex) { MessageBox.Show(ex.Message, "Opti", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 
+    public LocalReportOpenResult RequestOpenMonitoringReport(string path)
+    {
+        try
+        {
+            if (!Opti.Workflow.Reports.MonitoringHtmlFile.CanRequestOpen(ReportsDir, path))
+                return LocalReportOpenResult.NotAccepted;
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+            return LocalReportOpenResult.Requested;
+        }
+        catch { return LocalReportOpenResult.Failed; } // Never show raw shell exceptions or paths in the UI.
+    }
+
     public void RevealFile(string path)
     {
         try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }

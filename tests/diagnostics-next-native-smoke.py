@@ -25,6 +25,24 @@ class NativeFixtureSourceContract(unittest.TestCase):
                       "TraceSetInformation(", "TerminateProcess(", "TerminateThread("):
             self.assertNotIn(token, CODE)
 
+    def test_exact_documented_returned_mode_only(self):
+        mode = (NATIVE / "owned_trace_mode.hpp").read_text(encoding="utf-8")
+        self.assertIn("trace_mode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING;", CODE)
+        self.assertIn("p.LogFileMode=trace_mode;", CODE)
+        self.assertIn("static_assert(trace_mode == opti::owned_marker_fixture::requested_trace_mode);", CODE)
+        self.assertIn("static_assert(EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN == opti::owned_marker_fixture::returned_shutdown_stop);", CODE)
+        self.assertIn("exact_returned_trace_mode(q.p.LogFileMode)?64u:0u", CODE)
+        self.assertIn("return mode == requested_trace_mode || mode == (requested_trace_mode | returned_shutdown_stop);", mode)
+        self.assertIn("requested_trace_mode = 0x10000100u;", mode)
+        self.assertIn("returned_shutdown_stop = 0x00400000u;", mode)
+        self.assertIn("static_assert(exact_returned_trace_mode(0x10400100u));", mode)
+        self.assertIn("static_assert(rejects_every_other_added_bit());", mode)
+        self.assertIn("identity_mask(q)==127u", CODE)
+        self.assertIn("if(!before_exact)", CODE)
+        for loss in ("EventsLost", "RealTimeBuffersLost", "LogBuffersLost"):
+            self.assertIn(f"before.p.{loss}==0", CODE)
+            self.assertIn(f"after.p.{loss}==0", CODE)
+
     def test_only_ephemeral_fixture_provider_and_processing_handle(self):
         self.assertEqual(CODE.count("EnableTraceEx2("), 1)
         self.assertIn("EnableTraceEx2(own.control(),&provider,", CODE)
@@ -71,8 +89,8 @@ class NativeFixtureSourceContract(unittest.TestCase):
         self.assertEqual(CODE.count("CreateProcessW("), 1)
         self.assertIn("GetFileType(output)==FILE_TYPE_DISK", CODE)
         self.assertIn("WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line", CODE)
-        self.assertEqual(PS.count("-RedirectStandardOutput"), 2)
-        self.assertEqual(PS.count("-RedirectStandardError"), 2)
+        self.assertEqual(PS.count("-RedirectStandardOutput"), 3)
+        self.assertEqual(PS.count("-RedirectStandardError"), 3)
         self.assertIn("Publish-OwnedReceipt $ownedOut $ownedErr", PS)
         self.assertIn("Native owned fixture process exit=$nativeExit", PS)
         self.assertIn("Publish-DxgiReceipt $probeOut $probeErr", PS)
@@ -80,6 +98,58 @@ class NativeFixtureSourceContract(unittest.TestCase):
         self.assertIn("$Limit + 1", PS)
         self.assertIn("$RowLimit + 1", PS)
         self.assertIn("$receipt.Lifecycle", PS)
+
+    def test_independent_sdk_mode_compiles_dormant_tus_without_owned_capture(self):
+        self.assertIn("[switch]$SdkAndMetadataOnly", PS)
+        owned = PS.split("if (-not $SdkAndMetadataOnly) {", 1)[1].split("if ($SdkAndMetadataOnly) {\n    # Compile/link", 1)[0]
+        sdk = PS.split("if ($SdkAndMetadataOnly) {\n    # Compile/link", 1)[1]
+        self.assertIn("--owned-session-smoke", owned)
+        self.assertNotIn("--owned-session-smoke", sdk)
+        self.assertNotIn("--dxgi-manifest-only", owned)
+        self.assertIn("return\n}", owned)
+        self.assertIn("--dxgi-manifest-only", sdk)
+        for source in ("warp_producer.cpp", "candidate_tdh_decoder.cpp", "fixture_contract_tests.cpp"):
+            self.assertIn(source, sdk)
+        self.assertIn("d3d11.lib dxgi.lib user32.lib tdh.lib ole32.lib", sdk)
+        self.assertIn("$child.WaitForExit(30000)", sdk)
+        self.assertIn("Assert-DormantSdkProcess $warpExe 'dormant-warp-tdh-gate' 77 $false", sdk)
+        self.assertIn("Assert-DormantSdkProcess $contractExe 'portable-warp-contract' 0 $true", sdk)
+        self.assertLess(sdk.index("Assert-DormantSdkProcess $warpExe"), sdk.index("--dxgi-manifest-only"))
+        self.assertLess(sdk.index("Assert-DormantSdkProcess $contractExe"), sdk.index("--dxgi-manifest-only"))
+        self.assertEqual(sdk.count("-ArgumentList"), 1)
+        self.assertIn("-ArgumentList '--dxgi-manifest-only'", sdk)
+        self.assertIn("$probeExit -eq 77 -and $dxgiReceipt.Unavailable", sdk)
+        self.assertNotIn("exit 77", sdk)
+        warp = ROOT / "experiments/AntiStutterCapture/WarpProducerFixture"
+        contract = (warp / "fixture_contract.hpp").read_text(encoding="utf-8")
+        producer = (warp / "warp_producer.cpp").read_text(encoding="utf-8")
+        decoder = (warp / "candidate_tdh_decoder.cpp").read_text(encoding="utf-8")
+        self.assertIn("inline constexpr bool native_fixture_approved = false;", contract)
+        self.assertIn("int wmain() { return static_cast<int>(opti::warp_fixture::ChildStatus::GateClosed); }", producer)
+        self.assertIn("if (!native_fixture_approved) return ChildStatus::GateClosed;", producer)
+        self.assertEqual(decoder.count("if (!native_fixture_approved) return NativeDecodeStatus::GateClosed;"), 2)
+
+    def test_only_documented_complete_metadata_na_may_pass_after_sdk_gate(self):
+        absent = CODE.split("bool manifest_absent(ULONG r)", 1)[1].split("int manifest_unavailable", 1)[0]
+        self.assertIn("return r==ERROR_EMPTY || r==ERROR_NOT_FOUND || r==ERROR_FILE_NOT_FOUND;", absent)
+        self.assertNotIn("is_denied", absent)
+        self.assertIn("static_assert(ERROR_FILE_NOT_FOUND==2 && ERROR_NOT_FOUND==1168 && ERROR_EMPTY==4306);", CODE)
+        self.assertEqual(METADATA.count("if(manifest_absent(code))return manifest_unavailable(code);"), 4)
+        self.assertIn("PropertyHasCustomSchema", METADATA)
+        pattern = re.compile(re.search(r"\$unavailablePattern = '([^']+)'", PS).group(1))
+        for status in (2, 1168, 4306):
+            self.assertIsNotNone(pattern.fullmatch(f"DXGI manifest N/A, status={status}"))
+        for status in (0, 5, 50, 87, 122, 1314, 1460, 4294967295):
+            self.assertIsNone(pattern.fullmatch(f"DXGI manifest N/A, status={status}"))
+        for invalid in ("DXGI manifest N/A, status=02", "DXGI manifest N/A, status=2 additional", "DXGI manifest N/A, status=2\n", "unknown"):
+            self.assertIsNone(pattern.fullmatch(invalid))
+        self.assertIn("$data.Lines.Count -eq 1 -and $shown -eq 0 -and $descriptors -eq 0 -and $terminal -eq 0", PS)
+        self.assertIn("$remaining -eq 0 -and $descriptors -gt 0 -and $terminal -eq 0 -and $absent -eq 0", PS)
+        self.assertIn("Unavailable=($valid -and $absent -eq 1 -and $shown -eq 1 -and $descriptors -eq 0 -and $terminal -eq 0)", PS)
+        self.assertIn("$data.Readable -and $data.Complete -and $bad -eq 0", PS)
+        self.assertIn("$stderr.Bytes -eq 0 -and $remaining -eq 0", PS)
+        self.assertIn("$probeExit -eq 0 -and $dxgiReceipt.Valid -and $dxgiReceipt.Terminal -eq 1 -and -not $dxgiReceipt.Unavailable", PS)
+        self.assertIn("throw 'DXGI metadata query timed out; no manifest proof.'", PS)
 
     def test_receipt_labels_and_privacy_allowlist(self):
         labels = set(re.findall(r'receipt\("([a-z0-9-]+)"', CODE))

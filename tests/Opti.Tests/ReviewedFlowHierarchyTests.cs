@@ -10,7 +10,9 @@ public sealed class ReviewedFlowHierarchyTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var file = Path.Combine(dir.FullName, "src", "Opti.App", "Views", name + ".xaml");
+            var file = name == "App"
+                ? Path.Combine(dir.FullName, "src", "Opti.App", "App.xaml")
+                : Path.Combine(dir.FullName, "src", "Opti.App", "Views", name + ".xaml");
             if (File.Exists(file)) return XElement.Load(file);
         }
         throw new FileNotFoundException(name);
@@ -86,11 +88,15 @@ public sealed class ReviewedFlowHierarchyTests
     public void SharedPrimaryStyleIsSolidNativeAndDisclosureRetainsKeyboardSemantics()
     {
         var resources = Page("FlowActionStyles");
-        var primary = By(resources, X + "Key", "FlowPrimaryButton");
-        Assert.DoesNotContain(primary.Descendants(), e => e.Name.LocalName == "LinearGradientBrush"
+        var shared = Page("App");
+        var primary = By(shared, X + "Key", "FlowPrimaryButton");
+        Assert.Equal("{StaticResource AccentButton}", (string?)primary.Attribute("BasedOn"));
+        Assert.DoesNotContain(primary.Descendants(), e => (string?)e.Attribute("Property") is "Template" or "Background" or "Foreground");
+        var common = By(shared, X + "Key", "AccentButton");
+        Assert.DoesNotContain(common.Descendants(), e => e.Name.LocalName == "LinearGradientBrush"
             || ((string?)e.Attribute("Value"))?.Contains("Gradient") == true);
-        Assert.Contains(primary.Elements(), e => (string?)e.Attribute("Property") == "Background" && ((string?)e.Attribute("Value"))?.Contains("SystemColors.HighlightBrushKey") == true);
-        Assert.Contains(primary.Elements(), e => (string?)e.Attribute("Property") == "Foreground" && ((string?)e.Attribute("Value"))?.Contains("SystemColors.HighlightTextBrushKey") == true);
+        Assert.Contains(common.Elements(), e => (string?)e.Attribute("Property") == "Background" && (string?)e.Attribute("Value") == "{DynamicResource AccentFillColorDefaultBrush}");
+        Assert.Contains(common.Elements(), e => (string?)e.Attribute("Property") == "Foreground" && (string?)e.Attribute("Value") == "{DynamicResource TextOnAccentFillColorPrimaryBrush}");
         var disclosure = By(resources, X + "Key", "FlowRowDisclosure");
         var toggle = Assert.Single(disclosure.Descendants(), e => e.Name.LocalName == "ToggleButton");
         Assert.Equal("{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}", (string?)toggle.Attribute("IsChecked"));
