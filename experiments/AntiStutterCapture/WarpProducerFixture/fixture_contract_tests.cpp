@@ -1,4 +1,5 @@
 #include "fixture_contract.hpp"
+#include "own_submission_receipt.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -81,6 +82,26 @@ void schema_cases() {
     s=manifest(); s.fields[0].length=8; CHECK(candidate_shape(s)); CHECK(!exact_schema(s,manifest()));
     s=manifest(); s.fields[1].raw_out_type++; CHECK(!exact_schema(s,manifest()));
 }
+void own_submission_receipt_cases() {
+    Example e;
+    const auto first=e.producer.attempts.front().before_qpc-1;
+    const auto last=e.producer.attempts.back().after_qpc+1;
+    OwnSubmissionCadence result{};
+    CHECK(summarize_own_submissions(e.producer,e.frequency,first,last,result));
+    CHECK(result.count==16 && result.intervals==15 && result.low_us==30000 && result.high_us==70000);
+    CHECK(result.mean_us==(8*30000+7*70000)/15);
+    // Parent interval belongs to the exact held child, not merely a plausible sequence.
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first+2,last,result) && result.count==0);
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last-2,result) && result.count==0);
+    CHECK(!summarize_own_submissions(e.producer,e.frequency+1,first,last,result) && result.count==0);
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,first+16*e.frequency,result) && result.count==0);
+    --e.producer.calls;
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last,result) && result.count==0);
+    e=Example{};e.producer.attempts.back().result=1;
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last,result) && result.count==0);
+    e=Example{};e.producer.attempts[1].before_qpc=e.producer.attempts[0].after_qpc;
+    CHECK(!summarize_own_submissions(e.producer,e.frequency,first,last,result) && result.count==0);
+}
 void cadence_cases() {
     Example e;
     auto r=e.run();
@@ -123,7 +144,7 @@ void cadence_cases() {
 }
 int main() {
     try {
-        schema_cases(); cadence_cases();
+        schema_cases(); cadence_cases(); own_submission_receipt_cases();
         std::cout << checks << " portable fixture assertions passed; no native capture, Windows or measured frames\n";
         return 0;
     } catch (const std::exception& e) {

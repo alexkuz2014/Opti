@@ -151,6 +151,53 @@ class NativeFixtureSourceContract(unittest.TestCase):
         self.assertIn("$probeExit -eq 0 -and $dxgiReceipt.Valid -and $dxgiReceipt.Terminal -eq 1 -and -not $dxgiReceipt.Unavailable", PS)
         self.assertIn("throw 'DXGI metadata query timed out; no manifest proof.'", PS)
 
+    def test_framelab_own_render_only_executable_and_custody_boundary(self):
+        warp = ROOT / "experiments/AntiStutterCapture/WarpProducerFixture"
+        native = (warp / "own_render_supervisor.cpp").read_text(encoding="utf-8")
+        code = re.sub(r"//[^\n]*", "", native)
+        producer = (warp / "warp_producer.cpp").read_text(encoding="utf-8")
+        script = (ROOT / "tests/windows-framelab-own-render-smoke.ps1").read_text(encoding="utf-8")
+        self.assertIn("#ifndef OPTI_FRAME_LAB_RENDER_TEST", code)
+        self.assertIn("static_assert(!native_fixture_approved)", code)
+        self.assertIn("if(!authorized())return closed;", code)
+        for gate in ("OPTI_FRAME_LAB_OWN_RENDER_AUTHORIZED", "OPTI_FRAME_LAB_VERIFIED_PREREQUISITES", "OPTI_FRAME_LAB_OWNED_HEAD", "OPTI_FRAME_LAB_SDK_HEAD"):
+            self.assertIn(gate, code)
+            self.assertIn(gate, script)
+        self.assertIn("OPTI_FRAME_LAB_SOURCE_HEAD", code)
+        self.assertIn("$env:OPTI_FRAME_LAB_SOURCE_HEAD=$ExpectedCommit", script)
+        self.assertIn("-cne $ExpectedCommit", script)
+        self.assertIn("PROC_THREAD_ATTRIBUTE_HANDLE_LIST", code)
+        self.assertEqual(code.count("CreateProcessW("), 1)
+        self.assertIn("CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,static_cast<DWORD>(sizeof(CompletedRenderReceipt)),nullptr)", code)
+        self.assertIn("CreateEventW(&security,TRUE,FALSE,nullptr)", code)
+        self.assertIn("GetProcessTimes(process.h,&c,&e,&k,&u) && CompareFileTime(&creation,&c)==0", code)
+        self.assertIn("WaitForMultipleObjects(2,waits,FALSE,timeout)==WAIT_OBJECT_0+1 && alive()", code)
+        self.assertIn("child.wait_signal(values[0],ready_wait_ms)", code)
+        self.assertIn("child.wait_signal(values[2],done_wait_ms)", code)
+        self.assertIn("first.QuadPart,last.QuadPart,cadence)&&child.alive()", code)
+        self.assertIn("child.wait_exit(child_exit)", code)
+        self.assertIn("if(!released||!exit_confirmed||child_exit!=0)qualified=false", code)
+        self.assertIn("std::memcpy(completed_receipt, &result, sizeof(result));", producer)
+        self.assertLess(producer.index("std::memcpy(completed_receipt"), producer.index("SetEvent(signals.done)"))
+        self.assertIn("if (!native_fixture_approved) return ChildStatus::GateClosed;", producer)
+        self.assertIn("if ($gate.ExitCode -ne 77", script)
+        self.assertIn("-ArgumentList '--own-warp-render-only'", script)
+        self.assertEqual(script.count("-ArgumentList"),1)
+        self.assertIn("WaitForExit(60000)", script)
+        self.assertIn("nativeCapture=0", script)
+        # The only trace API is a fixed read-only provider registration query, no
+        # capture/control/foreign process options, and numeric aggregate receipt only.
+        self.assertEqual(code.count("EnumerateTraceGuidsEx(TraceGuidQueryInfo,&provider"),2)
+        self.assertIn("else if(instance.EnableCount!=0)outcome=Registration::AlreadyEnabled", code)
+        self.assertIn("if(++own_matches>1)return Registration::Ambiguous", code)
+        self.assertIn("if(!child.alive())return Registration::StaleChild", code)
+        for forbidden in ("EnableTraceEx2(","StartTraceW(","ControlTraceW(","OpenTraceW(","ProcessTrace(","CloseTrace(",
+                          "TerminateProcess(","OpenProcess(","SuspendThread(","SetPriorityClass(","SetProcessAffinityMask("):
+            self.assertNotIn(forbidden,code)
+        for path in ROOT.rglob("*.csproj"):
+            if not any(seg in {"obj", "bin", ".git"} for seg in path.parts):
+                self.assertNotIn("own_render_supervisor", path.read_text(encoding="utf-8-sig"), str(path))
+
     def test_receipt_labels_and_privacy_allowlist(self):
         labels = set(re.findall(r'receipt\("([a-z0-9-]+)"', CODE))
         allowed = PS.split("$steps = @(", 1)[1].split(")", 1)[0]
