@@ -277,7 +277,7 @@ class FddGateTests(unittest.TestCase):
 
 class FddWorkflowSourceTests(unittest.TestCase):
     def test_ci_retention_scoped_and_only_after_prior_green_jobs(self):
-        ci=(ROOT/".github/workflows/ci.yml").read_text()
+        ci=(ROOT/".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("needs: [test, preview-evidence]",ci)
         self.assertIn("github.event.number == 11",ci)
         self.assertIn("github.event.pull_request.head.ref == 'roadmap/2.2.0-preview'",ci)
@@ -310,7 +310,7 @@ class FddWorkflowSourceTests(unittest.TestCase):
             selected=F.json_read(dest/"NOTICE-MANIFEST.json")
             self.assertEqual(len(selected["packages"]),16)
             self.assertIn("licenses/upstream/dotnet-runtime/10.0.0/THIRD-PARTY-NOTICES.TXT",selected["documents"])
-            self.assertNotIn("System.Diagnostics.EventLog",(dest/"THIRD-PARTY-NOTICES.md").read_text())
+            self.assertNotIn("System.Diagnostics.EventLog",(dest/"THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8"))
         extra_missing=copy.deepcopy(inventory);extra_missing["packages"].pop()
         with self.assertRaises(ValueError):F.select_notice_source(source,extra_missing)
         wrong_version=copy.deepcopy(inventory);wrong_version["packages"][0]["version"]="9.0.0"
@@ -319,8 +319,8 @@ class FddWorkflowSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):F.select_notice_source(source,still_present)
 
     def test_manual_only_no_raw_upload_no_rebuild(self):
-        stage=(ROOT/".github/workflows/preview-fdd-stage.yml").read_text()
-        promote=(ROOT/".github/workflows/release-fdd.yml").read_text()
+        stage=(ROOT/".github/workflows/preview-fdd-stage.yml").read_text(encoding="utf-8")
+        promote=(ROOT/".github/workflows/release-fdd.yml").read_text(encoding="utf-8")
         for text in (stage,promote):
             self.assertIn("  workflow_dispatch:",text)
             self.assertNotIn("  push:",text)

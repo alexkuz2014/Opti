@@ -94,7 +94,7 @@ class ReleaseCompositionTest(unittest.TestCase):
                               capture_output=True, check=False)
 
     def report(self):
-        return json.loads((self.out / "review.json").read_text())
+        return json.loads((self.out / "review.json").read_text(encoding="utf-8"))
 
     def test_exact_inputs_nested_declared_text_and_document_bytes_preserved(self):
         nupkg(self.cache, "Example.Package", "1.0.0", [
