@@ -154,8 +154,15 @@ RegistrationReceipt read_own_registration(const OwnChild& child) {
         if(i+1<header.InstanceCount) {
             if(instance.NextOffset<block||instance.NextOffset>remaining||instance.NextOffset%alignof(std::uint64_t))
                 return finish(Registration::Unknown,RegistrationPhase::NextOffset,RegistrationClass::Malformed);
-        } else if(instance.NextOffset!=0||remaining!=block)
-            return finish(Registration::Unknown,RegistrationPhase::LastExtent,RegistrationClass::Malformed);
+        } else {
+            // Exactly the documented count and complete enable-record bounds are
+            // already checked. Final NextOffset must still be zero. Only a bounded
+            // all-zero terminal tail is admissible; never interpret or export it.
+            receipt.terminal=inspect_terminal_extent(instance.NextOffset,bytes+offset,remaining,block);
+            if(!terminal_extent_accepted(receipt.terminal))
+                return finish(Registration::Unknown,RegistrationPhase::LastExtent,
+                    receipt.terminal.kind==TerminalExtent::OverBudget?RegistrationClass::OverBudget:RegistrationClass::Malformed);
+        }
         if(instance.Pid==child.pid) {
             if(++own_matches>1)return finish(Registration::Ambiguous,RegistrationPhase::OwnLedger,RegistrationClass::DuplicateOwn);
             if(instance.Flags&(TRACE_PROVIDER_FLAG_LEGACY|TRACE_PROVIDER_FLAG_PRE_ENABLE)) {
@@ -177,10 +184,11 @@ RegistrationReceipt read_own_registration(const OwnChild& child) {
     return finish(outcome,RegistrationPhase::Classified,ledger); // observation only, never provider-control authority
 }
 void print_registration(const RegistrationReceipt& r) {
-    std::printf(" registration=%u regPhase=%s regClass=%s regSizeStatus=%u regReadStatus=%u regRequired=%u regReturned=%u regLiveBefore=%u regLiveAfter=%u",
+    std::printf(" registration=%u regPhase=%s regClass=%s regSizeStatus=%u regReadStatus=%u regRequired=%u regReturned=%u regLiveBefore=%u regLiveAfter=%u regExtent=%s regLastNext=%u regTailBytes=%u regTailZero=%u",
         static_cast<unsigned>(r.outcome),registration_phase_name(r.phase),registration_class_name(r.ledger),
         static_cast<unsigned>(r.size_status),static_cast<unsigned>(r.read_status),static_cast<unsigned>(r.required),
-        static_cast<unsigned>(r.returned),r.live_before?1u:0u,r.live_after?1u:0u);
+        static_cast<unsigned>(r.returned),r.live_before?1u:0u,r.live_after?1u:0u,terminal_extent_name(r.terminal.kind),
+        static_cast<unsigned>(r.terminal.next), static_cast<unsigned>(r.terminal.tail_bytes),r.terminal.tail_zero);
 }
 
 bool validate_receipt(const CompletedRenderReceipt& r,std::uint64_t frequency,std::int64_t first_tick,std::int64_t last_tick,OwnSubmissionCadence& out) {

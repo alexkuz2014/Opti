@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstddef>
 
 namespace opti::warp_fixture {
 // No PID, session/logger ID, name, handle, payload or foreign instance contents.
@@ -14,12 +15,53 @@ enum class RegistrationClass { NotQueried, Stale, ApiNotFound, ApiEmptyStatus, A
     ApiBufferChanged, ApiUnexpected, OverBudget, Malformed, AllocationUnavailable, EmptyLedger,
     MissingOwn, ModernUnused, AlreadyEnabled, LegacyOrPreEnabled, UnknownOwnFlags, DuplicateOwn, OtherUncertain };
 inline constexpr std::uint32_t registration_not_called=0xffffffffu;
+// The documented final NextOffset must be zero. After all listed records fit in
+// the exact returned buffer, only a small all-zero terminal tail is tolerated for
+// read-only classification. This is a conservative fixture bound, not an asserted
+// Windows padding format. Never interpret extra bytes as records or other data.
+inline constexpr std::size_t maximum_zero_terminal_tail=64;
+enum class TerminalExtent { NotExamined, Exact, ZeroTail, NonzeroNext, Malformed, OverBudget, NonzeroTail };
+struct TerminalExtentReceipt {
+    TerminalExtent kind=TerminalExtent::NotExamined;
+    std::uint32_t next=registration_not_called,tail_bytes=0;
+    unsigned tail_zero=2; // 0 nonzero, 1 all zero (including empty), 2 not examined
+};
+constexpr TerminalExtentReceipt inspect_terminal_extent(std::uint32_t next,const unsigned char* last_block,
+    std::size_t remaining,std::size_t complete_block) noexcept {
+    TerminalExtentReceipt out{};out.next=next;
+    if(!last_block||remaining>65536||!complete_block||complete_block>remaining) {out.kind=TerminalExtent::Malformed;return out;}
+    const auto tail=remaining-complete_block;
+    out.tail_bytes=static_cast<std::uint32_t>(tail);
+    if(next!=0) {out.kind=TerminalExtent::NonzeroNext;return out;}
+    if(tail>maximum_zero_terminal_tail) {out.kind=TerminalExtent::OverBudget;return out;}
+    for(std::size_t i=complete_block;i<remaining;++i) {
+        if(last_block[i]!=0) {out.kind=TerminalExtent::NonzeroTail;out.tail_zero=0;return out;}
+    }
+    out.tail_zero=1;out.kind=tail?TerminalExtent::ZeroTail:TerminalExtent::Exact;return out;
+}
+constexpr bool terminal_extent_accepted(const TerminalExtentReceipt& r) noexcept {
+    return r.next==0&&r.tail_zero==1&&((r.kind==TerminalExtent::Exact&&r.tail_bytes==0)||
+        (r.kind==TerminalExtent::ZeroTail&&r.tail_bytes>0&&r.tail_bytes<=maximum_zero_terminal_tail));
+}
+constexpr const char* terminal_extent_name(TerminalExtent kind) noexcept {
+    switch(kind) {
+        case TerminalExtent::NotExamined:return "not-examined";
+        case TerminalExtent::Exact:return "exact";
+        case TerminalExtent::ZeroTail:return "zero-tail";
+        case TerminalExtent::NonzeroNext:return "nonzero-next";
+        case TerminalExtent::Malformed:return "malformed";
+        case TerminalExtent::OverBudget:return "over-budget";
+        case TerminalExtent::NonzeroTail:return "nonzero-tail";
+    }
+    return "invalid";
+}
 struct RegistrationReceipt {
     Registration outcome=Registration::Unknown;
     RegistrationPhase phase=RegistrationPhase::NotQueried;
     RegistrationClass ledger=RegistrationClass::NotQueried;
     std::uint32_t size_status=registration_not_called,read_status=registration_not_called,required=0,returned=0;
     bool live_before=false,live_after=false;
+    TerminalExtentReceipt terminal{};
 };
 // Win32 status names only. EnumerateTraceGuidsEx documents system error codes,
 // not that these not-found/empty statuses prove absence of our registered instance.

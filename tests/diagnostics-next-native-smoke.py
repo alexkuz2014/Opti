@@ -216,7 +216,8 @@ class NativeFixtureSourceContract(unittest.TestCase):
         self.assertIn("header.Reserved||header.InstanceCount>max_instances||(!header.InstanceCount&&used!=sizeof(header))",registration)
         self.assertIn("instance.EnableCount>(remaining-sizeof(instance))/sizeof(TRACE_ENABLE_INFO)",registration)
         self.assertIn("instance.NextOffset<block||instance.NextOffset>remaining||instance.NextOffset%alignof(std::uint64_t)",registration)
-        self.assertIn("instance.NextOffset!=0||remaining!=block",registration)
+        self.assertIn("inspect_terminal_extent(instance.NextOffset,bytes+offset,remaining,block)",registration)
+        self.assertIn("if(!terminal_extent_accepted(receipt.terminal))",registration)
         self.assertIn("receipt.live_after?outcome:Registration::StaleChild",registration)
         self.assertIn("registration_api_class(read_status)",registration)
         self.assertIn("RegistrationPhase::ReadCall,registration_api_class(read_status)",registration)
@@ -229,7 +230,7 @@ class NativeFixtureSourceContract(unittest.TestCase):
         self.assertIn("case 5: case 1314: return RegistrationClass::ApiDenied",types)
         self.assertIn("case 122: return RegistrationClass::ApiBufferChanged",types)
         pattern=re.compile(re.search(r"\$regPattern='([^']+)'",script).group(1).replace("(?<", "(?P<"))
-        good=" registration=0 regPhase=size-call regClass=api-not-found regSizeStatus=1168 regReadStatus=4294967295 regRequired=0 regReturned=0 regLiveBefore=1 regLiveAfter=1"
+        good=" registration=0 regPhase=size-call regClass=api-not-found regSizeStatus=1168 regReadStatus=4294967295 regRequired=0 regReturned=0 regLiveBefore=1 regLiveAfter=1 regExtent=not-examined regLastNext=4294967295 regTailBytes=0 regTailZero=2"
         self.assertIsNotNone(pattern.fullmatch(good))
         for bad in (good+" pid=15",good.replace("regClass=api-not-found","regClass=arbitrary"),good.replace("regPhase=size-call","regPhase=foreign"),good.replace("regRequired=0","regRequired=-1"),good.replace("regLiveAfter=1","regLiveAfter=2")):
             self.assertIsNone(pattern.fullmatch(bad))
@@ -238,6 +239,28 @@ class NativeFixtureSourceContract(unittest.TestCase):
         self.assertIn("'api-empty-status' { return ($nativeStatus -eq 4306) }",script)
         self.assertIn("'api-unsupported' { return ($nativeStatus -in @(50,120)) }",script)
         self.assertIn("-not (Test-RegistrationFields $fields $true)",script)
+
+    def test_terminal_extent_only_bounded_zero_tail_with_final_next_zero(self):
+        warp=ROOT / "experiments/AntiStutterCapture/WarpProducerFixture"
+        contract=(warp / "registration_receipt.hpp").read_text(encoding="utf-8")
+        script=(ROOT / "tests/windows-framelab-own-render-smoke.ps1").read_text(encoding="utf-8")
+        supervisor=(warp / "own_render_supervisor.cpp").read_text(encoding="utf-8")
+        self.assertIn("maximum_zero_terminal_tail=64",contract)
+        self.assertIn("complete_block>remaining",contract)
+        self.assertIn("if(next!=0) {out.kind=TerminalExtent::NonzeroNext;return out;}",contract)
+        self.assertIn("if(tail>maximum_zero_terminal_tail)",contract)
+        self.assertIn("for(std::size_t i=complete_block;i<remaining;++i)",contract)
+        self.assertIn("if(last_block[i]!=0)",contract)
+        self.assertIn("return r.next==0&&r.tail_zero==1",contract)
+        self.assertIn("receipt.terminal=inspect_terminal_extent(instance.NextOffset,bytes+offset,remaining,block)",supervisor)
+        self.assertIn("for(ULONG i=0;i<header.InstanceCount;++i)",supervisor)
+        self.assertIn("instance.NextOffset<block||instance.NextOffset>remaining||instance.NextOffset%alignof(std::uint64_t)",supervisor)
+        self.assertIn("receipt.terminal.kind==TerminalExtent::OverBudget?RegistrationClass::OverBudget:RegistrationClass::Malformed",supervisor)
+        self.assertIn("$lastNext -ne 0 -or $tailBytes -lt 1 -or $tailBytes -gt 64 -or $tailZero -ne 1",script)
+        self.assertIn("$extentFailure -and ($phase -cne 'last-extent' -or $reg -notin @(0,6))",script)
+        self.assertIn("-not $extentAccepted -and -not",script)
+        self.assertIn("regExtent=(?<extent>not-examined|exact|zero-tail|nonzero-next|malformed|over-budget|nonzero-tail)",script)
+        self.assertIn("regLastNext=(?<lastNext>[0-9]{1,10}) regTailBytes=(?<tailBytes>[0-9]{1,10}) regTailZero=(?<tailZero>[012])",script)
 
     def test_receipt_labels_and_privacy_allowlist(self):
         labels = set(re.findall(r'receipt\("([a-z0-9-]+)"', CODE))

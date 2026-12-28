@@ -81,15 +81,31 @@ try {
 # The registration receipt has just fixed diagnostic fields, no provider instance
 # count/list, foreign IDs, map values or arbitrary native strings. Treat all API errors
 # as Unknown even when Win32 identifies the failure as not-found or unsupported.
-$regPattern=' registration=(?<registration>[0-6]) regPhase=(?<phase>not-queried|held-before|size-call|size-bounds|allocation|held-after-size|read-call|read-bounds|held-after-read|header|instance-bounds|enable-bounds|next-offset|last-extent|own-ledger|held-terminal|classified) regClass=(?<ledger>not-queried|stale|api-not-found|api-empty-status|api-unsupported|api-denied|api-buffer-changed|api-unexpected|over-budget|malformed|allocation-unavailable|empty-ledger|missing-own|modern-unused|already-enabled|legacy-or-preenabled|unknown-own-flags|duplicate-own|other-uncertain) regSizeStatus=(?<sizeStatus>[0-9]{1,10}) regReadStatus=(?<readStatus>[0-9]{1,10}) regRequired=(?<required>[0-9]{1,10}) regReturned=(?<returned>[0-9]{1,10}) regLiveBefore=(?<before>[01]) regLiveAfter=(?<after>[01])'
+$regPattern=' registration=(?<registration>[0-6]) regPhase=(?<phase>not-queried|held-before|size-call|size-bounds|allocation|held-after-size|read-call|read-bounds|held-after-read|header|instance-bounds|enable-bounds|next-offset|last-extent|own-ledger|held-terminal|classified) regClass=(?<ledger>not-queried|stale|api-not-found|api-empty-status|api-unsupported|api-denied|api-buffer-changed|api-unexpected|over-budget|malformed|allocation-unavailable|empty-ledger|missing-own|modern-unused|already-enabled|legacy-or-preenabled|unknown-own-flags|duplicate-own|other-uncertain) regSizeStatus=(?<sizeStatus>[0-9]{1,10}) regReadStatus=(?<readStatus>[0-9]{1,10}) regRequired=(?<required>[0-9]{1,10}) regReturned=(?<returned>[0-9]{1,10}) regLiveBefore=(?<before>[01]) regLiveAfter=(?<after>[01]) regExtent=(?<extent>not-examined|exact|zero-tail|nonzero-next|malformed|over-budget|nonzero-tail) regLastNext=(?<lastNext>[0-9]{1,10}) regTailBytes=(?<tailBytes>[0-9]{1,10}) regTailZero=(?<tailZero>[012])'
 function Test-RegistrationFields([hashtable]$Fields,[bool]$RenderPassed) {
     try {
         $reg=[int]$Fields.registration;$phase=$Fields.phase;$ledger=$Fields.ledger
         $sizeStatus=[uint32]$Fields.sizeStatus;$readStatus=[uint32]$Fields.readStatus
         $required=[uint32]$Fields.required;$returned=[uint32]$Fields.returned
         $before=[int]$Fields.before;$after=[int]$Fields.after
+        $extent=$Fields.extent;$lastNext=[uint32]$Fields.lastNext;$tailBytes=[uint32]$Fields.tailBytes;$tailZero=[int]$Fields.tailZero
     } catch { return $false }
     $notCalled=[uint32]::MaxValue
+    if ($tailBytes -gt 65536) { return $false }
+    $extentAccepted=$false;$extentFailure=$false
+    switch -CaseSensitive ($extent) {
+        'not-examined' { if ($lastNext -ne $notCalled -or $tailBytes -ne 0 -or $tailZero -ne 2) { return $false } }
+        'exact' { if ($lastNext -ne 0 -or $tailBytes -ne 0 -or $tailZero -ne 1) { return $false };$extentAccepted=$true }
+        'zero-tail' { if ($lastNext -ne 0 -or $tailBytes -lt 1 -or $tailBytes -gt 64 -or $tailZero -ne 1) { return $false };$extentAccepted=$true }
+        'nonzero-next' { if ($lastNext -eq 0 -or $tailZero -ne 2) { return $false };$extentFailure=$true }
+        'malformed' { if ($tailBytes -ne 0 -or $tailZero -ne 2) { return $false };$extentFailure=$true }
+        'over-budget' { if ($lastNext -ne 0 -or $tailBytes -le 64 -or $tailZero -ne 2) { return $false };$extentFailure=$true }
+        'nonzero-tail' { if ($lastNext -ne 0 -or $tailBytes -lt 1 -or $tailBytes -gt 64 -or $tailZero -ne 0) { return $false };$extentFailure=$true }
+        default { return $false }
+    }
+    if ($extentFailure -and ($phase -cne 'last-extent' -or $reg -notin @(0,6))) { return $false }
+    if ($phase -ceq 'last-extent' -and -not $extentFailure) { return $false }
+    if ($reg -eq 0 -and $phase -cne 'last-extent' -and $extent -cne 'not-examined') { return $false }
     if ($RenderPassed -and ($before -ne 1 -or $after -ne 1 -or $reg -eq 6 -or $phase -ceq 'not-queried')) { return $false }
     if ($phase -ceq 'not-queried') {
         return (-not $RenderPassed -and $reg -eq 0 -and $ledger -ceq 'not-queried' -and $before -eq 0 -and $after -eq 0 -and
@@ -101,6 +117,8 @@ function Test-RegistrationFields([hashtable]$Fields,[bool]$RenderPassed) {
         # Positive ledger categories require a complete successful bounded API read;
         # no absent/unsupported/denied API status may become eligible registration.
         if ($sizeStatus -ne 122 -or $readStatus -ne 0 -or $required -lt 8 -or $required -gt 65536 -or $returned -lt 8 -or $returned -gt $required) { return $false }
+        # Valid empty ledger and an early duplicate own record have no complete final record.
+        if (-not $extentAccepted -and -not ($extent -ceq 'not-examined' -and (($reg -eq 2 -and $ledger -ceq 'empty-ledger') -or ($reg -eq 5 -and $ledger -ceq 'duplicate-own')))) { return $false }
         switch ($reg) {
             1 { return ($phase -ceq 'classified' -and $ledger -ceq 'modern-unused') }
             2 { return ($phase -ceq 'classified' -and $ledger -cin @('empty-ledger','missing-own')) }
@@ -129,8 +147,8 @@ function Test-RegistrationFields([hashtable]$Fields,[bool]$RenderPassed) {
         }
     }
     switch -CaseSensitive ($ledger) {
-        'over-budget' { return ($phase -cin @('size-bounds','header')) }
-        'malformed' { return ($phase -cin @('size-bounds','read-bounds','header','instance-bounds','enable-bounds','next-offset','last-extent')) }
+        'over-budget' { return ($phase -cin @('size-bounds','header') -or ($phase -ceq 'last-extent' -and $extent -ceq 'over-budget')) }
+        'malformed' { return ($phase -cin @('size-bounds','read-bounds','header','instance-bounds','enable-bounds','next-offset') -or ($phase -ceq 'last-extent' -and $extent -cin @('nonzero-next','malformed','nonzero-tail'))) }
         'allocation-unavailable' { return ($phase -ceq 'allocation') }
         default { return $false }
     }
