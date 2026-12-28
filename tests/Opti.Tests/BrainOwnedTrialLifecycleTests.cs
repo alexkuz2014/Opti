@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Opti.Measure.Stats;
 using Opti.Native;
 using Opti.Workflow.Adaptive;
@@ -284,59 +285,207 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
         return new(new object(), brain, final, reliability, report, decision, ownerCurrent, ownerLifetime, Take);
     }
 
+    private enum ProofPhase
+    {
+        None, Gate, ProductionOff, JournalPreflight, ChildCreate, OriginalRead, Review,
+        ApplyComparisonRestore, TerminalWitness, Shutdown, ChildRetire, CloseFixtureHandles
+    }
+    private enum ProofCheck
+    {
+        None, Request, Authorize, ProductionDisabled, CreateJournal, JournalCustody, JournalEmpty,
+        JournalByteWitness, CreateChild, Compose, OriginalPolicy, Admission, Offer, PreApprovalZero,
+        Approve, Result, ActualReadback, EvidenceOrder, TerminalWitness, TerminalJournal, OfferReuse,
+        Shutdown, Retire, CloseHandles, ReceiptInvariants
+    }
+    private enum ProofGate { Denied, Passed, NotRequested }
+    private enum ProofDisposition { NotReached, Confirmed, Failed }
+    private enum ProofOutcome { Passed, Failed, NotRun }
+
+    // Test-only diagnostic state. Instance-owned, fixed enums, no exception messages, identities,
+    // paths, timestamps or raw payload. The primary failure survives independent cleanup failures.
+    private sealed class OwnedProofReceipt
+    {
+        internal readonly OwnedEcoQosFixtureDiagnostics Journal = new(), Child = new();
+        internal ProofGate Gate = ProofGate.Denied;
+        internal ProofPhase LastEntered { get; private set; }
+        private ProofCheck _enteredCheck;
+        internal ProofPhase FirstFailure { get; private set; }
+        internal ProofCheck FirstCheck { get; private set; }
+        internal ProofDisposition Shutdown { get; private set; }
+        internal ProofDisposition Retire { get; private set; }
+        internal ProofDisposition Cleanup { get; private set; }
+        internal int? ApplyAttempts, RestoreAttempts, PolicyReadbacks, JournalFiles, JournalReadbacks;
+
+        internal void Enter(ProofPhase phase, ProofCheck check) => (LastEntered, _enteredCheck) = (phase, check);
+        private void FailCurrent()
+        {
+            if (FirstFailure == ProofPhase.None) (FirstFailure, FirstCheck) = (LastEntered, _enteredCheck);
+        }
+        private static bool Ordinary(Exception ex) => ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException);
+        internal async Task RunBodyAsync(Func<Task> body)
+        {
+            try { await body(); }
+            catch (Exception ex) when (Ordinary(ex)) { FailCurrent(); }
+        }
+        private async Task<ProofDisposition> TryCleanupAsync(ProofPhase phase, ProofCheck check, Func<Task> body)
+        {
+            Enter(phase, check);
+            try { await body(); return ProofDisposition.Confirmed; }
+            catch (Exception ex) when (Ordinary(ex)) { FailCurrent(); return ProofDisposition.Failed; }
+        }
+        internal async Task ShutdownAsync(Func<Task> body) =>
+            Shutdown = await TryCleanupAsync(ProofPhase.Shutdown, ProofCheck.Shutdown, body);
+        internal async Task RetireAsync(Func<Task> body) =>
+            Retire = await TryCleanupAsync(ProofPhase.ChildRetire, ProofCheck.Retire, body);
+        internal void CloseHandles(params IDisposable?[] handles)
+        {
+            if (!handles.Any(h => h is not null)) return;
+            Enter(ProofPhase.CloseFixtureHandles, ProofCheck.CloseHandles);
+            Cleanup = ProofDisposition.Confirmed;
+            // Preserve nested using/finally semantics: later owned handles are closed even if
+            // an earlier disposal throws. Ordinary failures are recorded without raw messages.
+            void CloseAt(int index)
+            {
+                if (index >= handles.Length) return;
+                try { handles[index]?.Dispose(); }
+                catch (Exception ex) when (Ordinary(ex)) { FailCurrent(); Cleanup = ProofDisposition.Failed; }
+                finally { CloseAt(index + 1); }
+            }
+            CloseAt(0);
+        }
+        internal void CaptureCounts(int? apply, int? restore, int? policyReadbacks, int? files, int? fileReadbacks)
+        {
+            static int? Bound(int? value, int max) => value is int n && n >= 0 && n <= max ? n : null;
+            ApplyAttempts = Bound(apply, 1); RestoreAttempts = Bound(restore, 1);
+            PolicyReadbacks = Bound(policyReadbacks, 256);
+            JournalFiles = Bound(files, 4); JournalReadbacks = Bound(fileReadbacks, 4);
+        }
+        internal ProofOutcome Finish()
+        {
+            if (Gate == ProofGate.NotRequested) return ProofOutcome.NotRun;
+            if (FirstFailure != ProofPhase.None) return ProofOutcome.Failed;
+            // A passing test body alone cannot substitute for explicit cleanup and actual witnesses.
+            if (Gate == ProofGate.Passed && LastEntered == ProofPhase.CloseFixtureHandles &&
+                Shutdown == ProofDisposition.Confirmed && Retire == ProofDisposition.Confirmed && Cleanup == ProofDisposition.Confirmed &&
+                ApplyAttempts == 1 && RestoreAttempts == 1 && PolicyReadbacks is >= 5 and <= 256 &&
+                JournalFiles == 4 && JournalReadbacks == 4 && Journal.FirstFailureToken == "none" &&
+                Journal.CleanupFailureToken == "none" && Child.FirstFailureToken == "none" && Child.CleanupFailureToken == "none" &&
+                !Journal.ProgressToken.Split(',').Contains("over", StringComparer.Ordinal) &&
+                !Child.ProgressToken.Split(',').Contains("over", StringComparer.Ordinal))
+                return ProofOutcome.Passed;
+            Enter(ProofPhase.CloseFixtureHandles, ProofCheck.ReceiptInvariants); FailCurrent();
+            return ProofOutcome.Failed;
+        }
+
+        private static string Token(ProofPhase value) => value switch
+        {
+            ProofPhase.None => "none", ProofPhase.Gate => "gate", ProofPhase.ProductionOff => "production-off",
+            ProofPhase.JournalPreflight => "journal-preflight", ProofPhase.ChildCreate => "child-create",
+            ProofPhase.OriginalRead => "original-read", ProofPhase.Review => "review",
+            ProofPhase.ApplyComparisonRestore => "apply-comparison-restore", ProofPhase.TerminalWitness => "terminal-witness",
+            ProofPhase.Shutdown => "shutdown", ProofPhase.ChildRetire => "child-retire",
+            ProofPhase.CloseFixtureHandles => "close-fixture-handles", _ => throw new InvalidOperationException("Unknown proof phase.")
+        };
+        private static string Token(ProofCheck value) => value switch
+        {
+            ProofCheck.None => "none", ProofCheck.Request => "request", ProofCheck.Authorize => "authorize",
+            ProofCheck.ProductionDisabled => "production-disabled", ProofCheck.CreateJournal => "create-journal",
+            ProofCheck.JournalCustody => "journal-custody", ProofCheck.JournalEmpty => "journal-empty",
+            ProofCheck.JournalByteWitness => "journal-byte-witness", ProofCheck.CreateChild => "create-child",
+            ProofCheck.Compose => "compose", ProofCheck.OriginalPolicy => "original-policy", ProofCheck.Admission => "admission",
+            ProofCheck.Offer => "offer", ProofCheck.PreApprovalZero => "pre-approval-zero", ProofCheck.Approve => "approve",
+            ProofCheck.Result => "result", ProofCheck.ActualReadback => "actual-readback", ProofCheck.EvidenceOrder => "evidence-order",
+            ProofCheck.TerminalWitness => "terminal-witness", ProofCheck.TerminalJournal => "terminal-journal", ProofCheck.OfferReuse => "offer-reuse",
+            ProofCheck.Shutdown => "shutdown", ProofCheck.Retire => "retire", ProofCheck.CloseHandles => "close-handles",
+            ProofCheck.ReceiptInvariants => "receipt-invariants", _ => throw new InvalidOperationException("Unknown proof check.")
+        };
+        private static string Token(ProofDisposition value) => value switch
+        {
+            ProofDisposition.NotReached => "notReached", ProofDisposition.Confirmed => "confirmed", ProofDisposition.Failed => "failed",
+            _ => throw new InvalidOperationException("Unknown proof cleanup disposition.")
+        };
+        internal string ToJson(ProofOutcome outcome) => JsonSerializer.Serialize(new
+        {
+            schema = "opti.ecoqos.owned-child.coordinator.v1",
+            gate = Gate switch { ProofGate.Passed => "passed", ProofGate.Denied => "denied", ProofGate.NotRequested => "notRequested", _ => throw new InvalidOperationException("Unknown proof gate.") },
+            outcome = outcome switch { ProofOutcome.Passed => "passed", ProofOutcome.Failed => "failed", ProofOutcome.NotRun => "notRun", _ => throw new InvalidOperationException("Unknown proof outcome.") },
+            lastEntered = Token(LastEntered), firstFailure = Token(FirstFailure), firstCheck = Token(FirstCheck),
+            shutdown = Token(Shutdown), retire = Token(Retire), cleanup = Token(Cleanup),
+            applyAttempts = ApplyAttempts, restoreAttempts = RestoreAttempts, policyReadbacks = PolicyReadbacks,
+            journalFiles = JournalFiles, journalReadbacks = JournalReadbacks,
+            journaldiag = Journal.FirstFailureToken, journalcleanup = Journal.CleanupFailureToken, journalprogress = Journal.ProgressToken,
+            childdiag = Child.FirstFailureToken, childcleanup = Child.CleanupFailureToken, childprogress = Child.ProgressToken
+        });
+    }
+
     [Fact]
     public async Task ActualHostedWindowsOwnedChildCoordinatorRoundTrip()
     {
-        if (!WindowsOwnedEcoQosFixtureGate.Requested)
-        {
-            output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_NOT_RUN");
-            return;
-        }
-        if (!OperatingSystem.IsWindows() || !WindowsOwnedEcoQosFixtureGate.Authorized)
-            throw new InvalidOperationException("The exact isolated hosted Windows fixture is not authorized.");
-        Assert.Null(ClosedLoopTrialCoordinator.CreateProduction());
-        Assert.False(EcoQosTrialAvailability.ProductAvailable);
-
-        string phase = "journal-preflight";
+        var receipt = new OwnedProofReceipt();
+        WindowsOwnedEcoQosJournalFixture? disk = null;
+        WindowsOwnedEcoQosTrialSource? child = null;
+        EcoQosTrialLeasePort? lease = null;
+        EvidenceSource? evidence = null;
+        CancellationTokenSource? owner = null;
+        ClosedLoopTrialCoordinator? coordinator = null;
         try
         {
-            // Preflight the actual fresh private byte witness before a child is even created. This is
-            // synthetic journal authority + real file flush/no-replace/readback, not native crash durability.
-            using var disk = WindowsOwnedEcoQosJournalFixture.CreateAuthorized();
-            Assert.Equal(EcoQosJournalCustody.SyntheticMemoryFixture, disk.Custody);
-            Assert.False(disk.NamespaceCrashDurabilityProved);
-            Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<EcoQosStoredRecord>>(disk.ReadAll()));
-            Assert.True(disk.VerifyActualBytes());
-
-            // Only the adapter's own fixed inert child, held from creation, guarded by its anonymous job.
-            phase = "child-create";
-            using var child = WindowsOwnedEcoQosTrialSource.CreateAuthorized();
-            var clock = new TrialClock(); // intentionally synthetic observation times, not real capture or FPS
-            var timeline = new List<string>();
-            var journal = new EcoQosLeaseJournal(new RecordingDirectory(disk, timeline));
-            var gate = new BackgroundActionGate();
-            using var lease = new EcoQosTrialLeasePort(new JournalAuditedSource(child, journal, timeline), journal, gate, clock);
-            using var evidence = new EvidenceSource(clock, () => child.Target, child.ActualPolicy, null, journal, timeline);
-            using var owner = new CancellationTokenSource();
-            var coordinator = new ClosedLoopTrialCoordinator(lease, evidence, clock);
-            try
+            await receipt.RunBodyAsync(async () =>
             {
-                phase = "original-read";
+                receipt.Enter(ProofPhase.Gate, ProofCheck.Request);
+                if (!WindowsOwnedEcoQosFixtureGate.Requested) { receipt.Gate = ProofGate.NotRequested; return; }
+                receipt.Enter(ProofPhase.Gate, ProofCheck.Authorize);
+                if (!OperatingSystem.IsWindows() || !WindowsOwnedEcoQosFixtureGate.Authorized)
+                    throw new InvalidOperationException("The exact isolated hosted Windows fixture is not authorized.");
+                receipt.Gate = ProofGate.Passed;
+                receipt.Enter(ProofPhase.ProductionOff, ProofCheck.ProductionDisabled);
+                Assert.Null(ClosedLoopTrialCoordinator.CreateProduction());
+                Assert.False(EcoQosTrialAvailability.ProductAvailable);
+
+                // Preflight the actual fresh private byte witness before a child is even created. This is
+                // synthetic journal authority + real file flush/no-replace/readback, not native crash durability.
+                receipt.Enter(ProofPhase.JournalPreflight, ProofCheck.CreateJournal);
+                disk = WindowsOwnedEcoQosJournalFixture.CreateAuthorized(receipt.Journal);
+                receipt.Enter(ProofPhase.JournalPreflight, ProofCheck.JournalCustody);
+                Assert.Equal(EcoQosJournalCustody.SyntheticMemoryFixture, disk.Custody);
+                Assert.False(disk.NamespaceCrashDurabilityProved);
+                receipt.Enter(ProofPhase.JournalPreflight, ProofCheck.JournalEmpty);
+                Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<EcoQosStoredRecord>>(disk.ReadAll()));
+                receipt.Enter(ProofPhase.JournalPreflight, ProofCheck.JournalByteWitness);
+                Assert.True(disk.VerifyActualBytes());
+
+                // Only the adapter's own fixed inert child, held from creation, guarded by its anonymous job.
+                receipt.Enter(ProofPhase.ChildCreate, ProofCheck.CreateChild);
+                child = WindowsOwnedEcoQosTrialSource.CreateAuthorized(receipt.Child);
+                receipt.Enter(ProofPhase.ChildCreate, ProofCheck.Compose);
+                var clock = new TrialClock(); // intentionally synthetic observation times, not real capture or FPS
+                var timeline = new List<string>();
+                var journal = new EcoQosLeaseJournal(new RecordingDirectory(disk, timeline));
+                var gate = new BackgroundActionGate();
+                lease = new EcoQosTrialLeasePort(new JournalAuditedSource(child, journal, timeline), journal, gate, clock);
+                evidence = new EvidenceSource(clock, () => child.Target, child.ActualPolicy, null, journal, timeline);
+                owner = new CancellationTokenSource();
+                coordinator = new ClosedLoopTrialCoordinator(lease, evidence, clock);
+
+                receipt.Enter(ProofPhase.OriginalRead, ProofCheck.OriginalPolicy);
                 // Actual independent GetProcessInformation on the exact child. An unconfirmed or
                 // non-original policy cannot be normalized just to make this engineering proof pass.
                 Assert.Equal(EcoQosPowerTuple.Original, child.ActualPolicy());
-                phase = "review";
+                receipt.Enter(ProofPhase.Review, ProofCheck.Admission);
                 var game = new ForegroundGame("SyntheticGame", child.Game.Pid, child.Game.CreationToken,
                     child.Context.Owner.InteractiveSession, (nint)2);
                 int acceptedEligibility = 0;
                 var admission = CreateAdmission(clock, game, () => child.Target, () => !owner.IsCancellationRequested,
                     owner.Token, () => acceptedEligibility++);
+                receipt.Enter(ProofPhase.Review, ProofCheck.Offer);
                 var offer = Assert.IsType<ClosedLoopTrialOffer>(coordinator.Prepare(admission));
                 Assert.Equal(1, acceptedEligibility);
+                receipt.Enter(ProofPhase.Review, ProofCheck.PreApprovalZero);
                 Assert.Equal(0, child.ApplyAttempts); Assert.Equal(0, child.RestoreAttempts);
                 Assert.Equal(0, disk.ActualFileCount); Assert.Equal(0, disk.ActualWriteReadbacks);
-                phase = "apply-comparison-restore";
+                receipt.Enter(ProofPhase.ApplyComparisonRestore, ProofCheck.Approve);
                 var result = await coordinator.ApproveAsync(offer, true).WaitAsync(TestDeadline);
+                receipt.Enter(ProofPhase.ApplyComparisonRestore, ProofCheck.Result);
                 Assert.Equal(ClosedLoopTrialOutcome.Completed, result.Outcome);
                 Assert.Equal(ClosedLoopTrialEffect.RepeatedResourceRelief, result.Effect); // invented fixture metrics only
                 Assert.Equal(ClosedLoopTrialRestoration.Restored, result.Restoration);
@@ -344,57 +493,198 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
                 Assert.True(result.RetainedWithinLease); Assert.False(result.PendingJournal);
                 Assert.False(result.IsNativeEvidence || result.CanClaimFps || result.CanKeepAutomatically);
                 Assert.False(gate.IsHeld || coordinator.IsActive);
+                receipt.Enter(ProofPhase.ApplyComparisonRestore, ProofCheck.ActualReadback);
                 Assert.Equal(1, child.ApplyAttempts); Assert.Equal(1, child.RestoreAttempts);
                 Assert.Equal(EcoQosPowerTuple.Original, child.ActualPolicy()); // independent terminal OS read, after lease disposal
                 Assert.True(child.Readbacks >= 5, "Independent actual child policy reads must be confirmed.");
+                receipt.Enter(ProofPhase.ApplyComparisonRestore, ProofCheck.EvidenceOrder);
                 Assert.Equal(2, evidence.CandidateReads); Assert.Equal(1, evidence.HoldReads);
                 Assert.Equal(new[] { "Intent", "apply", "Applied", "CandidateFirst", "CandidateSecond", "Retention", "RestoreIntent", "restore", "Retired" }, timeline);
-                phase = "terminal-witness";
+                receipt.Enter(ProofPhase.TerminalWitness, ProofCheck.TerminalWitness);
                 Assert.Equal(4, disk.ActualFileCount); Assert.Equal(4, disk.ActualWriteReadbacks);
                 Assert.True(disk.VerifyActualBytes()); Assert.False(disk.NamespaceCrashDurabilityProved);
+                receipt.Enter(ProofPhase.TerminalWitness, ProofCheck.TerminalJournal);
                 var terminal = new EcoQosLeaseJournal(disk).Read();
                 Assert.Equal(EcoQosJournalStatus.Available, terminal.Status);
                 Assert.Equal(EcoQosJournalPhase.Retired, terminal.Latest!.Phase);
                 Assert.Equal(EcoQosRetirement.Restored, terminal.Latest!.Retirement);
+                receipt.Enter(ProofPhase.TerminalWitness, ProofCheck.OfferReuse);
                 // No second native invocation; the newly reviewed one-use offer has been consumed.
                 Assert.Equal(ClosedLoopTrialOutcome.NotStarted, (await coordinator.ApproveAsync(offer, true)).Outcome);
                 Assert.Equal(1, child.ApplyAttempts); Assert.Equal(1, child.RestoreAttempts);
                 Assert.False(coordinator.LastReceipt!.PendingJournal);
+            });
+        }
+        finally
+        {
+            // The real lease/actor owns recovery, not a bypassing setter in the test. Even on a
+            // failed assertion/uncertain state, retire only our same held child; the anonymous job
+            // provides fail-stop cleanup on process exit. Never adopt or terminate a PID by lookup.
+            // Preserve the first failure if either separate cleanup operation also fails.
+            try
+            {
+                if (coordinator is not null)
+                    await receipt.ShutdownAsync(async () =>
+                    {
+                        var closed = await coordinator.ShutdownAsync().WaitAsync(TestDeadline);
+                        Assert.True(closed is null || !closed.PendingJournal, "The fixture recovery must not be reported as verified when pending.");
+                    });
             }
             finally
             {
-                // The real lease/actor owns recovery, not a bypassing setter in the test. Even on a
-                // failed assertion/uncertain state, retire only our same held child; the anonymous job
-                // provides fail-stop cleanup on process exit. Never adopt or terminate a PID by lookup.
                 try
                 {
-                    var closed = await coordinator.ShutdownAsync().WaitAsync(TestDeadline);
-                    Assert.True(closed is null || !closed.PendingJournal, "The fixture recovery must not be reported as verified when pending.");
+                    if (child is not null)
+                        await receipt.RetireAsync(() =>
+                        {
+                            Assert.True(child.RetireOwnedChild() && child.CleanupConfirmed,
+                                "Exact held own-child termination and exit were not confirmed. No retry.");
+                            return Task.CompletedTask;
+                        });
                 }
-                catch { phase = "shutdown"; throw; }
                 finally
                 {
-                    try
-                    {
-                        Assert.True(child.RetireOwnedChild() && child.CleanupConfirmed,
-                            "Exact held own-child termination and exit were not confirmed. No retry.");
-                    }
-                    catch { phase = "child-retire"; throw; }
+                    // Only counters from returned test-owned objects, not guesses about constructors
+                    // that did not return. Disposal order is the original reverse acquisition order.
+                    receipt.CaptureCounts(child?.ApplyAttempts, child?.RestoreAttempts, child?.Readbacks,
+                        disk?.ActualFileCount, disk?.ActualWriteReadbacks);
+                    receipt.CloseHandles(owner, evidence, lease, child, disk);
                 }
             }
-            phase = "close-fixture-handles";
         }
-        catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        var outcome = receipt.Finish();
+        output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_RECEIPT_V1=" + receipt.ToJson(outcome));
+        if (outcome == ProofOutcome.NotRun)
         {
-            // Only bounded fixture phase and safe assertion diagnostics. Native exceptions may
-            // include machine-specific values, so never expose their messages or inner objects.
-            output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_FAILED_PHASE=" + phase);
-            if (ex is Xunit.Sdk.XunitException) throw;
-            throw new InvalidOperationException("Owned child fixture failed at " + phase + "; no positive receipt.");
+            output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_NOT_RUN");
+            return;
         }
+        if (outcome != ProofOutcome.Passed)
+            throw new InvalidOperationException("Exact owned child fixture failed; see typed receipt. No positive proof or retry.");
         // Only actual successful tuple readbacks and physical file witness plus exact child cleanup
         // can reach this fixed marker. It is not game/quality evidence or a production capability.
         output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_ECOQOS_RESTORE_POSITIVE");
+    }
+
+    private sealed class TestDisposal(Action action) : IDisposable { public void Dispose() => action(); }
+
+    [Fact]
+    public async Task OwnedProofReceiptKeepsPrimaryFailureWhenShutdownRetirementAndHandleCleanupFail()
+    {
+        var r = new OwnedProofReceipt { Gate = ProofGate.Passed };
+        await r.RunBodyAsync(() =>
+        {
+            r.Enter(ProofPhase.Review, ProofCheck.Offer);
+            throw new IOException("PRIVATE-SYNTHETIC-SENTINEL");
+        });
+        await r.ShutdownAsync(() => throw new OperationCanceledException("PRIVATE-SYNTHETIC-SENTINEL"));
+        await r.RetireAsync(() => throw new InvalidOperationException("PRIVATE-SYNTHETIC-SENTINEL"));
+        int laterClosed = 0;
+        r.CloseHandles(new TestDisposal(() => throw new IOException("PRIVATE-SYNTHETIC-SENTINEL")), new TestDisposal(() => laterClosed++));
+        Assert.Equal(1, laterClosed);
+        Assert.Equal(ProofOutcome.Failed, r.Finish());
+        string json = r.ToJson(r.Finish());
+        Assert.DoesNotContain("PRIVATE-SYNTHETIC-SENTINEL", json);
+        using var parsed = JsonDocument.Parse(json); var root = parsed.RootElement;
+        Assert.Equal(20, root.EnumerateObject().Count());
+        Assert.Equal("review", root.GetProperty("firstFailure").GetString());
+        Assert.Equal("offer", root.GetProperty("firstCheck").GetString());
+        Assert.Equal("close-fixture-handles", root.GetProperty("lastEntered").GetString());
+        Assert.Equal("failed", root.GetProperty("shutdown").GetString());
+        Assert.Equal("failed", root.GetProperty("retire").GetString());
+        Assert.Equal("failed", root.GetProperty("cleanup").GetString());
+    }
+
+    [Fact]
+    public async Task OwnedProofReceiptCancellationBeforeChildDoesNotInventCountsOrCleanup()
+    {
+        var r = new OwnedProofReceipt { Gate = ProofGate.Passed };
+        await r.RunBodyAsync(() =>
+        {
+            r.Enter(ProofPhase.JournalPreflight, ProofCheck.CreateJournal);
+            throw new OperationCanceledException();
+        });
+        r.CloseHandles(null, null);
+        Assert.Equal(ProofOutcome.Failed, r.Finish());
+        using var parsed = JsonDocument.Parse(r.ToJson(r.Finish())); var root = parsed.RootElement;
+        Assert.Equal("journal-preflight", root.GetProperty("firstFailure").GetString());
+        Assert.Equal("create-journal", root.GetProperty("firstCheck").GetString());
+        Assert.Equal("notReached", root.GetProperty("shutdown").GetString());
+        Assert.Equal("notReached", root.GetProperty("retire").GetString());
+        Assert.Equal("notReached", root.GetProperty("cleanup").GetString());
+        foreach (var field in new[] { "applyAttempts", "restoreAttempts", "policyReadbacks", "journalFiles", "journalReadbacks" })
+            Assert.Equal(JsonValueKind.Null, root.GetProperty(field).ValueKind);
+    }
+
+    [Fact]
+    public async Task OwnedProofReceiptDistinguishesGateRefusalFromNoRequest()
+    {
+        var refused = new OwnedProofReceipt();
+        await refused.RunBodyAsync(() => { refused.Enter(ProofPhase.Gate, ProofCheck.Authorize); throw new InvalidOperationException(); });
+        Assert.Equal(ProofOutcome.Failed, refused.Finish());
+        Assert.Equal(ProofPhase.Gate, refused.FirstFailure); Assert.Equal(ProofCheck.Authorize, refused.FirstCheck);
+        var dormant = new OwnedProofReceipt();
+        await dormant.RunBodyAsync(() => { dormant.Enter(ProofPhase.Gate, ProofCheck.Request); dormant.Gate = ProofGate.NotRequested; return Task.CompletedTask; });
+        Assert.Equal(ProofOutcome.NotRun, dormant.Finish());
+        using var parsed = JsonDocument.Parse(dormant.ToJson(dormant.Finish())); var root = parsed.RootElement;
+        Assert.Equal("notRequested", root.GetProperty("gate").GetString()); Assert.Equal("notRun", root.GetProperty("outcome").GetString());
+        Assert.Equal("none", root.GetProperty("firstFailure").GetString()); Assert.Equal("none", root.GetProperty("firstCheck").GetString());
+        Assert.Equal("gate", root.GetProperty("lastEntered").GetString());
+    }
+
+    [Fact]
+    public async Task OwnedProofReceiptReportsCleanupFailureAfterOtherwiseCompletedBodyAndNeverPassesWithoutWitnesses()
+    {
+        var r = new OwnedProofReceipt { Gate = ProofGate.Passed };
+        await r.RunBodyAsync(() => { r.Enter(ProofPhase.TerminalWitness, ProofCheck.OfferReuse); return Task.CompletedTask; });
+        await r.ShutdownAsync(() => throw new IOException());
+        await r.RetireAsync(() => Task.CompletedTask);
+        r.CloseHandles(new TestDisposal(() => { }));
+        Assert.Equal(ProofOutcome.Failed, r.Finish());
+        Assert.Equal(ProofPhase.Shutdown, r.FirstFailure); Assert.Equal(ProofCheck.Shutdown, r.FirstCheck);
+        Assert.Equal(ProofDisposition.Confirmed, r.Retire); Assert.Equal(ProofDisposition.Confirmed, r.Cleanup);
+        var missing = new OwnedProofReceipt { Gate = ProofGate.Passed };
+        missing.Enter(ProofPhase.CloseFixtureHandles, ProofCheck.CloseHandles);
+        missing.CaptureCounts(2, -1, 257, 5, null);
+        Assert.Equal(ProofOutcome.Failed, missing.Finish()); Assert.Equal(ProofCheck.ReceiptInvariants, missing.FirstCheck);
+        Assert.Null(missing.ApplyAttempts); Assert.Null(missing.RestoreAttempts); Assert.Null(missing.PolicyReadbacks);
+        Assert.Null(missing.JournalFiles); Assert.Null(missing.JournalReadbacks);
+    }
+
+    [Theory]
+    [InlineData("shutdown")]
+    [InlineData("retire")]
+    [InlineData("cleanup")]
+    [InlineData("apply")]
+    [InlineData("restore")]
+    [InlineData("readbacks")]
+    [InlineData("files")]
+    [InlineData("file-readbacks")]
+    [InlineData("adapter-primary")]
+    [InlineData("adapter-cleanup")]
+    [InlineData("adapter-overflow")]
+    [InlineData("adapter-ace-overflow")]
+    [InlineData("none")]
+    public async Task OwnedProofReceiptRequiresAllExactWitnessCountsAndCleanupBeforePassing(string missing)
+    {
+        // Pure receipt-builder contract only: no native call and no emitted engineering marker.
+        var r = new OwnedProofReceipt { Gate = ProofGate.Passed };
+        await r.RunBodyAsync(() => { r.Enter(ProofPhase.TerminalWitness, ProofCheck.OfferReuse); return Task.CompletedTask; });
+        if (missing != "shutdown") await r.ShutdownAsync(() => Task.CompletedTask);
+        if (missing != "retire") await r.RetireAsync(() => Task.CompletedTask);
+        if (missing != "cleanup") r.CloseHandles(new TestDisposal(() => { }));
+        r.CaptureCounts(missing == "apply" ? 0 : 1, missing == "restore" ? 0 : 1, missing == "readbacks" ? 4 : 5,
+            missing == "files" ? 3 : 4, missing == "file-readbacks" ? 3 : 4);
+        if (missing == "adapter-primary") r.Journal.Fail(OwnedEcoQosDiagStage.Journal, OwnedEcoQosDiagCheck.JournalWitness);
+        if (missing == "adapter-cleanup")
+        {
+            using var cleanup = r.Child.CleanupScope();
+            r.Child.Fail(OwnedEcoQosDiagStage.Cleanup, OwnedEcoQosDiagCheck.ExitCode);
+        }
+        if (missing == "adapter-overflow") r.Child.Count(OwnedEcoQosDiagCounter.NativeApply, 2);
+        if (missing == "adapter-ace-overflow") r.Journal.AclAceCount(33);
+        Assert.Equal(missing == "none" ? ProofOutcome.Passed : ProofOutcome.Failed, r.Finish());
+        if (missing != "none") Assert.Equal(ProofCheck.ReceiptInvariants, r.FirstCheck);
     }
 
     [Fact]
