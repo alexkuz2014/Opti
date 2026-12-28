@@ -5,7 +5,7 @@ namespace Opti.Tests;
 internal static class WindowsOwnedEcoQosFixtureGate
 {
     internal const string OptIn = "OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE";
-    internal const string ProofBranch = "dots/opti-2.4.0-ecoqos-owned-child-proof-20261228";
+    internal const string ProofBranch = "dots/opti-2.4.0-ecoqos-diagnostic-proof-20261228";
     internal const string ImageName = "Opti.EcoQos.OwnedIdleChild.exe";
     internal const string ImageSha = "OPTI_ECOQOS_OWNED_CHILD_SHA256";
     internal static bool Requested => Environment.GetEnvironmentVariable(OptIn) == "1";
