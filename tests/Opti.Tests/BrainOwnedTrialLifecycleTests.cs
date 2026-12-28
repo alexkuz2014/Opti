@@ -10,8 +10,9 @@ using Xunit.Abstractions;
 namespace Opti.Tests;
 
 /// <summary>Composition tests for the actual coordinator, durable lease and binary journal.
-/// Only invented target/counter values are supplied; no Windows/native process is opened.
-/// The owned-file case exercises the existing Linux-only held fixture, not production custody.
+/// Ordinary cases supply invented target/counter values, with one owned Linux file fixture.
+/// The separately gated hosted Windows case uses one inert held child and physical byte witness,
+/// but keeps all workload/effect evidence synthetic. Neither case establishes production custody.
 /// </summary>
 public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
 {
@@ -86,8 +87,52 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
         }
     }
 
+    // Observes the actual binary journal at the exact held target seam. It never acquires another
+    // process or substitutes a policy value; every native action remains in the reviewed adapter.
+    private sealed class JournalAuditedSource(IEcoQosTrialSource inner, EcoQosLeaseJournal journal,
+        List<string> timeline) : IEcoQosTrialSource
+    {
+        public EcoQosTrialSourceKind Kind => inner.Kind;
+        public EcoQosTrialContext? ReadContext() => inner.ReadContext();
+        public IReadOnlyList<BackgroundFocusProcess>? ReviewTargets() => inner.ReviewTargets();
+        public IEcoQosLeaseTarget? OpenExact(BackgroundFocusProcess expected) => inner.OpenExact(expected) is { } held
+            ? new AuditedTarget(held, journal, timeline) : null;
+
+        private sealed class AuditedTarget(IEcoQosLeaseTarget held, EcoQosLeaseJournal journal,
+            List<string> timeline) : IEcoQosLeaseTarget
+        {
+            public BackgroundFocusProcess Identity => held.Identity;
+            public EcoQosTargetObservation? Read() => held.Read();
+            private void Verify(EcoQosTargetObservation expected, Guid lease, EcoQosJournalPhase phase)
+            {
+                var pending = journal.Read();
+                Assert.Equal(EcoQosJournalStatus.Pending, pending.Status);
+                var record = Assert.IsType<EcoQosJournalRecord>(pending.Latest);
+                Assert.Equal(phase, record.Phase);
+                // No identifying values in assertion diagnostics, even on a failed hosted proof.
+                Assert.True(record.Intent.Lease == lease && record.Intent.Target == EcoQosDurableTarget.From(Identity) &&
+                    expected.Identity == Identity && record.Intent.Owner == expected.Owner && held.Read() == expected,
+                    "The independently read held target and exact durable phase must agree before the sole setter.");
+            }
+            public BackgroundFocusWrite EnableFromSystemManaged(EcoQosTargetObservation expected, Guid lease)
+            {
+                Verify(expected, lease, EcoQosJournalPhase.Intent);
+                Assert.Equal(EcoQosPowerTuple.Original, expected.Policy);
+                timeline.Add("apply"); return held.EnableFromSystemManaged(expected, lease);
+            }
+            public BackgroundFocusWrite RestoreSystemManaged(EcoQosTargetObservation expected, Guid lease)
+            {
+                Verify(expected, lease, EcoQosJournalPhase.RestoreIntent);
+                Assert.Equal(EcoQosPowerTuple.Applied, expected.Policy);
+                timeline.Add("restore"); return held.RestoreSystemManaged(expected, lease);
+            }
+            public void Dispose() => held.Dispose();
+        }
+    }
+
     public enum EvidenceMode { Relief, NoGain, ProtectedRegression, MissingTarget, Delayed }
-    private sealed class EvidenceSource(TrialClock clock, EcoQosSyntheticTargetSource target,
+    private sealed class EvidenceSource(TrialClock clock, Func<BackgroundFocusProcess> currentTarget,
+        Func<EcoQosPowerTuple?> currentPolicy, Func<Guid?>? currentLease,
         EcoQosLeaseJournal journal, List<string> timeline) : IClosedLoopObservationPort, IDisposable
     {
         private readonly Guid _scene = Guid.NewGuid(), _quality = Guid.NewGuid(), _heldReader = Guid.NewGuid();
@@ -142,10 +187,11 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
             // Actual persisted and independently read applied state must precede every comparison read.
             var persisted = Assert.IsType<EcoQosJournalRecord>(journal.Read().Latest);
             Assert.Equal(EcoQosJournalPhase.Applied, persisted.Phase);
-            Assert.Equal(target.Target, scope.Target);
-            Assert.Equal(EcoQosPowerTuple.Applied, target.Policy);
-            Assert.Equal(persisted.Intent.Lease, target.OwnedLease);
-            Assert.Equal(EcoQosDurableTarget.From(scope.Target), persisted.Intent.Target);
+            Assert.True(currentTarget() == scope.Target, "The exact scoped target must remain current.");
+            Assert.Equal(EcoQosPowerTuple.Applied, currentPolicy());
+            if (currentLease is not null)
+                Assert.True(persisted.Intent.Lease == currentLease(), "The synthetic owner lease must remain exact.");
+            Assert.True(EcoQosDurableTarget.From(scope.Target) == persisted.Intent.Target, "The durable target must match this exact scope.");
             timeline.Add(stage.ToString()); LastToken = token;
             if (stage == ClosedLoopObservationStage.Retention) HoldReads++; else CandidateReads++;
             if (Mode == EvidenceMode.MissingTarget) return ValueTask.FromResult<ClosedLoopResourceWindow?>(null);
@@ -183,35 +229,15 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
         {
             Journal = new(new RecordingDirectory(directory ?? Memory, Timeline));
             Lease = new(Target, Journal, Gate, Clock);
-            Evidence = new(Clock, Target, Journal, Timeline);
+            Evidence = new(Clock, () => Target.Target, () => Target.Policy, () => Target.OwnedLease, Journal, Timeline);
             Coordinator = new(Lease, Evidence, Clock);
             Target.BeforeApply = () => { Assert.Equal(EcoQosJournalPhase.Intent, Journal.Read().Latest!.Phase); Timeline.Add("apply"); };
             Target.BeforeRestore = () => { Assert.Equal(EcoQosJournalPhase.RestoreIntent, Journal.Read().Latest!.Phase); Timeline.Add("restore"); };
             Admission = NewAdmission();
         }
-        internal ClosedLoopTrialAdmission NewAdmission()
-        {
-            var end = Clock.GetUtcNow(); var start = end.AddMinutes(-5);
-            var rows = Enum.GetValues<MonitoringMetric>().Select(m => m == MonitoringMetric.GpuUtilizationPercent ?
-                new MonitoringMetricSummary(m, MonitoringAvailability.Unavailable, 0, 60, 0, 0, null, null, null, 0) :
-                new MonitoringMetricSummary(m, MonitoringAvailability.Available, 60, 0, 0, 0, 20, m == MonitoringMetric.CpuPercent ? 97 : 60, 100, 100)).ToArray();
-            var final = new MonitoringResult(MonitoringDuration.Minutes5, start, end, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(5), 60, 60, 0, false, rows);
-            var reliability = new ReliabilityResult(end, start, end, Enum.GetValues<ReliabilitySource>().Select(s =>
-                new ReliabilitySourceSummary(s, ReliabilityQueryState.CompleteRetained, [])).ToArray());
-            var brain = new BrainObservationResult(BrainObservationReason.QualifiedSystemEvidence, 1, TimeSpan.FromMinutes(5), final, [], false, start, end);
-            var report = Assert.IsType<BrainMonitoringReport>(BrainMonitoringReport.Capture(brain, null, final, reliability, end));
-            Assert.Equal(BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds, report.Quality);
-            var decision = DiagnosticDecisionEngine.Evaluate(new(final, reliability, null, end, DiagnosticDecisionScope.SystemMonitorAll));
-            var game = new ForegroundGame("SyntheticGame", Target.Game.Pid, Target.Game.CreationToken, Target.Owner.InteractiveSession, (nint)88);
-            bool taken = false;
-            bool Take(out ForegroundGame selectedGame, out BackgroundFocusProcess selectedTarget)
-            {
-                selectedGame = game; selectedTarget = Target.Target; EligibilityTakes++;
-                if (taken) return false;
-                taken = true; return true;
-            }
-            return new(new object(), brain, final, reliability, report, decision, () => OwnerCurrent, OwnerLifetime.Token, Take);
-        }
+        internal ClosedLoopTrialAdmission NewAdmission() => CreateAdmission(Clock,
+            new ForegroundGame("SyntheticGame", Target.Game.Pid, Target.Game.CreationToken, Target.Owner.InteractiveSession, (nint)88),
+            () => Target.Target, () => OwnerCurrent, OwnerLifetime.Token, () => EligibilityTakes++);
         internal ClosedLoopTrialOffer Offer() => Assert.IsType<ClosedLoopTrialOffer>(Coordinator.Prepare(Admission));
         internal void NoWrites()
         {
@@ -229,6 +255,146 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
             Assert.Equal(EcoQosRetirement.Restored, Journal.Read().Latest!.Retirement);
         }
         public void Dispose() { Lease.Dispose(); Evidence.Dispose(); OwnerLifetime.Dispose(); }
+    }
+
+    // The accepted Brain report, workload, timestamps and quality are invented for orchestration
+    // testing. A successful native own-child tuple read does not qualify these as real measurements.
+    private static ClosedLoopTrialAdmission CreateAdmission(TrialClock clock, ForegroundGame game,
+        Func<BackgroundFocusProcess> currentTarget, Func<bool> ownerCurrent, CancellationToken ownerLifetime,
+        Action acceptedEligibility)
+    {
+        var end = clock.GetUtcNow(); var start = end.AddMinutes(-5);
+        var rows = Enum.GetValues<MonitoringMetric>().Select(m => m == MonitoringMetric.GpuUtilizationPercent ?
+            new MonitoringMetricSummary(m, MonitoringAvailability.Unavailable, 0, 60, 0, 0, null, null, null, 0) :
+            new MonitoringMetricSummary(m, MonitoringAvailability.Available, 60, 0, 0, 0, 20, m == MonitoringMetric.CpuPercent ? 97 : 60, 100, 100)).ToArray();
+        var final = new MonitoringResult(MonitoringDuration.Minutes5, start, end, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(5), 60, 60, 0, false, rows);
+        var reliability = new ReliabilityResult(end, start, end, Enum.GetValues<ReliabilitySource>().Select(s =>
+            new ReliabilitySourceSummary(s, ReliabilityQueryState.CompleteRetained, [])).ToArray());
+        var brain = new BrainObservationResult(BrainObservationReason.QualifiedSystemEvidence, 1, TimeSpan.FromMinutes(5), final, [], false, start, end);
+        var report = Assert.IsType<BrainMonitoringReport>(BrainMonitoringReport.Capture(brain, null, final, reliability, end));
+        Assert.Equal(BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds, report.Quality);
+        var decision = DiagnosticDecisionEngine.Evaluate(new(final, reliability, null, end, DiagnosticDecisionScope.SystemMonitorAll));
+        bool taken = false;
+        bool Take(out ForegroundGame selectedGame, out BackgroundFocusProcess selectedTarget)
+        {
+            selectedGame = game; selectedTarget = currentTarget(); acceptedEligibility();
+            if (taken) return false;
+            taken = true; return true;
+        }
+        return new(new object(), brain, final, reliability, report, decision, ownerCurrent, ownerLifetime, Take);
+    }
+
+    [Fact]
+    public async Task ActualHostedWindowsOwnedChildCoordinatorRoundTrip()
+    {
+        if (!WindowsOwnedEcoQosFixtureGate.Requested)
+        {
+            output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_NOT_RUN");
+            return;
+        }
+        if (!OperatingSystem.IsWindows() || !WindowsOwnedEcoQosFixtureGate.Authorized)
+            throw new InvalidOperationException("The exact isolated hosted Windows fixture is not authorized.");
+        Assert.Null(ClosedLoopTrialCoordinator.CreateProduction());
+        Assert.False(EcoQosTrialAvailability.ProductAvailable);
+
+        string phase = "journal-preflight";
+        try
+        {
+            // Preflight the actual fresh private byte witness before a child is even created. This is
+            // synthetic journal authority + real file flush/no-replace/readback, not native crash durability.
+            using var disk = WindowsOwnedEcoQosJournalFixture.CreateAuthorized();
+            Assert.Equal(EcoQosJournalCustody.SyntheticMemoryFixture, disk.Custody);
+            Assert.False(disk.NamespaceCrashDurabilityProved);
+            Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<EcoQosStoredRecord>>(disk.ReadAll()));
+            Assert.True(disk.VerifyActualBytes());
+
+            // Only the adapter's own fixed inert child, held from creation, guarded by its anonymous job.
+            phase = "child-create";
+            using var child = WindowsOwnedEcoQosTrialSource.CreateAuthorized();
+            var clock = new TrialClock(); // intentionally synthetic observation times, not real capture or FPS
+            var timeline = new List<string>();
+            var journal = new EcoQosLeaseJournal(new RecordingDirectory(disk, timeline));
+            var gate = new BackgroundActionGate();
+            using var lease = new EcoQosTrialLeasePort(new JournalAuditedSource(child, journal, timeline), journal, gate, clock);
+            using var evidence = new EvidenceSource(clock, () => child.Target, child.ActualPolicy, null, journal, timeline);
+            using var owner = new CancellationTokenSource();
+            var coordinator = new ClosedLoopTrialCoordinator(lease, evidence, clock);
+            try
+            {
+                phase = "original-read";
+                // Actual independent GetProcessInformation on the exact child. An unconfirmed or
+                // non-original policy cannot be normalized just to make this engineering proof pass.
+                Assert.Equal(EcoQosPowerTuple.Original, child.ActualPolicy());
+                phase = "review";
+                var game = new ForegroundGame("SyntheticGame", child.Game.Pid, child.Game.CreationToken,
+                    child.Context.Owner.InteractiveSession, (nint)2);
+                int acceptedEligibility = 0;
+                var admission = CreateAdmission(clock, game, () => child.Target, () => !owner.IsCancellationRequested,
+                    owner.Token, () => acceptedEligibility++);
+                var offer = Assert.IsType<ClosedLoopTrialOffer>(coordinator.Prepare(admission));
+                Assert.Equal(1, acceptedEligibility);
+                Assert.Equal(0, child.ApplyAttempts); Assert.Equal(0, child.RestoreAttempts);
+                Assert.Equal(0, disk.ActualFileCount); Assert.Equal(0, disk.ActualWriteReadbacks);
+                phase = "apply-comparison-restore";
+                var result = await coordinator.ApproveAsync(offer, true).WaitAsync(TestDeadline);
+                Assert.Equal(ClosedLoopTrialOutcome.Completed, result.Outcome);
+                Assert.Equal(ClosedLoopTrialEffect.RepeatedResourceRelief, result.Effect); // invented fixture metrics only
+                Assert.Equal(ClosedLoopTrialRestoration.Restored, result.Restoration);
+                Assert.True(result.ApplyReadbackConfirmed); Assert.Equal(2, result.ComparablePairs);
+                Assert.True(result.RetainedWithinLease); Assert.False(result.PendingJournal);
+                Assert.False(result.IsNativeEvidence || result.CanClaimFps || result.CanKeepAutomatically);
+                Assert.False(gate.IsHeld || coordinator.IsActive);
+                Assert.Equal(1, child.ApplyAttempts); Assert.Equal(1, child.RestoreAttempts);
+                Assert.Equal(EcoQosPowerTuple.Original, child.ActualPolicy()); // independent terminal OS read, after lease disposal
+                Assert.True(child.Readbacks >= 5, "Independent actual child policy reads must be confirmed.");
+                Assert.Equal(2, evidence.CandidateReads); Assert.Equal(1, evidence.HoldReads);
+                Assert.Equal(new[] { "Intent", "apply", "Applied", "CandidateFirst", "CandidateSecond", "Retention", "RestoreIntent", "restore", "Retired" }, timeline);
+                phase = "terminal-witness";
+                Assert.Equal(4, disk.ActualFileCount); Assert.Equal(4, disk.ActualWriteReadbacks);
+                Assert.True(disk.VerifyActualBytes()); Assert.False(disk.NamespaceCrashDurabilityProved);
+                var terminal = new EcoQosLeaseJournal(disk).Read();
+                Assert.Equal(EcoQosJournalStatus.Available, terminal.Status);
+                Assert.Equal(EcoQosJournalPhase.Retired, terminal.Latest!.Phase);
+                Assert.Equal(EcoQosRetirement.Restored, terminal.Latest!.Retirement);
+                // No second native invocation; the newly reviewed one-use offer has been consumed.
+                Assert.Equal(ClosedLoopTrialOutcome.NotStarted, (await coordinator.ApproveAsync(offer, true)).Outcome);
+                Assert.Equal(1, child.ApplyAttempts); Assert.Equal(1, child.RestoreAttempts);
+                Assert.False(coordinator.LastReceipt!.PendingJournal);
+            }
+            finally
+            {
+                // The real lease/actor owns recovery, not a bypassing setter in the test. Even on a
+                // failed assertion/uncertain state, retire only our same held child; the anonymous job
+                // provides fail-stop cleanup on process exit. Never adopt or terminate a PID by lookup.
+                try
+                {
+                    var closed = await coordinator.ShutdownAsync().WaitAsync(TestDeadline);
+                    Assert.True(closed is null || !closed.PendingJournal, "The fixture recovery must not be reported as verified when pending.");
+                }
+                catch { phase = "shutdown"; throw; }
+                finally
+                {
+                    try
+                    {
+                        Assert.True(child.RetireOwnedChild() && child.CleanupConfirmed,
+                            "Exact held own-child termination and exit were not confirmed. No retry.");
+                    }
+                    catch { phase = "child-retire"; throw; }
+                }
+            }
+            phase = "close-fixture-handles";
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            // Only bounded fixture phase and safe assertion diagnostics. Native exceptions may
+            // include machine-specific values, so never expose their messages or inner objects.
+            output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_FAILED_PHASE=" + phase);
+            if (ex is Xunit.Sdk.XunitException) throw;
+            throw new InvalidOperationException("Owned child fixture failed at " + phase + "; no positive receipt.");
+        }
+        // Only actual successful tuple readbacks and physical file witness plus exact child cleanup
+        // can reach this fixed marker. It is not game/quality evidence or a production capability.
+        output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_ECOQOS_RESTORE_POSITIVE");
     }
 
     [Fact]

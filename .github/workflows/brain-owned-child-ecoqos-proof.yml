@@ -1,0 +1,169 @@
+# GENERATED FOR INDEPENDENT REVIEW. This source is not an approval to run or publish.
+name: Opti 2.4 exact owned-child EcoQoS engineering proof
+
+on:
+  pull_request:
+    types: [opened]
+    branches: ['dots/opti-2.4.0-preview-20261228']
+permissions:
+  contents: read
+
+env:
+  APPROVED_SOURCE_COMMIT: '677aa1e426383491cd1383432f4f89f538739671'
+  APPROVED_SOURCE_TREE: '0cb8a15f9ed932e5bc8fcc1241000e7d82ea414a'
+  APPROVED_BASE_COMMIT: 'e62c151bdca901c5df95445b47bffa5e91e12ad4'
+  APPROVED_BASE_TREE: '0b06fafe012669e56b0e70864317fb7af14ccabb'
+  APPROVED_HEAD_REF: 'dots/opti-2.4.0-ecoqos-owned-child-proof-20261228'
+  APPROVED_BASE_REF: 'dots/opti-2.4.0-preview-20261228'
+  APPROVED_WORKFLOW_PATH: '.github/workflows/brain-owned-child-ecoqos-proof.yml'
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+  EXPECTED_PR: ${{ github.event.number }}
+
+jobs:
+  owned-child-only:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.4.0-ecoqos-owned-child-proof-20261228' && github.event.pull_request.base.ref == 'dots/opti-2.4.0-preview-20261228' &&
+      github.event.pull_request.base.sha == 'e62c151bdca901c5df95445b47bffa5e91e12ad4'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact approved source predecessor, sole workflow addition and hosted context
+        id: identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_HEAD_REF -cne $env:APPROVED_HEAD_REF -or $env:GITHUB_BASE_REF -cne $env:APPROVED_BASE_REF -or
+              -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Wrong isolated exact review context.' }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr=$event.pull_request
+          if ($event.action -cne 'opened' -or $pr.state -cne 'open' -or $pr.draft -isnot [bool] -or -not $pr.draft -or
+              [string]$event.number -cne $env:EXPECTED_PR -or [string]$pr.number -cne $env:EXPECTED_PR -or
+              [string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or [string]$pr.base.repo.id -cne '1449877776' -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $pr.head.ref -cne $env:APPROVED_HEAD_REF -or
+              $pr.base.sha -cne $env:APPROVED_BASE_COMMIT -or $pr.base.ref -cne $env:APPROVED_BASE_REF) { throw 'PR event source/base/repo differs from approval.' }
+          function GitValue([string[]]$Arguments) {
+              $value=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Git identity verification failed.' }
+              return ($value | Out-String).Trim()
+          }
+          $head=GitValue @('rev-parse','HEAD')
+          $tree=GitValue @('rev-parse','HEAD^{tree}')
+          if ($head -cne $env:EXPECTED_HEAD -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or $tree -cmatch '\A0{40}\z' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:APPROVED_SOURCE_COMMIT -or
+              (GitValue @('rev-parse',"${env:APPROVED_SOURCE_COMMIT}^{tree}")) -cne $env:APPROVED_SOURCE_TREE -or
+              (GitValue @('rev-parse',"${env:APPROVED_BASE_COMMIT}^{tree}")) -cne $env:APPROVED_BASE_TREE -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Wrong or dirty checkout or reviewed predecessor.' }
+          git merge-base --is-ancestor $env:APPROVED_BASE_COMMIT $env:APPROVED_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Exact delivered base must be an ancestor of the reviewed source.' }
+          $delta=GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_SOURCE_COMMIT,$head)
+          if ($delta -cne "A`t$env:APPROVED_WORKFLOW_PATH") { throw 'Only the reviewed sole workflow addition is allowed after the approved source tree.' }
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "tree=$tree" >> $env:GITHUB_OUTPUT
+          @("Exact reviewed workflow-added head: $head", "Exact checked-out tree: $tree", "Reviewed source predecessor: $env:APPROVED_SOURCE_COMMIT", "Delivered stacked base: $env:APPROVED_BASE_COMMIT") >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile exact test assembly and fixed idle child using installed x64 MSVC
+        id: child
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if ((& dotnet --version).Trim() -cne '10.0.405') { throw 'Unexpected SDK.' }
+          $repo=(Get-Location).Path
+          $src=Join-Path $repo 'experiments/EcoQosTrialOwnedChild/idle_child.cpp'
+          $bin=Join-Path $repo 'tests/Opti.Tests/bin/Release/net10.0'
+          $exe=Join-Path $bin 'Opti.EcoQos.OwnedIdleChild.exe'
+          $work=Join-Path $env:RUNNER_TEMP 'opti24-ecoqos-own-child-build'
+          if (Test-Path -LiteralPath $work) { throw 'Require absent isolated fixture build root.' }
+          if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw 'Exact owned child source missing.' }
+          dotnet build tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=true' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $bin 'Opti.Tests.dll') -PathType Leaf) -or (Test-Path -LiteralPath $exe)) { throw 'Fixture test build failed or output unexpectedly exists.' }
+          [IO.Directory]::CreateDirectory($work)|Out-Null
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Installed compiler discovery unavailable; no install attempted.' }
+          $install=@(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1) { throw 'Installed x64 SDK unavailable.' }
+          $devcmd=Join-Path $install[0] 'Common7/Tools/VsDevCmd.bat'
+          if (-not (Test-Path -LiteralPath $devcmd -PathType Leaf)) { throw 'Installed developer environment unavailable.' }
+          $bat=Join-Path $work 'compile.cmd'
+          foreach($p in @($devcmd,$src,$exe,$bat)) {
+              if ($p -match '["%!\r\n]' -or $p -match '[^\u0020-\u007e]') { throw 'Unexpected SDK/fixture path characters.' }
+          }
+          @('@echo off',"call `"$devcmd`" -no_logo -arch=x64 -host_arch=x64",'if errorlevel 1 exit /b 2',
+              "cl.exe /nologo /std:c++17 /permissive- /MT /W4 /WX /O2 /DOPTI_ECOQOS_OWNED_CHILD_TEST /EHsc `"$src`" /link /out:`"$exe`"",'exit /b %errorlevel%') | Set-Content -LiteralPath $bat -Encoding ascii
+          Push-Location $work
+          try { & $env:ComSpec /d /c compile.cmd; if ($LASTEXITCODE -ne 0) { throw 'Exact owned idle child MSVC compile failed; native test not started.' } }
+          finally { Pop-Location }
+          $item=Get-Item -LiteralPath $exe -Force
+          if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Owned child output unavailable/invalid.' }
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Owned child bytes not identified.' }
+          if (@(& git status --porcelain --untracked-files=normal).Count -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Fixture source changed during compilation.' }
+          "child-sha=$hash" >> $env:GITHUB_OUTPUT
+      - name: One explicit exact owned child composed lifecycle test
+        id: proof
+        shell: pwsh
+        env:
+          OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE: '1'
+          OPTI_ECOQOS_EXPECTED_PR_HEAD: ${{ steps.identity.outputs.head }}
+          OPTI_ECOQOS_EXPECTED_PR_BASE: 'e62c151bdca901c5df95445b47bffa5e91e12ad4'
+          OPTI_ECOQOS_EXPECTED_HEAD_REF: 'dots/opti-2.4.0-ecoqos-owned-child-proof-20261228'
+          OPTI_ECOQOS_EXPECTED_TREE: ${{ steps.identity.outputs.tree }}
+          OPTI_ECOQOS_OWNED_CHILD_SHA256: ${{ steps.child.outputs.child-sha }}
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          $exe=Join-Path (Get-Location).Path 'tests/Opti.Tests/bin/Release/net10.0/Opti.EcoQos.OwnedIdleChild.exe'
+          if ($env:OPTI_ECOQOS_OWNED_CHILD_SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+              (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:OPTI_ECOQOS_OWNED_CHILD_SHA256) { throw 'Owned child bytes differ from local build receipt.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti24-ecoqos-own-child-results'
+          if (Test-Path -LiteralPath $dir) { throw 'Require absent isolated result directory.' }
+          [IO.Directory]::CreateDirectory($dir)|Out-Null
+          $log=Join-Path $dir 'console.log'
+          $filter='Opti.Tests.BrainOwnedTrialLifecycleTests.ActualHostedWindowsOwnedChildCoordinatorRoundTrip'
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --no-build '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=true' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' --filter "FullyQualifiedName=$filter" --results-directory $dir --logger 'trx;LogFileName=proof.trx' --logger 'console;verbosity=detailed' *> $log
+          function Get-OwnedFailurePhase([string]$LogPath) {
+              try {
+                  $info=Get-Item -LiteralPath $LogPath -Force -ErrorAction Stop
+                  if ($info -isnot [IO.FileInfo] -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                      $info.Length -le 0 -or $info.Length -gt 2097152) { return 'unclassified' }
+                  # Count every marker-like line, then require exactly one case-sensitive fixed full-line token.
+                  # An extra malformed or differently-cased marker cannot be ignored to claim a phase.
+                  $rows=@(Select-String -LiteralPath $LogPath -SimpleMatch -Pattern 'OPTI_BRAIN_OWNED_CHILD_COORDINATOR_FAILED_PHASE=' -ErrorAction Stop)
+                  if ($rows.Count -ne 1) { return 'unclassified' }
+                  $match=[regex]::Match($rows[0].Line,'^\s*OPTI_BRAIN_OWNED_CHILD_COORDINATOR_FAILED_PHASE=(?<phase>journal-preflight|child-create|original-read|review|apply-comparison-restore|terminal-witness|shutdown|child-retire|close-fixture-handles)\s*$',[Text.RegularExpressions.RegexOptions]::CultureInvariant)
+                  if (-not $match.Success) { return 'unclassified' }
+                  return $match.Groups['phase'].Value
+              } catch { return 'unclassified' }
+          }
+          if ($LASTEXITCODE -ne 0) {
+              $phase=Get-OwnedFailurePhase $log
+              Write-Output ("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_FAILED_PHASE=$phase")
+              throw 'Exact owned-child engineering proof failed. No retry or release claim.'
+          }
+
+          $trx=[xml](Get-Content -LiteralPath (Join-Path $dir 'proof.trx') -Raw)
+          $rows=@($trx.SelectNodes('//*[local-name()="UnitTestResult"]'))
+          if ($rows.Count -ne 1 -or $rows[0].GetAttribute('testName') -cne $filter -or $rows[0].GetAttribute('outcome') -cne 'Passed') { throw 'Expected one exact passing native test.' }
+          $marker='OPTI_BRAIN_OWNED_CHILD_COORDINATOR_ECOQOS_RESTORE_POSITIVE'
+          if (@(Select-String -LiteralPath $log -CaseSensitive -Pattern ('^\s*'+[regex]::Escape($marker)+'\s*$')).Count -ne 1) { throw 'Missing exact positive receipt; disabled, unknown, skipped or duplicate does not pass.' }
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:OPTI_ECOQOS_OWNED_CHILD_SHA256) { throw 'Owned child bytes changed.' }
+          Write-Output 'OPTI_BRAIN_OWNED_CHILD_COORDINATOR_ECOQOS_RESTORE_POSITIVE'
+          @("Source: $env:EXPECTED_HEAD", "Tree: $env:OPTI_ECOQOS_EXPECTED_TREE", "Child SHA-256: $env:OPTI_ECOQOS_OWNED_CHILD_SHA256", 'Exact owned idle child only; apply/readback/restore/retirement confirmed by composed fixture. Not production activation, durable Windows crash recovery, protected application quality or FPS proof.') >> $env:GITHUB_STEP_SUMMARY
