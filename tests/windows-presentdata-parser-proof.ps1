@@ -55,8 +55,8 @@ if(!$vs.StartsWith($vs2022Prefix,[StringComparison]::OrdinalIgnoreCase)){throw '
 $vcVersion=(Get-Content -Raw -LiteralPath (Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt')).Trim()
 if($vcVersion -notmatch '^14\.[0-9]+\.[0-9]+$'){throw 'Exact v143 version unavailable.'}
 $vcBin=Join-Path $vs "VC\Tools\MSVC\$vcVersion\bin\Hostx64\x64"
-$msbuild=Join-Path $vs 'MSBuild\Current\Bin\amd64\MSBuild.exe';$dumpbin=Join-Path $vcBin 'dumpbin.exe'
-foreach($tool in @($msbuild,$dumpbin,(Join-Path $vcBin 'cl.exe'))){if(!(Test-Path -LiteralPath $tool -PathType Leaf)){throw 'Exact hosted compiler/linker tool unavailable.'}}
+$msbuild=Join-Path $vs 'MSBuild\Current\Bin\amd64\MSBuild.exe';$dumpbin=Join-Path $vcBin 'dumpbin.exe';$libExe=Join-Path $vcBin 'lib.exe'
+foreach($tool in @($msbuild,$dumpbin,$libExe,(Join-Path $vcBin 'cl.exe'))){if(!(Test-Path -LiteralPath $tool -PathType Leaf)){throw 'Exact hosted compiler/linker tool unavailable.'}}
 $sdkRoot=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
 $sdks=@(Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'Include') -Directory | Where-Object { $_.Name -match '^10\.0\.[0-9]+\.[0-9]+$' -and (Test-Path (Join-Path $_.FullName 'um\tdh.h')) -and (Test-Path (Join-Path $sdkRoot "Lib\$($_.Name)\um\x64\tdh.lib")) -and (Test-Path (Join-Path $sdkRoot "Lib\$($_.Name)\ucrt\x64")) }| Sort-Object {[version]$_.Name} -Descending)
 if($sdks.Count -lt 1){throw 'No complete preinstalled Windows SDK x64 TDH.'};$sdk=$sdks[0].Name
@@ -68,11 +68,17 @@ if($nodes.Count -ne 33 -or @(Compare-Object ($nodes|Sort-Object) ($want|Sort-Obj
 Write-Host ("Engineering head {0}; hosted image {1} {2}; MSVC {3}; SDK {4}; two verified header archives; actual TU count 32" -f $ExpectedCommit,$env:ImageOS,$env:ImageVersion,$vcVersion,$sdk)
 $source=Join-Path $inputs 'upstream';$headers=Join-Path $inputs 'include'
 $env:CL='';$env:_CL_='';$env:LINK='';$env:_LINK_=''
-$argsList=@((Join-Path $fixture 'PrivatePresentDataFixtureTest.vcxproj'),'/nologo','/m:1','/t:Build','/verbosity:minimal','/p:Configuration=Release','/p:Platform=x64',
+$argsList=@((Join-Path $fixture 'PrivatePresentDataFixtureTest.vcxproj'),'/nologo','/m:1','/t:Build','/verbosity:normal','/p:Configuration=Release','/p:Platform=x64',
  '/p:PrivateFixtureApproved=true','/p:VcpkgEnabled=false','/p:VcpkgManifestInstall=false','/p:ImportDirectoryBuildProps=false','/p:ImportDirectoryBuildTargets=false',
  "/p:VCToolsVersion=$vcVersion","/p:WindowsTargetPlatformVersion=$sdk","/p:PresentMonRoot=$source","/p:VerifiedHeaderRoot=$headers","/p:FixtureBuildRoot=$build")
-& $msbuild @argsList
-if($LASTEXITCODE -ne 0){throw 'Actual pinned parser link failed. Do not stub, broaden dependencies or restore anything.'}
+# The one final static provenance run: capture verbose library diagnostics only
+# in disposable runner scratch. Never send raw linker paths or output to CI logs.
+$linkLog=Join-Path $work 'private-link-verbose.txt'
+& $msbuild @argsList *> $linkLog
+$linkCode=$LASTEXITCODE
+if($linkCode -ne 0){throw 'Actual pinned parser link failed; raw private linker log not published. Do not stub, broaden dependencies or restore anything.'}
+if(!(Test-Path -LiteralPath $linkLog -PathType Leaf) -or (Get-Item -LiteralPath $linkLog).Length -gt 64MB){throw 'Verbose static evidence unavailable or oversized; no test execution.'}
+Write-Host 'PINNED MSVC COMPILE/LINK COMPLETE (private verbose output withheld; no fixture execution)'
 & $python (Join-Path $fixture 'hydrate_verified_sources.py') $inputs --verify-existing
 if($LASTEXITCODE -ne 0){throw 'Source inputs changed during compile.'}
 $adapter=Join-Path $build 'fixture\PrivatePresentDataAdapter.dll';$test=Join-Path $build 'fixture\PrivatePresentDataFixtureTest.exe'
@@ -106,6 +112,21 @@ $guardReceipt=[ordered]@{schema='presentdata-static-deny-diagnostic-v1';head=$Ex
  (Get-ForbiddenMatchReceipt -Category 'adapter-import-process-privilege' -Value $imports -Pattern $forbiddenAdapter -FixedTokens $adapterTokens)
 )}
 Write-Host ('PRESENTDATA_STATIC_DENY_RECEIPT '+($guardReceipt|ConvertTo-Json -Compress -Depth 6))
+# Exact preinstalled VC/SDK library roots; helper accepts only four fixed static
+# CRT lib basenames and validated bound members. No additional libraries linked.
+$vcLib=Join-Path $vs "VC\Tools\MSVC\$vcVersion\lib\x64"
+$sdkUcrt=Join-Path $sdkRoot "Lib\$sdk\ucrt\x64"
+$provErr=Join-Path $work 'private-provenance-stderr.txt'
+$prov=@(& $python -B (Join-Path $fixture 'link_provenance_receipt.py') --work $work --build $build --dumpbin $dumpbin --lib $libExe --vc-lib $vcLib --sdk-ucrt $sdkUcrt --verbose $linkLog --source-lock (Join-Path $fixture 'source-lock.json') --head $ExpectedCommit 2> $provErr)
+$provCode=$LASTEXITCODE
+try{
+ $prefix='PRESENTDATA_LINK_PROVENANCE_RECEIPT '
+ if($provCode -ne 0 -or $prov.Count -ne 1 -or $prov[0].Length -gt 65536 -or !$prov[0].StartsWith($prefix,[StringComparison]::Ordinal)){throw 'Invalid receipt'}
+ $parsed=$prov[0].Substring($prefix.Length)|ConvertFrom-Json
+ if($parsed.schema -ne 'presentdata-link-provenance-v1' -or $parsed.head -ne $ExpectedCommit -or $parsed.fixtureExecuted -ne $false -or $parsed.captureExecuted -ne $false -or $parsed.handleOriginProven -ne $false){throw 'Invalid receipt'}
+ Write-Host $prov[0]
+}catch{Write-Host 'PRESENTDATA_LINK_PROVENANCE_UNRESOLVED (raw diagnostics withheld; no fixture execution)'}
+
 if($imports -match $forbiddenSession -or $map -match $forbiddenSession -or $testImports -match $forbiddenSession -or $imports -match $forbiddenAdapter){throw 'Stock session/privilege/external process control references present; no test execution.'}
 $inbox=@('kernel32.dll','kernelbase.dll','ntdll.dll','advapi32.dll','sechost.dll','tdh.dll','user32.dll','shell32.dll','ole32.dll','oleaut32.dll','combase.dll','dbghelp.dll','gdi32.dll','bcrypt.dll','rpcrt4.dll','psapi.dll','version.dll','shlwapi.dll','crypt32.dll','ucrtbase.dll')
 foreach($text in @($imports,$testImports)){
