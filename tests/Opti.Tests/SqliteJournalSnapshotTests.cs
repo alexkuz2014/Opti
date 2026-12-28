@@ -22,12 +22,12 @@ public sealed class SqliteJournalSnapshotTests
         Fixture.AddRegistration(activeWriter);
         Fixture.AddChange(activeWriter, 5, "baseline-only", columns: 12);
         Fixture.Run(activeWriter, "PRAGMA wal_checkpoint(TRUNCATE)");
-        byte[] checkpointed = File.ReadAllBytes(temp.Source);
+        byte[] checkpointed = Fixture.ReadMainFileWithLiveWriter(temp.Source);
 
         Fixture.AddChange(activeWriter, 7, "committed-wal-witness", columns: 12, readback: 1, layer: Layer);
         Fixture.Run(activeWriter, "UPDATE changes SET rolled_back=1,rolled_back_at=$retired WHERE id=5", ("$retired", RetiredAt));
         Assert.True(new FileInfo(temp.Source + "-wal").Length > 32);
-        Assert.Equal(checkpointed, File.ReadAllBytes(temp.Source)); // The committed witness was not checkpointed.
+        Assert.Equal(checkpointed, Fixture.ReadMainFileWithLiveWriter(temp.Source)); // The committed witness was not checkpointed.
 
         using var uncommitted = activeWriter.BeginTransaction();
         Fixture.AddChange(activeWriter, 8, "fixture-not-committed", columns: 12, transaction: uncommitted);
@@ -275,6 +275,17 @@ public sealed class SqliteJournalSnapshotTests
 
         public void OnlyPublished() =>
             Assert.Equal(Path.Combine(Output, Snapshot), Assert.Single(Directory.GetFileSystemEntries(Output)));
+
+        // The WAL fixture deliberately keeps its SQLite writer open. Windows requires the observing
+        // read-only handle to share the writer's existing access; closing/checkpointing the writer
+        // instead would defeat the raw-main-file equality assertion.
+        public static byte[] ReadMainFileWithLiveWriter(string path)
+        {
+            using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var bytes = new MemoryStream();
+            source.CopyTo(bytes);
+            return bytes.ToArray();
+        }
 
         public static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
         {

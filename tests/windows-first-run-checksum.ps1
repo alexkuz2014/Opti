@@ -1,5 +1,7 @@
 # Run with: pwsh -NoProfile -File ./tests/windows-first-run-checksum.ps1
 $ErrorActionPreference = 'Stop'
+# Standalone execution uses the same strict scope as build/stage-preview.ps1.
+Set-StrictMode -Version Latest
 
 # Exercise the exact copy/paste verifier. Never evaluate the process-launch part.
 $doc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/windows-first-run.txt') -Raw -Encoding UTF8
@@ -55,12 +57,14 @@ try {
 
     foreach ($case in $cases) {
         [System.IO.File]::WriteAllText($manifestPath, $case.Text, [System.Text.Encoding]::ASCII)
-        if ($case.ChangeBytes) { [System.IO.File]::WriteAllBytes($filePath, [byte[]](17, 0, 30, 255)) }
+        if ($case.ContainsKey('ChangeBytes') -and $case['ChangeBytes']) { [System.IO.File]::WriteAllBytes($filePath, [byte[]](17, 0, 30, 255)) }
         else { [System.IO.File]::WriteAllBytes($filePath, $original) }
         $errorMessage = $null
         try { & $verify } catch { $errorMessage = $_.Exception.Message }
-        if ($errorMessage -cne $case.Error) {
-            throw "$($case.Name): expected '$($case.Error)', got '$errorMessage'."
+        $expectedError = $null
+        if ($case.ContainsKey('Error')) { $expectedError = $case['Error'] }
+        if ($errorMessage -cne $expectedError) {
+            throw "$($case.Name): expected '$expectedError', got '$errorMessage'."
         }
         "PASS: $($case.Name)"
     }
