@@ -121,7 +121,7 @@
                 <ItemsControl ItemsSource="{Binding NavTop}" Focusable="False" Margin="4"
                               ItemTemplate="{StaticResource NavItemTemplate}" AutomationProperties.Name="Основные разделы"/>
             </ScrollViewer>
-            <StackPanel Grid.Row="2">
+            <StackPanel Grid.Row="2" x:Name="ManagementArea">
                 <DockPanel Margin="22,6,16,4">
                     <TextBlock Text="УПРАВЛЕНИЕ" Style="{StaticResource NavHeader}" Margin="0,0,8,0"
                                AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>

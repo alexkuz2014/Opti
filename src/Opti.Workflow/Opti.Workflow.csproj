@@ -8,8 +8,16 @@
     <ProjectReference Include="..\Opti.Fixes\Opti.Fixes.csproj" />
     <ProjectReference Include="..\Opti.Measure\Opti.Measure.csproj" />
   </ItemGroup>
+  <!-- Engineering-only build graph check, not a feature switch. Native execution remains hard-disabled. -->
+  <PropertyGroup Condition="'$(OptiIncludeExperimentalCapture)' == 'true'">
+    <DefineConstants>$(DefineConstants);OPTI_EXPERIMENTAL_CAPTURE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OptiIncludeExperimentalCapture)' == 'true'">
+    <ProjectReference Include="..\..\experiments\AntiStutterCapture\Driver\Opti.AntiStutterCapture.Experimental.csproj" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.0" />
     <AssemblyMetadata Include="OptiPublicUpdateChannel" Value="$(OptiPublicUpdateChannel)" />
+    <AssemblyMetadata Include="OptiIncludeExperimentalCapture" Value="$(OptiIncludeExperimentalCapture)" />
   </ItemGroup>
 </Project>

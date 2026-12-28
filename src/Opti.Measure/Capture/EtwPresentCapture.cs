@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+#if !OPTI_BLOCK_UNSAFE_LEGACY_ETW
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
+#endif
 
 namespace Opti.Measure.Capture;
 
@@ -18,21 +20,32 @@ public sealed class EtwPresentCapture : IDisposable
 {
     public static readonly Guid DxgiProvider = new("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
     public static readonly Guid D3D9Provider = new("783ACA0A-790E-4D7F-8451-AA850511C6B9");
-    private const int DxgiPresentStart = 42;
-    private const int D3D9PresentStart = 1;
-
     private readonly object _lock = new();
     private readonly PresentEventLog _presents = new();
+#if !OPTI_BLOCK_UNSAFE_LEGACY_ETW
+    private const int DxgiPresentStart = 42;
+    private const int D3D9PresentStart = 1;
     private TraceEventSession? _session;
     private Task<bool>? _pump;
+#endif
 
     /// <summary>Подтверждены остановка сессии и завершение чтения в пределах времени ожидания.</summary>
     public bool DrainedAfterStop { get; private set; }
 
-    public string SessionName { get; } = "Opti-Present-" + Environment.ProcessId;
+    public string SessionName { get; } =
+#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
+        string.Empty;
+#else
+        LegacyEtwPolicy.IsBlocked ? string.Empty : "Opti-Present-" + Environment.ProcessId;
+#endif
 
     public void Start()
     {
+        LegacyEtwPolicy.RequirePresentAllowed();
+#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
+        // Never synthesize a capture result or acquire a native session in this artifact.
+        throw new InvalidOperationException(LegacyEtwPolicy.PresentUnavailableReason);
+#else
         if (!(TraceEventSession.IsElevated() ?? false))
             throw new UnauthorizedAccessException("Для замера кадров через ETW нужны права администратора.");
         DrainedAfterStop = false;
@@ -42,8 +55,10 @@ public sealed class EtwPresentCapture : IDisposable
         var parser = new RegisteredTraceEventParser(_session.Source);
         parser.All += OnEvent;
         _pump = Task.Run(() => _session.Source.Process());
+#endif
     }
 
+#if !OPTI_BLOCK_UNSAFE_LEGACY_ETW
     private void OnEvent(TraceEvent e)
     {
         bool present = (e.ProviderGuid == DxgiProvider && (int)e.ID == DxgiPresentStart)
@@ -51,11 +66,16 @@ public sealed class EtwPresentCapture : IDisposable
         if (!present) return;
         lock (_lock) _presents.Record(e.ProcessID, e.ProviderGuid, e.TimeStampRelativeMSec);
     }
+#endif
 
     public void Stop()
     {
+#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
+        DrainedAfterStop = false; // no acquisition means no completed drain
+#else
         DrainedAfterStop = _session is { } session &&
             PresentEventLog.StopAndDrain(_pump, () => session.Stop(), TimeSpan.FromSeconds(5));
+#endif
     }
 
     /// <summary>Порядок — по активности процесса, Presents — число событий в его основной последовательности.</summary>
@@ -83,7 +103,12 @@ public sealed class EtwPresentCapture : IDisposable
         try { return Process.GetProcessById(pid).ProcessName; } catch { return $"pid {pid}"; }
     }
 
-    public void Dispose() => _session?.Dispose();
+    public void Dispose()
+    {
+#if !OPTI_BLOCK_UNSAFE_LEGACY_ETW
+        _session?.Dispose();
+#endif
+    }
 }
 
 /// <summary>Разделяет известные источники. Несколько цепочек одного провайдера в одном PID здесь неразличимы.</summary>

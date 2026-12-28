@@ -13,6 +13,7 @@ public sealed class EtwGameRunner : IMeasureRunner
 
     public async Task<MeasurementRun> RunAsync(MeasureRequest req, IProgress<MeasureProgress>? progress = null, CancellationToken ct = default)
     {
+        LegacyEtwPolicy.RequirePresentAllowed();
         ct.ThrowIfCancellationRequested();
         var total = GameCaptureEvidence.TotalSeconds(req);
         var target = GameCaptureEvidence.RequestedExe(req);

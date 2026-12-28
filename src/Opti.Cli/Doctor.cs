@@ -1,9 +1,12 @@
+using Opti.Measure.Capture;
 using System.Security.Principal;
 using Opti.Fixes.Backends;
 using Opti.Native;
 using Opti.Workflow;
 using Opti.Workflow.Measuring;
+#if !OPTI_BLOCK_UNSAFE_LEGACY_ETW
 using Microsoft.Diagnostics.Tracing.Session;
+#endif
 
 namespace Opti.Cli;
 
@@ -31,7 +34,13 @@ internal static class Doctor
             return (admin, admin ? "есть" : "нет — запустите от имени администратора");
         });
         Check("Windows", () => (Environment.OSVersion.Version.Build >= 17763, $"сборка {Environment.OSVersion.Version.Build}"));
-        Check("ETW (сессии трассировки)", () => (TraceEventSession.IsElevated() == true, TraceEventSession.IsElevated() == true ? "доступны" : "нужны права администратора"));
+#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
+        Check("ETW (сессии трассировки)", () => (false, LegacyEtwPolicy.PresentUnavailableReason + " " + LegacyEtwPolicy.DpcUnavailableReason));
+#else
+        Check("ETW (сессии трассировки)", () => LegacyEtwPolicy.IsBlocked
+            ? (false, LegacyEtwPolicy.PresentUnavailableReason + " " + LegacyEtwPolicy.DpcUnavailableReason)
+            : (TraceEventSession.IsElevated() == true, TraceEventSession.IsElevated() == true ? "доступны" : "нужны права администратора"));
+#endif
         Check("bcdedit", () => { var r = ProcessRunner.Instance.RunConsoleUtf8("bcdedit /enum {current}"); return (r.Ok, r.Ok ? "читается" : (r.StdOut + r.StdErr).Trim()); });
         Check("powercfg", () => { var r = ProcessRunner.Instance.RunConsoleUtf8("powercfg /getactivescheme"); return (r.Ok, r.StdOut.Trim()); });
         Check("PowerShell (сетевые адаптеры)", () => { var r = ProcessRunner.Instance.RunPowerShell("(Get-NetAdapter -Physical | Measure-Object).Count"); return (r.Ok, r.Ok ? $"адаптеров: {r.StdOut.Trim()}" : r.StdErr.Trim()); });

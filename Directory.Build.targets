@@ -1,0 +1,25 @@
+<Project>
+  <!-- SourceRevisionId becomes available during InitializeSourceControlInformation. Set metadata
+       at the generated-assembly-attributes step rather than evaluating an empty early property.
+       This preserves build identity for self-contained WPF and CLI without reading system paths. -->
+  <Target Name="OptiEntryBuildIdentity" BeforeTargets="GetAssemblyAttributes"
+          DependsOnTargets="InitializeSourceControlInformation"
+          Condition="'$(MSBuildProjectName)' == 'Opti.App' Or '$(MSBuildProjectName)' == 'Opti.Cli'">
+    <PropertyGroup>
+      <_OptiDevBuild>false</_OptiDevBuild>
+      <_OptiDevBuild Condition="'$(MSBuildProjectName)' == 'Opti.App' And '$(DevBuild)' == 'true'">true</_OptiDevBuild>
+      <_OptiEmbeddedCapture>false</_OptiEmbeddedCapture>
+      <_OptiEmbeddedCapture Condition="'$(OptiIncludeExperimentalCapture)' == 'true'">true</_OptiEmbeddedCapture>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyMetadata Include="OptiSourceRevisionId" Value="$(SourceRevisionId)" />
+      <AssemblyMetadata Include="OptiDevBuild" Value="$(_OptiDevBuild)" />
+      <AssemblyMetadata Include="OptiLegacyDevRawExportEnabled" Value="false" />
+      <AssemblyMetadata Include="OptiLegacyEtwBlocked" Value="$(_OptiLegacyEtwBlocked)" />
+      <AssemblyMetadata Include="OptiExperimentalNativeControlCompiledIn" Value="$(_OptiEmbeddedCapture)" />
+      <AssemblyMetadata Include="OptiIncludeExperimentalCapture" Value="$(_OptiEmbeddedCapture)" />
+      <AssemblyMetadata Include="OptiNativeCaptureAvailable" Value="false" />
+      <AssemblyMetadata Include="OptiPublicUpdateChannel" Value="$(OptiPublicUpdateChannel)" />
+    </ItemGroup>
+  </Target>
+</Project>

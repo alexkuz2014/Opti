@@ -241,24 +241,89 @@ public sealed partial class CompareViewModel : PageViewModel
         OnPropertyChanged(nameof(FixedSummary));
     }
 
-    [RelayCommand]
-    private async Task RollbackFixAsync(AppliedFixItem item)
-    {
-        if (!await Main.Services.ConfirmAsync("Откатить исправление?", item.Title)) return;
-        var r = await Task.Run(() => Main.Services.Workflow.RollbackFix(_session, item.FixId));
-        LoadFixes();
-        ShowRollbackResult(r, $"Откат «{item.Title}»");
-    }
+    private bool _rollbackReviewPending;
+    private bool IsCurrentRollbackPage() => ReferenceEquals(Main.CurrentPage, this) &&
+        (_ab is null || _session.AbTests?.Any(a => ReferenceEquals(a, _ab)) == true);
 
     [RelayCommand]
-    private async Task RollbackSessionAsync()
+    private Task RollbackFixAsync(AppliedFixItem? item) =>
+        item is not null && AppliedFixes.Contains(item) && !item.RolledBack
+            ? ReviewRollbackAsync(item.FixId)
+            : Task.CompletedTask;
+
+    [RelayCommand]
+    private Task RollbackSessionAsync() => IsAb ? Task.CompletedTask : ReviewRollbackAsync(null);
+
+    private async Task ReviewRollbackAsync(string? fixId)
     {
-        if (!await Main.Services.ConfirmAsync("Откат сессии", "Вернуть все изменения этой сессии к исходным значениям?")) return;
-        var r = await Task.Run(() => Main.Services.Workflow.RollbackSession(_session));
-        LoadFixes();
-        OnPropertyChanged(nameof(SuggestRollback));
-        OnPropertyChanged(nameof(ShowRollbackHint));
-        ShowRollbackResult(r, "Откат сессии");
+        if (_rollbackReviewPending || !IsCurrentRollbackPage()) return;
+        _rollbackReviewPending = true;
+        var sessionContext = Main.Session; // An open report need not belong to the currently active work session.
+        int departed = 0;
+        IDisposable? executionHold = null;
+        void ObserveContext(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                Interlocked.Exchange(ref departed, 1);
+        }
+        bool IsCurrent() => Volatile.Read(ref departed) == 0 && IsCurrentRollbackPage() &&
+            ReferenceEquals(Main.Session, sessionContext);
+
+        Main.PropertyChanged += ObserveContext;
+        try
+        {
+            string? knownTitle = Main.Services.Workflow.Catalog.FirstOrDefault(f => f.Id == fixId)?.Title;
+            string label = fixId is null ? "Откат сессии" :
+                knownTitle is null ? "Откат исправления" : $"Откат «{knownTitle}»";
+            var result = await Main.Services.Workflow.ReviewCompareRollbackAsync(_session, fixId, async selection =>
+            {
+                string scope = fixId is null ? "Сессия на экране сравнения" : knownTitle ?? "Выбранное исправление";
+                string ab = selection.AbCount == 0 ? "" : $" Из них A/B-записей этой сессии: {selection.AbCount}.";
+                var approved = await Main.Services.ConfirmAsync("Подтвердите откат",
+                    $"{scope}. Записей журнала для отката: {selection.Count}.{ab}\n\n" +
+                    "Если текущее значение отличается от записанного Opti, оно будет пропущено. Продолжить?");
+                if (!approved || !IsCurrent()) return false;
+                executionHold = Main.HoldForApply();
+                return true;
+            }, IsCurrent);
+#if DEV
+            if (result.Status == CompareRollbackStatus.Completed && result.Report is { } completedRollback)
+                DevCompletion.Rollback(Main.Services, completedRollback);
+#endif
+
+            if (result.Status == CompareRollbackStatus.PausedScopeChanged)
+            {
+                Main.ShowMessage("Откат не начат. Автоматическое продолжение уже остановлено; проверьте журнал в «Истории».", error: true);
+                return;
+            }
+            if (!IsCurrent() || result.Status == CompareRollbackStatus.Cancelled) return;
+            if (result.Status is CompareRollbackStatus.Unavailable or CompareRollbackStatus.ScopeChanged)
+            {
+                Main.ShowMessage(result.Status == CompareRollbackStatus.Unavailable
+                    ? "Откат не начат: не удалось подтвердить, что эти записи можно откатить из сравнения. Проверьте записи в «Истории»."
+                    : "Откат не начат: журнал или сессия изменились либо не читаются. Проверьте записи в «Истории».", error: true);
+                return;
+            }
+
+            try { LoadFixes(); }
+            catch { Main.ShowMessage("Не удалось обновить журнал. Проверьте итог в «Истории».", error: true); return; }
+            if (fixId is null)
+            {
+                OnPropertyChanged(nameof(SuggestRollback));
+                OnPropertyChanged(nameof(ShowRollbackHint));
+            }
+            ShowRollbackResult(result.Report ?? new RollbackReport(), label);
+        }
+        catch
+        {
+            if (IsCurrent()) Main.ShowMessage("Не удалось подтвердить откат. Проверьте журнал в «Истории».", error: true);
+        }
+        finally
+        {
+            Main.PropertyChanged -= ObserveContext;
+            executionHold?.Dispose();
+            _rollbackReviewPending = false;
+        }
     }
 
     private void ShowRollbackResult(RollbackReport report, string scope)
@@ -454,6 +519,7 @@ public sealed partial class CompareViewModel : PageViewModel
     [RelayCommand]
     private void Finish()
     {
+        if (_rollbackReviewPending) return;
         if (_ab is null) Main.Services.Workflow.Close(_session);
         Main.Session = _session;
         Main.History.Refresh();

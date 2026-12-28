@@ -1,0 +1,17 @@
+<Project>
+  <Target Name="RecordOptiPreviewBundleInputs" BeforeTargets="GenerateSingleFileBundle"
+          Condition="'$(OptiPreviewInputRecord)' != '' and ('$(MSBuildProjectName)' == 'Opti.App' or '$(MSBuildProjectName)' == 'Opti.Cli')">
+    <Error Condition="'$(SingleFileHostSourcePath)' == '' or !Exists('$(SingleFileHostSourcePath)') or '@(FilesToBundle)' == ''"
+           Text="Missing exact single-file host or bundle inputs; no preview evidence." />
+    <GetFileHash Files="$(SingleFileHostSourcePath)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_OptiPreviewHostHash" />
+    </GetFileHash>
+    <GetFileHash Files="@(FilesToBundle)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_OptiPreviewBundleHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(OptiPreviewInputRecord)" Encoding="UTF-8" Overwrite="true"
+                      Lines="@(_OptiPreviewHostHash->'host|%(FullPath)|%(FileHash)')" />
+    <WriteLinesToFile File="$(OptiPreviewInputRecord)" Encoding="UTF-8" Overwrite="false"
+                      Lines="@(_OptiPreviewBundleHash->'member|%(RelativePath)|%(FullPath)|%(FileHash)')" />
+  </Target>
+</Project>

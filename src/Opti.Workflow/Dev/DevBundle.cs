@@ -33,10 +33,16 @@ public static partial class DevBundle
         public string? Note { get; init; }
     }
 
+    internal sealed record FileSources(string SessionsDir, string DataDir, string LogsDir, string ReportsDir,
+        Func<string, Stream>? OpenRead = null);
+
     private static readonly UserGoal[] Goals = Enum.GetValues<UserGoal>();
 
     /// <summary>Записывает архив атомарно: сначала во временный файл рядом, затем замена.</summary>
-    public static void Write(string zipPath, Input input)
+    public static void Write(string zipPath, Input input) =>
+        Write(zipPath, input, new(OptiPaths.SessionsDir, OptiPaths.DataDir, OptiPaths.LogsDir, OptiPaths.ReportsDir));
+
+    internal static void Write(string zipPath, Input input, FileSources files)
     {
         var errors = new List<string>();
         var tmp = zipPath + ".tmp";
@@ -66,10 +72,10 @@ public static partial class DevBundle
                 Text("state/journal.json", () => OptiJson.Serialize(j.GetAll()));
                 Text("state/journal-sessions.json", () => OptiJson.Serialize(j.GetSessions()));
             }
-            CopyFiles(zip, OptiPaths.SessionsDir, "state/sessions", "*.json", 20, 2_000_000, errors);
-            CopyFiles(zip, OptiPaths.DataDir, "state", "settings.json", 1, 100_000, errors);
-            CopyFiles(zip, OptiPaths.LogsDir, "logs", "*.log", 7, 1_000_000, errors);
-            CopyFiles(zip, OptiPaths.ReportsDir, "reports", "*.html", 3, 3_000_000, errors);
+            CopyFiles(zip, files.SessionsDir, "state/sessions", "*.json", 20, 2_000_000, errors, files.OpenRead);
+            CopyFiles(zip, files.DataDir, "state", "settings.json", 1, 100_000, errors, files.OpenRead);
+            CopyFiles(zip, files.LogsDir, "logs", "*.log", 7, 1_000_000, errors, files.OpenRead);
+            CopyFiles(zip, files.ReportsDir, "reports", "*.html", 3, 3_000_000, errors, files.OpenRead);
 
             if (input.Probes is { Count: > 0 } probes)
                 foreach (var (name, text) in probes) Add(zip, "system/" + name + ".txt", text);
@@ -242,7 +248,8 @@ public static partial class DevBundle
 
     // ---------- Файлы и скрытие личных данных ----------
 
-    private static void CopyFiles(ZipArchive zip, string dir, string target, string pattern, int take, int maxBytes, List<string> errors)
+    private static void CopyFiles(ZipArchive zip, string dir, string target, string pattern, int take, int maxBytes,
+        List<string> errors, Func<string, Stream>? openRead)
     {
         try
         {
@@ -251,7 +258,9 @@ public static partial class DevBundle
             {
                 try
                 {
-                    using var s = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    // Disable FileStream read-ahead beyond the frozen tail range.
+                    using var s = openRead?.Invoke(f.FullName)
+                        ?? new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
                     var text = ReadTail(s, maxBytes);
                     Add(zip, $"{target}/{f.Name}", text);
                 }
@@ -261,11 +270,20 @@ public static partial class DevBundle
         catch (Exception ex) { errors.Add($"{dir}: {ex.Message}"); }
     }
 
-    private static string ReadTail(Stream s, int maxBytes)
+    internal static string ReadTail(Stream source, int maxBytes)
     {
-        if (s.Length > maxBytes) s.Seek(-maxBytes, SeekOrigin.End);
-        using var r = new StreamReader(s, Encoding.UTF8);
-        return (s.Length > maxBytes ? "…(начало файла пропущено)…\n" : "") + r.ReadToEnd();
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+        // Freeze the byte range once. An appending writer may move EOF while we read, and a
+        // shortened range is a file error, not a partially successful archive member.
+        long length = source.Length;
+        int count = (int)Math.Min(length, maxBytes);
+        long start = length - count;
+        source.Seek(start, SeekOrigin.Begin);
+        var bytes = new byte[count];
+        source.ReadExactly(bytes);
+        using var snapshot = new MemoryStream(bytes, writable: false);
+        using var reader = new StreamReader(snapshot, Encoding.UTF8);
+        return (start > 0 ? "…(начало файла пропущено)…\n" : "") + reader.ReadToEnd();
     }
 
     private static void Add(ZipArchive zip, string name, string text)

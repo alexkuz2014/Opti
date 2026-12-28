@@ -61,7 +61,8 @@ public sealed partial class MeasureViewModel : PageViewModel
                 Available = syntheticAvailable,
                 Description = "Встроенная 3D-сцена. Не нужно запускать игру. Это не замер FPS в вашей игре." },
             new ModeOption { Mode = MeasureMode.Game, Title = "Своя игра", Available = svc.IsModeAvailable(MeasureMode.Game),
-                Description = "Играйте на одном и том же отрезке. Перед каждым прогоном будет 5 секунд, чтобы переключиться в игру." },
+                Description = svc.MeasureModeUnavailableReason(MeasureMode.Game) ??
+                    "Играйте на одном и том же отрезке. Перед каждым прогоном будет 5 секунд, чтобы переключиться в игру." },
         };
         ModeLocked = phase is MeasurePhase.After or MeasurePhase.AbB;
         var wanted = ModeLocked || phase == MeasurePhase.AbA ? s?.MeasureMode ?? MeasureMode.Synthetic : MeasureMode.Synthetic;
@@ -279,7 +280,9 @@ public sealed partial class MeasureViewModel : PageViewModel
         get
         {
             if (!SelectedMode.Available || !Main.Services.IsModeAvailable(SelectedMode.Mode))
-                return ModeLocked || AutoRun ? "Нужный режим недоступен. Автоматической замены теста не будет."
+                return Main.Services.MeasureModeUnavailableReason(SelectedMode.Mode) is { } reason
+                    ? reason + " Автоматической замены теста не будет."
+                    : ModeLocked || AutoRun ? "Нужный режим недоступен. Автоматической замены теста не будет."
                     : "Этот режим недоступен. Выберите другой режим или вернитесь в «Анализ».";
             if (ModeLocked && _baseline.Length == 0) return "Нет исходных прогонов для сравнения. Начните с нового анализа.";
             if (Phase == MeasurePhase.Before && _session?.Before.Count > 0)
@@ -463,6 +466,10 @@ public sealed partial class MeasureViewModel : PageViewModel
                 }
             }
             Status = $"Серия завершена: {Completed.Count} из {Runs}.";
+#if DEV
+            // Publish only after the complete series; no disk activity between measurement runs.
+            DevCompletion.Measurement(Main.Services, Completed.Select(r => r.Run).ToArray());
+#endif
         }
         catch (OperationCanceledException)
         {
@@ -579,6 +586,9 @@ public sealed partial class MeasureViewModel : PageViewModel
                         Status = "Замер подтвердил ухудшение. Возвращаю изменения этой сессии…";
                         using var hold = Main.HoldForApply();
                         var rollback = await Task.Run(() => wf.RollbackSession(s));
+#if DEV
+                        DevCompletion.Rollback(Main.Services, rollback);
+#endif
                         bool incomplete = rollback.RequiresReview || s.Outcome != SessionOutcome.RolledBack;
                         comparison = comparison with
                         {
@@ -597,10 +607,16 @@ public sealed partial class MeasureViewModel : PageViewModel
                     wf.RecordAbA(s, runs);
                     Status = "Проверяю и применяю вариант B…";
                     var report = await Task.Run(() => wf.ApplyAbB(s, Main.Services.ResumeExePath));
+#if DEV
+                    DevCompletion.Action(Main.Services, report);
+#endif
                     if (OwnsPage) Main.Navigate(new ApplyViewModel(Main, report, abMode: true));
                     break;
                 case MeasurePhase.AbB:
-                    var (ab, result, _) = wf.DecideAb(s, runs);
+                    var (ab, result, rollbackB) = wf.DecideAb(s, runs);
+#if DEV
+                    if (rollbackB is not null) DevCompletion.Rollback(Main.Services, rollbackB);
+#endif
                     Main.ShowCompare(CompareViewModel.ForAb(Main, s, ab, result));
                     break;
             }

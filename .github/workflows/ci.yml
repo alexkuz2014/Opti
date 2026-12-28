@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.405
       - name: Проверка инструкции SHA-256 и привязки smoke к артефакту
         shell: pwsh
         run: |
@@ -45,3 +45,77 @@ jobs:
             "- Windows: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
             '- Hidden WPF startup/layout. Not a signed release, optimizer run or manual accessibility check.'
           ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+  preview-evidence:
+    # Preserve the existing merge CI above; this separate read-only stage checks actual same-repo PR HEAD.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Preview version selection
+        id: preview
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          "enabled=$($version -ceq '2.2.0-preview')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          python-version: '3.12'
+      - name: Exact PR-head preview (nonpublishing)
+        if: steps.preview.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: ./build/stage-preview.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-preview-stage')
+      - uses: actions/upload-artifact@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          name: opti-preview-evidence-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/opti-preview-stage/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  preview-framework-dependent-evidence:
+    # Alternative candidate only; never upload EXEs or treat this as distribution approval.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Preview version selection
+        id: preview
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          "enabled=$($version -ceq '2.2.0-preview')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@v5
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          python-version: '3.12'
+      - name: Exact PR-head framework-dependent preview (nonpublishing)
+        if: steps.preview.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: ./build/preview-fdd-evidence.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -StageRoot (Join-Path $env:RUNNER_TEMP 'opti-preview-fdd')
+      - uses: actions/upload-artifact@v4
+        if: steps.preview.outputs.enabled == 'true'
+        with:
+          name: opti-preview-fdd-evidence-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/opti-preview-fdd/evidence/
+          if-no-files-found: error
+          retention-days: 7

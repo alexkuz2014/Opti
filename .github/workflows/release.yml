@@ -1,54 +1,90 @@
-name: Release
-
-# Релиз создаётся пушем тега v* или пушем в ветку «release»
-# (во втором случае тег v<версия из Directory.Build.props> создаётся автоматически).
+name: Release verified preview (manual promotion only)
+# No automatic tag/branch publication and no build in this workflow.
 on:
-  push:
-    tags: ['v*']
-    branches: [release]
   workflow_dispatch:
-
+    inputs:
+      staging_run_id:
+        description: Successful reviewed preview-stage workflow run ID
+        required: true
+        type: string
+      expected_commit:
+        description: Exact previously reviewed source SHA
+        required: true
+        type: string
 permissions:
-  contents: write
-
+  contents: read
+  actions: read
 jobs:
-  release:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      actions: read
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
-      - name: Версия
-        id: ver
-        shell: pwsh
-        run: |
-          if ('${{ github.ref_type }}' -eq 'tag') { $v = '${{ github.ref_name }}'.TrimStart('v') }
-          else { $v = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version }
-          "version=$v" >> $env:GITHUB_OUTPUT
-          "tag=v$v" >> $env:GITHUB_OUTPUT
-          "prerelease=$($v.Contains('-').ToString().ToLower())" >> $env:GITHUB_OUTPUT
-      - name: Тесты
-        run: dotnet test -c Release --nologo
-      - name: Портативная сборка
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify reviewed staging identity (no rebuild)
         shell: pwsh
         env:
-          DEV: '1'   # кроме Opti.exe собираем Opti.Dev.exe: он ведёт dev.zip с диагностикой
-        run: ./build/publish.ps1 -Version ${{ steps.ver.outputs.version }}
-      - name: Описание релиза
-        shell: pwsh
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          STAGING_RUN: ${{ inputs.staging_run_id }}
         run: |
-          $notes = "docs/release-notes/${{ steps.ver.outputs.tag }}.md"
-          if (Test-Path $notes) { Copy-Item $notes release-notes.md } else { Copy-Item CHANGELOG.md release-notes.md }
-      - uses: softprops/action-gh-release@v2
+          if ($env:EXPECTED_COMMIT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:STAGING_RUN -cnotmatch '\A[0-9]+\z') { throw 'Exact source SHA and staging run ID required.' }
+          if (-not (Test-Path -LiteralPath 'build/preview-distribution-approval.json' -PathType Leaf)) { throw 'Reviewed distribution rights policy unavailable; no release.' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:STAGING_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.event -ne 'workflow_dispatch' -or $run.head_branch -ne 'main' -or $run.path -notmatch '^\.github/workflows/preview-stage\.yml(?:@.*)?$' -or $run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.head_sha -cne $env:GITHUB_SHA) { throw 'Staging run is not the successful trusted exact-policy workflow.' }
+      - uses: actions/download-artifact@v4
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: Opti ${{ steps.ver.outputs.version }}
-          body_path: release-notes.md
-          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
-          files: |
-            artifacts/Opti.exe
-            artifacts/Opti.Dev.exe
-            artifacts/opti-cli.exe
-            artifacts/SHA256SUMS.txt
+          name: opti-reviewed-preview-${{ inputs.expected_commit }}
+          run-id: ${{ inputs.staging_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/opti-reviewed
+      - name: Verify reviewed bytes and distribution evidence
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          python -B build/preview-release-gate.py verify --policy build/preview-distribution-approval.json --commit $env:EXPECTED_COMMIT --reviewed (Join-Path $env:RUNNER_TEMP 'opti-reviewed')
+          if ($LASTEXITCODE -ne 0) { throw 'Promotion gate failed.' }
+      - name: Publish exact previously tested preview ZIP only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          # This step is unreachable until all verified rights/bytes/staging checks succeed on trusted main.
+          $tag = 'v2.2.0-preview'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          function RequireAbsent([string]$Uri) {
+            try { Invoke-RestMethod -Uri $Uri -Headers $headers -ErrorAction Stop | Out-Null }
+            catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return }; throw }
+            throw 'Tag or release already exists; no replacement performed.'
+          }
+          RequireAbsent "$api/git/ref/tags/$tag"
+          RequireAbsent "$api/releases/tags/$tag"
+          # A create-only ref pins the exact commit before release; never use force/update.
+          $ref = Invoke-RestMethod -Uri "$api/git/refs" -Method Post -Headers $headers -ContentType 'application/json' -Body (@{ref="refs/tags/$tag";sha=$env:EXPECTED_COMMIT} | ConvertTo-Json -Compress)
+          if ($ref.object.sha -cne $env:EXPECTED_COMMIT) { throw 'Created tag did not identify expected source.' }
+          $payload = Join-Path $env:RUNNER_TEMP 'opti-reviewed'
+          gh release create $tag --verify-tag --prerelease --title 'Opti 2.2.0-preview (unsigned)' --notes-file (Join-Path $payload 'evidence/RELEASE-NOTES.md') (Join-Path $payload 'Opti-2.2.0-preview.zip') (Join-Path $payload 'ZIP-SHA256SUMS.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Release was not verified. Do not retry blindly or modify the tag.' }
+          $published = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers
+          if ($published.draft -or -not $published.prerelease -or $published.tag_name -cne $tag) { throw 'Release confirmation differs.' }
+          $verifiedRef = Invoke-RestMethod -Uri "$api/git/ref/tags/$tag" -Headers $headers
+          if ($verifiedRef.object.sha -cne $env:EXPECTED_COMMIT) { throw 'Published tag differs from exact source.' }
+          $download = Join-Path $env:RUNNER_TEMP 'opti-published-byte-check'
+          if (Test-Path -LiteralPath $download) { throw 'Unexpected verification directory.' }
+          New-Item -ItemType Directory -Path $download | Out-Null
+          gh release download $tag --dir $download --pattern 'Opti-2.2.0-preview.zip' --pattern 'ZIP-SHA256SUMS.txt'
+          if ($LASTEXITCODE -ne 0) { throw 'Published asset download could not be verified.' }
+          foreach ($name in 'Opti-2.2.0-preview.zip','ZIP-SHA256SUMS.txt') {
+            if ((Get-FileHash -LiteralPath (Join-Path $download $name) -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath (Join-Path $payload $name) -Algorithm SHA256).Hash) { throw 'Published asset bytes differ.' }
+          }

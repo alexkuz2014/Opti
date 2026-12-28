@@ -8,10 +8,19 @@ Console.OutputEncoding = Encoding.UTF8;
 // Внешние наблюдения читаются до любой миграции или создания сервисов Opti.
 if (args.Length != 0 && args[0].Equals("presentmon-evidence", StringComparison.OrdinalIgnoreCase))
     return Commands.PresentMonEvidence(args);
+if (args.Length != 0 && args[0].Equals("stutter-import", StringComparison.OrdinalIgnoreCase))
+    return await StutterImportCommand.RunAsync(args);
+if (args.Length != 0 && args[0].Equals("stutter-events", StringComparison.OrdinalIgnoreCase))
+    return await StutterEventsImportCommand.RunAsync(args);
+if (args.Length != 0 && args[0].Equals("stutter-demo", StringComparison.OrdinalIgnoreCase))
+    return await AntiStutterDemoCommand.RunAsync(args);
+if (args.Length != 0 && args[0].Equals("stutter-trial-demo", StringComparison.OrdinalIgnoreCase))
+    return AntiStutterTrialDemoCommand.Run(args);
 var a = new Args(args);
 
 try
 {
+    Commands.PreflightLegacyEtw(a);
     // Importing historical files is a write and belongs only to stateful, explicit operations.
     if (OperatingSystem.IsWindows() &&
         (a.Command is "run" or "apply" or "measure" or "ab" or "resume" or "rollback"

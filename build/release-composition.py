@@ -19,7 +19,7 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}\Z")
 TEXT = re.compile(r"(?:licen[cs]e|copying|copyright|notice|third[-_. ]?party[-_. ]?notices?|redist)(?:[._-][A-Za-z0-9_-]+)?(?:\.(?:txt|md|html|htm))?\Z", re.I)
 MAX_EXECUTABLE = 256 * 1024**2
 MAX_DOCUMENT = 2 * 1024**2
-NAMES = {"Opti.exe": "Opti", "opti-cli.exe": "opti-cli"}
+NAMES = {"Opti.exe": "Opti", "opti-cli.exe": "opti-cli", "Opti.Dev.exe": "Opti"}
 
 
 def require(condition, message):
@@ -57,7 +57,18 @@ def json_read(raw):
     return json.loads(raw, object_pairs_hook=unique)
 
 
-def bundle(path):
+def unpack_member(raw, info):
+    offset, size, compressed, _ = info
+    data = raw[offset:offset + (compressed or size)]
+    if compressed:
+        unzip = zlib.decompressobj(-15)
+        data = unzip.decompress(data, size + 1)
+        require(unzip.eof and not unzip.unused_data and not unzip.unconsumed_tail, "Invalid compressed member")
+    require(len(data) == size, "Incorrect embedded member size")
+    return data
+
+
+def bundle(path, extracts=None):
     require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_EXECUTABLE,
             "Missing, linked or oversized executable")
     raw = path.read_bytes()
@@ -109,20 +120,24 @@ def bundle(path):
         seen.add(entry.casefold())
         files[entry] = (offset, size, compressed, file_type)
     root = NAMES.get(path.name)
-    require(root is not None, "Use only Opti.exe and opti-cli.exe")
+    require(root is not None, "Use only Opti.exe, Opti.Dev.exe and opti-cli.exe")
     metadata = []
     for suffix, expected in ((".deps.json", (do, ds, 3)), (".runtimeconfig.json", (co, cs, 4))):
         offset, size, compressed, file_type = files[root + suffix]
         require((offset, size, file_type) == expected and 0 < size <= MAX_DOCUMENT,
                 "Embedded metadata does not match the bundle header")
-        data = raw[offset:offset + (compressed or size)]
-        if compressed:
-            unzip = zlib.decompressobj(-15)
-            data = unzip.decompress(data, size + 1)
-            require(unzip.eof and not unzip.unused_data and not unzip.unconsumed_tail, "Invalid compressed metadata")
-        require(len(data) == size, "Incorrect embedded metadata size")
-        metadata.append(json_read(data))
-    return digest(raw), files, *metadata
+        metadata.append(json_read(unpack_member(raw, files[root + suffix])))
+    hashes = {}
+    for member, info in files.items():
+        data = unpack_member(raw, info)
+        hashes[member] = digest(data)
+        if extracts is not None and member in extracts:
+            destination = extracts[member]
+            require(not destination.exists() and not destination.is_symlink(), "Extraction destination exists")
+            destination.write_bytes(data)
+    if extracts is not None:
+        require(set(extracts).issubset(files), "Required managed assembly is missing")
+    return digest(raw), files, *metadata, hashes
 
 
 def asset_names(target):
@@ -135,11 +150,11 @@ def asset_names(target):
                 yield (definition["locale"] + "/" + leaf if definition.get("locale") else leaf).casefold()
 
 
-def contents(exe):
-    sha, members, deps, config = bundle(exe)
+def contents(exe, extracts=None):
+    sha, members, deps, config, hashes = bundle(exe, extracts)
     require(deps["runtimeTarget"]["name"] == TARGET, "Unexpected runtime target")
     framework = {x["name"]: x["version"] for x in config["runtimeOptions"]["includedFrameworks"]}
-    names = {"Microsoft.NETCore.App", "Microsoft.WindowsDesktop.App"} if exe.name == "Opti.exe" else {"Microsoft.NETCore.App"}
+    names = {"Microsoft.NETCore.App", "Microsoft.WindowsDesktop.App"} if NAMES[exe.name] == "Opti" else {"Microsoft.NETCore.App"}
     require(set(framework) == names, "Unexpected self-contained framework declaration")
     targets = deps["targets"][TARGET]
     versions = [key.partition("/")[2] for key, desc in deps["libraries"].items()
@@ -167,7 +182,7 @@ def contents(exe):
     possible = {k: [actual[n] for n in v if n in actual] for k, v in license_notes.items()}
     for suffix in (".deps.json", ".runtimeconfig.json"):
         owners[NAMES[exe.name].casefold() + suffix] = {"Opti bundle metadata"}
-    files = [{"path": name, "manifestType": info[3], "manifestSize": info[1],
+    files = [{"path": name, "manifestType": info[3], "manifestSize": info[1], "sha256": hashes[name],
               "metadataCandidates": sorted(owners.get(name.casefold(), set()))}
              for name, info in sorted(members.items())]
     return {"name": exe.name, "version": versions[0], "sha256": sha, "includedFrameworks": framework,
@@ -263,16 +278,17 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def compose(app, cli, cache, out):
-    require((app.name, cli.name) == tuple(NAMES), "Inputs must be Opti.exe and opti-cli.exe")
+def compose(app, cli, cache, out, dev=None, extra_packages=(), extracts=None):
+    require((app.name, cli.name) == ("Opti.exe", "opti-cli.exe") and (dev is None or dev.name == "Opti.Dev.exe"),
+            "Inputs must be Opti.exe, opti-cli.exe, and optional Opti.Dev.exe")
     require(cache.is_dir() and not out.exists() and not out.is_symlink(), "Use a real cache and a new output directory")
-    artifacts, selected = [], set()
-    for exe in (app, cli):
-        art, packages = contents(exe)
+    artifacts, selected = [], set(extra_packages)
+    for exe in (app, cli) + ((dev,) if dev is not None else ()):
+        art, packages = contents(exe, None if extracts is None else extracts.get(exe.name))
         art["packages"] = sorted(f"pkg:nuget/{name.lower()}@{version}" for name, version in packages)
         artifacts.append(art)
         selected.update(packages)
-    require(artifacts[0]["version"] == artifacts[1]["version"], "GUI and CLI application versions differ")
+    require(len({x["version"] for x in artifacts}) == 1, "Application versions differ")
     require(len(selected) == len({(n.casefold(), v.casefold()) for n, v in selected}),
             "Duplicate case-folded package identity")
     package_entries, documents = [], {}
@@ -303,12 +319,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--dev", type=Path)
     parser.add_argument("--nuget-cache", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--require-cleared", action="store_true", help="Fail while legal/ownership review is outstanding; this tool does not clear rights.")
     args = parser.parse_args()
     try:
-        count = compose(args.app, args.cli, args.nuget_cache, args.out)
+        count = compose(args.app, args.cli, args.nuget_cache, args.out, args.dev)
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError, struct.error, zlib.error, zipfile.BadZipFile) as exc:
         # Keep machine-readable outputs independent of private filesystem locations.
         print(f"Inventory failed ({type(exc).__name__}); no release is authorized.", file=sys.stderr)

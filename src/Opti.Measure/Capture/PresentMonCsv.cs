@@ -91,12 +91,8 @@ public sealed class PresentMonProcessData
 /// </summary>
 public static class PresentMonCsv
 {
-    private static readonly string[] FrameCols = { "MsBetweenPresents" };
-    private static readonly string[] ModeCols = { "PresentMode" };
-    private static readonly string[] PcLatencyCols = { "MsPCLatency" };
-    private static readonly string[] AppCols = { "Application" };
-    private static readonly string[] PidCols = { "ProcessID" };
-    private static readonly string[] ChainCols = { "SwapChainAddress" };
+    private const int MissingColumn = -1;
+    private const int DuplicateColumn = -2;
     private static readonly HashSet<string> MissingModes = new(StringComparer.OrdinalIgnoreCase)
         { "", "NA", "N/A", "Unknown", "?", "-" };
 
@@ -104,27 +100,43 @@ public static class PresentMonCsv
     public static List<PresentMonProcessData> Parse(TextReader reader)
     {
         var header = reader.ReadLine() ?? throw new InvalidDataException("Пустой CSV PresentMon");
-        var cols = SplitCsv(header).Select((name, i) => (name: name.Trim(), i)).ToList();
-        int Find(string[] names) => cols.FirstOrDefault(c => names.Any(n => n.Equals(c.name, StringComparison.OrdinalIgnoreCase)), (name: "", i: -1)).i;
-        int FindUnique(string name)
+        var cols = SplitCsv(header).Select(name => name.Trim()).ToArray();
+        int FindColumn(string name)
         {
-            // Если один показатель указан несколькими столбцами, не выбираем значение по порядку.
-            var matches = cols.Where(c => name.Equals(c.name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-            return matches.Length == 1 ? matches[0].i : -1;
+            int found = MissingColumn;
+            for (int i = 0; i < cols.Length; i++)
+            {
+                if (!name.Equals(cols[i], StringComparison.OrdinalIgnoreCase)) continue;
+                if (found != MissingColumn) return DuplicateColumn;
+                found = i;
+            }
+            return found;
         }
-        int iFrame = Find(FrameCols), iMode = Find(ModeCols), iPc = Find(PcLatencyCols),
-            iApp = Find(AppCols), iPid = Find(PidCols), iChain = Find(ChainCols);
-        if (iFrame < 0)
+
+        int FindUnambiguousColumn(string name)
         {
-            if (Find(new[] { "FrameTime" }) >= 0)
+            int index = FindColumn(name);
+            if (index == DuplicateColumn)
+                throw new InvalidDataException($"В CSV PresentMon повторяется столбец {name}. Нельзя однозначно определить интервалы или цепочки вывода.");
+            return index;
+        }
+
+        int iFrame = FindUnambiguousColumn("MsBetweenPresents");
+        if (iFrame == MissingColumn)
+        {
+            if (FindColumn("FrameTime") != MissingColumn)
                 throw new InvalidDataException("В CSV PresentMon есть FrameTime, но нет MsBetweenPresents. Opti пока не поддерживает этот формат CSV: время кадра на ЦП не заменяет интервалы между вызовами Present().");
             throw new InvalidDataException("В CSV PresentMon нет столбца MsBetweenPresents");
         }
+        // Missing identifiers retain the legacy grouping fallback. A duplicated identifier cannot
+        // supply a trustworthy grouping key; ambiguous optional evidence is simply unavailable.
+        int iApp = FindUnambiguousColumn("Application"), iPid = FindUnambiguousColumn("ProcessID"), iChain = FindUnambiguousColumn("SwapChainAddress");
+        int iMode = FindColumn("PresentMode"), iPc = FindColumn("MsPCLatency");
         // В официальном CSV имя DisplayLatency. Старое имя Opti MsDisplayLatency
         // само по себе не подтверждает начальную точку измерения.
-        int iFrameStart = FindUnique("DisplayLatency"), iPresentCall = FindUnique("MsUntilDisplayed");
-        int iDropped = FindUnique("Dropped");
-        bool hasDropped = Find(new[] { "Dropped" }) >= 0;
+        int iFrameStart = FindColumn("DisplayLatency"), iPresentCall = FindColumn("MsUntilDisplayed");
+        int iDropped = FindColumn("Dropped");
+        bool hasDropped = iDropped != MissingColumn;
         var displayColumns = iFrameStart >= 0 || iPresentCall >= 0
             ? new PresentMonDisplayTimingColumns(iFrameStart >= 0, iPresentCall >= 0) : null;
 

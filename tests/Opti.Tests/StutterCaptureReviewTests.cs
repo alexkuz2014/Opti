@@ -55,6 +55,21 @@ public sealed class StutterCaptureReviewTests : IDisposable
     };
 
     [Fact]
+    public void LegacyStartAndRepeatLabelsIdentifySystemObservationAndOptionalDpcSource()
+    {
+        var page = Page(null, 60);
+        Assert.Equal("Начать системный опрос · 60 с", page.StartText);
+        page.Headline = "Синтетическое наблюдение";
+        Assert.Equal("Повторить системный опрос · 60 с", page.StartText);
+        var unavailable = StutterSource.DriverTrace(null, 60);
+        Assert.Equal("Отдельная запись длительности DPC/ISR", unavailable.Title);
+        Assert.True(unavailable.Incomplete);
+        var observed = StutterSource.DriverTrace(Spike(60), 60);
+        Assert.Equal(unavailable.Title, observed.Title);
+        Assert.Contains("не время кадра", observed.Detail);
+    }
+
+    [Fact]
     public async Task DoubleStartAndStop_DrainOriginalReadBeforeRetry_NoSidebarOverlap()
     {
         var sampler = new PendingRead();

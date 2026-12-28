@@ -93,6 +93,30 @@ public sealed class StutterActionLayoutTests
     }
 
     [Fact]
+    public void PinnedLegacyCommandsDoNotPresentThemselvesAsTheNewTargetRecorder()
+    {
+        var nativeLab = Assert.Single(Report.Descendants(), e => e.Name.LocalName == "AntiStutterLabPanel");
+        var intro = Report.Descendants().Single(e => e.Attribute("Text")?.Value.StartsWith("Системный опрос показывает") == true);
+        Before(intro, nativeLab);
+        Assert.Contains("паузы тестового потока", (string?)intro.Attribute("Text"));
+        Assert.Contains("При доступности отдельно записывается DPC/ISR", (string?)intro.Attribute("Text"));
+        Assert.Contains("не запись кадров выбранной цели", (string?)intro.Attribute("Text"));
+
+        var start = Button("Start");
+        Assert.Equal("{Binding StartText}", (string?)start.Attribute("Content"));
+        Assert.Contains(Footer, start.Ancestors());
+        var help = (string?)start.Attribute("AutomationProperties.HelpText");
+        Assert.Contains("системные счётчики", help, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("при доступности — отдельная запись DPC/ISR", help);
+        Assert.Contains("Кадры выбранной цели и FPS не измеряются", help);
+        var tooltip = (string?)start.Attribute("ToolTip");
+        Assert.Contains("Системный опрос без замера FPS", tooltip);
+        Assert.Contains("DPC/ISR при доступности", tooltip);
+        Assert.Equal("Остановить системный опрос", (string?)Button("Cancel").Attribute("Content"));
+        Assert.Equal("Доступность опроса", (string?)Button("CheckAvailability").Attribute("Content"));
+    }
+
+    [Fact]
     public void StopAndAvailabilityRemainPinnedAfterTheReportAndKeepTheirGuards()
     {
         Assert.Same(Report.Parent, Footer.Parent);

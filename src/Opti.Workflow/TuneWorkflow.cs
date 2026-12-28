@@ -208,15 +208,19 @@ public sealed partial class TuneWorkflow
         string.Equals(change.SessionId, s.Id, StringComparison.Ordinal) ||
         s.AbTests.Any(ab => string.Equals(change.SessionId, AbSessionId(s, ab), StringComparison.Ordinal));
 
+    private static bool ShouldPauseForRollback(TuneSession s) =>
+        s.AutoMode && s.Stage is SessionStage.Applied or SessionStage.AwaitingReboot or SessionStage.VerifiedAfterReboot;
+
     /// <summary>
     /// После подтверждения отката и до первой записи сохраняет остановку автоцикла.
     /// Проверка после перезагрузки остаётся доступна. При ошибке сохранения возвращает флаг
     /// в исходное состояние и пробрасывает исключение: начинать откат в этом случае нельзя.
     /// </summary>
-    public void PauseForRollback(TuneSession s)
+    public void PauseForRollback(TuneSession s) => PauseForRollbackIfNeeded(s);
+
+    private bool PauseForRollbackIfNeeded(TuneSession s)
     {
-        if (!s.AutoMode || s.Stage is not (SessionStage.Applied or SessionStage.AwaitingReboot or SessionStage.VerifiedAfterReboot))
-            return;
+        if (!ShouldPauseForRollback(s)) return false;
         s.AutoMode = false;
         try { Store.Save(s); }
         catch
@@ -224,6 +228,7 @@ public sealed partial class TuneWorkflow
             s.AutoMode = true;
             throw;
         }
+        return true;
     }
 
     /// <summary>
@@ -341,6 +346,11 @@ public sealed partial class TuneWorkflow
         }
         catch (Exception ex) { r.Errors.Add("Не удалось подтвердить откат по журналу: " + ex.Message); }
 
+        return SaveSelectedRollbackResult(s, fixId, r);
+    }
+
+    private RollbackReport SaveSelectedRollbackResult(TuneSession s, string? fixId, RollbackReport r)
+    {
         if (fixId is null)
         {
             if (r.Errors.Count > 0 || r.SkippedChangedExternally.Count > 0)

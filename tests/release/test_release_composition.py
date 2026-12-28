@@ -19,7 +19,7 @@ SPEC.loader.exec_module(MODULE)
 
 
 def bundle(path, bad_header=False):
-    app = path.name == "Opti.exe"
+    app = path.name in ("Opti.exe", "Opti.Dev.exe")
     ident = "Opti" if app else "opti-cli"
     framework = [{"name": "Microsoft.NETCore.App", "version": "10.0.16"}]
     if app:
@@ -133,6 +133,19 @@ class ReleaseCompositionTest(unittest.TestCase):
         self.assertEqual(self.cli_result().returncode, 0)
         evidence = next(p for p in self.report()["packages"] if p["name"] == "Example.Package")
         self.assertEqual(evidence["evidence"], "declared-license-file-missing")
+
+    def test_dev_bundle_is_independently_fingerprinted(self):
+        dev = self.root / "Opti.Dev.exe"
+        bundle(dev)
+        result = self.cli_result("--dev", str(dev))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.report()
+        by_name = {item["name"]: item for item in data["artifacts"]}
+        self.assertEqual(set(by_name), {"Opti.exe", "Opti.Dev.exe", "opti-cli.exe"})
+        self.assertEqual(by_name["Opti.Dev.exe"]["sha256"], MODULE.digest(dev.read_bytes()))
+        self.assertEqual(by_name["Opti.Dev.exe"]["includedFrameworks"], by_name["Opti.exe"]["includedFrameworks"])
+        member = next(m for m in by_name["Opti.Dev.exe"]["bundleFiles"] if m["path"] == "example.dll")
+        self.assertEqual(member["sha256"], MODULE.digest(b"non-executable fixture"))
 
     def test_metadata_mismatch_makes_no_output(self):
         bundle(self.app, bad_header=True)

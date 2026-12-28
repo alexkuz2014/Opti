@@ -292,6 +292,9 @@ public sealed partial class StrategyViewModel : PageViewModel
             s.AutoMode = false;
             var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
             var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
+#if DEV
+            DevCompletion.Action(Main.Services, report);
+#endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);
             if (!page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))

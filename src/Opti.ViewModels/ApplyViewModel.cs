@@ -242,6 +242,9 @@ public sealed partial class ApplyViewModel : PageViewModel
             }
             var wf = Main.Services.Workflow;
             var r = await Task.Run(() => wf.RollbackSession(s));
+#if DEV
+            DevCompletion.Rollback(Main.Services, r);
+#endif
             bool incomplete = PendingIds().Length > 0 || r.Errors.Count > 0 || r.SkippedChangedExternally.Count > 0;
             if (!incomplete && r.Restored.Count + r.SkippedSupersededBy.Count > 0) wf.Close(s);
             Main.ShowMessage((incomplete ? $"Откат не завершён. Осталось записей: {PendingCount}. " : "") + $"Восстановлено настроек: {r.Restored.Count}."

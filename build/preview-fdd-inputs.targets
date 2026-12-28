@@ -1,0 +1,12 @@
+<Project>
+  <!-- FDD uses AppHostSourcePath, never the self-contained SingleFileHostSourcePath. -->
+  <Target Name="RecordOptiFddBundleInputs" BeforeTargets="GenerateSingleFileBundle"
+          Condition="'$(OptiFddInputRecord)' != '' and '$(MSBuildProjectName)' == 'Opti.App'">
+    <Error Condition="'$(SelfContained)' != 'false' or '$(PublishSingleFile)' != 'true' or '$(EnableCompressionInSingleFile)' != 'false' or '$(AppHostSourcePath)' == '' or !Exists('$(AppHostSourcePath)') or '@(FilesToBundle)' == ''"
+           Text="Missing or invalid exact framework-dependent single-file inputs." />
+    <GetFileHash Files="$(AppHostSourcePath)" Algorithm="SHA256"><Output TaskParameter="Items" ItemName="_OptiFddHostHash" /></GetFileHash>
+    <GetFileHash Files="@(FilesToBundle)" Algorithm="SHA256"><Output TaskParameter="Items" ItemName="_OptiFddBundleHash" /></GetFileHash>
+    <WriteLinesToFile File="$(OptiFddInputRecord)" Encoding="UTF-8" Overwrite="true" Lines="@(_OptiFddHostHash->'host|%(FullPath)|%(FileHash)')" />
+    <WriteLinesToFile File="$(OptiFddInputRecord)" Encoding="UTF-8" Overwrite="false" Lines="@(_OptiFddBundleHash->'member|%(RelativePath)|%(FullPath)|%(FileHash)')" />
+  </Target>
+</Project>
