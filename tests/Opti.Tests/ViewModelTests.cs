@@ -38,15 +38,42 @@ public sealed class ViewModelTests : IDisposable
     }
 
     internal sealed class FakeServices : IAppServices
+#if DEV
+        , IDevShareCompletionSink
+#endif
     {
-        public FakeServices(string dir, string profile, Func<int, double> frameMs, IBackendRegistry? workflowBackends = null)
+#if DEV
+        public List<(Opti.Workflow.Monitoring.MonitoringResult Result, Opti.Workflow.Monitoring.ReliabilityResult? Reliability,
+            AnalysisResult? Analysis, Opti.Workflow.Reports.BrainMonitoringReport? Brain)> DevMonitoringReceipts { get; } = new();
+        public int DevStandaloneAnalyses { get; private set; }
+        public List<(Opti.Workflow.Dev.DevUiRoute Route,Opti.Workflow.Dev.DevUiIssueCode Code,Opti.Workflow.Dev.DevUiRoute Target)> DevUiIssues { get; } = new();
+        void IDevShareCompletionSink.UiIssueObserved(Opti.Workflow.Dev.DevUiRoute route, Opti.Workflow.Dev.DevUiIssueCode code, Opti.Workflow.Dev.DevUiRoute target)
+            => DevUiIssues.Add((route,code,target));
+        void IDevShareCompletionSink.AnalysisCompleted(AnalysisResult result) => DevStandaloneAnalyses++;
+        void IDevShareCompletionSink.MeasurementCompleted(IReadOnlyList<MeasurementRun> runs) { }
+        void IDevShareCompletionSink.ActionCompleted(Opti.Fixes.Services.ApplyReport result) { }
+        public List<Opti.Workflow.Dev.DevShareResumeTasks> DevResumeReceipts { get; } = new();
+        void IDevShareCompletionSink.ActionCompleted(Opti.Fixes.Services.ApplyReport result, Opti.Workflow.Reports.AdaptiveFeedbackReport? adaptive,
+            Opti.Workflow.Dev.DevShareResumeTasks? resumeTasks) { if (resumeTasks is not null) DevResumeReceipts.Add(resumeTasks); }
+        void IDevShareCompletionSink.RollbackCompleted(Opti.Fixes.Services.RollbackReport result, Opti.Workflow.Dev.DevShareResumeTasks? resumeTasks)
+            { if (resumeTasks is not null) DevResumeReceipts.Add(resumeTasks); }
+        void IDevShareCompletionSink.ResumeTaskCompleted(Opti.Workflow.Dev.DevShareResumeTasks resumeTasks) => DevResumeReceipts.Add(resumeTasks);
+        void IDevShareCompletionSink.RollbackCompleted(Opti.Fixes.Services.RollbackReport result) { }
+        void IDevShareCompletionSink.SystemObservationCompleted(Opti.Workflow.Game.StutterResult result) { }
+        void IDevShareCompletionSink.SyntheticDemoCompleted(Opti.Workflow.Stutter.AntiStutterLabResult result) { }
+        void IDevShareCompletionSink.MonitoringCompleted(Opti.Workflow.Monitoring.MonitoringResult result,
+            Opti.Workflow.Monitoring.ReliabilityResult? reliability, AnalysisResult? analysis, Opti.Workflow.Reports.BrainMonitoringReport? brain)
+            => DevMonitoringReceipts.Add((result, reliability, analysis, brain));
+#endif
+        public FakeServices(string dir, string profile, Func<int, double> frameMs, IBackendRegistry? workflowBackends = null,
+            IResumeScheduler? scheduler = null)
         {
             Profile = TestProfiles.Load(profile);
             var reg = ProfileSeeder.CreateEmulation(Profile, out var map);
             Map = map;
             Journal = new InMemoryChangeJournal();
             Settings = new OptiSettings { MeasureRuns = 2, CheckForUpdates = false };
-            Workflow = new TuneWorkflow(Settings, new SessionStore(Path.Combine(dir, "sessions")), workflowBackends ?? reg, Journal);
+            Workflow = new TuneWorkflow(Settings, new SessionStore(Path.Combine(dir, "sessions")), workflowBackends ?? reg, Journal, scheduler: scheduler);
             Runner = new FakeRunner(frameMs);
             DataDir = dir;
             Tweaks = new Opti.Fixes.Services.TweakService(reg, Journal);
@@ -70,6 +97,20 @@ public sealed class ViewModelTests : IDisposable
         public string ResumeExePath => "Opti.exe";
         public void RestartComputer() => Restarted = true;
         public void OpenPath(string pathOrUrl) => Opened.Add(pathOrUrl);
+        public LocalReportOpenResult FullReportOpenResult { get; set; } = LocalReportOpenResult.Requested;
+        public LocalReportOpenResult RequestOpenFullReport(string path, Opti.Workflow.Reports.FullHtmlReportKind kind, string sessionId)
+        {
+            if (!Opti.Workflow.Reports.FullHtmlReportFile.CanRequestOpen(ReportsDir,kind,sessionId,path)) return LocalReportOpenResult.NotAccepted;
+            if (FullReportOpenResult == LocalReportOpenResult.Requested) Opened.Add(path);
+            return FullReportOpenResult;
+        }
+        public LocalReportOpenResult BrainSettingsOpenResult { get; set; } = LocalReportOpenResult.Requested;
+        public LocalReportOpenResult RequestOpenBrainSettings(string uri)
+        {
+            if (uri is not ("ms-settings:display" or "ms-settings:powersleep")) return LocalReportOpenResult.NotAccepted;
+            if (BrainSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add(uri);
+            return BrainSettingsOpenResult;
+        }
         public LocalReportOpenResult MonitoringReportOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public LocalReportOpenResult RequestOpenMonitoringReport(string path)
         {
@@ -93,6 +134,8 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; set; }
         public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; set; }
         public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; set; }
+        public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; set; }
+        public Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation { get; set; }
         public bool ReturnMonitoringAnalysis { get; set; }
         public TimeProvider MonitoringClock { get; set; } = TimeProvider.System;
         public Func<CancellationToken, Task<AnalysisResult?>>? MonitoringAnalysisFixture { get; set; }
@@ -236,15 +279,29 @@ public sealed class ViewModelTests : IDisposable
         await main.Home.AnalyzeCommand.ExecuteAsync(null);
         main.Analysis.SkipToStrategyCommand.Execute(null);
         var hags = main.Strategy.AbFixes.Single(f => f.Id == FixIds.HagsAb);
-        svc.ConfirmAnswer = true;
+        svc.Confirm = (_, message) =>
+        {
+            Assert.Contains("отдельный тест", message);
+            Assert.Contains("Применить вариант B", message);
+            Assert.Contains("Встроенная 3D-сцена не измеряет FPS вашей игры", message);
+            Assert.Contains("После", message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("перезагрузки", message);
+            return Task.FromResult(true);
+        };
         await main.Strategy.StartAbCommand.ExecuteAsync(hags);
         var a = Assert.IsType<MeasureViewModel>(main.CurrentPage);
         Assert.Equal(MeasurePhase.AbA, a.Phase);
+        Assert.Contains("не FPS игры", a.LiveFramesHeading);
+        a.SelectedMode = a.Modes.First(m => m.Mode == MeasureMode.Game);
+        Assert.Equal("Кадры выбранной игры", a.LiveFramesHeading);
         a.SelectedMode = a.Modes.First(m => m.Mode == MeasureMode.Synthetic);
+        Assert.Contains("не FPS игры", a.LiveFramesHeading);
         await a.StartCommand.ExecuteAsync(null);
         await a.FinishCommand.ExecuteAsync(null);
         var applied = Assert.IsType<ApplyViewModel>(main.CurrentPage);
         Assert.True(applied.RebootRequired);
+        Assert.Contains("но ещё не подтверждён", applied.NextText);
+        Assert.Contains("Оценки эффекта пока нет", applied.NextText);
         Assert.Equal("2", svc.Map[ChangeType.Registry].Read(Targets.Reg(Opti.Fixes.Catalog.HagsAbFix.Key, "HwSchMode")).Value);
 
         applied.ContinueCommand.Execute(null);

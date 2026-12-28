@@ -2,6 +2,7 @@ using Opti.Analysis;
 using Opti.Core.Fixes;
 using Opti.Workflow;
 using Opti.Workflow.Measuring;
+using Opti.Workflow.Reports;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -32,6 +33,8 @@ public interface IAppServices
     void OpenPath(string pathOrUrl);
     // Only the explicit monitoring HTML action uses this narrow contract. Never fall back to OpenPath.
     LocalReportOpenResult RequestOpenMonitoringReport(string path) => LocalReportOpenResult.Unavailable;
+    LocalReportOpenResult RequestOpenFullReport(string path, FullHtmlReportKind kind, string sessionId) => LocalReportOpenResult.Unavailable;
+    LocalReportOpenResult RequestOpenBrainSettings(string uri) => LocalReportOpenResult.Unavailable;
     /// <summary>Показать файл в Проводнике (выделенным).</summary>
     void RevealFile(string path) => OpenPath(Path.GetDirectoryName(path) ?? path);
     Task<bool> ConfirmAsync(string title, string message);
@@ -49,6 +52,8 @@ public interface IAppServices
     /// <summary>Пассивная проверка, без ETW или изменения настроек Windows.</summary>
     Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring => null;
     Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
+    Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation => null;
+    Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation => null;
     // Used only to evaluate the age/continuity of a local review, not to collect evidence.
     TimeProvider MonitoringClock => TimeProvider.System;
     Opti.Core.Stutter.IStallProbe? StallProbe => null;

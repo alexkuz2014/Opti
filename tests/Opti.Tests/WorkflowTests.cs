@@ -136,7 +136,15 @@ public sealed class WorkflowTests : IDisposable
         var (wf, map, _, _, s) = Create("desktop-rtx", UserGoal.MaxFps);
         var before = map[ChangeType.Registry].Snapshot();
         wf.RecordBefore(s, Runs(7.0, 8, 1));
-        wf.Apply(s, new IFix[] { new GameModeOnFix(), new MpoResetFix() });
+        var report = wf.Apply(s, new IFix[] { new GameModeOnFix(), new MpoResetFix() });
+        Assert.True(report.RebootRequired);
+        // Same fake backend/restart evidence as FullScenario_RebootContinuation:
+        // the compared state must have been checked after the required reboot.
+        s.AppliedAt = RebootHelper.LastBootTime.AddMinutes(-5);
+        var verification = wf.ResumeIfRebooted(s);
+        Assert.NotNull(verification);
+        Assert.True(verification.Healthy);
+        Assert.True(verification.Verified > 0);
         wf.RecordAfter(s, Runs(8.5, 25, 50));
         var cmp = wf.Compare(s);
         Assert.Equal(Recommendation.SuggestRollback, cmp.Recommendation);

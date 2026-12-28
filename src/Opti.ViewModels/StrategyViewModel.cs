@@ -320,12 +320,19 @@ public sealed partial class StrategyViewModel : PageViewModel
             s.AutoMode = false;
             var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
             var adaptiveApproval = Main.QuickMonitor.CaptureAdaptiveApproval(s, fixes);
+#if DEV
+            var resumeCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
+#endif
             var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
+#if DEV
+            var resumeTasks = resumeCapture.Complete(ReferenceEquals(Main.Session, s) ? s : null);
+#endif
             Main.QuickMonitor.CaptureReviewedApply(s, report);
             await Main.QuickMonitor.CompleteAdaptiveRecheckAsync(s, adaptiveApproval, report);
 #if DEV
             DevCompletion.Action(Main.Services, report,
-                Opti.Workflow.Reports.AdaptiveFeedbackReport.Capture(Main.QuickMonitor.AdaptiveRecheckForCurrentOwner()));
+                Opti.Workflow.Reports.AdaptiveFeedbackReport.Capture(Main.QuickMonitor.AdaptiveRecheckForCurrentOwner()),
+                ReferenceEquals(Main.Session,s) ? resumeTasks : null);
 #endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);
@@ -344,8 +351,9 @@ public sealed partial class StrategyViewModel : PageViewModel
         var s = _session!;
         try
         {
-            var message = $"«{item.Title}»\n\nСначала Opti измерит текущий вариант A. Переход к B изменит только эту настройку." +
-                          (item.RequiresReboot ? " Для варианта B понадобится перезагрузка." : "") +
+            var message = $"«{item.Title}»\n\nЭто отдельный тест, не основная проверка Opti. Сначала измерим вариант A. Только после команды «Применить вариант B» изменится эта настройка." +
+                          (item.RequiresReboot ? " До перезагрузки результат B не подтверждён. Второй замер выполняется после неё." : "") +
+                          "\n\nВстроенная 3D-сцена не измеряет FPS вашей игры. Если преимущество B не подтверждено, Opti попытается вернуть A." +
                           "\n\nОтмеченные в основном списке исправления сейчас не применяются.";
             if (!await ConfirmAsync("Начать отдельную A/B-проверку?", message) || !ReferenceEquals(s, _session) || !CanStartAb(item)) return;
             Main.Services.Workflow.StartAb(s, item.Id);

@@ -16,7 +16,7 @@ public sealed class GameReservePolicyTests
             GameReserveRole.AudioPlayback, GameReserveRole.ObsCapture, GameReserveRole.OtherActive];
 
     private static GameReserveAppApproval App(int slot, GameReserveRole role) => new(slot,
-        new ReplayProcessIdentity(710100 + slot, 810100 + slot), role, true, true, true, Now.AddSeconds(-5), new(1, 2, 2), 5);
+        new ReplayProcessIdentity(710100 + slot, 810100 + slot), role, true, true, true, Now.AddSeconds(-5), new(1, 4, 4), 5);
 
     private static GameReserveInput Fixture(IReadOnlyList<GameReserveAppApproval> apps, double cpu = 92, double ram = 91,
         double commit = 75, double pages = 0, double readOperations = 0, double? readLatency = null,
@@ -115,13 +115,49 @@ public sealed class GameReservePolicyTests
         Assert.Equal(GameReserveMechanism.CooperativeExecutionEcoQos, candidate.Mechanism);
         Assert.Equal(12, candidate.Evidence.CpuOverlapFirst);
         Assert.Equal(12, candidate.Evidence.CpuOverlapSecond);
-        Assert.Equal(new GameReservePowerState(1, 2, 2), candidate.Original.Power);
-        Assert.Equal(new GameReservePowerState(1, 3, 3), candidate.Proposed.Power);
+        Assert.Equal(new GameReservePowerState(1, 4, 4), candidate.Original.Power);
+        Assert.Equal(new GameReservePowerState(1, 5, 5), candidate.Proposed.Power);
         Assert.Equal(60, candidate.MaximumTrialSeconds);
         Assert.True(candidate.RequiresNewExplicitConsent);
         Assert.True(candidate.RequiresDurableIntentAndVerifiedRestoration);
         Assert.Contains(result.Rejected, r => r.Slot == 8 && r.Reason == GameReserveRefusal.NotSelected);
         Assert.DoesNotContain("ControlMask", JsonSerializer.Serialize(result));
+        NoActivation(result);
+    }
+
+    [Theory]
+    [InlineData(0u, 0u, 1u, 1u)]
+    [InlineData(1u, 0u, 1u, 1u)]
+    [InlineData(4u, 0u, 5u, 1u)]
+    [InlineData(4u, 4u, 5u, 5u)]
+    [InlineData(5u, 4u, 5u, 5u)]
+    public void PublicPowerMaskPreservesOnlyExactKnownTimerPolicy(uint control, uint state, uint proposedControl, uint proposedState)
+    {
+        var original = new GameReservePowerState(1, control, state);
+        var app = App(1, GameReserveRole.OptionalBackground) with { OriginalPower = original };
+        var result = GameReservePolicy.Evaluate(Fixture([app]));
+        var candidate = Assert.IsType<GameReserveCandidate>(result.Candidate);
+        Assert.Equal(original, candidate.Original.Power);
+        Assert.Equal(new GameReservePowerState(1, proposedControl, proposedState), candidate.Proposed.Power);
+        NoActivation(result);
+    }
+
+    [Theory]
+    [InlineData(1u, 2u, 0u)]
+    [InlineData(1u, 2u, 2u)]
+    [InlineData(1u, 3u, 2u)]
+    [InlineData(1u, 6u, 4u)]
+    [InlineData(1u, 7u, 5u)]
+    [InlineData(1u, 8u, 0u)]
+    [InlineData(1u, 5u, 2u)]
+    [InlineData(1u, 4u, 1u)]
+    [InlineData(2u, 0u, 0u)]
+    public void UnknownSdkBitsVersionOrStateOutsideControlRefuseBudgetReview(uint version, uint control, uint state)
+    {
+        var app = App(1, GameReserveRole.OptionalBackground) with { OriginalPower = new(version, control, state) };
+        var result = GameReservePolicy.Evaluate(Fixture([app]));
+        Assert.Null(result.Candidate);
+        Assert.Equal(GameReserveRefusal.OriginalSettingUnconfirmed, Assert.Single(result.Rejected).Reason);
         NoActivation(result);
     }
 
@@ -251,7 +287,7 @@ public sealed class GameReservePolicyTests
 
     private static GameReserveLeaseIntent Lease() => new(Guid.Parse("90123456-0000-0000-0000-000000000003"), Session, Boot,
         App(1, GameReserveRole.OptionalBackground).Identity, GameReserveMechanism.CooperativeExecutionEcoQos,
-        new(Power: new(1, 2, 2)), new(Power: new(1, 3, 3)), Now.AddSeconds(-30), Now.AddSeconds(30), true, true);
+        new(Power: new(1, 4, 4)), new(Power: new(1, 5, 5)), Now.AddSeconds(-30), Now.AddSeconds(30), true, true);
 
     [Theory]
     [InlineData(GameReserveRecoveryTrigger.FocusLost)]
@@ -269,6 +305,23 @@ public sealed class GameReservePolicyTests
         Assert.Equal(GameReserveRecoveryDisposition.RestoreReviewRequired, result.Disposition);
         Assert.False(result.CanWrite);
         Assert.False(result.CanRetireJournal);
+    }
+
+    [Fact]
+    public void UnknownPublicPowerBitNeverCreatesRestorationAuthority()
+    {
+        var lease = Lease();
+        var current = new GameReserveRecoveryObservation(Boot, lease.Identity, false, true, lease.Proposed, Now);
+        var legacyInvalid = lease with { Original = new(Power: new(1, 2, 2)), Proposed = new(Power: new(1, 3, 3)) };
+        var invalidReceipt = GameReserveRecoveryPolicy.Review(legacyInvalid, current, GameReserveRecoveryTrigger.StartupRecovery);
+        Assert.Equal(GameReserveRecoveryDisposition.JournalUnconfirmed, invalidReceipt.Disposition);
+        Assert.False(invalidReceipt.CanWrite);
+        Assert.False(invalidReceipt.CanRetireJournal);
+        var invalidReadback = GameReserveRecoveryPolicy.Review(lease,
+            current with { Current = new(Power: new(1, 7, 5)) }, GameReserveRecoveryTrigger.Stop);
+        Assert.Equal(GameReserveRecoveryDisposition.AppliedStateUnconfirmed, invalidReadback.Disposition);
+        Assert.False(invalidReadback.CanWrite);
+        Assert.False(invalidReadback.CanRetireJournal);
     }
 
     [Fact]

@@ -19,6 +19,8 @@ PRIVATE_TEST_VERSION = "2.3.0-preview"
 PRIVATE_TEST_EVIDENCE_STATUS = "PRIVATE_2_3_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
 PRIVATE_TEST_VERSION_235 = "2.3.5-preview"
 PRIVATE_TEST_EVIDENCE_STATUS_235 = "PRIVATE_2_3_5_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_235_FEEDBACK = "2.3.5-preview.2"
+PRIVATE_TEST_EVIDENCE_STATUS_235_FEEDBACK = "PRIVATE_2_3_5_PREVIEW_2_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
 HOST_NAME = "Microsoft.NETCore.App.Host.win-x64"
 HOST_ARCHIVE = f"{HOST_NAME.lower()}.{HOST_VERSION}.nupkg"
 HOST_SHA = "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555"
@@ -121,7 +123,7 @@ def read_inputs(path, roots):
 def checked_version(expected_version):
     # The old CLI/default and its promotion gate remain pinned to 2.2. Only separate
     # nonpublishing version-specific entry points opt into the additional exact literals.
-    require(expected_version in (VERSION, PRIVATE_TEST_VERSION, PRIVATE_TEST_VERSION_235), "Unexpected preview version")
+    require(expected_version in (VERSION, PRIVATE_TEST_VERSION, PRIVATE_TEST_VERSION_235, PRIVATE_TEST_VERSION_235_FEEDBACK), "Unexpected preview version")
     return expected_version
 
 
@@ -129,7 +131,8 @@ def evidence_status(expected_version):
     checked_version(expected_version)
     return {VERSION:"PRIVATE_EVIDENCE_ONLY_RIGHTS_REVIEW_REQUIRED",
             PRIVATE_TEST_VERSION:PRIVATE_TEST_EVIDENCE_STATUS,
-            PRIVATE_TEST_VERSION_235:PRIVATE_TEST_EVIDENCE_STATUS_235}[expected_version]
+            PRIVATE_TEST_VERSION_235:PRIVATE_TEST_EVIDENCE_STATUS_235,
+            PRIVATE_TEST_VERSION_235_FEEDBACK:PRIVATE_TEST_EVIDENCE_STATUS_235_FEEDBACK}[expected_version]
 
 
 def framework_contract(files, deps, config, expected_version=VERSION):

@@ -85,7 +85,7 @@ def safe_tree(root, exclude=()):
 
 
 def checked_private_version(expected_version):
-    require(expected_version in (VERSION, I.PRIVATE_TEST_VERSION_235), "Unexpected private test version")
+    require(expected_version in (VERSION, I.PRIVATE_TEST_VERSION_235, I.PRIVATE_TEST_VERSION_235_FEEDBACK), "Unexpected private test version")
     return expected_version
 
 
@@ -165,7 +165,8 @@ def verify_evidence(evidence, commit, tree, expected_version=VERSION):
     host=[p for p in packages if p["purl"]==f"pkg:nuget/{I.HOST_NAME.lower()}@{I.HOST_VERSION}"]
     require(len(host)==1 and host[0]["nupkgSha256"]==I.HOST_SHA and host[0]["licenseDeclaration"]=={"type":"expression","value":"MIT"}
             and {Path(d["path"]).name.casefold() for d in host[0]["documents"]}=={"license.txt","third-party-notices.txt"}, "Official host archive/legal texts required")
-    require(set(candidate["evidenceFiles"])==legal_paths|{"fdd-inventory.json","metadata-ordinary.json","metadata-dev.json","smoke.json"}, "Unexpected evidence (no reports/logs/profile data)")
+    feedback_proof = {"workload-native-proof.json"} if expected_version == I.PRIVATE_TEST_VERSION_235_FEEDBACK else set()
+    require(set(candidate["evidenceFiles"])==legal_paths|{"fdd-inventory.json","metadata-ordinary.json","metadata-dev.json","smoke.json"}|feedback_proof, "Unexpected evidence (no reports/logs/profile data)")
     smoke=read_json(evidence/"smoke.json")
     flags={"ordinaryHiddenUiPassed","devHiddenUiPassed","desktopRuntimeVerified","devSyntheticReportPassed","ordinaryDevReportRefused"}
     require(set(smoke)==flags|{"ordinarySha256","devSha256","nativeCaptureRan"} and all(smoke[k] is True for k in flags)
@@ -229,7 +230,7 @@ def test_docs(source, expected_version=VERSION):
     for file in result.values():
         require(0<ordinary(file).st_size<=64*1024,"Invalid test note size")
         raw=file.read_bytes();N.G.text_document(raw)
-        require(expected_version.encode() in raw and b"2.2.0-preview" not in raw
+        require(re.search(rb"(?<![A-Za-z0-9.])" + re.escape(expected_version.encode()) + rb"(?![A-Za-z0-9]|\.[0-9])",raw) is not None and b"2.2.0-preview" not in raw
                 and (expected_version==VERSION or VERSION.encode() not in raw),"Wrong test-document version")
     return result
 

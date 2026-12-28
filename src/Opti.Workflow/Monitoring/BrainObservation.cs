@@ -24,9 +24,9 @@ public sealed class BrainObservationResult
 {
     internal BrainObservationResult(BrainObservationReason reason, int completedWindows, TimeSpan? elapsed,
         MonitoringResult? lastWindow, IReadOnlyList<MonitoringResult> priorWindows, bool extensionApproved,
-        DateTimeOffset? overallStartedUtc = null, DateTimeOffset? overallEndedUtc = null)
-        => (Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc) =
-           (reason, completedWindows, elapsed, lastWindow, priorWindows, extensionApproved, overallStartedUtc, overallEndedUtc);
+        DateTimeOffset? overallStartedUtc = null, DateTimeOffset? overallEndedUtc = null, BrainPressureCaptureResult? pressureCapture = null)
+        => (Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture) =
+           (reason, completedWindows, elapsed, lastWindow, priorWindows, extensionApproved, overallStartedUtc, overallEndedUtc, pressureCapture);
     public BrainObservationReason Reason { get; }
     public int CompletedWindows { get; }
     public TimeSpan? Elapsed { get; }
@@ -36,6 +36,10 @@ public sealed class BrainObservationResult
     // Exact bounds of the completed windows, including handoff gaps; not continuous valid coverage.
     public DateTimeOffset? OverallStartedUtc { get; }
     public DateTimeOffset? OverallEndedUtc { get; }
+    public BrainPressureCaptureResult? PressureCapture { get; }
+    internal BrainObservationResult WithPressureCapture(BrainPressureCaptureResult capture) =>
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, capture);
+    public BrainObservationResult DiscardPressureCapture() => WithPressureCapture(BrainPressureCaptureResult.Cancelled());
     public bool AllowsCurrentConfigurationReview => LastWindow is { Cancelled: false } &&
         (Reason is BrainObservationReason.QualifiedSystemEvidence or BrainObservationReason.NeedSelectedTarget or
             BrainObservationReason.RepeatedTrendObserved or BrainObservationReason.TrendNotRepeated ||
@@ -198,7 +202,7 @@ internal sealed class BrainObservationRunner(TimeProvider clock)
 
     internal async Task<BrainObservationResult> RunAsync(BrainObservationBudget budget,
         Func<IProgress<MonitoringProgress>?, CancellationToken, Task<MonitoringResult>> windowProvider,
-        IProgress<BrainObservationProgress>? progress, CancellationToken token)
+        IProgress<BrainObservationProgress>? progress, CancellationToken token, Action<MonitoringResult>? acceptedWindow = null)
     {
         var completed = new List<MonitoringResult>(12);
         var startUtc = clock.GetUtcNow();
@@ -267,6 +271,7 @@ internal sealed class BrainObservationRunner(TimeProvider clock)
                 return Finish(BrainObservationReason.InvalidWindow);
             last = result;
             completed.Add(result);
+            acceptedWindow?.Invoke(result);
             var plan = BrainObservationPlanner.Decide(completed, budget, clock.GetUtcNow(), Elapsed());
             if (!plan.ContinueObservation) return Finish(plan.Reason);
             next = plan.Reason;

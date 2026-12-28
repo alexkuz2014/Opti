@@ -73,7 +73,7 @@ public static class MonitoringHtmlFile
         }
     }
 
-    private static string LocalRoot(string reportsDirectory)
+    internal static string LocalRoot(string reportsDirectory)
     {
         if (!Path.IsPathFullyQualified(reportsDirectory)) throw new IOException("Local report directory required.");
         var root = Path.GetFullPath(reportsDirectory);
@@ -87,13 +87,13 @@ public static class MonitoringHtmlFile
         return root;
     }
 
-    private static void RequireOrdinaryFile(string path)
+    internal static void RequireOrdinaryFile(string path)
     {
         if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device | FileAttributes.Directory)) != 0)
             throw new IOException("Report path changed.");
     }
 
-    private static void CheckAncestors(string path, bool requireAll)
+    internal static void CheckAncestors(string path, bool requireAll)
     {
         // Inspect ancestors from root to leaf, never inspect through an already observed link.
         var parents = new Stack<DirectoryInfo>();

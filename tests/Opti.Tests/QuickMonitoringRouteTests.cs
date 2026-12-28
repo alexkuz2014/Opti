@@ -147,6 +147,35 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         Assert.Equal(0, host.KeepAwakeCalls);
     }
 
+    [Fact]
+    public async Task ReanalysisWhilePassiveObservationIsRunningKeepsCurrentReportAndExplainsWait()
+    {
+        var (main, host, monitor, _) = Context();
+        var owner = new TuneSession { Profile = host.Profile };
+        main.Session = owner;
+        var work = main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        try
+        {
+            await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            main.NavigateToCommand.Execute(main.Nav[1]);
+            Assert.Same(main.Analysis, main.CurrentPage);
+            Assert.True(main.Analysis.ReanalyzeCommand.CanExecute(null));
+            await main.Analysis.ReanalyzeCommand.ExecuteAsync(null);
+            Assert.Same(main.Analysis, main.CurrentPage);
+            Assert.Same(owner, main.Session);
+            Assert.Contains("Сначала завершите текущую проверку", main.Toast);
+            Assert.True(main.QuickMonitor.IsRunning);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        }
+        finally
+        {
+            main.QuickMonitor.StopCommand.Execute(null);
+            monitor.Release.TrySetResult();
+            await work.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Theory]
     [InlineData(20)] [InlineData(30)] [InlineData(60)]
     public async Task BackgroundExplicitChoice_StopReturnsPartial_NoExtraJournalRead(int minutes)

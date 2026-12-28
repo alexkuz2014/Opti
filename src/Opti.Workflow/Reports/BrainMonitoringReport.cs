@@ -16,9 +16,10 @@ public sealed class BrainMonitoringReport
     private readonly ReliabilityResult? _exactFinalReliability;
     private BrainMonitoringReport(MonitoringResult final, ReliabilityResult? reliability, ReceiptQuality quality,
         BrainObservationReason? reason, bool? extensionApproved, int? completedWindows, int? budgetSeconds,
-        double? elapsedSeconds, DateTimeOffset? start, DateTimeOffset? finalStart, DateTimeOffset? end, RetainedEventSummary? events)
+        double? elapsedSeconds, DateTimeOffset? start, DateTimeOffset? finalStart, DateTimeOffset? end, RetainedEventSummary? events, BrainWorkloadResourceReport? workloadResources = null, BrainGpuResourceReport? gpuResources = null)
     {
         (_exactFinal, _exactFinalReliability) = (final, reliability);
+        (WorkloadResources, GpuResources) = (workloadResources, gpuResources);
         (Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds, ElapsedSeconds, OverallStartedUtc,
             FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents) =
             (quality, reason, extensionApproved, completedWindows, budgetSeconds, elapsedSeconds, start, finalStart, end, events);
@@ -34,13 +35,34 @@ public sealed class BrainMonitoringReport
     public DateTimeOffset? FinalWindowStartedUtc { get; }
     public DateTimeOffset? OverallEndedUtc { get; }
     public RetainedEventSummary? RetainedEvents { get; }
+    public BrainWorkloadResourceReport? WorkloadResources { get; }
+    public BrainGpuResourceReport? GpuResources { get; }
+
+    /// <summary>Same exact historical final-window receipt; never replaces its duration or event scope.</summary>
+    public BrainMonitoringReport WithWorkloadResources(BrainWorkloadResourceReport workload)
+    {
+        if (Quality != ReceiptQuality.CompletedWindowBounds || WorkloadResources is not null || !workload.Matches(_exactFinal)) return this;
+        return new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
+            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, workload, GpuResources);
+    }
+    public BrainMonitoringReport WithGpuResources(BrainGpuResourceReport gpu)
+    {
+        if (Quality != ReceiptQuality.CompletedWindowBounds || GpuResources is not null || !gpu.Matches(_exactFinal)) return this;
+        return new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
+            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, gpu);
+    }
+    public BrainMonitoringReport DiscardPressureResources() =>
+        WorkloadResources?.Scope != BrainWorkloadResourceReport.ObservationScope.FollowingCoveredPressurePolls ? this :
+            new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
+                ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, gpuResources: GpuResources);
+
     // A reference binding prevents an archived receipt from being attached to a different
     // run with the same timestamps; later explicit export of the same accepted run is valid.
     internal bool Matches(MonitoringResult final, ReliabilityResult? reliability)
         => ReferenceEquals(_exactFinal, final) && ReferenceEquals(_exactFinalReliability, reliability);
 
     public static BrainMonitoringReport? Capture(BrainObservationResult? observation, BrainReliabilitySummary? whole,
-        MonitoringResult final, ReliabilityResult? finalReliability, DateTimeOffset terminalUtc)
+        MonitoringResult final, ReliabilityResult? finalReliability, DateTimeOffset terminalUtc, bool includePressureResources = true)
     {
         if (observation is null || !ReferenceEquals(observation.LastWindow, final)) return null;
         static bool SafeDate(DateTimeOffset t) => t.UtcDateTime.Year is >= 2000 and <= 2100;
@@ -93,7 +115,8 @@ public sealed class BrainMonitoringReport
             ProjectEvents(whole, observation, final, finalReliability, terminalUtc, start, end);
         return new(final, finalReliability, ReceiptQuality.CompletedWindowBounds, reason,
             observation.ExtensionApproved, count, (int)budget.MaximumDuration.TotalSeconds,
-            Math.Round(elapsed.TotalSeconds, 3), start.ToUniversalTime(), final.StartedUtc.ToUniversalTime(), end.ToUniversalTime(), events);
+            Math.Round(elapsed.TotalSeconds, 3), start.ToUniversalTime(), final.StartedUtc.ToUniversalTime(), end.ToUniversalTime(), events,
+            includePressureResources ? BrainWorkloadResourceReport.CapturePressure(observation, final, terminalUtc) : null);
     }
 
     private static RetainedEventSummary ProjectEvents(BrainReliabilitySummary? whole, BrainObservationResult observation,

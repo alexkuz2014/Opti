@@ -5,9 +5,12 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9._/-]{1,160}\z')][string]$ExpectedHeadRef,
     [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$ExpectedPrNumber,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$ExpectedBaseCommit,
-    [Parameter(Mandatory)][string]$StageRoot
+    [Parameter(Mandatory)][string]$StageRoot,
+    [switch]$FeedbackPreview,
+    [string]$PassiveBrainProofHead = ''
 )
-# Separate private 2.3.5-preview test stage. No runtime installation, release, upload, or real collection.
+# Separate private 2.3.5 test stages. No runtime installation, release, upload or user/game collection.
+# Feedback-only hosted Windows read-only test evidence is explicitly gated below.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP -or
@@ -17,7 +20,26 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 
 # The caller supplies the actual independently verified new PR number and approved exact Brain branch.
 # Never consume older preview approvals or promotion events.
 # Retention is only for this same-repository PR event and exact source, not a workflow dispatch or fork.
-if ($ExpectedHeadRef -cne 'dots/opti-2.3.5-brain-preview-20261228' -or $ExpectedBaseCommit -cmatch '\A0{40}\z' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+$allowedHeadRef = 'dots/opti-2.3.5-brain-preview-20261228'
+$allowedBaseRef = 'dots/opti-2.3.0-engineering-20261228'
+$version = '2.3.5-preview'
+$materialPath = 'build/preview-235-test-materials'
+$receiptPath = 'test-artifacts/private-test-receipt-235.json'
+$variantArgs = @()
+if ($FeedbackPreview) {
+    $allowedHeadRef = 'dots/opti-2.3.5-feedback-preview-20261228'
+    $allowedBaseRef = 'dots/opti-2.3.5-brain-preview-20261228'
+    $version = '2.3.5-preview.2'
+    $materialPath = 'build/preview-235-feedback-test-materials'
+    $receiptPath = 'test-artifacts/private-test-receipt-235-preview2.json'
+    $variantArgs = @('--feedback-preview')
+    if ($ExpectedBaseCommit -cne '50520c90f85e8dd526b8dd41e76d177a4a902d2b' -or $PassiveBrainProofHead -cne $ExpectedCommit) {
+        throw 'Feedback preview requires the immutable delivered Brain base and positive exact-head passive observation gate.'
+    }
+} elseif ($PassiveBrainProofHead -ne '') {
+    throw 'The original private preview does not accept a feedback proof parameter.'
+}
+if ($ExpectedHeadRef -cne $allowedHeadRef -or $ExpectedBaseCommit -cmatch '\A0{40}\z' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
     $env:GITHUB_REPOSITORY -ine 'alexkuz2014/Opti' -or -not $env:GITHUB_EVENT_PATH -or
     $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]{0,18}\z') {
     throw 'Private 2.3.5 test stage requires exact same-repository PR runner identity.'
@@ -25,7 +47,7 @@ if ($ExpectedHeadRef -cne 'dots/opti-2.3.5-brain-preview-20261228' -or $Expected
 $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
 $pr = $event.pull_request
 if ([string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or
-    [string]$pr.base.repo.id -cne '1449877776' -or [int]$event.number -ne $ExpectedPrNumber -or [int]$pr.number -ne $ExpectedPrNumber -or $pr.base.ref -cne 'dots/opti-2.3.0-engineering-20261228' -or $pr.base.sha -cne $ExpectedBaseCommit -or $pr.head.ref -cne $ExpectedHeadRef -or
+    [string]$pr.base.repo.id -cne '1449877776' -or [int]$event.number -ne $ExpectedPrNumber -or [int]$pr.number -ne $ExpectedPrNumber -or $pr.base.ref -cne $allowedBaseRef -or $pr.base.sha -cne $ExpectedBaseCommit -or $pr.head.ref -cne $ExpectedHeadRef -or
     $pr.head.sha -cne $ExpectedCommit -or $event.action -cnotin @('opened','reopened','synchronize','ready_for_review')) {
     throw 'Private 2.3.5 stage event head/base/ref differs from pinned input.'
 }
@@ -47,10 +69,9 @@ function VerifyCheckout([string]$Path) {
 }
 $tree = $ExpectedTree
 VerifyCheckout $repo
-$version = '2.3.5-preview'
 $sourceProps = [xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)
 $sourceVersions = @($sourceProps.SelectNodes('/Project/PropertyGroup/Version'))
-if ($sourceVersions.Count -ne 1 -or $sourceVersions[0].InnerText -cne $version) { throw 'Source must already declare the exact new 2.3.5-preview version; no relabeling.' }
+if ($sourceVersions.Count -ne 1 -or $sourceVersions[0].InnerText -cne $version) { throw "Source must already declare the exact new 2.3.5-preview variant ($version); no relabeling." }
 if ((& dotnet --version).Trim() -cne '10.0.405' -or $LASTEXITCODE -ne 0) { throw 'Unexpected .NET SDK.' }
 $runtimes = @(& dotnet --list-runtimes)
 if ($LASTEXITCODE -ne 0 -or -not ($runtimes -match '^Microsoft\.NETCore\.App 10\.0\.16 \[') -or
@@ -93,6 +114,7 @@ Checked dotnet @('nuget','verify',$hostArchive,'--all')
 Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_fdd_inventory.py')
 Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_23_private_stage.py')
 Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_235_private_stage.py')
+if ($FeedbackPreview) { Checked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_preview_235_feedback_private_stage.py') }
 $names = @{ordinary='Opti.exe'; dev='Opti.Dev.exe'}
 $hashes = @{}
 $common = @("-p:Version=$version", "-p:SourceRevisionId=$ExpectedCommit", '-p:IncludeSourceRevisionInInformationalVersion=true',
@@ -122,7 +144,7 @@ foreach ($variant in 'ordinary','dev') {
     } finally { Pop-Location }
 }
 # Prove exact package/host/member bytes and metadata *before* starting either hidden UI.
-Checked python @('-B',(Join-Path $repo 'build/preview-235-private-stage.py'),'prepare','--root',$stage,'--nuget-cache',$env:NUGET_PACKAGES,'--sdk-root',$sdkRoot,'--commit',$ExpectedCommit,'--tree',$tree,'--ci-run',$env:GITHUB_RUN_ID,'--ci-attempt',$env:GITHUB_RUN_ATTEMPT,'--expected-pr-number',([string]$ExpectedPrNumber),'--expected-head-ref',$ExpectedHeadRef,'--expected-base-commit',$ExpectedBaseCommit)
+Checked python (@('-B',(Join-Path $repo 'build/preview-235-private-stage.py'),'prepare','--root',$stage,'--nuget-cache',$env:NUGET_PACKAGES,'--sdk-root',$sdkRoot,'--commit',$ExpectedCommit,'--tree',$tree,'--ci-run',$env:GITHUB_RUN_ID,'--ci-attempt',$env:GITHUB_RUN_ATTEMPT,'--expected-pr-number',([string]$ExpectedPrNumber),'--expected-head-ref',$ExpectedHeadRef,'--expected-base-commit',$ExpectedBaseCommit) + $variantArgs)
 $inspectorOut = Join-Path $stage 'metadata-inspector'
 Checked dotnet @('build','build/preview-metadata/PreviewMetadata.csproj','-c','Release','--nologo','-m:1','-o',$inspectorOut)
 $evidence = Join-Path $stage 'evidence'
@@ -166,20 +188,59 @@ foreach ($variant in 'ordinary','dev') {
     $wanted = if ($variant -eq 'dev') { @($names[$variant], 'Opti.Dev-report', 'Opti.Dev-report/report-01.json') } else { @($names[$variant]) }
     if (@(Compare-Object $all $wanted).Count -ne 0) { throw 'Unexpected FDD report smoke files.' }
     if ($variant -eq 'dev') {
-        Checked python @('-B',(Join-Path $repo 'build/preview-235-private-stage.py'),'verify-dev-report','--report',(Join-Path $dir 'Opti.Dev-report/report-01.json'),'--commit',$ExpectedCommit)
+        Checked python (@('-B',(Join-Path $repo 'build/preview-235-private-stage.py'),'verify-dev-report','--report',(Join-Path $dir 'Opti.Dev-report/report-01.json'),'--commit',$ExpectedCommit) + $variantArgs)
     }
 }
 [ordered]@{
     ordinarySha256=$hashes.ordinary; devSha256=$hashes.dev; ordinaryHiddenUiPassed=$true; devHiddenUiPassed=$true;
     desktopRuntimeVerified=$true; devSyntheticReportPassed=$true; ordinaryDevReportRefused=$true; nativeCaptureRan=$false
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'smoke.json') -Encoding utf8
+if ($FeedbackPreview) {
+    # Exact same-head, isolated, read-only native counter proof. The pass cannot be a silent opt-out.
+    # Keep console/TRX local to the runner; retain only fixed marker dispositions and immutable source/CI identity.
+    $nativeProofDir = Join-Path $stage 'workload-native-test'
+    [IO.Directory]::CreateDirectory($nativeProofDir) | Out-Null
+    $env:OPTI_DATA_DIR = Join-Path $stage 'profiles/workload-native-test'
+    [IO.Directory]::CreateDirectory($env:OPTI_DATA_DIR) | Out-Null
+    $nativeLog = Join-Path $nativeProofDir 'console.log'
+    $filter = 'Opti.Tests.WorkloadResourceEvidenceTests.WindowsOptInReadOnlySmoke'
+    $env:OPTI_WORKLOAD_RESOURCE_WINDOWS_SMOKE = '1'
+    try {
+        dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo '-p:DevBuild=false' --filter "FullyQualifiedName=$filter" --results-directory $nativeProofDir --logger 'trx;LogFileName=workload.trx' --logger 'console;verbosity=detailed' | Tee-Object -FilePath $nativeLog
+        if ($LASTEXITCODE -ne 0) { throw 'Actual native workload read-only test failed.' }
+    } finally { Remove-Item Env:OPTI_WORKLOAD_RESOURCE_WINDOWS_SMOKE -ErrorAction SilentlyContinue }
+    $trx = [xml](Get-Content -LiteralPath (Join-Path $nativeProofDir 'workload.trx') -Raw)
+    $rows = @($trx.SelectNodes('//*[local-name()="UnitTestResult"]'))
+    if ($rows.Count -ne 1 -or $rows[0].GetAttribute('testName') -cne $filter -or $rows[0].GetAttribute('outcome') -cne 'Passed') {
+        throw 'Missing exact passed workload TRX test.'
+    }
+    function MarkerCount([string]$Marker) {
+        return @(Select-String -LiteralPath $nativeLog -CaseSensitive -Pattern ('^\s*' + [regex]::Escape($Marker) + '\s*$')).Count
+    }
+    $own = MarkerCount 'OPTI_WORKLOAD_RESOURCE_NATIVE_SELF_READ_POSITIVE'
+    $cohort = MarkerCount 'OPTI_WORKLOAD_RESOURCE_NATIVE_COHORT_ACCEPTED'
+    $resident = MarkerCount 'OPTI_WORKLOAD_RESOURCE_NATIVE_PRIVATE_RESIDENT_AVAILABLE'
+    $unknownResident = MarkerCount 'OPTI_WORKLOAD_RESOURCE_NATIVE_PRIVATE_RESIDENT_NOT_CONFIRMED'
+    if ($own -ne 1 -or $cohort -ne 1 -or ($resident + $unknownResident) -ne 1) {
+        throw 'Positive own-read and production cohort receipt (with explicit EX2 coverage) is required; skipped/unavailable/duplicated markers are not accepted.'
+    }
+    $coverage = if ($resident -eq 1) { 'available-on-own-process' } else { 'not-confirmed' }
+    [ordered]@{
+        schema='opti.windows.readonly-workload-proof.v1'
+        source=[ordered]@{commit=$ExpectedCommit; tree=$ExpectedTree; version=$version; sdk='10.0.405'}
+        ci=[ordered]@{runId=$env:GITHUB_RUN_ID; runAttempt=$env:GITHUB_RUN_ATTEMPT; repositoryId='1449877776';
+            prNumber=$ExpectedPrNumber; headRef=$ExpectedHeadRef; baseRef=$allowedBaseRef; baseSha=$ExpectedBaseCommit}
+        passiveBrainPositive=$true; ownProcessCountersPositive=$true; productionCohortAccepted=$true; privateResidentCoverage=$coverage
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'workload-native-proof.json') -Encoding utf8
+    VerifyCheckout $repo
+}
 VerifyCheckout $repo
 # Only these verified binary/notice bytes and static evidence enter the distinct private test artifact.
 # No synthetic report/profile, raw publish directory, old approval manifest or public release receipt is retained.
-Checked python @('-B',(Join-Path $repo 'build/preview-235-private-stage.py'),'finalize-and-pack','--root',$stage,
-    '--notice-source',(Join-Path $repo 'build/fdd-notice-materials'),'--material-source',(Join-Path $repo 'build/preview-235-test-materials'),
+Checked python (@('-B',(Join-Path $repo 'build/preview-235-private-stage.py'),'finalize-and-pack','--root',$stage,
+    '--notice-source',(Join-Path $repo 'build/fdd-notice-materials'),'--material-source',(Join-Path $repo $materialPath),
     '--commit',$ExpectedCommit,'--tree',$ExpectedTree,'--ci-run',$env:GITHUB_RUN_ID,'--ci-attempt',$env:GITHUB_RUN_ATTEMPT,
-    '--expected-pr-number',([string]$ExpectedPrNumber),'--expected-head-ref',$ExpectedHeadRef,'--expected-base-commit',$ExpectedBaseCommit)
+    '--expected-pr-number',([string]$ExpectedPrNumber),'--expected-head-ref',$ExpectedHeadRef,'--expected-base-commit',$ExpectedBaseCommit) + $variantArgs)
 VerifyCheckout $repo
-$manifest = (Get-FileHash -LiteralPath (Join-Path $stage 'test-artifacts/private-test-receipt-235.json') -Algorithm SHA256).Hash.ToLowerInvariant()
-Write-Output "Private 2.3.5 FDD test-only receipt SHA-256: $manifest. No release or distribution approval. Retain only test-artifacts/ after explicit CI authorization."
+$manifest = (Get-FileHash -LiteralPath (Join-Path $stage $receiptPath) -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Output "Private $version FDD test-only receipt SHA-256: $manifest. No release or distribution approval. Retain only test-artifacts/ after explicit CI authorization."

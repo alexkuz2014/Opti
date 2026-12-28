@@ -129,16 +129,12 @@ public sealed partial class TuneWorkflow
         if (report.ReadbackEvidenceWarning is { } evidenceWarning) s.Notes.Add(evidenceWarning);
         s.RebootRequired = report.RebootRequired;
         s.Stage = report.RebootRequired ? SessionStage.AwaitingReboot : SessionStage.Applied;
-        if (report.RebootRequired && _scheduler is not null && resumeExe is not null)
-        {
-            try { _scheduler.ScheduleOnLogon(resumeExe, resumeArgs); }
-            catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message + ". После перезагрузки запустите Opti вручную."); }
-        }
         if (guardedBatch)
         {
             s.AutomaticApplyPending = false;
             s.AutoMode = automatic && !report.RequiresAutomaticReview;
         }
+        if (report.RebootRequired) PrepareResumeReceipt(s, resumeExe);
         bool published = false;
         try { Store.Save(s); published = true; }
         catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
@@ -157,6 +153,7 @@ public sealed partial class TuneWorkflow
                 s.AutomaticApplyPending = true;
             }
         }
+        if (report.RebootRequired) ScheduleDurableResume(s, resumeExe, resumeArgs);
         return report;
     }
 
@@ -197,12 +194,66 @@ public sealed partial class TuneWorkflow
         if (s.RebootRequired) return;
         s.RebootRequired = true;
         s.Stage = SessionStage.AwaitingReboot;
-        if (_scheduler is not null && resumeExe is not null)
-        {
-            try { _scheduler.ScheduleOnLogon(resumeExe, "resume"); }
-            catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message + ". После перезагрузки запустите Opti вручную."); }
-        }
+        PrepareResumeReceipt(s, resumeExe);
         Store.Save(s);
+        ScheduleDurableResume(s, resumeExe, "resume");
+    }
+
+    // Before creating a possible next-logon action, prove that the exact pending state is
+    // already durable. A later receipt write failure cannot erase this initial pending state.
+    private void PrepareResumeReceipt(TuneSession s, string? exe)
+    {
+        s.ResumeTaskCleanupReceipt = null;
+        // A crash between this saved receipt and registration leaves an unknown attempt, not a proven task.
+        s.ResumeTaskScheduleReceipt = new(ResumeTaskOperation.Schedule,
+            _scheduler is null || exe is null ? ResumeTaskOutcome.NotRequested : ResumeTaskOutcome.Unknown, ResumeTaskPhase.Input);
+    }
+
+    private void ScheduleDurableResume(TuneSession s, string? exe, string args)
+    {
+        if (_scheduler is null || exe is null) return;
+        try
+        {
+            ValidateResumeOwner(s, ResumeTaskOperation.Schedule);
+            _scheduler.ScheduleOnLogon(exe, args);
+            s.ResumeTaskScheduleReceipt = (_scheduler as IResumeSchedulerReceipts)?.LastReceipt;
+        }
+        catch (Exception ex)
+        {
+            s.ResumeTaskScheduleReceipt = ex is ResumeSchedulerException typed ? typed.Receipt :
+                new(ResumeTaskOperation.Schedule, ResumeTaskOutcome.Unknown, ResumeTaskPhase.Register);
+            s.Notes.Add("Не удалось создать или подтвердить задачу продолжения. " +
+                (ex is ResumeSchedulerException ? ex.Message : "Итог планировщика неизвестен.") +
+                " После перезагрузки запустите Opti вручную.");
+        }
+        try { Store.Save(s); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            InvalidDataException or System.Security.SecurityException or System.Text.Json.JsonException)
+        {
+            // The pending state was published first. No additional application/registration/overwrite.
+            s.Notes.Add("Не удалось сохранить подтверждение планировщика. Состояние продолжения проверьте в «Истории».");
+        }
+    }
+
+    private void ValidateResumeOwner(TuneSession s, ResumeTaskOperation operation)
+    {
+        try
+        {
+            Store.AssertCanApply(s);
+            var saved = Store.Load(s.Id);
+            var pendingAb = s.AbTests.Where(a => a.Phase == AbPhase.AwaitRebootB).Select(a => a.FixId).ToArray();
+            if (saved is not null && saved.CreatedAt == s.CreatedAt && s.AppliedAt is not null &&
+                saved.AppliedAt == s.AppliedAt && saved.Stage == s.Stage && saved.RebootRequired == s.RebootRequired &&
+                saved.AbTests.Where(a => a.Phase == AbPhase.AwaitRebootB).Select(a => a.FixId).SequenceEqual(pendingAb) &&
+                (s.Stage == SessionStage.AwaitingReboot && pendingAb.Length == 0 || pendingAb.Length == 1 && s.Stage != SessionStage.AwaitingReboot))
+            {
+                Store.AssertCanApply(s);
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            InvalidDataException or System.Security.SecurityException or System.Text.Json.JsonException) { }
+        throw new ResumeSchedulerException(new(operation, ResumeTaskOutcome.PendingStateMismatch, ResumeTaskPhase.Input));
     }
 
     private const string ResumeCleanupWarning = "Не удалось подтвердить отмену задачи продолжения.";
@@ -213,11 +264,19 @@ public sealed partial class TuneWorkflow
 
     private void TryCancelResume(TuneSession s)
     {
-        try { _scheduler?.Cancel(); }
+        try
+        {
+            if (_scheduler is IResumeSchedulerReceipts) ValidateResumeOwner(s, ResumeTaskOperation.Cancel);
+            _scheduler?.Cancel();
+            s.ResumeTaskCleanupReceipt = (_scheduler as IResumeSchedulerReceipts)?.LastReceipt;
+        }
         catch (Exception ex)
         {
             // Ошибка планировщика не говорит о состоянии применённых настроек.
-            s.Notes.Add(ResumeCleanupWarning + " При следующем входе Opti может запуститься снова. " + ex.Message);
+            s.ResumeTaskCleanupReceipt = ex is ResumeSchedulerException typed ? typed.Receipt :
+                new(ResumeTaskOperation.Cancel, ResumeTaskOutcome.Unknown, ResumeTaskPhase.Delete);
+            s.Notes.Add(ResumeCleanupWarning + " При следующем входе Opti может запуститься снова. " +
+                (ex is ResumeSchedulerException ? ex.Message : "Итог планировщика неизвестен."));
         }
     }
 
@@ -248,8 +307,13 @@ public sealed partial class TuneWorkflow
 
     private static string? ValidationWarning(TuneSession s) => s.PostReboot switch
     {
+        _ when s.Stage == SessionStage.AwaitingReboot || s.RebootRequired && s.PostReboot is null
+            => "Проверка после перезагрузки не завершена. Замеры показаны только для справки.",
         { SuggestRollback: true } => "После изменений были сбои системы. Рекомендуется откат.",
         { NotApplied.Count: > 0 } or { ReadErrors.Count: > 0 } => "После перезагрузки не удалось подтвердить все изменения.",
+        { Verified: <= 0 } => "После перезагрузки нет подтверждённых изменений. Замеры показаны только для справки.",
+        { } check when check.CheckedAt < s.AppliedAt
+            => "Проверка предшествует применению изменений. Эффект не подтверждён.",
         _ when s.FailedFixes.Count > 0 => "Не все исправления применены и подтверждены. По этим замерам нельзя оценить эффект всего набора.",
         // Ручной план мог целиком оказаться уже выполненным. Без сведений о выборе
         // нельзя делать такой вывод, а у «Максимума» есть отдельные шаги вне AppliedFixIds.
@@ -544,12 +608,9 @@ public sealed partial class TuneWorkflow
         }
         s.AppliedAt = DateTimeOffset.Now;
         ab.Phase = report.RebootRequired ? AbPhase.AwaitRebootB : AbPhase.MeasureB;
-        if (report.RebootRequired && _scheduler is not null && resumeExe is not null)
-        {
-            try { _scheduler.ScheduleOnLogon(resumeExe, "resume"); }
-            catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message); }
-        }
+        if (report.RebootRequired) PrepareResumeReceipt(s, resumeExe);
         Store.Save(s);
+        if (report.RebootRequired) ScheduleDurableResume(s, resumeExe, "resume");
         return report;
     }
 

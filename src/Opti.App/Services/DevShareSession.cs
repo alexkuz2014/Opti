@@ -26,6 +26,7 @@ internal sealed class DevShareSession
     private readonly List<string> _savedNames = new();
     private string? _lastSavedName;
     private bool _runtimeFailureRecorded;
+    private readonly DevUiIssueLedger _uiIssues = new();
 
     private DevShareSession(string? executablePath)
     {
@@ -60,6 +61,14 @@ internal sealed class DevShareSession
         Publish(DevShareStage.RuntimeFailed);
     }
 
+    // Only the first four distinct UI errors/blocks may create an additional standalone snapshot.
+    // Later ordinary completion snapshots include the cumulative bounded receipt; no click history, exit writer or retry loop.
+    public void UiIssueObserved(DevUiRoute route, DevUiIssueCode code, DevUiRoute target)
+    {
+        if (_build.DevBuild != true) return;
+        if (_uiIssues.Record(route, code, target)) Publish(DevShareStage.UiIssueObserved, includeContext: false);
+    }
+
     public void AnalysisCompleted(AnalysisResult result)
     {
         AcceptAnalysisContext(result);
@@ -84,16 +93,24 @@ internal sealed class DevShareSession
         Publish(DevShareStage.MeasurementCompleted);
     }
 
-    public void ActionCompleted(ApplyReport result, AdaptiveFeedbackReport? adaptive = null)
+    public void ActionCompleted(ApplyReport result, AdaptiveFeedbackReport? adaptive = null, DevShareResumeTasks? resumeTasks = null)
     {
         _apply = result;
-        Publish(DevShareStage.ActionCompleted, adaptive: adaptive);
+        Publish(DevShareStage.ActionCompleted, adaptive: adaptive, resumeTasks: resumeTasks);
     }
 
-    public void RollbackCompleted(RollbackReport result)
+    public void RollbackCompleted(RollbackReport result, DevShareResumeTasks? resumeTasks = null)
     {
         _rollback = result;
-        Publish(DevShareStage.RollbackCompleted);
+        Publish(DevShareStage.RollbackCompleted, resumeTasks: resumeTasks);
+    }
+
+    // Actual standalone reboot-resume operation has no ordinary action report. Only a new
+    // operation-owned cleanup receipt supplied by the existing terminal route reaches here.
+    public void ResumeTaskCompleted(DevShareResumeTasks resumeTasks)
+    {
+        if (_build.DevBuild == true && resumeTasks.Cleanup is not null)
+            Publish(DevShareStage.ResumeTaskCompleted, includeContext: false, resumeTasks: resumeTasks);
     }
 
     public void SystemObservationCompleted(StutterResult result)
@@ -120,7 +137,7 @@ internal sealed class DevShareSession
     }
 
     private void Publish(DevShareStage stage, MonitoringResult? monitoring = null, ReliabilityResult? reliability = null,
-        bool includeContext = true, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null)
+        bool includeContext = true, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null, DevShareResumeTasks? resumeTasks = null)
     {
         Saved = false;
         PreviewText = null;
@@ -131,7 +148,7 @@ internal sealed class DevShareSession
                 includeContext ? _collectedAt : null, stage: stage, measurements: includeContext ? _measurements : null,
                 applyReport: includeContext ? _apply : null, rollbackReport: includeContext ? _rollback : null,
                 demo: includeContext ? _demo : null, observation: includeContext ? _observation : null,
-                monitoring: monitoring, reliability: reliability, adaptive: adaptive, brain: brain);
+                monitoring: monitoring, reliability: reliability, adaptive: adaptive, brain: brain, uiIssues: _uiIssues.Snapshot(), resumeTasks: resumeTasks);
             var prepared = DevShareReportFile.Prepare(report);
             if (prepared.IsReady) PreviewText = prepared.PreviewText;
             var result = prepared.SavePortableSnapshot(_executablePath);

@@ -66,6 +66,18 @@ public sealed class CompareExportTests : IDisposable
     }
 
     [Fact]
+    public void BlockedFullReportDirectoryShowsReasonRatherThanThrowingOrOpeningNothing()
+    {
+        var vm = CompareViewModel.ForSession(_main, Session());
+        _main.Navigate(vm);
+        File.WriteAllText(_services.ReportsDir, "occupied synthetic fixture");
+        vm.ExportHtmlCommand.Execute(null);
+        Assert.Contains("Не удалось сохранить полный HTML", _main.Toast);
+        Assert.Empty(_services.Opened);
+        Assert.Equal("occupied synthetic fixture", File.ReadAllText(_services.ReportsDir));
+    }
+
+    [Fact]
     public async Task RepeatedSavesKeepEarlierCopiesFullReportAndRawCsvSeparate()
     {
         var session = Session();
@@ -141,4 +153,18 @@ public sealed class CompareExportTests : IDisposable
         Assert.Equal("occupied", File.ReadAllText(_services.ReportsDir));
         Assert.Single(Directory.GetFiles(_dir.FullName, "*.html", SearchOption.AllDirectories));
     }
+    [Fact]
+    public void FullReportShellRefusalKeepsVerifiedFileAndReportsActualFailure()
+    {
+        var session = Session();
+        var vm = CompareViewModel.ForSession(_main, session);
+        _main.Navigate(vm);
+        _services.FullReportOpenResult = LocalReportOpenResult.Failed;
+        vm.ExportHtmlCommand.Execute(null);
+        Assert.Empty(_services.Opened);
+        Assert.True(File.Exists(Path.Combine(_services.ReportsDir,$"report-{session.Id}.html")));
+        Assert.Contains("HTML сохранён, но открыть его не удалось",_main.Toast);
+        Assert.Equal(Palette.Bad,_main.ToastColor);
+    }
+
 }

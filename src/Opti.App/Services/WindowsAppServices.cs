@@ -23,10 +23,17 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
 {
 #if DEV
     internal DevShareSession? DevShare { get; set; }
+    void IDevShareCompletionSink.UiIssueObserved(Opti.Workflow.Dev.DevUiRoute route, Opti.Workflow.Dev.DevUiIssueCode code,
+        Opti.Workflow.Dev.DevUiRoute target) => DevShare?.UiIssueObserved(route, code, target);
     void IDevShareCompletionSink.AnalysisCompleted(AnalysisResult result) => DevShare?.AnalysisCompleted(result);
     void IDevShareCompletionSink.MeasurementCompleted(IReadOnlyList<Opti.Measure.Stats.MeasurementRun> runs) => DevShare?.MeasurementCompleted(runs);
     void IDevShareCompletionSink.ActionCompleted(ApplyReport result) => DevShare?.ActionCompleted(result);
     void IDevShareCompletionSink.ActionCompleted(ApplyReport result, Opti.Workflow.Reports.AdaptiveFeedbackReport? adaptive) => DevShare?.ActionCompleted(result, adaptive);
+    void IDevShareCompletionSink.ActionCompleted(ApplyReport result, Opti.Workflow.Reports.AdaptiveFeedbackReport? adaptive,
+        Opti.Workflow.Dev.DevShareResumeTasks? resumeTasks) => DevShare?.ActionCompleted(result, adaptive, resumeTasks);
+    void IDevShareCompletionSink.RollbackCompleted(RollbackReport result, Opti.Workflow.Dev.DevShareResumeTasks? resumeTasks)
+        => DevShare?.RollbackCompleted(result, resumeTasks);
+    void IDevShareCompletionSink.ResumeTaskCompleted(Opti.Workflow.Dev.DevShareResumeTasks resumeTasks) => DevShare?.ResumeTaskCompleted(resumeTasks);
     void IDevShareCompletionSink.RollbackCompleted(RollbackReport result) => DevShare?.RollbackCompleted(result);
     void IDevShareCompletionSink.SystemObservationCompleted(Opti.Workflow.Game.StutterResult result) => DevShare?.SystemObservationCompleted(result);
     void IDevShareCompletionSink.SyntheticDemoCompleted(Opti.Workflow.Stutter.AntiStutterLabResult result) => DevShare?.SyntheticDemoCompleted(result);
@@ -57,6 +64,8 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; } = new Opti.Analysis.Collectors.WmiStutterSampler();
     public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; } = new Opti.Workflow.Monitoring.WindowsMonitoringService();
     public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; } = new Opti.Workflow.Monitoring.WindowsReliabilityEvidence();
+    public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; } = new Opti.Workflow.Monitoring.WindowsWorkloadResourceObservationService();
+    public Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation { get; } = new Opti.Workflow.Monitoring.WindowsGpuResourceObservationService();
     public Opti.Core.Stutter.IStallProbe? StallProbe { get; } = new Opti.Measure.Capture.SpinStallProbe();
     public string? DpcCaptureUnavailableReason => LegacyEtwPolicy.DpcUnavailableReason;
     public Task<Opti.Core.Profile.DpcLatencyInfo?> CaptureDpcAsync(TimeSpan duration, CancellationToken ct) =>
@@ -130,6 +139,25 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
             return LocalReportOpenResult.Requested;
         }
         catch { return LocalReportOpenResult.Failed; } // Never show raw shell exceptions or paths in the UI.
+    }
+
+    public LocalReportOpenResult RequestOpenFullReport(string path, Opti.Workflow.Reports.FullHtmlReportKind kind, string sessionId)
+    {
+        try
+        {
+            if (!Opti.Workflow.Reports.FullHtmlReportFile.CanRequestOpen(ReportsDir, kind, sessionId, path))
+                return LocalReportOpenResult.NotAccepted;
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+            return LocalReportOpenResult.Requested;
+        }
+        catch { return LocalReportOpenResult.Failed; }
+    }
+
+    public LocalReportOpenResult RequestOpenBrainSettings(string uri)
+    {
+        if (uri is not ("ms-settings:display" or "ms-settings:powersleep")) return LocalReportOpenResult.NotAccepted;
+        try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose(); return LocalReportOpenResult.Requested; }
+        catch { return LocalReportOpenResult.Failed; }
     }
 
     public void RevealFile(string path)

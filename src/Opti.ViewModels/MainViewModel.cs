@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Fixes;
 using Opti.Core.Strategy;
 using Opti.Workflow.Maximum;
+using Opti.Workflow.Dev;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -57,7 +58,7 @@ public sealed partial class MainViewModel : ObservableObject
             new() { Title = "Главная", Icon = "\uE80F", Page = () => Home },
             new() { Title = "Анализ", Icon = "\uE9D9", Page = () => Analysis, IsEnabled = false, Header = "ОПТИМИЗАЦИЯ", DisabledHint = "Появится после анализа" },
             new() { Title = "Исправления", Icon = "\uE90F", Page = () => Strategy, IsEnabled = false, DisabledHint = "Появится после анализа" },
-            new() { Title = "Результат", Icon = "\uE9D2", Page = () => Compare ?? (PageViewModel)Home, IsEnabled = false, DisabledHint = "Появится после замера «после»" },
+            new() { Title = "Сравнение", Icon = "\uE9D2", Page = () => Compare ?? (PageViewModel)Home, IsEnabled = false, DisabledHint = "Появится после сопоставимых замеров до и после" },
             new() { Title = "Драйверы", Icon = "\uE950", Page = () => Drivers, IsEnabled = false, Header = "ИНСТРУМЕНТЫ", DisabledHint = "Появится после анализа" },
             new() { Title = "Твики", Icon = "\uE70F", Page = () => Tweaks },
             new() { Title = "Игра", Icon = "\uE7FC", Page = () => Game },
@@ -120,6 +121,7 @@ public sealed partial class MainViewModel : ObservableObject
         Nav[2].IsEnabled = value?.Profile is not null;
         Nav[3].IsEnabled = false;
         Nav[4].IsEnabled = value?.Profile is not null;
+        UpdateActiveNavigation(CurrentPage);
         Home.Refresh();
         QuickMonitor.RefreshPlanState();
     }
@@ -133,30 +135,52 @@ public sealed partial class MainViewModel : ObservableObject
     private void PublishPage(PageViewModel page)
     {
         CurrentPage = page;
+        UpdateActiveNavigation(page);
+    }
+
+    private void UpdateActiveNavigation(PageViewModel page)
+    {
         foreach (var n in Nav)
         {
             PageViewModel? target = null;
             try { target = n.Page(); } catch { /* страница ещё не создана */ }
-            n.IsActive = ReferenceEquals(target, page);
+            // The unavailable Result route resolves to Home for historical callers. A
+            // placeholder must not simultaneously highlight a second navigation item.
+            n.IsActive = n.IsEnabled && ReferenceEquals(target, page);
         }
     }
 
     [RelayCommand]
-    private void NavigateTo(NavItem item)
+    private void NavigateTo(NavItem? item)
     {
-        if (!item.IsEnabled) return;
+        if (item is null || !Nav.Contains(item))
+        {
+            RecordUiIssue(DevUiIssueCode.NavigationUnavailable);
+            ShowMessage("Раздел недоступен. Выберите другой пункт меню.");
+            return;
+        }
+        if (!item.IsEnabled)
+        {
+            RecordUiIssue(DevUiIssueCode.NavigationUnavailable, NavigationRoute(item));
+            ShowMessage(item.DisabledHint ?? "Раздел пока недоступен.");
+            return;
+        }
         // Только боковая панель. Внутренние переходы шага через Navigate остаются доступны.
         if (Home.IsAnalyzing || IsOperationBusy || CurrentPage is MeasureViewModel { FinishCommand.IsRunning: true })
         {
+            RecordUiIssue(DevUiIssueCode.NavigationBusy, NavigationRoute(item));
             ShowMessage("Дождитесь окончания текущего шага или остановите его перед переходом.");
             return;
         }
         Navigate(item.Page());
     }
 
-    public void ShowMessage(string text, bool error = false)
+    public void ShowMessage(string text, bool error = false, DevUiIssueCode issue = DevUiIssueCode.UiError)
     {
         Toast = text;
+#if DEV
+        if (error) RecordUiIssue(issue);
+#endif
         ToastColor = error ? Palette.Bad : Palette.Accent;
         // Обычное сообщение гаснет само; ошибку закрывает пользователь, чтобы успеть прочитать
         int version = ++_toastVersion;
@@ -248,7 +272,15 @@ public sealed partial class MainViewModel : ObservableObject
             }
             else if (open.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
             {
-                if (await Task.Run(() => wf.ResumeAbIfRebooted(open)))
+#if DEV
+                var exactResumeCapture = DevShareResumeTasks.Begin(open);
+#endif
+                var didResumeAb = await Task.Run(() => wf.ResumeAbIfRebooted(open));
+#if DEV
+                var exactResumeTasks = exactResumeCapture.Complete(ReferenceEquals(Session,open) ? open : null);
+                if (didResumeAb && exactResumeTasks?.Cleanup is not null) DevCompletion.ResumeTask(Services, exactResumeTasks);
+#endif
+                if (didResumeAb)
                 {
                     ShowMessage("Перезагрузка выполнена. Продолжаем A/B-проверку: замер варианта B.");
                     Navigate(MeasureViewModel.ForAbB(this));
@@ -257,7 +289,14 @@ public sealed partial class MainViewModel : ObservableObject
             else if (open.Stage == SessionStage.AwaitingReboot)
             {
                 ShowMessage("Проверяю, что изменения применились после перезагрузки…");
+#if DEV
+                var exactResumeCapture = DevShareResumeTasks.Begin(open);
+#endif
                 var check = await Task.Run(() => wf.ResumeIfRebooted(open));
+#if DEV
+                var exactResumeTasks = exactResumeCapture.Complete(ReferenceEquals(Session,open) ? open : null);
+                if (check is not null && exactResumeTasks?.Cleanup is not null) DevCompletion.ResumeTask(Services, exactResumeTasks);
+#endif
                 Toast = null;
                 if (check is not null)
                 {
@@ -505,9 +544,12 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var fixes = AutoFixes(s);
             _guidedSelection = null;
+#if DEV
+            var exactResumeCapture = DevShareResumeTasks.Begin(s);
+#endif
             var report = await Task.Run(() => Services.Workflow.Apply(s, fixes, Services.ResumeExePath));
 #if DEV
-            DevCompletion.Action(Services, report);
+            DevCompletion.Action(Services, report, resumeTasks: exactResumeCapture.Complete(ReferenceEquals(Session,s) ? s : null));
 #endif
             Session = s;
             // Workflow already persisted AutoMode=false with the terminal uncertain

@@ -3,6 +3,7 @@ using Opti.Workflow.Dev;
 using Opti.Workflow.Reports;
 using Opti.Analysis;
 using Opti.Analysis.Collectors;
+using Opti.Native;
 using Opti.Core.Fixes;
 using Opti.ViewModels;
 using Opti.Workflow.Monitoring;
@@ -258,7 +259,7 @@ public sealed class BrainObservationTests
         Assert.False(result.AllowsCurrentConfigurationReview);
     }
 
-    private sealed class BrainService(Clock clock) : IBrainMonitoringService
+    private sealed class BrainService(Clock clock, Func<int, MonitoringSample>? sample = null) : IBrainMonitoringService
     {
         public int BrainCalls, LegacyCalls, Windows;
         public BrainObservationBudget? Budget;
@@ -270,7 +271,7 @@ public sealed class BrainObservationTests
         {
             BrainCalls++; Budget = budget;
             return new BrainObservationRunner(clock).RunAsync(budget, (p, ct) =>
-            { Windows++; return Window(clock, Rising, p, ct); }, progress, cancellationToken);
+            { Windows++; return Window(clock, sample ?? Rising, p, ct); }, progress, cancellationToken);
         }
     }
 
@@ -583,6 +584,254 @@ public sealed class BrainObservationTests
         Assert.DoesNotContain("Opti Brain: весь сеанс наблюдения", MonitoringHtmlReport.Build(final with { }, events, brain: receipt));
     }
 
+    private sealed class WorkloadFixture(Func<CancellationToken, Task<WorkloadResourceEvidence?>> callback) : IWorkloadResourceObservationService
+    {
+        public int Calls, Build, Revision;
+        public CancellationToken LastToken;
+        public Task<WorkloadResourceEvidence?> ReadAsync(int osBuild, int osRevision, CancellationToken token)
+        {
+            Calls++; Build = osBuild; Revision = osRevision; LastToken = token;
+            return callback(token);
+        }
+    }
+
+    private static WorkloadResourceEvidence WorkloadEvidence(Clock clock, string scenario = "measured")
+    {
+        var start = clock.GetUtcNow();
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var end = clock.GetUtcNow();
+        if (scenario == "overlap") start = start.AddSeconds(-3);
+        var rows = Enum.GetValues<WorkloadResourceClass>().Select(kind =>
+        {
+            bool chrome = kind == WorkloadResourceClass.Chrome;
+            var outcomes = Enum.GetValues<WorkloadPairOutcome>().Select(o =>
+                new WorkloadResourcePairCount(o, chrome && (o == WorkloadPairOutcome.Paired || o == WorkloadPairOutcome.AccessDenied) ? 1 : 0)).ToArray();
+            return new WorkloadResourceGroup(kind, chrome ? scenario == "malformed" ? 1 : 2 : 0, outcomes,
+                chrome ? 2000 : null, chrome ? 2000 : null,
+                chrome ? new(1, 25.25, false) : new(0, null, false),
+                chrome ? new(1, 1024) : new(0, null), chrome ? new(1, 2048) : new(0, null),
+                chrome ? new(1, 0) : new(0, null),
+                chrome ? new(1, 512L * 1024 * 1024, 600L * 1024 * 1024) : new(0, null, null),
+                chrome ? new(1, 1024L * 1024 * 1024, 2L * 1024 * 1024 * 1024) : new(0, null, null));
+        }).ToArray();
+        return new(WorkloadResourceState.Partial, start, end, 2000, true, false, 8, rows);
+    }
+
+    private static ViewModelTests.FakeServices WorkloadHost(string dir, Clock clock, IMonitoringService monitor,
+        IWorkloadResourceObservationService workload, bool validAnalysis = true)
+    {
+        var host = new ViewModelTests.FakeServices(dir, "desktop-rtx", _ => 16)
+        { SystemMonitoring = monitor, ReliabilityEvidence = new CompleteEvents(), MonitoringClock = clock, WorkloadResourceObservation = workload };
+        host.Profile.Label = "PRIVATE_WORKLOAD_FIXTURE";
+        host.Profile.Os.Build = 22621;
+        host.Profile.Os.Ubr = 2361;
+        host.Profile.Os.PendingReboot = false;
+        host.Profile.Thermals.ThrottleObserved = false;
+        host.Profile.Device.IsLaptop = false;
+        host.Profile.Device.FormFactorUnverified = false;
+        host.Profile.Power.OnAcPower = true;
+        host.Profile.Graphics.GameModeEnabled = false;
+        host.Profile.Graphics.WindowedOptimizationsEnabled = false;
+        host.Profile.Graphics.VrrOptimizationsEnabled = true;
+        host.Profile.Displays = [new() { DeviceName = "PRIVATE_DISPLAY_FIXTURE", Width = 1920, Height = 1080,
+            CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
+        host.Profile.CollectorErrors.Clear();
+        host.MonitoringAnalysisFixture = _ =>
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            host.Profile.CollectedAt = clock.GetUtcNow();
+            var a = SystemAnalyzer.FromProfile(host.Profile);
+            if (validAnalysis)
+                a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }
+                    .Select(n => new CollectorTiming(n, TimeSpan.FromMilliseconds(20), null)));
+            return Task.FromResult<AnalysisResult?>(a);
+        };
+        return host;
+    }
+
+    private static MonitoringSample Pressure(int _) => Sample(94, 92, 91, 24, 21, 28);
+
+    [Theory]
+    [InlineData("measured")]
+    [InlineData("malformed")]
+    [InlineData("overlap")]
+    [InlineData("unavailable")]
+    [InlineData("ordinary")]
+    [InlineData("quiet")]
+    [InlineData("invalid-analysis")]
+    [InlineData("consent-denied")]
+    public async Task ActualBrainRouteUsesOneOptionalPostWindowReadAndSafeSameSlotReport(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-brain-workload-").FullName;
+        try
+        {
+            var clock = new Clock(new(2030, 4, 9, 10, 0, 0, TimeSpan.Zero));
+            var probe = new WorkloadFixture(_ => Task.FromResult<WorkloadResourceEvidence?>(
+                scenario == "unavailable" ? null : WorkloadEvidence(clock, scenario)));
+            IMonitoringService monitor = scenario == "ordinary" ? new LegacyService(clock, sample: Pressure) :
+                new BrainService(clock, scenario == "quiet" ? _ => Sample(45) : Pressure);
+            var host = WorkloadHost(dir, clock, monitor, probe, scenario != "invalid-analysis");
+            int confirmations = 0;
+            host.Confirm = (_, copy) =>
+            {
+                confirmations++;
+                Assert.Contains("отдельно прочитаем счётчики известных групп процессов", copy);
+                Assert.Contains("до девяти секунд", copy);
+                return Task.FromResult(scenario != "consent-denied");
+            };
+            var main = new MainViewModel(host);
+            if (scenario == "ordinary") await main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+            else await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            bool attempted = scenario is "measured" or "malformed" or "overlap" or "unavailable";
+            Assert.Equal(attempted ? 1 : 0, probe.Calls);
+            Assert.Equal(scenario == "ordinary" ? 0 : 1, confirmations);
+            if (attempted) { Assert.Equal(22621, probe.Build); Assert.Equal(2361, probe.Revision); }
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            if (scenario == "consent-denied")
+            {
+                Assert.False(main.QuickMonitor.HasResult);
+#if DEV
+                Assert.Empty(host.DevMonitoringReceipts);
+#endif
+                main.QuickMonitor.Shutdown(); return;
+            }
+            Assert.True(main.QuickMonitor.HasResult);
+            bool measured = scenario == "measured";
+            Assert.Equal(measured, main.QuickMonitor.BrainResolutionCards.Any(c => c.Title == "Ресурсы приложений: отдельный замер"));
+            if (measured)
+            {
+                Assert.Contains("Отдельный замер после системного окна", main.QuickMonitor.DetailText);
+                Assert.Contains("Chrome: первоначальных кандидатов 2, подтверждённых пар 1", main.QuickMonitor.DetailText);
+                Assert.Contains("частная резидентная RAM: 512 МиБ → 600 МиБ (1 из 2)", main.QuickMonitor.DetailText);
+                Assert.Contains("private commit: 1 ГиБ → 2 ГиБ (1 из 2)", main.QuickMonitor.DetailText);
+                Assert.Contains("I/O чтение: 1 КиБ", main.QuickMonitor.DetailText);
+                Assert.Contains("не доказанная активность приложения или причина рывка", main.QuickMonitor.DetailText);
+            }
+            await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+            var html = File.ReadAllText(Assert.Single(host.Opened));
+            Assert.Equal(attempted, html.Contains("Отдельный замер ресурсов приложений", StringComparison.Ordinal));
+            Assert.DoesNotContain("PRIVATE_WORKLOAD_FIXTURE", html);
+            Assert.DoesNotContain("PRIVATE_DISPLAY_FIXTURE", html);
+            if (measured)
+            {
+                Assert.Contains("Chrome: первоначальных кандидатов 2, подтверждённых пар 1", html);
+                Assert.Contains("private commit: 1 ГиБ", html);
+            }
+            else
+            {
+                Assert.DoesNotContain("первоначальных кандидатов 2", html);
+                if (scenario is "malformed" or "overlap") Assert.Contains("Полученная сводка ресурсов приложений не подтверждена", html);
+            }
+#if DEV
+            var dev = Assert.Single(host.DevMonitoringReceipts);
+            Assert.Equal(0, host.DevStandaloneAnalyses);
+            var built = DevShareReport.Build(dev.Analysis, DevShareBuildIdentity.Unknown, clock.GetUtcNow(), dev.Analysis?.Profile.CollectedAt,
+                stage: DevShareStage.MonitoringCompleted, monitoring: dev.Result, reliability: dev.Reliability, brain: dev.Brain);
+            using var json = JsonDocument.Parse(built.ToJson());
+            Assert.DoesNotContain("PRIVATE_WORKLOAD_FIXTURE", built.ToJson());
+            Assert.DoesNotContain("PRIVATE_DISPLAY_FIXTURE", built.ToJson());
+            Assert.DoesNotContain("ProcessId", built.ToJson(), StringComparison.OrdinalIgnoreCase);
+            bool has = json.RootElement.TryGetProperty("brainObservation", out var brain) && brain.TryGetProperty("workloadResources", out _);
+            Assert.Equal(attempted, has);
+            if (attempted)
+            {
+                var saved = brain.GetProperty("workloadResources");
+                Assert.True(saved.GetProperty("separateFromMonitoringWindow").GetBoolean());
+                Assert.False(saved.GetProperty("causeEstablished").GetBoolean());
+                Assert.False(saved.GetProperty("diskOrNetworkAttributionEstablished").GetBoolean());
+                Assert.False(saved.GetProperty("appIdentityOrActivityEstablished").GetBoolean());
+                Assert.Equal(scenario switch { "measured" => "partial", "unavailable" => "unavailable", _ => "rejected" }, saved.GetProperty("state").GetString());
+                if (measured)
+                {
+                    Assert.True(saved.GetProperty("startedUtc").GetDateTimeOffset() > dev.Result.EndedUtc);
+                    Assert.Equal(2000d, saved.GetProperty("elapsedMilliseconds").GetDouble());
+                    var row = saved.GetProperty("groups").EnumerateArray().Single(r => r.GetProperty("class").GetString() == "chrome");
+                    Assert.Equal(2, row.GetProperty("initialCandidates").GetInt32());
+                    Assert.Equal(1, row.GetProperty("pairedProcesses").GetInt32());
+                    Assert.Equal(25.25, row.GetProperty("cpu").GetProperty("capacityPercent").GetDouble());
+                    Assert.Equal(2L * 1024 * 1024 * 1024, row.GetProperty("privateCommit").GetProperty("lastBytes").GetInt64());
+                }
+                else Assert.Equal(JsonValueKind.Null, saved.GetProperty("groups").ValueKind);
+            }
+            var exclude = DevShareReport.Build(dev.Analysis, DevShareBuildIdentity.Unknown, clock.GetUtcNow(),
+                sections: DevShareSections.All & ~DevShareSections.WorkloadResources, stage: DevShareStage.MonitoringCompleted,
+                monitoring: dev.Result, reliability: dev.Reliability, brain: dev.Brain);
+            using var excluded = JsonDocument.Parse(exclude.ToJson());
+            if (excluded.RootElement.TryGetProperty("brainObservation", out var excludedBrain))
+                Assert.False(excludedBrain.TryGetProperty("workloadResources", out _));
+            Assert.True(DevShareReportFile.Prepare(built).IsReady);
+#endif
+            if (measured)
+            {
+                // Starting an ordinary run clears the old Brain report, even though its historical file remains.
+                host.SystemMonitoring = new LegacyService(clock, sample: Pressure);
+                await main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+                await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+                Assert.Equal(1, probe.Calls);
+                Assert.DoesNotContain("Отдельный замер ресурсов приложений", File.ReadAllText(host.Opened.Last()));
+            }
+            main.QuickMonitor.Shutdown();
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData("owner-change")]
+    [InlineData("profile-change")]
+    [InlineData("cancel")]
+    [InlineData("source-change")]
+    public async Task FollowupCannotPublishAfterOwnerProfileCancellationOrCapabilityChanges(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-brain-workload-owner-").FullName;
+        try
+        {
+            var clock = new Clock(new(2030, 4, 9, 10, 0, 0, TimeSpan.Zero));
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var late = new TaskCompletionSource<WorkloadResourceEvidence?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var probe = new WorkloadFixture(_ => { entered.TrySetResult(); return late.Task; });
+            var host = WorkloadHost(dir, clock, new BrainService(clock, Pressure), probe);
+            var main = new MainViewModel(host);
+            var run = main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(main.QuickMonitor.IsRunning);
+            Assert.Equal(1, probe.Calls);
+            switch (scenario)
+            {
+                case "owner-change": main.Session = null; break;
+                case "profile-change": host.Profile.Os.Ubr++; break;
+                case "cancel": main.QuickMonitor.StopCommand.Execute(null); break;
+                case "source-change": host.WorkloadResourceObservation = null; break;
+            }
+            bool cancelled = scenario is "owner-change" or "cancel";
+            if (cancelled)
+            {
+                await run.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(probe.LastToken.IsCancellationRequested);
+            }
+            late.TrySetResult(WorkloadEvidence(clock)); // deliberately late/uncooperative read
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(main.QuickMonitor.IsRunning);
+            Assert.True(main.QuickMonitor.HasResult); // independent monitoring remains
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.DoesNotContain(main.QuickMonitor.BrainResolutionCards, c => c.Title == "Ресурсы приложений: отдельный замер");
+            Assert.DoesNotContain("первоначальных кандидатов 2", main.QuickMonitor.DetailText);
+            await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+            var html = File.ReadAllText(Assert.Single(host.Opened));
+            Assert.DoesNotContain("Отдельный замер ресурсов приложений", html);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+#if DEV
+            var receipt = Assert.Single(host.DevMonitoringReceipts);
+            Assert.Equal(0, host.DevStandaloneAnalyses);
+            Assert.Null(receipt.Analysis);
+            Assert.Null(receipt.Brain?.WorkloadResources);
+#endif
+            main.QuickMonitor.Shutdown();
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -712,6 +961,10 @@ public sealed class BrainObservationTests
             Assert.True(main.QuickMonitor.HasBrainHardwareSettings);
             main.QuickMonitor.OpenBrainHardwareSettingsCommand.Execute(null);
             Assert.Equal(new[]{"ms-settings:powersleep"}, host.Opened);
+            host.BrainSettingsOpenResult = LocalReportOpenResult.Failed;
+            main.QuickMonitor.OpenBrainHardwareSettingsCommand.Execute(null);
+            Assert.Contains("Не удалось открыть параметры Windows", main.Toast);
+            Assert.Single(host.Opened);
             clock.Advance(TimeSpan.FromMinutes(3));
             Assert.False(main.QuickMonitor.OpenBrainHardwareSettingsCommand.CanExecute(null));
             main.QuickMonitor.OpenBrainHardwareSettingsCommand.Execute(null);

@@ -45,6 +45,9 @@
                 <TextBlock Text="{Binding ReadbackEvidenceNotice}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
                            Visibility="{Binding ReadbackEvidenceNotice, Converter={StaticResource StrToVis}}"
                            AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="{Binding ResumeScheduleNotice}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
+                           TextWrapping="Wrap" Visibility="{Binding ResumeScheduleNotice, Converter={StaticResource StrToVis}}"
+                           AutomationProperties.LiveSetting="Polite"/>
 
                 <TextBlock Text="Самопроверка касается записанных настроек, а не скорости ПК. Если проверка недоступна, результат неизвестен."
                            Style="{StaticResource Secondary}" Margin="0,6,0,0"

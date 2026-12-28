@@ -193,6 +193,22 @@ public static class MonitoringHtmlReport
                 html.Append("<p>Это записи, не отдельные сбои и не доказательство причины. Они могут описывать одно событие.</p>");
             }
         }
+        if (report.WorkloadResources is { } workload)
+        {
+            html.Append("<h3>Отдельный замер ресурсов приложений</h3>");
+            foreach (var line in workload.DetailLines())
+            {
+                html.Append("<p>"); Text(html, line); html.Append("</p>");
+            }
+        }
+        if (report.GpuResources is { } gpu)
+        {
+            html.Append("<h3>Отдельный снимок памяти видеоадаптеров</h3>");
+            foreach (var line in gpu.DetailLines())
+            {
+                html.Append("<p>"); Text(html, line); html.Append("</p>");
+            }
+        }
         html.Append("</section>");
     }
 

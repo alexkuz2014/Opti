@@ -21,14 +21,14 @@ namespace Opti.Workflow.Dev;
 public enum DevShareSections
 {
     None=0, Hardware=1, CollectorStatus=2, Diagnostics=4, Measurements=8,
-    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512, Adaptive=1024,
-    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory|Adaptive,
+    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512, Adaptive=1024, WorkloadResources=2048, UiIssues=4096, ResumeTasks=8192, GpuResources=16384,
+    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory|Adaptive|WorkloadResources|UiIssues|ResumeTasks|GpuResources,
 }
 
 public enum DevShareStage
 {
     Unknown, Startup, AnalysisCompleted, MeasurementCompleted, ActionCompleted,
-    RollbackCompleted, StartupFailed, ManualPreview, SystemObservationCompleted, SyntheticDemoCompleted, RuntimeFailed, MonitoringCompleted,
+    RollbackCompleted, StartupFailed, ManualPreview, SystemObservationCompleted, SyntheticDemoCompleted, RuntimeFailed, MonitoringCompleted, UiIssueObserved, ResumeTaskCompleted,
 }
 
 /// <summary>Immutable, local, allowlisted snapshot of already supplied diagnostic results.
@@ -58,9 +58,16 @@ public sealed class DevShareReport
         DateTimeOffset? collectedAt=null, DevShareSections sections=DevShareSections.All,
         DevShareStage stage=DevShareStage.ManualPreview, IReadOnlyList<MeasurementRun>? measurements=null,
         ApplyReport? applyReport=null, RollbackReport? rollbackReport=null, AntiStutterLabResult? demo=null,
-        StutterResult? observation=null, MonitoringResult? monitoring=null, ReliabilityResult? reliability=null, AdaptiveFeedbackReport? adaptive=null, BrainMonitoringReport? brain=null)
+        StutterResult? observation=null, MonitoringResult? monitoring=null, ReliabilityResult? reliability=null, AdaptiveFeedbackReport? adaptive=null, BrainMonitoringReport? brain=null, DevUiIssueSummary? uiIssues=null, DevShareResumeTasks? resumeTasks=null)
     {
         sections &= DevShareSections.All;
+        // A standalone UI notification is deliberately metadata + fixed issue counts only.
+        // It must not pretend the previous hardware/measurement/action belongs to this notification.
+        if (stage is DevShareStage.UiIssueObserved or DevShareStage.ResumeTaskCompleted)
+        {
+            analysis = null; collectedAt = null; measurements = null; applyReport = null; rollbackReport = null;
+            demo = null; observation = null; monitoring = null; reliability = null; adaptive = null; brain = null;
+        }
         bool Include(DevShareSections s) => (sections & s)==s;
         var creation=Utc(createdAt);
         var collection=analysis is not null && creation.HasValue && Utc(collectedAt) is { } time && time<=creation.Value ? time : (DateTimeOffset?)null;
@@ -85,7 +92,13 @@ public sealed class DevShareReport
             Include(DevShareSections.Adaptive) && stage == DevShareStage.ActionCompleted && applyReport is not null && adaptive is not null
                 ? DevShareAdaptive.Project(adaptive,creation,applyReport) : null,
             Include(DevShareSections.Monitoring) && stage == DevShareStage.MonitoringCompleted && monitoring is not null && brain is not null
-                ? DevShareBrain.Project(brain, monitoring, reliability, creation, Include(DevShareSections.ReliabilityEvidence)) : null));
+                ? DevShareBrain.Project(brain, monitoring, reliability, creation, Include(DevShareSections.ReliabilityEvidence), Include(DevShareSections.WorkloadResources), Include(DevShareSections.GpuResources)) : null,
+            Include(DevShareSections.UiIssues) && build?.DevBuild == true && stage is not (DevShareStage.Startup or DevShareStage.StartupFailed)
+                ? uiIssues : null,
+            Include(DevShareSections.ResumeTasks) && build?.DevBuild == true &&
+                (stage == DevShareStage.ActionCompleted && applyReport is not null ||
+                 stage == DevShareStage.RollbackCompleted && rollbackReport is not null ||
+                 stage == DevShareStage.ResumeTaskCompleted) ? resumeTasks : null));
     }
     private sealed record ReportDto(string Schema, DateTimeOffset? CreatedAtUtc, DateTimeOffset? AnalysisCollectedAtUtc,
         DevShareStage Stage, DevShareBuildIdentity Build, DevShareSections IncludedSections, SafeHardware? Hardware,
@@ -95,7 +108,9 @@ public sealed class DevShareReport
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareReliability.Summary? ReliabilityEvidence,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BrowserMemoryReportProjection.Summary? BrowserMemory,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareAdaptive.Summary? Adaptive,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareBrain.Summary? BrainObservation);
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareBrain.Summary? BrainObservation,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevUiIssueSummary? UiIssues,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareResumeTasks? ResumeTasks);
 
     private static DateTimeOffset? Utc(DateTimeOffset? value) => value is { } v && v.UtcDateTime.Year is >=2000 and <=2100 ? v.ToUniversalTime() : null;
     private static int? Count(int? n, int max=MaxCount) => n is >=0 && n<=max ? n : null;

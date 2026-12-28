@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.Input;
 using Opti.Workflow.Adaptive;
+using Opti.Workflow.Dev;
 using Opti.Core.Profile;
 using Opti.Workflow.Sessions;
 using Opti.Workflow.Monitoring;
@@ -45,12 +46,15 @@ public sealed partial class QuickMonitorViewModel
                 BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
             if (strongHardware) cards.Add(HardwareCard(hardware!));
             if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
+            if (WorkloadCard() is { } workloadCard && cards.Count < 4) cards.Add(workloadCard);
+            if (_lastBrainReport?.GpuResources is { } gpu && cards.Count < 4) cards.Add(gpu.CompactCard());
             // App-specific guidance is conditional on a recognized name *and* current covered system evidence,
             // never a claim that the observed app caused contention. Preserve any measured generic findings.
             if (_brainReserveReview is { } reserve)
             {
                 foreach (var advice in reserve.Advice.Where(a => a.BasedOnNameMatch && a.Kind != GameReserveAdviceKind.PreserveAudio))
                 {
+                    if (cards.Count >= 3) break;
                     var (title, compare) = advice.Kind switch
                     {
                         GameReserveAdviceKind.ChromeInactiveTabsOnly => ("Память при работающем Chrome", "Сравните частную резидентную память, commit и чтение страниц."),
@@ -94,6 +98,8 @@ public sealed partial class QuickMonitorViewModel
 
     private void ClearBrainAdvice()
     {
+        CancelPendingWorkloadFollowup();
+        CancelPendingGpuFollowup();
         _brainAdviceReceipt = null;
         _brainReserveReview = null;
         _brainHardwareReview = null;
@@ -129,8 +135,11 @@ public sealed partial class QuickMonitorViewModel
     {
         // Never auto-open or accept input URI/command parameters; recheck current owner and freshness at the click.
         if (BrainHardwareSettingsUri() is not { } uri) { NotifyBrainOutcome(); return; }
-        try { main.Services.OpenPath(uri); }
-        catch (Exception) { main.ShowMessage("Не удалось открыть параметры Windows. Совет остаётся в подробностях проверки.", error: true); }
+        LocalReportOpenResult opened;
+        try { opened = main.Services.RequestOpenBrainSettings(uri); }
+        catch (Exception) { opened = LocalReportOpenResult.Failed; }
+        if (opened != LocalReportOpenResult.Requested)
+            main.ShowMessage("Не удалось открыть параметры Windows. Совет остаётся в подробностях проверки.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
     }
 
     private void RefreshBrainAdviceOwnership()
@@ -172,10 +181,19 @@ public sealed partial class QuickMonitorViewModel
     [RelayCommand(CanExecute = nameof(CanStartBrain))]
     private async Task StartBrainAsync()
     {
-        if (!CanStartBrain() || !main.CanBeginMonitoring()) return;
+        if (!CanStartBrain()) return;
+        if (!main.CanBeginMonitoring())
+        {
+            // Clicking an available entry during another operation must not look like a lost click.
+            main.RecordUiIssue(DevUiIssueCode.ActionUnavailable);
+            main.ShowMessage("Сначала завершите текущую операцию Opti. Умная проверка не началась.");
+            return;
+        }
         var owner = main.Session;
         var page = main.CurrentPage;
         var service = main.Services.SystemMonitoring;
+        var workload = main.Services.WorkloadResourceObservation;
+        var gpu = main.Services.GpuResourceObservation;
         bool extension = service is IBrainMonitoringService;
         _brainConsentPending = true;
         NotifyBrainConsent();
@@ -186,18 +204,41 @@ public sealed partial class QuickMonitorViewModel
                 "Начнём с пяти минут системного наблюдения без изменения настроек. " +
                 (extension ? "Подтвердите также разрешение продлить наблюдение в фоне, только если нужны дополнительные опросы, максимум до 60 минут. " :
                     "Этот источник не поддерживает продление; проверка займёт около пяти минут. ") +
+                (workload is not null ? (service is IBrainPressureMonitoringService
+                    ? "Если высокие показатели повторяются, в ходе окна отдельно прочитаем счётчики известных групп процессов. Если такого замера ещё не было и требуется уточнение, сделаем его после окна. Одна попытка до девяти секунд без изменения приложений. "
+                    : "Если показания требуют уточнения, после системного окна отдельно прочитаем счётчики известных групп процессов, одна попытка до девяти секунд без изменения приложений. ") : "") +
+                (gpu is not null ? "При необходимости отдельно прочитаем память видеоадаптеров, одна попытка до четырёх секунд. Это может разбудить адаптер, но не меняет настройки. " : "") +
                 "Можно продолжать играть и работать, свернуть окно или остановить проверку. Активные браузер, удалённое соединение, звук и запись не будут приостановлены. " +
                 "Кадры выбранной игры эта проверка не записывает. Любое изменение настроек потребует отдельного подтверждения.");
         }
-        catch (Exception) { agreed = false; }
+        catch (Exception)
+        {
+            if (!_shutdown)
+                main.ShowMessage("Не удалось открыть подтверждение. Проверьте окно Opti и повторите проверку. Настройки не изменены.", error: true, issue: DevUiIssueCode.ConfirmationDialogFailed);
+            return;
+        }
         finally
         {
             _brainConsentPending = false;
             NotifyBrainConsent();
         }
-        if (!agreed || _shutdown || !ReferenceEquals(main.Session, owner) || !ReferenceEquals(main.CurrentPage, page) ||
-            !ReferenceEquals(main.Services.SystemMonitoring, service) || !CanStart || !main.CanBeginMonitoring()) return;
-        await RunAsync(MonitoringDuration.Minutes5, new BrainObservationBudget(extension));
+        if (!agreed || _shutdown) return;
+        if (!ReferenceEquals(main.Session, owner) || !ReferenceEquals(main.CurrentPage, page) ||
+            !ReferenceEquals(main.Services.SystemMonitoring, service))
+        {
+            main.RecordUiIssue(DevUiIssueCode.ContextChanged);
+            main.ShowMessage("Условия проверки изменились. Вернитесь на главную и начните проверку заново. Ничего не запущено.");
+            return;
+        }
+        if (!CanStart || !main.CanBeginMonitoring())
+        {
+            main.RecordUiIssue(DevUiIssueCode.ActionUnavailable);
+            main.ShowMessage("Не удалось начать проверку: другая операция уже выполняется или источник недоступен. Повторите после её завершения.");
+            return;
+        }
+        await RunAsync(MonitoringDuration.Minutes5, new BrainObservationBudget(extension),
+            ReferenceEquals(main.Services.WorkloadResourceObservation, workload) ? workload : null,
+            ReferenceEquals(main.Services.GpuResourceObservation, gpu) ? gpu : null);
     }
 
     private void NotifyBrainConsent()
@@ -246,6 +287,10 @@ public sealed partial class QuickMonitorViewModel
             }
         }
         else yield return "Текущий источник не поддерживает продление наблюдения.";
+        if (_lastBrainReport?.WorkloadResources is { } workload)
+            foreach (var line in workload.DetailLines()) yield return line;
+        if (_lastBrainReport?.GpuResources is { } gpu)
+            foreach (var line in gpu.DetailLines()) yield return line;
         if (_brainReserveReview is { } reserve)
         {
             yield return reserve.ObservedContextText;

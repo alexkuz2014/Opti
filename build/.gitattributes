@@ -2,3 +2,6 @@
 # Do not convert these exact JSON paths on checkout or check-in.
 /preview-fdd-approval.json -text
 /preview-fdd-promotion-approval.json -text
+
+# The feedback preview receipts bind exactly the committed UTF-8 test notes.
+/preview-235-feedback-test-materials/* -text

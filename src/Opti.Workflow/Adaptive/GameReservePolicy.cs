@@ -36,7 +36,8 @@ public enum GameReserveAdviceKind
 /// <summary>Documented data shape only. A complete version/mask read is required before a future reviewed experiment.</summary>
 public readonly record struct GameReservePowerState(uint Version, uint ControlMask, uint StateMask)
 {
-    private const uint ExecutionSpeed = 1, KnownMask = 3;
+    // Public Win32 PROCESS_POWER_THROTTLING_VALID_FLAGS: execution speed 0x1, ignore timer resolution 0x4.
+    private const uint ExecutionSpeed = 0x1, IgnoreTimerResolution = 0x4, KnownMask = ExecutionSpeed | IgnoreTimerResolution;
     internal bool IsKnown => Version == 1 && (ControlMask & ~KnownMask) == 0 && (StateMask & ~ControlMask) == 0;
     internal GameReservePowerState? WithEcoQos => IsKnown && (StateMask & ExecutionSpeed) == 0
         ? new(Version, ControlMask | ExecutionSpeed, StateMask | ExecutionSpeed) : null;

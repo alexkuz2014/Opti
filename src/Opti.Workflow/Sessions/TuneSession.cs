@@ -79,6 +79,12 @@ public sealed class TuneSession
     public List<string> FailedFixes { get; set; } = new();
     public DateTimeOffset? AppliedAt { get; set; }
     public bool RebootRequired { get; set; }
+    /// <summary>Latest fixed continuation receipts; not a setting/reboot/action proof. Old sessions lack these.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ResumeTaskReceipt? ResumeTaskScheduleReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ResumeTaskReceipt? ResumeTaskCleanupReceipt { get; set; }
+
     public string? RestorePoint { get; set; }
 
     public List<MeasurementRun> Before { get; set; } = new();

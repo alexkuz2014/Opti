@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Workflow.Monitoring;
+using Opti.Workflow.Dev;
 using Opti.Workflow.Reports;
 using Opti.Workflow.Sessions;
 using Opti.Core.Profile;
@@ -28,6 +29,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     internal void RefreshPlanState()
     {
         RefreshAdaptiveRecheckOwnership();
+        CancelPressureIfOwnerChanged();
         RefreshBrainAdviceOwnership();
         if (_reviewReceipt is { } receipt && !ReferenceEquals(main.Session, receipt.Owner)) ClearReviewReceipt();
         RefreshReviewPlanText();
@@ -94,7 +96,17 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     {
         // The existing Strategy page rebuilds its plan from the exact current session, checks freshness,
         // selects only unattended-policy candidates by default and requires explicit Apply confirmation.
-        if (CanReviewPlan()) main.NavigateToCommand.Execute(main.Nav[2]);
+        if (CanReviewPlan())
+        {
+            main.NavigateToCommand.Execute(main.Nav[2]);
+            return;
+        }
+        // The freshness window can expire between UI rendering and command invocation.
+        // Leave the actual owner/eligibility checks intact and make the recovery step clear.
+        RefreshPlanState();
+        if (!_shutdown)
+            main.RecordUiIssue(DevUiIssueCode.ActionUnavailable);
+            main.ShowMessage("Подтверждённый план больше недоступен. Начните новую проверку или откройте «Анализ» для ручного просмотра.");
     }
 
     [RelayCommand(CanExecute = nameof(CanOpenHtml))]
@@ -114,7 +126,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
         catch (Exception)
         {
-            if (!_shutdown) main.ShowMessage("Не удалось сохранить подробный HTML в локальную папку отчётов. Сведения остаются в Opti.", error: true);
+            if (!_shutdown) main.ShowMessage("Не удалось сохранить подробный HTML в локальную папку отчётов. Сведения остаются в Opti.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
             return;
         }
         if (_shutdown) return;
@@ -124,7 +136,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         if (request == LocalReportOpenResult.Requested)
             main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
         else
-            main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов (monitoring).", error: true);
+            main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов (monitoring).", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
     }
 
     /// <summary>Closing Opti stops the in-process observer. Never keep sampling or publish after shutdown.</summary>
@@ -141,11 +153,12 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         StartBrainCommand.NotifyCanExecuteChanged();
     }
 
-    private async Task RunAsync(MonitoringDuration duration, BrainObservationBudget? brain = null)
+    private async Task RunAsync(MonitoringDuration duration, BrainObservationBudget? brain = null, IWorkloadResourceObservationService? workload = null, IGpuResourceObservationService? gpu = null)
     {
         if (!CanStart || _active is not null || main.Services.SystemMonitoring is not { } service) return;
         if (!main.CanBeginMonitoring())
         {
+            main.RecordUiIssue(DevUiIssueCode.ActionUnavailable);
             main.ShowMessage("Сначала завершите текущую операцию Opti.");
             return;
         }
@@ -207,7 +220,25 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                         RemainingText = $"Окно {phase} · " + Remaining(MonitoringDuration.Minutes5, p.Elapsed);
                     }
                 });
-                var observed = await Task.Run(() => service is IBrainMonitoringService adaptive
+                BrainObservationResult observed;
+                if (service is IBrainPressureMonitoringService pressure && workload is not null &&
+                    ReferenceEquals(main.Services.WorkloadResourceObservation, workload) &&
+                    main.Services.OsBuild is > 0 and <= 100_000)
+                {
+                    using var ownerLifetime = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                    var binding = new PressureOwnerBinding(originalSession, cts, workload, ownerLifetime);
+                    _pressureOwnerBinding = binding;
+                    try
+                    {
+                        var pressureRequest = new BrainPressureCaptureRequest(workload, main.Services.OsBuild, ownerLifetime.Token);
+                        observed = await Task.Run(() => pressure.RunBrainWithPressureAsync(brain, pressureRequest, brainProgress, cts.Token));
+                        if (ownerLifetime.IsCancellationRequested || !ReferenceEquals(main.Session, originalSession) ||
+                            !ReferenceEquals(main.Services.WorkloadResourceObservation, workload))
+                            observed = observed.DiscardPressureCapture();
+                    }
+                    finally { if (ReferenceEquals(_pressureOwnerBinding, binding)) _pressureOwnerBinding = null; }
+                }
+                else observed = await Task.Run(() => service is IBrainMonitoringService adaptive
                     ? adaptive.RunBrainAsync(brain, brainProgress, cts.Token)
                     : BrainObservationFallback.RunSingleAsync(service, main.Services.MonitoringClock, brainProgress, cts.Token));
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
@@ -254,9 +285,15 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 stopped = cts.IsCancellationRequested;
             }
+            bool discardPressure = _brainObservation?.PressureCapture?.AttemptConsumed == true &&
+                (stopped || !ReferenceEquals(main.Session, originalSession) || !ReferenceEquals(main.Services.WorkloadResourceObservation, workload));
             _lastMonitoring = result;
             _lastReliability = reliability;
-            _lastBrainReport = BrainMonitoringReport.Capture(_brainObservation, _brainOverallReliability, result, reliability, main.Services.MonitoringClock.GetUtcNow());
+            // Keep the original observation reference for the paired retained-event receipt;
+            // excluding pressure must not invalidate that independent accepted scope.
+            _lastBrainReport = BrainMonitoringReport.Capture(_brainObservation, _brainOverallReliability, result, reliability,
+                main.Services.MonitoringClock.GetUtcNow(), includePressureResources: !discardPressure);
+            if (discardPressure) _brainObservation = _brainObservation!.DiscardPressureCapture();
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
             if (!stopped && brainAllowsReview && main.CanPrepareMonitoringPlan(originalSession))
             {
@@ -273,9 +310,55 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 }
             }
 
+            // The original owner may intentionally become this run's accepted analysis owner.
+            // Any other owner or Stop before terminal publication drops the resource receipt,
+            // without discarding the independent system-window/retained-event summaries.
+            if (_brainObservation?.PressureCapture?.AttemptConsumed == true &&
+                (stopped || !ReferenceEquals(main.Services.WorkloadResourceObservation, workload) ||
+                    (acceptedAnalysis is null ? !ReferenceEquals(main.Session, originalSession) : !ReferenceEquals(main.Session, _planSession))))
+            {
+                _brainObservation = _brainObservation.DiscardPressureCapture();
+                _lastBrainReport = _lastBrainReport?.DiscardPressureResources();
+            }
+
             var brainPrior = _brainObservation?.PriorWindows ?? [];
             var prior = _priorWindows.Concat(brainPrior).OrderBy(w => w.EndedUtc).TakeLast(3).ToArray();
             _lastDecision = PrepareDecision(result, reliability, _planSession, acceptedAnalysis, stopped, prior);
+            if (!stopped && TryCreateWorkloadRequest(workload, result, acceptedAnalysis, cts) is { } request)
+            {
+                bool ownerAccepted = await ReadWorkloadFollowupAsync(request, cts);
+                if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                stopped = cts.IsCancellationRequested;
+                if (!ownerAccepted || stopped)
+                {
+                    acceptedAnalysis = null;
+                    _lastBrowserMemory = null;
+                    _lastFindings = null;
+                    ClearReviewReceipt();
+                    _lastDecision = PrepareDecision(result, reliability, null, null, stopped: true, prior);
+                }
+            }
+            if (!stopped && TryCreateGpuRequest(gpu, result, acceptedAnalysis, cts) is { } gpuRequest)
+            {
+                var (ownerAccepted, receipt) = await ReadGpuFollowupAsync(gpuRequest, cts);
+                if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                stopped = cts.IsCancellationRequested;
+                if (!ownerAccepted || stopped)
+                {
+                    if (_brainObservation?.PressureCapture?.AttemptConsumed == true)
+                    {
+                        _brainObservation = _brainObservation.DiscardPressureCapture();
+                        _lastBrainReport = _lastBrainReport?.DiscardPressureResources();
+                    }
+                    acceptedAnalysis = null;
+                    _lastBrowserMemory = null;
+                    _lastFindings = null;
+                    ClearReviewReceipt();
+                    _lastDecision = PrepareDecision(result, reliability, null, null, stopped: true, prior);
+                }
+                else if (receipt is not null && _lastBrainReport is { } acceptedReport)
+                    _lastBrainReport = acceptedReport.WithGpuResources(receipt);
+            }
             var (summary, details) = MonitoringPresentation.Build(result, reliability, _lastDecision, main.Services.MonitoringClock.GetUtcNow());
             DetailText = details;
             if (_brainMode)
@@ -320,7 +403,11 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
         catch (Exception)
         {
-            if (!_shutdown) StatusText = "Не удалось завершить проверку. Попробуйте ещё раз.";
+            if (!_shutdown)
+            {
+                StatusText = "Не удалось завершить проверку. Попробуйте ещё раз.";
+                main.RecordUiIssue(DevUiIssueCode.ObservationFailed);
+            }
         }
         finally
         {

@@ -6,6 +6,7 @@ using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Workflow.Reports;
+using Opti.Workflow.Dev;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -355,8 +356,22 @@ public sealed partial class AnalysisViewModel : PageViewModel
     private async Task ReanalyzeAsync()
     {
         if (!CanReanalyze()) return;
+        // Passive monitoring deliberately permits visiting this report, but another
+        // analysis is refused while the observation runs. Do not lose the old view
+        // by navigating first and discovering the refusal afterwards.
+        if (!Main.Home.AnalyzeCommand.CanExecute(null))
+        {
+            Main.RecordUiIssue(DevUiIssueCode.ActionUnavailable);
+            Main.ShowMessage("Сначала завершите текущую проверку. Этот отчёт остаётся доступен.");
+            return;
+        }
         Main.Navigate(Main.Home);
-        if (!Main.Home.AnalyzeCommand.CanExecute(null)) return;
+        if (!Main.Home.AnalyzeCommand.CanExecute(null))
+        {
+            Main.RecordUiIssue(DevUiIssueCode.ContextChanged);
+            Main.ShowMessage("Повторный анализ не начат. Проверьте текущий шаг на главной.");
+            return;
+        }
         _repeatFrom = _network;
         try { await Main.Home.AnalyzeCommand.ExecuteAsync(null); }
         finally { _repeatFrom = null; }
@@ -383,17 +398,19 @@ public sealed partial class AnalysisViewModel : PageViewModel
     private void ExportReport()
     {
         if (!CanExportReport() || _session is not { } session) return;
-        try
+        string path;
+        try { path = FullHtmlReportFile.Save(Main.Services.ReportsDir, FullHtmlReportKind.Analysis, session.Id, BuildHtml(session, redactPersonalData: false)); }
+        catch (Exception)
         {
-            var path = Path.Combine(Main.Services.ReportsDir, $"analysis-{session.Id}.html");
-            Directory.CreateDirectory(Main.Services.ReportsDir);
-            File.WriteAllText(path, BuildHtml(session, redactPersonalData: false));
-            Main.Services.OpenPath(path);
+            Main.ShowMessage("Не удалось записать отчёт. Проверьте доступ к папке отчётов и свободное место.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
+            return;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Main.ShowMessage("Не удалось записать отчёт. Проверьте доступ к папке отчётов и свободное место.", error: true);
-        }
+        LocalReportOpenResult opened;
+        try { opened = Main.Services.RequestOpenFullReport(path, FullHtmlReportKind.Analysis, session.Id); }
+        catch (Exception) { opened = LocalReportOpenResult.Failed; }
+        if (opened != LocalReportOpenResult.Requested)
+            Main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов.", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
+        else Main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
     }
 
     private string BuildHtml(TuneSession session, bool redactPersonalData) => HtmlReport.Build(new ReportData

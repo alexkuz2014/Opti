@@ -23,7 +23,7 @@ internal interface IProcessMemoryReadHandle : IDisposable
 }
 
 /// <summary>Read-only process-counter inventory. No VM_READ, privileges, path/module/command-line/window queries or write handles.</summary>
-public static class ProcessMemoryNative
+public static partial class ProcessMemoryNative
 {
     internal const int MaximumProcesses = 4096;
     internal const long MaximumPerProcessBytes = 16L * 1024 * 1024 * 1024 * 1024;
@@ -170,27 +170,29 @@ public static class ProcessMemoryNative
             return ClassifyProcessName(process.ProcessName);
         }
 
-        public ProcessMemoryCounters? ReadCounters()
-        {
-            // Unsupported pre-EX2 implementations must never make "zero private working set" from an unwritten member.
-            // Use an explicit sentinel, and keep the independent EX counters if available.
-            if (allowEx2)
-            {
-                uint size = (uint)Marshal.SizeOf<ProcessMemoryCountersEx2>();
-                var ex2 = new ProcessMemoryCountersEx2
-                {
-                    Base = SentinelEx(size), PrivateWorkingSetSize = nuint.MaxValue, SharedCommitUsage = ulong.MaxValue,
-                };
-                if (GetCountersEx2(handle, ref ex2, size) &&
-                    Decode(ex2.Base.WorkingSetSize, ex2.Base.PrivateUsage, ex2.PrivateWorkingSetSize) is { } accepted)
-                    return accepted;
-            }
-            uint oldSize = (uint)Marshal.SizeOf<ProcessMemoryCountersEx>();
-            var ex = SentinelEx(oldSize);
-            return GetCountersEx(handle, ref ex, oldSize) ? Decode(ex.WorkingSetSize, ex.PrivateUsage, nuint.MaxValue) : null;
-        }
+        public ProcessMemoryCounters? ReadCounters() => ReadCountersOnHandle(handle, allowEx2);
 
         public void Dispose() => handle.Dispose();
+    }
+
+    private static ProcessMemoryCounters? ReadCountersOnHandle(SafeProcessHandle handle, bool allowEx2)
+    {
+        // Unsupported pre-EX2 implementations must never make "zero private working set" from an unwritten member.
+        // Use an explicit sentinel, and keep the independent EX counters if available.
+        if (allowEx2)
+        {
+            uint size = (uint)Marshal.SizeOf<ProcessMemoryCountersEx2>();
+            var ex2 = new ProcessMemoryCountersEx2
+            {
+                Base = SentinelEx(size), PrivateWorkingSetSize = nuint.MaxValue, SharedCommitUsage = ulong.MaxValue,
+            };
+            if (GetCountersEx2(handle, ref ex2, size) &&
+                Decode(ex2.Base.WorkingSetSize, ex2.Base.PrivateUsage, ex2.PrivateWorkingSetSize) is { } accepted)
+                return accepted;
+        }
+        uint oldSize = (uint)Marshal.SizeOf<ProcessMemoryCountersEx>();
+        var ex = SentinelEx(oldSize);
+        return GetCountersEx(handle, ref ex, oldSize) ? Decode(ex.WorkingSetSize, ex.PrivateUsage, nuint.MaxValue) : null;
     }
 
     internal static ProcessMemoryCounters? Decode(nuint workingSet, nuint privateCommit, nuint privateResident)
