@@ -75,7 +75,7 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Equal("{Binding QuickMonitor.StartupObservationStatus}", (string?)status.Attribute("Text"));
         Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
         Assert.Null(status.Attribute("TargetUpdated")); // passive status must not take keyboard focus
-        Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
+        var latest = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
         Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Attribute("Visibility"));
         Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", (string?)resume.Attribute("Visibility"));
         var history = ById("OpenFlightRecorderSummary");
@@ -87,6 +87,23 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Contains("HasFlightRecorderHistory", (string?)history.Attribute("Visibility"));
         Assert.Contains("без нового сканирования", (string?)history.Attribute("AutomationProperties.HelpText"));
         Assert.Contains("FlightRecorderSummaryText", (string?)summary.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.FlightRecorderSummaryText, NotifyOnTargetUpdated=True}", (string?)summary.Attribute("Text"));
+        Assert.Equal("OnMonitorStatusUpdated", (string?)summary.Attribute("TargetUpdated"));
+        Assert.Equal("Polite", (string?)summary.Attribute("AutomationProperties.LiveSetting"));
+        var viewport = ById("BackgroundDetailsViewport");
+        Assert.Equal("ScrollViewer", viewport.Name.LocalName);
+        Assert.Contains(viewport, latest.Ancestors());
+        Assert.Contains(viewport, summary.Ancestors());
+        Assert.Equal("120", (string?)viewport.Attribute("MaxHeight"));
+        Assert.Equal("Auto", (string?)viewport.Attribute("VerticalScrollBarVisibility"));
+        Assert.Equal("Disabled", (string?)viewport.Attribute("HorizontalScrollBarVisibility"));
+        Assert.Equal("{StaticResource MessageScroll}", (string?)viewport.Attribute("Style"));
+        Assert.Equal("Последние данные и история фона", (string?)viewport.Attribute("AutomationProperties.Name"));
+        Assert.All(new[] { latest, summary }, text => Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping")));
+        Assert.DoesNotContain(viewport.Descendants(), e => e.Attribute("TextTrimming") is not null ||
+            e.Attribute("MaxHeight") is not null);
+        foreach (var control in new[] { status, history, pause, resume })
+            Assert.DoesNotContain(viewport, control.Ancestors()); // the only controls always stay reachable
         Assert.Same(pause.Parent, resume.Parent);
         Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Parent?.Attribute("Visibility"));
         foreach (var button in new[] { history, pause, resume })

@@ -34,7 +34,15 @@ public sealed class HomeActionLayoutTests
         Assert.True(XNode.DocumentOrderComparer.Compare(check, start) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(check, choices) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(choices, start) < 0);
-        Assert.DoesNotContain(check.Ancestors(), e => e.Name.LocalName == "Expander");
+        var optional = Assert.Single(View.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
+        Assert.Same(optional, Assert.Single(check.Ancestors(), e => e.Name.LocalName == "Expander"));
+        Assert.Contains(optional, goal.Ancestors());
+        Assert.Contains(optional, choices.Ancestors());
+        Assert.Contains(optional, start.Ancestors());
+        var primary = Bound("Command", "Main.QuickMonitor.StartBrainCommand");
+        Assert.DoesNotContain(optional, primary.Ancestors());
+        Assert.True(XNode.DocumentOrderComparer.Compare(primary, optional) < 0);
         Assert.DoesNotContain(new[] { check, start }.SelectMany(e => e.AncestorsAndSelf()),
             e => e.Attribute("TabIndex") is not null || e.Attribute("KeyboardNavigation.TabIndex") is not null);
         Assert.Equal("{Binding GoalText}", start.Attribute("AutomationProperties.ItemStatus")?.Value);

@@ -28,15 +28,20 @@ public sealed class QuietMonitorLayoutTests
         var primary = Id(home, "StartQuickMonitor"); // stable automation ID, new actual command
         Assert.Equal("{Binding Main.QuickMonitor.StartBrainCommand}", (string?)primary.Attribute("Command"));
         Assert.Equal("{Binding Main.QuickMonitor.CanStart}", (string?)primary.Attribute("IsEnabled"));
-        var scope=(string?)Id(home, "QuickMonitorScope").Attribute("Text");
+        var scopeLabel = Id(home, "QuickMonitorScope");
+        Assert.Equal("Wrap", (string?)scopeLabel.Attribute("TextWrapping"));
+        var scope=(string?)scopeLabel.Attribute("Text");
         Assert.Contains("5 минут", scope);
         Assert.Contains("только с разрешения в начале",scope);
-        Assert.Contains("до 60 минут",scope);
+        Assert.Contains("До 60 минут",scope);
         Assert.Contains("Ничего не меняем без подтверждения",scope);
-        Assert.Contains("Ручной A/B не требуется", scope);
+        Assert.True(scope!.Length <= 100); // one compact, truthful first-launch sentence cluster
+        Assert.DoesNotContain("A/B", scope);
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var next = Assert.Single(home.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeNextObservationButton");
-        Assert.Contains("без сетевых тестов", (string?)Assert.Single(next.Elements(), e => (string?)e.Attribute("Property") == "AutomationProperties.HelpText").Attribute("Value"));
+        var help = (string?)Assert.Single(next.Elements(), e => (string?)e.Attribute("Property") == "AutomationProperties.HelpText").Attribute("Value");
+        Assert.Contains("без сетевых тестов", help);
+        Assert.Contains("Ручной A/B не требуется", help);
         Assert.Contains("Available", (string?)primary.Attribute("Visibility"));
         Assert.Contains(primary.Ancestors(), e => (string?)e.Attribute("Visibility") == "{Binding IsIdle, Converter={StaticResource BoolToVis}}");
         Assert.DoesNotContain(home.Descendants(), e => (string?)e.Attribute("Command") is
@@ -273,7 +278,7 @@ public sealed class QuietMonitorLayoutTests
     }
 
     [Fact]
-    public void DirectSecondaryStaticCheckFollowsTheMonitorResultOutsideAnyAutomaticDisclosure()
+    public void SecondaryStaticCheckIsDisclosedByDefaultExceptWhenBrainIsUnavailable()
     {
         var home = Load("Views/HomeView.xaml");
         var staticCheck = Id(home, "AnalyzeOnly");
@@ -283,7 +288,20 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
         Assert.Equal("{Binding AnalyzeCommand}", (string?)staticCheck.Attribute("Command"));
         Assert.Equal("{StaticResource LinkButton}", (string?)staticCheck.Attribute("Style"));
-        Assert.DoesNotContain(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander");
+        var optional = Id(home, "HomeOptionalParameters");
+        Assert.Same(optional, Assert.Single(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander"));
+        var optionalStyle = Assert.Single(optional.Elements(), e => e.Name.LocalName == "Expander.Style").Elements().Single();
+        Assert.Equal("{StaticResource {x:Type Expander}}", (string?)optionalStyle.Attribute("BasedOn"));
+        var expanded = Assert.Single(optionalStyle.Elements(), e => (string?)e.Attribute("Property") == "IsExpanded");
+        Assert.Equal("False", (string?)expanded.Attribute("Value"));
+        var fallback = Assert.Single(optionalStyle.Descendants(), e => e.Name.LocalName == "DataTrigger");
+        Assert.Equal("{Binding Main.QuickMonitor.Available}", (string?)fallback.Attribute("Binding"));
+        Assert.Equal("False", (string?)fallback.Attribute("Value"));
+        Assert.Equal("True", (string?)Assert.Single(fallback.Elements(), e => (string?)e.Attribute("Property") == "IsExpanded").Attribute("Value"));
+        Assert.Contains("Проверка настроек", (string?)Assert.Single(fallback.Elements(), e => (string?)e.Attribute("Property") == "Header").Attribute("Value"));
+        Assert.Single(home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding AnalyzeCommand}");
+        Assert.DoesNotContain(optional, Id(home, "StartQuickMonitor").Ancestors());
+        Assert.Contains(optional, automatic.Ancestors());
         Assert.Contains(staticCheck.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("Main.QuickMonitor.IsRunning") == true &&
             ((string?)e.Attribute("Visibility"))?.Contains("InvBoolToVis") == true);
         var secondary = Id(home, "HomeSecondaryRoutes");
@@ -297,7 +315,7 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains(automatic, scope.Ancestors());
         Assert.Contains(automatic, Id(home, "OptimizePc").Ancestors());
         var settings = Assert.Single(home.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}");
-        Assert.DoesNotContain(settings.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Same(optional, Assert.Single(settings.Ancestors(), e => e.Name.LocalName == "Expander"));
         Before(settings, staticCheck);
         Before(settings, Id(home, "OptimizePc"));
     }

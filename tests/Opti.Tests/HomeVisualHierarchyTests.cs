@@ -122,7 +122,8 @@ public sealed class HomeVisualHierarchyTests
         Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
         Assert.Equal("{Binding AnalyzeCommand}", (string?)inspect.Attribute("Command"));
         Assert.Equal("{Binding MaximumCommand}", (string?)apply.Attribute("Command"));
-        Assert.DoesNotContain(inspect.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Same(By(Home, "AutomationProperties.AutomationId", "HomeOptionalParameters"),
+            Assert.Single(inspect.Ancestors(), e => e.Name.LocalName == "Expander"));
         Assert.Null(apply.Attribute("Style"));
         Assert.Equal("{StaticResource LinkButton}", (string?)inspect.Attribute("Style"));
         foreach (var button in new[] { apply, inspect })

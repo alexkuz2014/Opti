@@ -11,6 +11,8 @@ public sealed class PassiveFlightRecorderTests
         public override long GetTimestamp() => _ticks;
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddYears(55).AddTicks(_ticks);
         public void Advance(TimeSpan by) => _ticks += by.Ticks;
+        public Task Delay(TimeSpan by, CancellationToken token)
+        { token.ThrowIfCancellationRequested(); Advance(by); return Task.CompletedTask; }
     }
 
     private static MonitoringResult Complete(Clock clock, int attempted = 60, int valid = 60)
@@ -103,4 +105,99 @@ public sealed class PassiveFlightRecorderTests
         Assert.True(recorder.Resume(owner)); Assert.Null(FlightRecorderSummaryPresentation.Format(recorder.Snapshot(owner)!, clock.GetUtcNow(), null));
     }
 
+
+    // Real managed monitoring runner with a virtual clock and deterministic in-process provider;
+    // no Windows counters or target frames are claimed by these tests.
+    private static async Task<MonitoringResult> Observe(Clock clock, bool pressure, bool partial = false)
+    {
+        int slot = 0;
+        return await new MonitoringRunner(clock, clock.Delay).RunAsync(MonitoringDuration.Minutes5, () =>
+        {
+            int i = slot++;
+            var sample = MonitoringSample.Unknown();
+            bool high = pressure && i >= 36;
+            sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(high ? 89 : 45);
+            sample[MonitoringMetric.MemoryUsedPercent] = MetricReading.Valid(high ? 94 : 55);
+            sample[MonitoringMetric.CommitUsedPercent] = MetricReading.Valid(high ? 93 : 55);
+            if (!partial || i < 48) sample[MonitoringMetric.MemoryPagesInputPerSecond] = MetricReading.Valid(high ? 24 : 0);
+            sample[MonitoringMetric.DiskReadOperationsPerSecond] = MetricReading.Valid(high ? 21 : 0);
+            if (high) sample[MonitoringMetric.DiskAverageReadLatencyMilliseconds] = MetricReading.Valid(28);
+            return Task.FromResult(sample);
+        }, null, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task EarlierQualifiedSystemPressureRemainsVisibleAfterLatestCalmWindow()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();
+        recorder.Start(owner);
+        var firstTicket = recorder.BeginWindow(owner)!;
+        Assert.True(recorder.AcceptWindow(owner, firstTicket, await Observe(clock, true)));
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var secondTicket = recorder.BeginWindow(owner)!;
+        Assert.True(recorder.AcceptWindow(owner, secondTicket, await Observe(clock, false)));
+        var history = recorder.Snapshot(owner)!;
+        var previous = history.Windows[0].Congestion!;
+        Assert.Equal(CongestionCoverage.Covered, previous.Coverage);
+        Assert.Equal(5, previous.Minutes!.Count);
+        Assert.All(previous.Minutes, m => Assert.Equal(12, m.JointCoveredSlots));
+        Assert.Contains(previous.Signals, s => s.Kind == CongestionSignalKind.RepeatedReadMemoryPressure && s.LastPatternSlots == 12);
+        var latest = recorder.LatestForBrain(owner)!;
+        Assert.Same(history.Windows[^1], latest);
+        Assert.Empty(latest.Congestion!.Signals);
+        Assert.False(latest.CanAuthorizeAction); Assert.False(previous.CanActAutomatically); Assert.False(previous.HasNativeTargetEvidence);
+        string? text = FlightRecorderSummaryPresentation.Format(history, clock.GetUtcNow(), latest);
+        Assert.Contains("Последний признак нагрузки в фоне (история всего ПК)", text);
+        Assert.Contains("мин. 4–5: высокая занятость ОЗУ или выделенной памяти, чтение страниц и задержка активного чтения с диска", text);
+        Assert.Contains("совместное покрытие 12/12 и 12/12", text);
+        Assert.Contains("подходящие опросы 12 и 12", text);
+        Assert.Contains("Причина рывков не доказана", text);
+        Assert.Contains("новые признаки по этим порогам не подтверждены", text);
+        Assert.Contains("Без кадров игры", text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnknownOrInconsistentOptionalEvidenceDoesNotEraseEarlierObservationOrClaimCurrentPressure(bool invalid)
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();
+        recorder.Start(owner);
+        var ticket = recorder.BeginWindow(owner)!;
+        Assert.True(recorder.AcceptWindow(owner, ticket, await Observe(clock, true)));
+        ticket = recorder.BeginWindow(owner)!;
+        var window = await Observe(clock, true, partial: !invalid);
+        if (invalid) window = window with { CongestionRadar = new([]) };
+        Assert.True(recorder.AcceptWindow(owner, ticket, window));
+        var summary = recorder.Snapshot(owner)!;
+        var latest = summary.Windows[^1];
+        Assert.Equal(FlightRecorderCoverage.Complete, latest.Coverage);
+        Assert.Equal(invalid ? CongestionCoverage.Invalid : CongestionCoverage.Partial, latest.Congestion!.Coverage);
+        Assert.Empty(latest.Congestion.Signals);
+        string? text = FlightRecorderSummaryPresentation.Format(summary, clock.GetUtcNow(), recorder.LatestForBrain(owner));
+        Assert.Contains("Последний признак нагрузки в фоне (история всего ПК)", text);
+        Assert.Contains(invalid ? "Сводка совместных опросов последнего окна не подтверждена" : "недостаточно совместных опросов", text);
+        Assert.DoesNotContain("новые признаки по этим порогам не подтверждены", text);
+        Assert.False(latest.HasTargetFrameEvidence);
+    }
+
+    [Fact]
+    public async Task PriorSignalExpiresWithRetainedWindowAndCannotCrossOwnerLifecycle()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object(); recorder.Start(owner);
+        var first = recorder.BeginWindow(owner)!;
+        Assert.True(recorder.AcceptWindow(owner, first, await Observe(clock, true)));
+        for (int i = 0; i < PassiveFlightRecorder.MaximumWindows; i++)
+        {
+            var ticket = recorder.BeginWindow(owner)!;
+            Assert.True(recorder.AcceptWindow(owner, ticket, await Observe(clock, false)));
+        }
+        var history = recorder.Snapshot(owner)!;
+        Assert.Equal(PassiveFlightRecorder.MaximumWindows, history.Windows.Count);
+        Assert.Equal(60, history.Windows.Sum(w => w.Congestion!.Minutes!.Count));
+        Assert.All(history.Windows, w => Assert.Empty(w.Congestion!.Signals));
+        Assert.DoesNotContain("Последний признак нагрузки в фоне (история всего ПК)", FlightRecorderSummaryPresentation.Format(history, clock.GetUtcNow(), recorder.LatestForBrain(owner)));
+        Assert.Null(recorder.Snapshot(new object()));
+        Assert.True(recorder.Close(owner)); Assert.Null(recorder.Snapshot(owner));
+    }
 }

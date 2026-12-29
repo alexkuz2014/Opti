@@ -131,7 +131,11 @@ public sealed partial class StrategyViewModel : PageViewModel
                 continue;
             }
             bool automatic = !registryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
-            var item = new FixItem(p, rules) { IsSelected = automatic };
+            var item = new FixItem(p, rules)
+            {
+                IsSelected = automatic,
+                BrainSingleGamePreference = brainBatch && p.Fix is GpuPreferenceDgpuFix,
+            };
             foreach (var choice in rules)
                 choice.PropertyChanged += (_, e) =>
                 {
@@ -235,7 +239,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     }
 
     private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd,
-        ManualOptions? Options, ImmutableArray<string> RegistryReview, BrainBatchRow? BrainRow);
+        ManualOptions? Options, ImmutableArray<string> RegistryReview, BrainBatchRow? BrainRow, string? LocalGamePath);
     private sealed record ManualApproval(TuneSession Session, StrategyPlan Plan, string Input,
         (bool Automatic, bool Maximum, bool SkipMeasure) Mode, bool BitLockerConfirmed,
         ImmutableArray<string> Startup, ImmutableArray<ManualFix> Fixes)
@@ -248,7 +252,7 @@ public sealed partial class StrategyViewModel : PageViewModel
                 pair.First.Title == pair.Second.Title && pair.First.RequiresReboot == pair.Second.RequiresReboot &&
                 pair.First.TouchesBcd == pair.Second.TouchesBcd &&
                 pair.First.RegistryReview.SequenceEqual(pair.Second.RegistryReview) &&
-                pair.First.BrainRow == pair.Second.BrainRow &&
+                pair.First.BrainRow == pair.Second.BrainRow && pair.First.LocalGamePath == pair.Second.LocalGamePath &&
                 (pair.First.Options is { } before
                     ? pair.Second.Options is { } after && before.SameAs(after)
                     : pair.Second.Options is null));
@@ -262,6 +266,7 @@ public sealed partial class StrategyViewModel : PageViewModel
                     {
                         AdaptiveMechanism.DisplayRefresh => $"{f.Title}: {reviewed.ObservedHz} → {reviewed.ProposedHz} Гц. Более высокая частота может увеличить расход энергии; это не прирост FPS.",
                         AdaptiveMechanism.WindowsGameMode => f.Title + ": выключен → включён. Влияние зависит от игры и фоновой нагрузки.",
+                        AdaptiveMechanism.SingleGameGpuPreference => "Для одного файла игры «" + f.LocalGamePath + "»: только при отсутствии явной настройки — предпочтение GPU высокой производительности. Перезапустите игру вручную; выбор GPU и прирост FPS не гарантированы.",
                         _ => throw new InvalidOperationException("Неизвестная настройка пакета Brain."),
                     };
                 if (!f.RegistryReview.IsEmpty)
@@ -344,9 +349,21 @@ public sealed partial class StrategyViewModel : PageViewModel
                 values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToImmutableArray());
             var brainRow = brainBatch ? brainRows.Single(r => r.FixId == fix.Id) : null;
             if (brainRow is not null && (options is { Values.Length: > 0 } ||
-                fix.GetType() != (brainRow.Mechanism == AdaptiveMechanism.DisplayRefresh ? typeof(DisplayMaxHzFix) : typeof(GameModeOnFix))))
-                return null;
-            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow));
+                fix.GetType() != (brainRow.Mechanism switch
+                {
+                    AdaptiveMechanism.DisplayRefresh => typeof(DisplayMaxHzFix),
+                    AdaptiveMechanism.WindowsGameMode => typeof(GameModeOnFix),
+                    AdaptiveMechanism.SingleGameGpuPreference => typeof(GpuPreferenceDgpuFix),
+                    _ => null,
+                }))) return null;
+            string? localGamePath = null;
+            if (brainRow?.Mechanism == AdaptiveMechanism.SingleGameGpuPreference)
+            {
+                if (profile.Games is not [var game] || game.Executables is not [var exe] ||
+                    string.IsNullOrWhiteSpace(exe)) return null;
+                localGamePath = exe; // Explicit local consent dialog only; not a report field.
+            }
+            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow, localGamePath));
         }
         return new(s, plan, input, (s.AutoMode, s.Maximum, s.SkipMeasure), needsBitLocker, startup, fixes.MoveToImmutable());
     }

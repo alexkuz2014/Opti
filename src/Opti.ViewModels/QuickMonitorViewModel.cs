@@ -719,6 +719,8 @@ internal static class MonitoringPresentation
                 DiagnosticProcessMetric.PrivateCommit => "private commit, не резидентная RAM",
                 _ => "сумма рабочих наборов с общими страницами, не уникальная RAM",
             }) + (e.ProcessBytes is long bytes ? $": {bytes / 1073741824d:0.00} ГиБ" : ": нет данных"));
+        if (e.Reason == DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet)
+            parts.Add("не подтверждён явный выбор GPU для одного обнаруженного файла игры; это не доказательство сбоя");
         if (e.Reason is DiagnosticDecisionReason.ExplicitDisplayRefreshMismatch or DiagnosticDecisionReason.ExplicitGameModeMismatch or DiagnosticDecisionReason.ExplicitWindowedSettingMismatch)
             parts.Add(e.Reason switch
             {

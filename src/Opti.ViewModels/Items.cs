@@ -115,8 +115,12 @@ public sealed partial class FixItem : ObservableObject
     public PlannedFix Planned { get; }
     public IFix Fix => Planned.Fix;
     public string Id => Fix.Id;
-    public string Title => Fix.Title;
-    public string Explanation => Fix.Explanation;
+    internal bool BrainSingleGamePreference { get; init; }
+    private bool SingleGamePresentation => BrainSingleGamePreference && Id == FixIds.GpuPrefDgpu;
+    public string Title => SingleGamePresentation ? "Предпочтение видеокарты для одной игры" : Fix.Title;
+    public string Explanation => SingleGamePresentation
+        ? "Задаёт в Windows предпочтение высокой производительности только для одного файла игры, если явной настройки ещё нет. Выбор видеокарты и прирост FPS не гарантированы."
+        : Fix.Explanation;
     public string RiskText => Fix.Risk switch { RiskLevel.Safe => "безопасно", RiskLevel.Moderate => "умеренно", _ => "рискованно" };
     public string RiskColor => Fix.Risk switch { RiskLevel.Safe => Palette.Good, RiskLevel.Moderate => Palette.Warn, _ => Palette.Bad };
     public bool RequiresReboot => Fix.RequiresReboot;

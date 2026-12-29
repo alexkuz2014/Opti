@@ -100,6 +100,12 @@ public sealed class GpuPreferenceDgpuFix : FixBase
     }
 
     // null — недостаточно данных для всего пакета; пустой список — подходящих игр не осталось.
+    // A read-only structural check, not proof that this executable is the running game.
+    public static bool HasKnownSingleBrainPath(SystemProfile p, string exe) =>
+        KnownHybrid(p) && p.Games is [var game] && game is not null &&
+        game.Executables is [var only] && string.Equals(only, exe, StringComparison.Ordinal) &&
+        game.InstallDir is { Length: > 3 } root && KnownExe(exe, root.Replace('/', '\\').TrimEnd('\\'));
+
     private static List<string[]>? Candidates(SystemProfile p)
     {
         if (!KnownHybrid(p)) return null;

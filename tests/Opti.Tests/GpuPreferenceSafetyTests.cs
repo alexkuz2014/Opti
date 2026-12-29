@@ -52,6 +52,24 @@ public sealed class GpuPreferenceSafetyTests
         }
     }
 
+    [Fact]
+    public void NativeMissingReadCannotConfuseExistingOpaquePreferenceWithAbsence()
+    {
+        Assert.Throws<InvalidDataException>(() => WindowsRegistryBackend.ConfirmMissingGpuPreference(First, [First.ToUpperInvariant()]));
+        Assert.Equal(StateValue.Missing, WindowsRegistryBackend.ConfirmMissingGpuPreference(First, [Second]));
+        Assert.Throws<InvalidDataException>(() => WindowsRegistryBackend.ConfirmMissingGpuPreference(First, null));
+    }
+
+    [Theory]
+    [InlineData(@"HKCU\Software\Microsoft\DirectX\UserGpuPreferences", @"D:\Games\Example.exe", false)]
+    [InlineData(@"HKEY_CURRENT_USER\SOFTWARE\MICROSOFT\DIRECTX\USERGPUPREFERENCES", @"D:\Games\EXAMPLE.EXE", false)]
+    [InlineData(@"HKCU\Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings", true)]
+    [InlineData(@"HKCU\Software\Microsoft\DirectX\UserGpuPreferences", "", true)]
+    [InlineData(@"HKCU\Software\Microsoft\DirectX\UserGpuPreferencesOther", @"D:\Games\Example.exe", true)]
+    [InlineData(@"HKLM\Software\Microsoft\DirectX\UserGpuPreferences", @"D:\Games\Example.exe", true)]
+    public void OnlyExactPerGamePreferenceWriteDisallowsParentCreation(string key, string name, bool mayCreate) =>
+        Assert.Equal(mayCreate, WindowsRegistryBackend.MayCreateValueParent(key, name));
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

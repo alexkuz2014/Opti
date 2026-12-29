@@ -224,6 +224,9 @@ public sealed partial class HistoryViewModel : PageViewModel
                 Changes = Main.Services.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(s, r)).ToList(),
                 Catalog = Main.Services.Workflow.Catalog,
                 AppVersion = Main.Services.AppVersion,
+                // Brain's default historical HTML must not expose the exact game
+                // preference target or private collector/journal details.
+                RedactPersonalData = s.BrainReviewOnly,
             });
             var path = FullHtmlReportFile.Save(Main.Services.ReportsDir, FullHtmlReportKind.Comparison, s.Id, html);
             LocalReportOpenResult opened;
