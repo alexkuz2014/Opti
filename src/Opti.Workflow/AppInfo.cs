@@ -9,12 +9,10 @@ public static class AppInfo
     public const string Repository = "alexkuz2014/Opti";
     public const string ReleasesUrl = "https://github.com/" + Repository + "/releases";
 
-    // Numbered private builds do not inherit an unrelated public upstream update feed.
+    // The current distribution has no approved public update channel, even when
+    // the version has no preview suffix. Build metadata cannot activate it.
     public static bool HasUpdateChannel => AllowsPublicUpdates(Version);
-    public static bool AllowsPublicUpdates(string version) =>
-        !version.Contains("-dev.", StringComparison.OrdinalIgnoreCase) &&
-        typeof(AppInfo).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(a =>
-            a.Key == "OptiPublicUpdateChannel" && string.Equals(a.Value, "true", StringComparison.OrdinalIgnoreCase));
+    public static bool AllowsPublicUpdates(string version) => false;
 
     public static string Version
     {

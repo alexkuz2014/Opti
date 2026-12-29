@@ -5,6 +5,7 @@ using Opti.Fixes.Catalog;
 using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow.Sessions;
+using Opti.Workflow.Monitoring;
 
 namespace Opti.Workflow;
 
@@ -24,6 +25,11 @@ public sealed partial class TuneWorkflow
     private readonly IRestorePointService? _restore;
     private readonly IResumeScheduler? _scheduler;
     private readonly ICrashEventSource? _crashes;
+    // Intentionally not serialized or reconstructed by Store.Load. This is custody of a
+    // locally started Brain session, not a permission to apply any particular fix.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TuneSession, object> _liveBrainSessions = new();
+    private bool IsLiveBrainSession(TuneSession session) => session.BrainReviewOnly &&
+        _liveBrainSessions.TryGetValue(session, out _);
 
     public TuneWorkflow(OptiSettings settings, SessionStore store, IBackendRegistry backends, IChangeJournal journal,
         IRestorePointService? restore = null, IResumeScheduler? scheduler = null, ICrashEventSource? crashes = null,
@@ -46,10 +52,12 @@ public sealed partial class TuneWorkflow
     /// <summary>Бэкенды настроек — для полного отката вне сессий.</summary>
     public IBackendRegistry BackendsForRollback => _backends;
 
-    public TuneSession StartSession(AnalysisResult analysis, UserGoal goal, bool monitoringReviewOnly = false)
+    public TuneSession StartSession(AnalysisResult analysis, UserGoal goal, bool monitoringReviewOnly = false, bool brainReviewOnly = false)
     {
-        var s = new TuneSession { Goal = goal, Profile = analysis.Profile, Findings = analysis.Findings, MonitoringReviewOnly = monitoringReviewOnly };
+        var s = new TuneSession { Goal = goal, Profile = analysis.Profile, Findings = analysis.Findings,
+            MonitoringReviewOnly = monitoringReviewOnly || brainReviewOnly, BrainReviewOnly = brainReviewOnly };
         Store.Save(s);
+        if (brainReviewOnly) _liveBrainSessions.Add(s, new object());
         return s;
     }
 
@@ -76,8 +84,11 @@ public sealed partial class TuneWorkflow
     /// Применяет исправления. Если нужна перезагрузка — ставит задачу продолжения при входе
     /// (resumeCommand — «"путь к exe" аргументы»).
     /// </summary>
-    public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume")
+    public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume",
+        AdaptiveSettingApproval? brainApproval = null)
     {
+        if (s.BrainReviewOnly && !ValidateBrainDispatch(s, fixes, brainApproval))
+            throw new InvalidOperationException("Пакет Brain не подтверждён в текущей проверке. Выполните новый анализ. Настройки не изменены.");
         bool automatic = s.AutoMode;
         if (s.MonitoringReviewOnly && automatic)
             throw new InvalidOperationException("После наблюдения разрешён только явный просмотр и подтверждение исправлений.");
@@ -167,7 +178,8 @@ public sealed partial class TuneWorkflow
         Store.AssertCanApply(owner);
         var saved = Store.Load(owner.Id);
         if (saved is not { AutomaticApplyPending: true, AutoMode: false } ||
-            saved.CreatedAt != owner.CreatedAt || saved.Stage == SessionStage.AwaitingReboot ||
+            saved.CreatedAt != owner.CreatedAt || saved.BrainReviewOnly != owner.BrainReviewOnly ||
+            saved.MonitoringReviewOnly != owner.MonitoringReviewOnly || saved.Stage == SessionStage.AwaitingReboot ||
             saved.AbTests.Any(a => a.Phase != AbPhase.Decided)) return null;
 
         var records = _journal.GetAll();
@@ -283,6 +295,7 @@ public sealed partial class TuneWorkflow
     /// <summary>Вызывается при запуске программы: если сессия ждала перезагрузку и она была — самопроверка.</summary>
     public PostRebootReport? ResumeIfRebooted(TuneSession s)
     {
+        if (s.BrainReviewOnly) return null;
         if (s.Stage != SessionStage.AwaitingReboot || s.AppliedAt is null) return null;
         if (!RebootHelper.RebootedSince(s.AppliedAt.Value)) return null;
         TryCancelResume(s);
@@ -521,6 +534,7 @@ public sealed partial class TuneWorkflow
     /// <summary>Начало A/B: вариант A — текущее состояние системы.</summary>
     public AbTestRecord StartAb(TuneSession s, string fixId, string? variantB = null)
     {
+        if (s.BrainReviewOnly) throw new InvalidOperationException("Для отдельной A/B-проверки выполните новый ручной анализ.");
         var fix = FindFix(fixId);
         if (!fix.RequiresAbTest && fix.Risk == RiskLevel.Safe)
             throw new ArgumentException($"{fixId} не требует A/B-проверки.");
@@ -567,6 +581,7 @@ public sealed partial class TuneWorkflow
     /// <summary>Применяет вариант B отдельной подсессией журнала («{id}-ab-{fix}»), чтобы откатывать его независимо.</summary>
     public ApplyReport ApplyAbB(TuneSession s, string? resumeExe = null)
     {
+        if (s.BrainReviewOnly) throw new InvalidOperationException("Для отдельной A/B-проверки выполните новый ручной анализ.");
         var ab = CurrentAb(s);
         if (ab.Phase != AbPhase.ApplyB) throw new InvalidOperationException("Сейчас нельзя применять вариант B.");
         Store.AssertCanApply(s);
@@ -617,6 +632,7 @@ public sealed partial class TuneWorkflow
     /// <summary>После перезагрузки в A/B: переводит в фазу замера B.</summary>
     public bool ResumeAbIfRebooted(TuneSession s)
     {
+        if (s.BrainReviewOnly) return false;
         var ab = s.AbTests.LastOrDefault(a => a.Phase == AbPhase.AwaitRebootB);
         if (ab is null || s.AppliedAt is null || !RebootHelper.RebootedSince(s.AppliedAt.Value)) return false;
         TryCancelResume(s);

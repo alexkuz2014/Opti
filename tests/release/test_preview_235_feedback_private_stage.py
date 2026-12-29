@@ -1,5 +1,6 @@
 """Synthetic packaged bytes/identity fixtures only; actual Windows marker proof runs separately."""
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 import unittest
 import zipfile
@@ -11,6 +12,19 @@ P = prior.P
 F = P.FEEDBACK
 COMMIT, TREE, RUN, ATTEMPT, PR = prior.COMMIT, prior.TREE, prior.RUN, prior.ATTEMPT, prior.PR
 MATERIALS = prior.ROOT/'build/preview-235-feedback-test-materials'
+
+# These files are historical test inputs, not active CI or build policy. Exact original bytes are required.
+HISTORICAL_CI_SHA256 = '3425c0c32b5b989145f8552c099bd55b1eb90ce625b589b492246a3100c772da'
+HISTORICAL_PROPS_SHA256 = 'ec811971dd04244225548dbfa1a397c61fd3fd87475f89f627e913bc8bf2be59'
+ACTIVE_CI_SHA256 = 'd4f51baa1541140bc953830a677b78edc4aff6b02ac514ca5ca730f7d2355a4e'
+
+def historical_text(test, name, expected_digest):
+    raw = (prior.ROOT/'build/archive'/name).read_bytes()
+    test.assertEqual(sha256(raw).hexdigest(), expected_digest)
+    return raw.decode('utf-8')
+
+def historical_preview_props(test):
+    return historical_text(test, 'Directory.Build.preview4.props.txt', HISTORICAL_PROPS_SHA256)
 
 
 class FeedbackStageTests(unittest.TestCase):
@@ -137,10 +151,22 @@ class FeedbackTrustedContextTests(unittest.TestCase):
             with self.assertRaises(ValueError): P.validate_ci_context(modified,env,COMMIT,TREE,RUN,ATTEMPT,PR,F.head_ref,F.base_commit,F)
         with self.assertRaises(ValueError): P.validate_ci_context(event,dict(env,GITHUB_EVENT_NAME='workflow_dispatch'),COMMIT,TREE,RUN,ATTEMPT,PR,F.head_ref,F.base_commit,F)
 
+    def test_active_ci_restored_exactly_without_broad_native_authorization(self):
+        raw = (prior.ROOT/'.github/workflows/ci.yml').read_bytes()
+        self.assertEqual(sha256(raw).hexdigest(), ACTIVE_CI_SHA256)
+        ci = raw.decode('utf-8')
+        for token in ('diagnostics-native-smoke:', 'diagnostics-owned-etw-fixture:',
+                      'diagnostics-warp-sdk-metadata:', 'OPTI_NATIVE_ETW_SMOKE_AUTHORIZED',
+                      'OPTI_RESUME_TASK_WINDOWS_SMOKE', 'workflow_dispatch:'):
+            self.assertNotIn(token, ci)
+        attrs = (prior.ROOT/'build/.gitattributes').read_text(encoding='utf-8')
+        for archived in ('ci-preview-235-feedback.yml.txt', 'Directory.Build.preview4.props.txt'):
+            self.assertIn('/archive/'+archived+' -text', attrs)
+
     def test_windows_gate_actual_positive_markers_exact_trx_and_no_native_capture_or_release(self):
         script=(prior.ROOT/'build/stage-235-preview-fdd.ps1').read_text(encoding='utf-8')
-        ci=(prior.ROOT/'.github/workflows/ci.yml').read_text(encoding='utf-8')
-        props=(prior.ROOT/'Directory.Build.props').read_text(encoding='utf-8')
+        ci=historical_text(self, 'ci-preview-235-feedback.yml.txt', HISTORICAL_CI_SHA256)
+        props=historical_preview_props(self)
         for token in ('[switch]$FeedbackPreview',F.head_ref,F.base_ref,F.base_commit,F.version,F.receipt,
                       'OPTI_WORKLOAD_RESOURCE_WINDOWS_SMOKE', 'OPTI_WORKLOAD_RESOURCE_NATIVE_SELF_READ_POSITIVE',
                       'OPTI_WORKLOAD_RESOURCE_NATIVE_COHORT_ACCEPTED','OPTI_WORKLOAD_RESOURCE_NATIVE_PRIVATE_RESIDENT_AVAILABLE',

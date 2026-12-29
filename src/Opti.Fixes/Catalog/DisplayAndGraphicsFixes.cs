@@ -44,7 +44,7 @@ public sealed class DisplayMaxHzFix : FixBase
         if (current == Hz(max) || current == Hz(max - 1)) return; // 59/60, 143/144 и т. п.
         if (current != Hz(before))
             throw new ChangeAbortedException("Частота экрана изменилась или недоступна. Повторите анализ перед изменением.");
-        ctx.Set(ChangeType.Display, target, Hz(max));
+        ctx.SetIfCurrent(ChangeType.Display, target, current, Hz(max));
     }
 }
 

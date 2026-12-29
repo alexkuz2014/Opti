@@ -164,6 +164,14 @@ class ReadOnlyCli(unittest.TestCase):
                         {"category": "gameEngine", "count": 16}, {"category": "externalContention", "count": 2}
                     ], "omittedUnknownRows": 0},
                 },
+                "detailBreakdown": {
+                    "frameLikeReports": 0, "audioReports": 0, "otherOrUnrecognizedReports": 500,
+                    "namedFrameReports": 0, "unattributedFrameReports": 0, "omittedFrameReports": 0,
+                    "audioRowsWithKnownGlitchCount": 0, "sumReportedGlitchCount": None,
+                    "audioEvidence": None, "detailTimestampsKnown": 0, "observedDetailSpanSeconds": None,
+                    "suggestedFocus": "ambiguousOrIncomplete", "suggestedOrdinal": None,
+                    "isVerifiedTarget": False, "processRows": [],
+                },
             })
             for args in ((malformed,), (old,), (), (valid, "--apply")):
                 self.assertEqual(run(*args, expected=2), "")

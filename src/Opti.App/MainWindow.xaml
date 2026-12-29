@@ -163,10 +163,24 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Margin="0,0,12,0">
-                                <TextBlock Text="{Binding QuickMonitor.StartupObservationStatus}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
-                                           AutomationProperties.AutomationId="StartupObservationStatus" AutomationProperties.LiveSetting="Polite"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding QuickMonitor.StartupObservationStatus}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" AutomationProperties.AutomationId="StartupObservationStatus" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Grid.Column="1" Content="{Binding QuickMonitor.FlightRecorderSummaryButtonText}" Style="{StaticResource LinkButton}" Margin="8,0,0,0"
+                                            Command="{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}"
+                                            Visibility="{Binding QuickMonitor.HasFlightRecorderHistory, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                            FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="OpenFlightRecorderSummary"
+                                            AutomationProperties.HelpText="Открыть или скрыть уже собранную системную сводку без нового сканирования."/>
+                                </Grid>
                                 <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"
                                            Visibility="{Binding QuickMonitor.StartupObservationSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                <TextBlock Text="{Binding QuickMonitor.FlightRecorderSummaryText}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="FlightRecorderSummary" AutomationProperties.LiveSetting="Polite"
+                                           Visibility="{Binding QuickMonitor.FlightRecorderSummaryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                             </StackPanel>
                             <Grid Grid.Column="1" Visibility="{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                                 <Button Content="Пауза фона" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.PauseStartupObservationCommand}"

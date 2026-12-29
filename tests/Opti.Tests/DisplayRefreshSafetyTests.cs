@@ -122,6 +122,28 @@ public sealed class DisplayRefreshSafetyTests
         Assert.False(f.Fix.IsApplicable(f.Profile));
     }
 
+    private sealed class ChangingRefresh : IStateBackend
+    {
+        public ChangeType Type => ChangeType.Display;
+        public int Reads { get; private set; }
+        public int Writes { get; private set; }
+        public StateValue Read(string target) => StateValue.Str(++Reads == 1 ? "60" : "75");
+        public void Write(string target, StateValue value) => Writes++;
+    }
+
+    [Fact]
+    public void ChangedSecondReadIsNotJournaledOrOverwritten()
+    {
+        var f = new Fixture(Screen());
+        var changed = new ChangingRefresh();
+        var report = new ApplyService(new BackendRegistry([changed]), f.Journal, null)
+            .Apply(f.Profile, [f.Fix], UserGoal.Smoothness);
+        Assert.Equal(FixOutcome.Failed, Assert.Single(report.Results).Outcome);
+        Assert.Equal(2, changed.Reads);
+        Assert.Equal(0, changed.Writes);
+        Assert.Empty(f.Journal.GetAll());
+    }
+
     [Fact]
     public void SingleEligibleDisplay_ChangesAndRestoresOnlyThatOne()
     {

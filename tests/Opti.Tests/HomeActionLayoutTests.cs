@@ -86,6 +86,18 @@ public sealed class HomeActionLayoutTests
     }
 
     [Fact]
+    public void OptionalStartupUpdateDisclosureIsConditionalAndDoesNotPromiseInstallOrAllGameDetection()
+    {
+        var notice=Assert.Single(View.Descendants(), e=>e.Attribute("Text")?.Value.StartsWith("Если включён поиск обновлений",StringComparison.Ordinal)==true);
+        var text=notice.Attribute("Text")!.Value;
+        Assert.Contains("может отправить один запрос на GitHub",text);
+        Assert.Contains("откладывается при неизвестном контексте окна или распознанной игре",text);
+        Assert.Contains("Список распознаваемых игр ограничен",text);
+        Assert.Contains("не скачивает и ничего не устанавливает",text);
+        Assert.True(VisibleFor(notice,"Main.SettingsPage.HasUpdateChannel"));
+    }
+
+    [Fact]
     public void RecoveryStaysAheadOfNewWorkAndDriftRemainsIndependentlyVisible()
     {
         var start = Bound("Command", "MaximumCommand");

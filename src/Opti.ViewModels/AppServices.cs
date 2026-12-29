@@ -41,6 +41,10 @@ public interface IAppServices
     /// <summary>Только выбор локального файла отчёта. Null при отмене или без интерфейса.</summary>
     string? ChooseStuttometerReport() => null;
     Task<UpdateInfo?> CheckForUpdatesAsync();
+    // Existing service compatibility: callers retain the lease until this returned task actually
+    // completes even if an older implementation cannot cooperate with cancellation.
+    Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken token) =>
+        token.IsCancellationRequested ? Task.FromResult<UpdateInfo?>(null) : CheckForUpdatesAsync();
     /// <summary>Категории бережной очистки.</summary>
     IReadOnlyList<Opti.Workflow.Cleanup.ICleanupTarget> CleanupTargets();
     /// <summary>Твики удобства (контекстное меню, Проводник, «Пуск»…).</summary>
@@ -53,6 +57,7 @@ public interface IAppServices
     Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring => null;
     Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
     Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence => null;
+    Opti.Workflow.Monitoring.IQuietForegroundSource? QuietForegroundSource => null;
     Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot => null;
     Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation => null;
     Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation => null;

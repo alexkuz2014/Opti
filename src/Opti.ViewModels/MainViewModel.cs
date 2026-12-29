@@ -254,15 +254,7 @@ public sealed partial class MainViewModel : ObservableObject
         // The visible host may begin passive local observation only after successful local
         // history/recovery initialization. Optional network update latency must not delay it.
         localInitializationComplete?.Invoke();
-        if (Services.HasUpdateChannel && Services.Settings.CheckForUpdates)
-        {
-            var u = await Services.CheckForUpdatesAsync();
-            if (u is { IsNewer: true })
-            {
-                UpdateMessage = $"Доступна новая версия {u.LatestVersion}";
-                UpdateUrl = u.Url;
-            }
-        }
+        await CheckAutomaticUpdateMetadataOnceAsync();
     }
 
     private async Task InitializeLocalAsync()
@@ -296,6 +288,13 @@ public sealed partial class MainViewModel : ObservableObject
             else if (open.ResumeSuppressedByRollback)
             {
                 ShowMessage("Автоматическое продолжение приостановлено после запроса на откат. Проверьте сессию в «Истории».");
+            }
+            else if (open.BrainReviewOnly)
+            {
+                // Stored Brain origin is historical only; no automatic continuation,
+                // reapproval, or forced synthetic A/B on reopening the application.
+                if (open.Stage < SessionStage.Applied)
+                    ShowMessage("Для прежнего пакета Brain нужна новая проверка.");
             }
             else if (open.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
             {

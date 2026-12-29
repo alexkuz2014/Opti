@@ -467,7 +467,7 @@ public sealed partial class HomeViewModel : PageViewModel
 
     /// <summary>One read-only follow-up on the original Home context. No active probes, measures or changes.
     /// A navigation/session change or pending recovery makes it ineligible, leaving the independent observation intact.</summary>
-    internal async Task<(TuneSession Session, Opti.Analysis.AnalysisResult Analysis)?> ReadMonitoringPlanAsync(TuneSession? expectedOwner, CancellationToken token)
+    internal async Task<(TuneSession Session, Opti.Analysis.AnalysisResult Analysis)?> ReadMonitoringPlanAsync(TuneSession? expectedOwner, CancellationToken token, bool brainReviewOnly = false)
     {
         if (!Main.CanPrepareMonitoringPlan(expectedOwner) || !CanAnalyzeCore()) return null;
         CheckPendingHistory();
@@ -487,7 +487,7 @@ public sealed partial class HomeViewModel : PageViewModel
             CheckPendingHistory();
             if (HistoryIssue is not null) return null;
             cts.Token.ThrowIfCancellationRequested();
-            var session = Main.Services.Workflow.StartSession(result, goal, monitoringReviewOnly: true);
+            var session = Main.Services.Workflow.StartSession(result, goal, monitoringReviewOnly: true, brainReviewOnly: brainReviewOnly);
             Main.QuickMonitor.RegisterReviewOwner(session);
             _checkedSession = session;
             Main.Session = session;

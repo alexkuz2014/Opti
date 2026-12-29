@@ -723,6 +723,8 @@ internal static class Commands
         using var host = new CliHost();
         var wf = host.Workflow;
         var s = SessionForWork(host, a);
+        if (s.BrainReviewOnly)
+            throw new InvalidOperationException("Сохранённый пакет Brain требует новой проверки в Opti; выполните новый ручной анализ.");
         if (a.Get("goal") is { } g) s.Goal = ParseGoal(g);
         var plan = wf.BuildPlan(s);
         var requested = a.Get("fix")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);

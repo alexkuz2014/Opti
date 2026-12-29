@@ -13,6 +13,8 @@ public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? R
     int? ActiveTypes, int? RecentTypes)
 {
     private static int _running;
+    /// <summary>Actual native-worker lifetime, including a late WMI return after caller timeout.</summary>
+    public static bool CurrentReadInFlight => Volatile.Read(ref _running) != 0;
     private const int MaxThreats = 256, MaxDetections = 1024;
 
     [SupportedOSPlatform("windows")]

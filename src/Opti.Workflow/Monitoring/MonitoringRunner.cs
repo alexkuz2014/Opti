@@ -19,7 +19,7 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         CancellationToken cancellationToken = default)
     {
         MonitoringRunner.Validate(duration);
-        return WithWorker(worker => new MonitoringRunner(TimeProvider.System).RunAsync(duration, worker.TryStart, progress, cancellationToken));
+        return WithWorker(worker => new MonitoringRunner(TimeProvider.System, readDomain: worker.ReadDomain).RunAsync(duration, worker.TryStart, progress, cancellationToken));
     }
 
     public Task<BrainObservationResult> RunBrainAsync(BrainObservationBudget budget,
@@ -27,7 +27,8 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
     {
         ArgumentNullException.ThrowIfNull(budget);
         return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken,
-            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource));
+            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource,
+            readDomain: worker.ReadDomain));
     }
 
     public Task<BrainObservationResult> RunBrainWithPressureAsync(BrainObservationBudget budget, BrainPressureCaptureRequest request,
@@ -36,7 +37,8 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(request);
         return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken, request,
-            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource));
+            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource,
+            readDomain: worker.ReadDomain));
     }
 
     // Same production runner path for disposable synthetic sample providers; the real Windows
@@ -44,7 +46,8 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
     internal static async Task<BrainObservationResult> RunBrainCoreAsync(TimeProvider clock, BrainObservationBudget budget,
         Func<Task<MonitoringSample>?> tryStart, IProgress<BrainObservationProgress>? progress, CancellationToken cancellationToken,
         BrainPressureCaptureRequest? request = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Func<IOwnProcessCounterSource>? ownProcessSource = null, Func<IProcessControl?>? gameEligibilitySource = null)
+        Func<IOwnProcessCounterSource>? ownProcessSource = null, Func<IProcessControl?>? gameEligibilitySource = null,
+        MonitoringReadDomain? readDomain = null)
     {
         // Production supplies this source only inside WithWorker's accepted exclusive lease.
         // Pre-cancelled attempts and ordinary/synthetic fallback sources do not read our process.
@@ -58,14 +61,14 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
             try { source = gameEligibilitySource(); } catch (Exception) { }
         using var eligibility = source is null ? null : new BrainGameEligibilityObserver(clock, source,
             cancellationToken, request?.OwnerLifetimeToken ?? cancellationToken);
-        var run = await RunBrainWithCoordinatorAsync(clock, budget, tryStart, progress, cancellationToken, capture, delay, overhead, eligibility).ConfigureAwait(false);
+        var run = await RunBrainWithCoordinatorAsync(clock, budget, tryStart, progress, cancellationToken, capture, delay, overhead, eligibility, readDomain).ConfigureAwait(false);
         return overhead is null ? run : run.WithOwnProcessOverhead(overhead.Complete(run, cancellationToken.IsCancellationRequested));
     }
 
     internal static async Task<BrainObservationResult> RunBrainWithCoordinatorAsync(TimeProvider clock, BrainObservationBudget budget,
         Func<Task<MonitoringSample>?> tryStart, IProgress<BrainObservationProgress>? progress, CancellationToken cancellationToken,
         BrainPressureCaptureCoordinator? capture, Func<TimeSpan, CancellationToken, Task>? delay = null,
-        BrainOwnProcessRecorder? overhead = null, BrainGameEligibilityObserver? eligibility = null)
+        BrainOwnProcessRecorder? overhead = null, BrainGameEligibilityObserver? eligibility = null, MonitoringReadDomain? readDomain = null)
     {
         Action<MonitoringResult>? acceptedWindow = capture is null && overhead is null && eligibility is null ? null : window =>
         {
@@ -74,7 +77,7 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
             if (!cancellationToken.IsCancellationRequested) overhead?.Checkpoint();
         };
         var run = await new BrainObservationRunner(clock).RunAsync(budget,
-            (windowProgress, token) => new MonitoringRunner(clock, delay).RunAsync(MonitoringDuration.Minutes5, tryStart, windowProgress, token, capture, eligibility),
+            (windowProgress, token) => new MonitoringRunner(clock, delay, readDomain: readDomain).RunAsync(MonitoringDuration.Minutes5, tryStart, windowProgress, token, capture, eligibility),
             progress, cancellationToken, acceptedWindow).ConfigureAwait(false);
         // Consume only an allowlisted historical aggregate. The private local identity capability
         // is deliberately retired before enrichment/UI; this path cannot approve or start a trial.
@@ -114,21 +117,28 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
     }
 }
 
-internal sealed class MonitoringWorker(IMonitoringProbe probe, Action released)
+internal sealed class MonitoringWorker(IMonitoringProbe probe, Action released, TimeProvider? clock = null)
 {
     private readonly CancellationTokenSource _stop = new();
     private Task<MonitoringSample>? _active;
     private int _finished;
+    internal MonitoringReadDomain ReadDomain { get; } = new(clock ?? TimeProvider.System);
 
     // Called only by one runner; if a platform provider unexpectedly blocks, no new work is queued.
     public Task<MonitoringSample>? TryStart()
     {
         if (Volatile.Read(ref _finished) != 0 || _active is { IsCompleted: false }) return null;
-        return _active = Task.Run(() =>
+        var stamp = new MonitoringTaskTiming(ReadDomain);
+        var task = Task.Run(() =>
         {
-            try { return probe.Read(_stop.Token); }
+            long start = ReadDomain.Clock.GetTimestamp();
+            bool probeReturned = false;
+            try { var sample = probe.Read(_stop.Token); probeReturned = true; return sample; }
             catch (Exception) { return MonitoringSample.Failed(); } // no exception message or raw data leaves the worker
+            finally { stamp.Complete(start, ReadDomain.Clock.GetTimestamp(), probeReturned); }
         });
+        stamp.Attach(task);
+        return _active = task;
     }
 
     public void Finish()
@@ -154,7 +164,8 @@ internal sealed class MonitoringWorker(IMonitoringProbe probe, Action released)
 
 internal sealed class MonitoringRunner(TimeProvider clock,
     Func<TimeSpan, CancellationToken, Task>? delay = null,
-    Func<Task<MonitoringSample>, TimeSpan, CancellationToken, Task<MonitoringSample>>? wait = null)
+    Func<Task<MonitoringSample>, TimeSpan, CancellationToken, Task<MonitoringSample>>? wait = null,
+    MonitoringReadDomain? readDomain = null, MonitoringTimingRunClaim? fixtureRunClaim = null)
 {
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan SampleBudget = TimeSpan.FromSeconds(4);
@@ -187,6 +198,8 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         var powerSource = new PowerSourceAccumulator();
         var radar = new CongestionRadarAccumulator(expected);
         var idleTrend = new IdleHardwareTrendAccumulator(expected);
+        var timingDomain = readDomain is not null && ReferenceEquals(readDomain.Clock, clock) ? readDomain : new MonitoringReadDomain(clock);
+        var timing = new MonitoringTimingLedger.Builder(timingDomain, start, expected, fixtureRunClaim?.TryBegin(timingDomain));
         TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
         async Task WaitUntil(TimeSpan due)
         {
@@ -224,30 +237,42 @@ internal sealed class MonitoringRunner(TimeProvider clock,
                 if (elapsed < due) await WaitUntil(due).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 elapsed = Elapsed();
-                if (elapsed >= requested) { skipped += expected - slot; slot = expected; break; }
+                if (elapsed >= requested) { timing.Skip(slot, expected); skipped += expected - slot; slot = expected; break; }
                 int currentSlot = Math.Min(expected - 1, Math.Max(slot, (int)(elapsed.Ticks / Interval.Ticks)));
+                timing.Skip(slot, currentSlot);
                 skipped += currentSlot - slot;
                 slot = currentSlot + 1;
                 var budget = requested - elapsed;
                 if (budget > SampleBudget) budget = SampleBudget;
-                if (budget <= TimeSpan.Zero) { skipped++; break; }
+                if (budget <= TimeSpan.Zero) { timing.Skip(currentSlot, currentSlot + 1); skipped++; break; }
+                long dispatchedAt = clock.GetTimestamp();
                 Task<MonitoringSample>? task;
+                bool dispatchFailed = false;
                 try { task = tryStart(); }
-                catch (Exception) { task = Task.FromResult(MonitoringSample.Failed()); }
-                if (task is null) { skipped++; Report(); continue; }
+                catch (Exception) { task = Task.FromResult(MonitoringSample.Failed()); dispatchFailed = true; }
+                if (task is null) { timing.Skip(currentSlot, currentSlot + 1); skipped++; Report(); continue; }
                 attempted++;
                 var readStart = Elapsed();
                 MonitoringSample sample;
+                var timingState = dispatchFailed ? MonitoringSlotState.Failed : MonitoringSlotState.Completed;
                 try
                 {
                     sample = await _wait(task, budget, cancellationToken).ConfigureAwait(false);
                     // A completed callback outside the allotted observation window is not a valid slot sample.
-                    if (Elapsed() - readStart > budget) sample = MonitoringSample.Failed();
-                    if (cancellationToken.IsCancellationRequested) { sample = MonitoringSample.Unknown(); cancelled = true; }
+                    if (Elapsed() - readStart > budget) { sample = MonitoringSample.Failed(); timingState = MonitoringSlotState.Failed; }
+                    if (cancellationToken.IsCancellationRequested) { sample = MonitoringSample.Unknown(); timingState = MonitoringSlotState.Unknown; cancelled = true; }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                { sample = MonitoringSample.Unknown(); cancelled = true; }
-                catch (Exception) { sample = MonitoringSample.Failed(); }
+                { sample = MonitoringSample.Unknown(); timingState = MonitoringSlotState.Unknown; cancelled = true; }
+                catch (Exception) { sample = MonitoringSample.Failed(); timingState = MonitoringSlotState.Failed; }
+                long observedAt = clock.GetTimestamp();
+                // The exact nominal observation window is half-open. Dispatch overhead can
+                // exhaust it even when the subsequent wait is within its original budget.
+                if (timingState == MonitoringSlotState.Completed && clock.GetElapsedTime(start, observedAt) >= requested)
+                { sample = MonitoringSample.Failed(); timingState = MonitoringSlotState.Failed; }
+                var readReceipt = timingState == MonitoringSlotState.Completed ? MonitoringTaskTiming.ReadAccepted(task, sample, timingDomain) : null;
+                if (readReceipt is { ProbeReturned: false }) timingState = MonitoringSlotState.Failed;
+                timing.Attempt(currentSlot, dispatchedAt, observedAt, readReceipt?.Bracket, timingState, sample);
                 Record(currentSlot, sample);
                 if (!cancelled && !cancellationToken.IsCancellationRequested && eligibilityWindow is not null)
                 {
@@ -272,8 +297,10 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         // On normal completion, every planned slot is accounted for. Cancellation leaves future slots unscheduled.
         if (!cancelled) skipped = expected - attempted;
         Report();
-        var result = new MonitoringResult(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot())
+        long finishedAt = clock.GetTimestamp();
+        var result = new MonitoringResult(duration, startUtc, clock.GetUtcNow(), clock.GetElapsedTime(start, finishedAt), Interval, expected, attempted, skipped, cancelled, Snapshot())
         { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot(), PowerSourceSlots = powerSource.Snapshot(), IdleHardwareTrend = idleTrend.Snapshot() };
+        MonitoringTimingLedger.Attach(result, timing.Seal(finishedAt, attempted, skipped, cancelled));
         if (pressureWindow is not null) pressure!.RecordWindowResult(pressureWindow, result);
         if (eligibilityWindow is not null) try { eligibility!.RecordWindowResult(eligibilityWindow, result); } catch (Exception) { }
         return result;

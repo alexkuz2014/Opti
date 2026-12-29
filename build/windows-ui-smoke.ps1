@@ -44,6 +44,6 @@ try {
     Write-Output "Native Windows package smoke passed: WPF startup, host window and initial XAML layout. Opti.exe SHA-256: $hash"
 }
 finally {
-    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+    # Never reacquire a process by PID. Failure is reported; isolated hosted runner teardown owns cleanup.
     $process.Dispose()
 }

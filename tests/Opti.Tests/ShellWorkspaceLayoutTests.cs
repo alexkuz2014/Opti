@@ -18,6 +18,8 @@ public sealed class ShellWorkspaceLayoutTests
             (string?)e.Attribute("Style") == "{StaticResource StepCaption}");
         Assert.Equal(new[]
         {
+            // Exactly one retained read-only summary link, never another operation/start button.
+            "{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}",
             "{Binding QuickMonitor.PauseStartupObservationCommand}", "{Binding QuickMonitor.ResumeStartupObservationCommand}",
             "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}", "{Binding QuickMonitor.StopClosedLoopTrialCommand}",
         }, header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
@@ -76,10 +78,18 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
         Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Attribute("Visibility"));
         Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", (string?)resume.Attribute("Visibility"));
-        Assert.Equal(new[] { pause, resume }, card.Descendants().Where(e => e.Attribute("Command") is not null));
+        var history = ById("OpenFlightRecorderSummary");
+        var summary = ById("FlightRecorderSummary");
+        Assert.Equal(new[] { history, pause, resume }, card.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.Same(status.Parent, history.Parent); // compact link alongside real status
+        Assert.Equal("{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}", (string?)history.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.FlightRecorderSummaryButtonText}", (string?)history.Attribute("Content"));
+        Assert.Contains("HasFlightRecorderHistory", (string?)history.Attribute("Visibility"));
+        Assert.Contains("без нового сканирования", (string?)history.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("FlightRecorderSummaryText", (string?)summary.Attribute("Visibility"));
         Assert.Same(pause.Parent, resume.Parent);
         Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Parent?.Attribute("Visibility"));
-        foreach (var button in new[] { pause, resume })
+        foreach (var button in new[] { history, pause, resume })
         {
             Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));

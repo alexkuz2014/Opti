@@ -52,6 +52,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         ReviewedDefaultFixIds is { Count: > 0 };
     internal void RefreshPlanState()
     {
+        RefreshFlightRecorderContext();
         RefreshAdaptiveRecheckOwnership();
         CancelPressureIfOwnerChanged();
         _ = OwnProcessScopeCurrent();
@@ -169,6 +170,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public void Shutdown()
     {
         _shutdown = true;
+        main.StopQuietUpdateChecks();
         StopStartupObservationForShutdown();
         ShutdownClosedLoopTrial();
         ResetAdaptiveRecheck();
@@ -372,7 +374,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             {
                 StatusText = "Проверяю текущие настройки ПК…";
                 RemainingText = "";
-                var prepared = await main.Home.ReadMonitoringPlanAsync(originalSession, cts.Token);
+                var prepared = await main.Home.ReadMonitoringPlanAsync(originalSession, cts.Token, brainReviewOnly: _brainMode);
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 stopped = cts.IsCancellationRequested;
                 if (!stopped && prepared is { } plan && ReferenceEquals(main.Session, plan.Session)

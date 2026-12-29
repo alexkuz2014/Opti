@@ -121,6 +121,9 @@ public sealed class ViewModelTests : IDisposable
         public Task<bool> ConfirmAsync(string title, string message) => Confirm?.Invoke(title, message) ?? Task.FromResult(ConfirmAnswer);
         public Func<Task<UpdateInfo?>>? UpdateCheckFixture { get; set; }
         public Task<UpdateInfo?> CheckForUpdatesAsync() => UpdateCheckFixture?.Invoke() ?? Task.FromResult<UpdateInfo?>(new UpdateInfo("9.9.9", "https://example.org", true));
+        public Func<CancellationToken,Task<UpdateInfo?>>? UpdateCheckTokenFixture { get; set; }
+        public Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken token) =>
+            UpdateCheckTokenFixture?.Invoke(token) ?? CheckForUpdatesAsync();
         public List<Opti.Workflow.Cleanup.ICleanupTarget> Cleanup { get; } = new();
         public IReadOnlyList<Opti.Workflow.Cleanup.ICleanupTarget> CleanupTargets() => Cleanup;
         public string? StartupNotice => null;
@@ -136,6 +139,7 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; set; }
         public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; set; }
         public Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence { get; set; }
+        public Opti.Workflow.Monitoring.IQuietForegroundSource? QuietForegroundSource { get; set; }
         public Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot { get; set; }
         public Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation { get; set; }
         public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; set; }
@@ -257,6 +261,7 @@ public sealed class ViewModelTests : IDisposable
         // Имитация запуска после перезагрузки
         var s = main.Session!;
         svc.Settings.CheckForUpdates = true;
+        svc.QuietForegroundSource = new UpdateQuietForegroundFixture(Opti.Native.QuietForegroundState.OtherObserved);
         s.AppliedAt = RebootHelper.LastBootTime.AddMinutes(-3);
         svc.Workflow.Store.Save(s);
         var main2 = new MainViewModel(svc);

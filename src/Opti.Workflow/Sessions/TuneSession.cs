@@ -52,6 +52,11 @@ public sealed class TuneSession
     /// for recovery; automatic entry points must refuse this origin even if legacy AutoMode is set.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool MonitoringReviewOnly { get; init; }
+    /// <summary>Origin only: a Brain plan requires its live in-process review. A restored
+    /// session is history, never permission to add arbitrary manual fixes. Legacy records
+    /// omit this marker and retain their previous explicit manual behavior.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BrainReviewOnly { get; init; }
 
     /// <summary>Явный откат по журналу остановил автоматическое продолжение. Проверка и ручной замер доступны.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -248,7 +253,7 @@ public sealed class SessionStore
     {
         // ID связывает историю с журналом отката. Копию под другим именем нельзя принять за оригинал.
         if (!IsFileId(s.Id) || !string.Equals(s.Id, expectedId, StringComparison.Ordinal) ||
-            s.CreatedAt == default || !Enum.IsDefined(s.Stage))
+            s.CreatedAt == default || !Enum.IsDefined(s.Stage) || s.BrainReviewOnly && !s.MonitoringReviewOnly)
             throw new InvalidDataException($"Некорректные данные сессии «{expectedId}».");
         // Missing keys retain the legacy empty defaults. Explicit null entries or
         // arrays are malformed evidence, not proof that there was no measurement.

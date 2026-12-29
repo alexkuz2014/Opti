@@ -361,9 +361,10 @@ public sealed partial class QuickMonitorViewModel
         OpenBrainDriverSupportCommand.NotifyCanExecuteChanged();
     }
 
-    private DiagnosticDecisionResult BrainRestrictedDecision(AdaptiveCandidateEvaluation evaluation)
+    private DiagnosticDecisionResult BrainRestrictedDecision(AdaptiveCandidateEvaluation evaluation,
+        IReadOnlyCollection<string>? batchIds = null)
     {
-        var ids = evaluation.ConfigurationCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal);
+        var ids = (batchIds ?? Array.Empty<string>()).ToHashSet(StringComparer.Ordinal);
         var decision = evaluation.Decision;
         var candidates = decision.ReviewCandidates.Where(c => ids.Contains(c.FixId)).ToArray();
         // Keep ordinary diagnostic and manual advice, but never present an unqualified
@@ -426,7 +427,11 @@ public sealed partial class QuickMonitorViewModel
             AdaptiveConfigurationState.ThermalReviewRequired => "Нужна проверка температур и охлаждения; адаптивные исправления отложены.",
             _ => "Нет подтверждённых адаптивных настроек для просмотра; отдельный ручной анализ остаётся доступен.",
         };
-        foreach (var candidate in review.ConfigurationCandidates) yield return candidate.Title + ". " + candidate.Explanation;
+        foreach (var candidate in review.ConfigurationCandidates)
+            yield return candidate.Title + ". " + candidate.Explanation +
+                (candidate.Mechanism == AdaptiveMechanism.DisplayRefresh
+                    ? " Не входит в пакет Brain: перед изменением пока нельзя независимо перепроверить состав экранов, разрешение и глубину цвета. Доступен отдельный ручной анализ."
+                    : "");
         foreach (var withheld in review.WithheldConfiguration) yield return "Не включено в адаптивный просмотр: " + withheld.Explanation;
         yield return review.TrialUnavailableText;
     }

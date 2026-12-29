@@ -19,14 +19,28 @@ public sealed partial class QuickMonitorViewModel
     private CancellationTokenSource? _reviewExpiry;
     private DiagnosticDecisionResult? _lastDecision;
     private sealed record ReviewReceipt(TuneSession Owner, AnalysisResult Analysis, TimeProvider Clock,
-        DateTimeOffset ReviewedAtUtc, long Timestamp, byte[] InputDigest, IReadOnlySet<string> InitialIds, bool BrainMode);
+        DateTimeOffset ReviewedAtUtc, long Timestamp, byte[] InputDigest, IReadOnlySet<string> InitialIds, AdaptiveCandidateEvaluation? BrainReview);
 
     /// <summary>Null only for an ordinary session; empty for monitoring-owned sessions without a
     /// valid current review receipt. Returned IDs are immutable, local review defaults, never action permission.</summary>
     public IReadOnlySet<string>? ReviewedDefaultFixIds => main.Session is { } s ? ReviewedDefaultFixIdsFor(s) : null;
 
-    public IReadOnlySet<string>? ReviewedDefaultFixIdsFor(TuneSession session)
+    public IReadOnlySet<string>? ReviewedDefaultFixIdsFor(TuneSession session) => ReviewedDefaultFixIdsFor(session, out _);
+
+    // Durable origin is a restriction only, even after restart. A restored Brain owner
+    // has no live receipt and cannot fall through to arbitrary manual selections.
+    internal bool IsBrainReviewOwner(TuneSession session) => session.BrainReviewOnly;
+
+    internal IReadOnlyList<BrainBatchRow> BrainBatchRowsFor(TuneSession session)
     {
+        var ids = ReviewedDefaultFixIdsFor(session, out var batch);
+        return ids is null || batch is null ? [] : Array.AsReadOnly(batch.Rows.Where(r =>
+            r.Disposition == BrainBatchDisposition.ExplicitBatchReview && ids.Contains(r.FixId)).ToArray());
+    }
+
+    private IReadOnlySet<string>? ReviewedDefaultFixIdsFor(TuneSession session, out BrainBatchPlan? batch)
+    {
+        batch = null;
         ArgumentNullException.ThrowIfNull(session);
         if (!session.MonitoringReviewOnly) return null;
         if (_shutdown || IsRunning || _reviewReceipt is not { } receipt) return NoReviewDefaults;
@@ -56,8 +70,10 @@ public sealed partial class QuickMonitorViewModel
             var plan = main.Services.Workflow.BuildPlan(session);
             var input = new DiagnosticDecisionInput(_lastMonitoring, _lastReliability, session.Profile,
                 now, DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(receipt.Analysis, plan, receipt.ReviewedAtUtc));
-            var current = receipt.BrainMode
-                ? AdaptiveCandidatePolicy.Evaluate(input).ConfigurationCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal)
+            if (receipt.BrainReview is { } reviewed)
+                batch = BrainBatchPlan.Prepare(reviewed, input, main.Services.Settings.ExcludedFixIds.ToArray());
+            var current = batch is not null
+                ? batch.ReviewFixIds.ToHashSet(StringComparer.Ordinal)
                 : DiagnosticDecisionEngine.Evaluate(input).ReviewCandidates.Select(c => c.FixId).ToHashSet(StringComparer.Ordinal);
             var ids = plan.Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix.Id)
                 .Where(id => receipt.InitialIds.Contains(id) && current.Contains(id)).ToFrozenSet(StringComparer.Ordinal);
@@ -68,12 +84,13 @@ public sealed partial class QuickMonitorViewModel
             or System.Text.Json.JsonException or NotSupportedException or OverflowException)
         {
             _reviewReceipt = null;
+            batch = null;
             return NoReviewDefaults;
         }
     }
 
     private static byte[] InputDigest(TuneSession s) =>
-        SHA256.HashData(Encoding.UTF8.GetBytes(OptiJson.Serialize(new { s.Id, s.CreatedAt, s.Goal, s.Profile, s.Findings })));
+        SHA256.HashData(Encoding.UTF8.GetBytes(OptiJson.Serialize(new { s.Id, s.CreatedAt, s.Goal, s.MonitoringReviewOnly, s.BrainReviewOnly, s.Profile, s.Findings })));
     private static bool CanMatchDigest(TuneSession session, byte[] digest) =>
         InputDigest(session).AsSpan().SequenceEqual(digest);
 
@@ -104,12 +121,13 @@ public sealed partial class QuickMonitorViewModel
                 {
                     _brainEvaluation = AdaptiveCandidatePolicy.Evaluate(input);
                     BindBrainAdvice(input, _brainEvaluation.Decision, owner, analysis.Profile, clock, now);
-                    decision = BrainRestrictedDecision(_brainEvaluation);
+                    var batch = BrainBatchPlan.Prepare(_brainEvaluation, input, main.Services.Settings.ExcludedFixIds.ToArray());
+                    decision = BrainRestrictedDecision(_brainEvaluation, batch.ReviewFixIds);
                 }
                 else decision = DiagnosticDecisionEngine.Evaluate(input);
                 var ids = decision.ReviewCandidates.Select(c => c.FixId).ToFrozenSet(StringComparer.Ordinal);
                 if (ids.Count != 0)
-                    _reviewReceipt = new(owner, analysis, clock, now, clock.GetTimestamp(), InputDigest(owner), ids, _brainMode);
+                    _reviewReceipt = new(owner, analysis, clock, now, clock.GetTimestamp(), InputDigest(owner), ids, _brainMode ? _brainEvaluation : null);
                 return decision;
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NullReferenceException
@@ -173,6 +191,14 @@ public sealed partial class QuickMonitorViewModel
         // Once an actual action receipt exists, do not resurrect "nothing changed" from the before-review.
         if (_reviewedApply is not null) { PlanText = null; return; }
         var ids = ReviewedDefaultFixIds;
+        // A qualified Brain row is an observed current mismatch, not a measured benefit.
+        // Never project this line from a merely retained/historical observation.
+        if (!decision.StabilityStop && ids is { Count: 1 } && ids.Contains(Opti.Core.Fixes.FixIds.GameModeOn) &&
+            main.Session is { BrainReviewOnly: true } owner && ReferenceEquals(owner, _planSession))
+        {
+            PlanText = "Игровой режим Windows выключен. Предлагаем включить; ничего не изменено.";
+            return;
+        }
         PlanText = decision.StabilityStop
             ? "Сначала проверьте стабильность. Исправления по умолчанию не предложены. Ничего не изменено."
             : ids is { Count: > 0 } && ReferenceEquals(main.Session, _planSession)

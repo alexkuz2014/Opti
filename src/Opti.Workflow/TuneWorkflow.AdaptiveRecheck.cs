@@ -16,10 +16,12 @@ public sealed partial class TuneWorkflow
     public AdaptiveSettingApproval? PrepareAdaptiveSettingRecheck(TuneSession session, IReadOnlyList<IFix> approved,
         IReadOnlySet<string>? reviewedIds, DateTimeOffset now)
     {
-        if (!session.MonitoringReviewOnly || session.Stage >= SessionStage.Applied || session.AutomaticApplyPending ||
+        if (!session.MonitoringReviewOnly || session.BrainReviewOnly && !IsLiveBrainSession(session) ||
+            session.Stage >= SessionStage.Applied || session.AutomaticApplyPending ||
             session.AutoMode || session.Maximum || session.FailedFixes.Count != 0 || session.AppliedFixIds.Count != 0 ||
             session.Profile is not { } profile || !AdaptiveSettingRecheck.Fresh(profile.CollectedAt, now) ||
-            approved is not { Count: > 0 and <= 3 } || reviewedIds is null || approved.Any(f => f is null) ||
+            approved is not { Count: > 0 and <= 3 } || session.BrainReviewOnly && approved is not [GameModeOnFix] ||
+            reviewedIds is null || approved.Any(f => f is null) ||
             approved.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != approved.Count)
             return null;
         try
@@ -55,6 +57,35 @@ public sealed partial class TuneWorkflow
             return new(session, now, profile.CollectedAt, Array.AsReadOnly(rows.ToArray()), topology ?? []);
         }
         catch (Exception) { return null; } // Existing manual flow remains responsible for authorization and reporting.
+    }
+
+    // This guard only narrows the existing explicit review path; it does not confer
+    // permission or perform a write. Rehydrated sessions have no live custody, and the
+    // existing setting recheck receipt is consumed independently after the actual Apply.
+    private bool ValidateBrainDispatch(TuneSession session, IReadOnlyList<IFix> fixes, AdaptiveSettingApproval? approval)
+    {
+        if (!IsLiveBrainSession(session) || !session.MonitoringReviewOnly || session.AutoMode || session.Maximum ||
+            session.Stage >= SessionStage.Applied || session.AutomaticApplyPending || session.Outcome == SessionOutcome.RolledBack ||
+            session.FailedFixes.Count != 0 || session.AppliedFixIds.Count != 0 ||
+            session.Profile is not { } profile || approval is null || !ReferenceEquals(approval.Owner, session) ||
+            approval.OwnerId != session.Id || !approval.CreatedAt.EqualsExact(session.CreatedAt) ||
+            !ReferenceEquals(approval.OriginalProfile, profile) || approval.BeforeCollectedUtc != profile.CollectedAt ||
+            fixes is not [GameModeOnFix game] || approval.Settings is not [var setting] ||
+            setting.Kind != AdaptiveSettingKind.GameMode || setting.FixId != FixIds.GameModeOn ||
+            profile.Graphics.GameModeEnabled != false)
+            return false; // display topology/depth not re-observed before mutation; no broad batch here.
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (!AdaptiveSettingRecheck.Fresh(profile.CollectedAt, now) || !AdaptiveSettingRecheck.Fresh(approval.ApprovedAtUtc, now) ||
+                approval.ApprovedAtUtc < profile.CollectedAt || approval.BrainDispatchDigest is not { } digest ||
+                !digest.AsSpan().SequenceEqual(AdaptiveSettingApproval.DispatchDigest(session)) ||
+                !BuildPlan(session).Fixes.Any(p => ReferenceEquals(p.Fix, game) && AutoFixPolicy.IsUnattended(p)))
+                return false;
+            Store.AssertCanApply(session);
+            return approval.TryBeginBrainDispatch();
+        }
+        catch (Exception) { return false; }
     }
 
     private sealed record AdaptiveApplied(AdaptiveApprovedSetting Setting, ChangeRecord Record);

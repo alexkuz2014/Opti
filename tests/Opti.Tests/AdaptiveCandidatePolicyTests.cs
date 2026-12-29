@@ -33,7 +33,7 @@ public sealed class AdaptiveCandidatePolicyTests
         new(window.EndedUtc, window.StartedUtc, window.EndedUtc, Enum.GetValues<ReliabilitySource>()
             .Select(s => overrides.FirstOrDefault(r => r.Source == s) ?? new(s, ReliabilityQueryState.CompleteRetained, [])).ToArray());
 
-    private static DiagnosticDecisionInput ConfigInput(UserGoal goal = UserGoal.MaxFps, Action<SystemProfile>? mutate = null,
+    internal static DiagnosticDecisionInput ConfigInput(UserGoal goal = UserGoal.MaxFps, Action<SystemProfile>? mutate = null,
         MonitoringResult? supplied = null)
     {
         var o = supplied ?? Observe();

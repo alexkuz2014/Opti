@@ -348,7 +348,7 @@ public sealed class BrainObservationTests
             else
             {
                 Assert.True(Assert.IsType<TuneSession>(main.Session).MonitoringReviewOnly);
-                Assert.Contains(FixIds.DisplayMaxHz, main.QuickMonitor.ReviewedDefaultFixIds!);
+                Assert.DoesNotContain(FixIds.DisplayMaxHz, main.QuickMonitor.ReviewedDefaultFixIds!);
                 Assert.Contains(FixIds.GameModeOn, main.QuickMonitor.ReviewedDefaultFixIds!);
                 Assert.DoesNotContain(FixIds.WindowedOptimizations, main.QuickMonitor.ReviewedDefaultFixIds!);
                 Assert.Contains("не предоставил сведения о тенденции", main.QuickMonitor.ResultText);
@@ -1048,10 +1048,13 @@ public sealed class BrainObservationTests
             var s = Assert.IsType<TuneSession>(main.Session);
             Assert.True(s.MonitoringReviewOnly);
             Assert.False(s.AutoMode);
-            // Ordinary DEC still has the windowed setting. Actual Brain selection excludes it.
+            Assert.True(s.BrainReviewOnly);
+            // Ordinary DEC still offers separate display/windowed review. Brain must withhold
+            // both until pre-write display topology/depth and game compatibility are established.
             Assert.Contains(host.Workflow.BuildPlan(s).Fixes, p => p.Fix.Id == FixIds.WindowedOptimizations);
+            Assert.Contains(host.Workflow.BuildPlan(s).Fixes, p => p.Fix.Id == FixIds.DisplayMaxHz);
             var ids = main.QuickMonitor.ReviewedDefaultFixIds!;
-            Assert.Contains(FixIds.DisplayMaxHz, ids);
+            Assert.DoesNotContain(FixIds.DisplayMaxHz, ids);
             Assert.Contains(FixIds.GameModeOn, ids);
             Assert.DoesNotContain(FixIds.WindowedOptimizations, ids);
             Assert.True(main.QuickMonitor.HasReviewPlan);

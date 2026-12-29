@@ -105,7 +105,7 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("True", (string?)detailText.Attribute("Focusable"));
         Assert.Equal("True", (string?)detailText.Attribute("KeyboardNavigation.IsTabStop"));
         Assert.Equal("{StaticResource FocusRing}", (string?)detailText.Attribute("FocusVisualStyle"));
-        Assert.Null(detail.Attribute("Visibility")); // HTML is still reachable if textual details are unavailable.
+        Assert.Null(detail.Attribute("Visibility")); // optional detail text; export is separately reachable.
         var plan = Id(result, "MonitorPlanStatus");
         Assert.Equal("{Binding Main.QuickMonitor.PlanText}", (string?)plan.Attribute("Text"));
         Assert.Equal("{Binding Main.QuickMonitor.PlanText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)plan.Attribute("Visibility"));
@@ -116,12 +116,17 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains("не меняются", (string?)review.Attribute("AutomationProperties.HelpText"));
         Before(plan, review);
         var html = Id(result, "OpenMonitorHtml");
-        Assert.Contains(detail, html.Ancestors());
+        Assert.DoesNotContain(detail, html.Ancestors());
         Assert.DoesNotContain(detail, review.Ancestors());
+        Assert.Same(review.Parent, html.Parent);
+        Assert.Equal("{StaticResource LinkButton}", (string?)html.Attribute("Style"));
+        Assert.Equal("Открыть отчёт (HTML)", (string?)html.Attribute("Content"));
+        Before(review,html); Before(html,detail);
         Assert.Equal("{Binding Main.QuickMonitor.OpenHtmlCommand}", (string?)html.Attribute("Command"));
         Assert.Contains("HasResult", (string?)html.Attribute("Visibility"));
         Assert.Contains("локальный", (string?)html.Attribute("AutomationProperties.HelpText"));
-        Assert.Contains("Ничего не отправляется", (string?)html.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("ничего не отправляется", (string?)html.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("Без нового анализа", (string?)html.Attribute("AutomationProperties.HelpText"));
         var hardware=Id(result,"OpenBrainHardwareSettings");
         Assert.DoesNotContain(detail,hardware.Ancestors());
         Assert.Contains(Id(result,"BrainEvidenceLinks"),hardware.Ancestors());
@@ -145,8 +150,8 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal(new[]
         {
             "{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",
-            "{Binding Main.QuickMonitor.ReviewPlanCommand}", "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}",
-            "{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}", "{Binding Main.QuickMonitor.OpenHtmlCommand}",
+            "{Binding Main.QuickMonitor.ReviewPlanCommand}", "{Binding Main.QuickMonitor.OpenHtmlCommand}",
+            "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}", "{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}",
         }, result.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
         Assert.DoesNotContain(result.Descendants(), e => e.Name.LocalName is "Canvas" or "Polyline" || e.Attribute("IsDefault") is not null);
     }

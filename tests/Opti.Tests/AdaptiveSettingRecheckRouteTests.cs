@@ -92,6 +92,181 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         return (new MainViewModel(host), host);
     }
 
+    private sealed class BrainClock(DateTimeOffset epoch) : TimeProvider
+    {
+        private long ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => ticks;
+        public override DateTimeOffset GetUtcNow() => epoch.AddTicks(ticks);
+        public Task Delay(TimeSpan by, CancellationToken token)
+        { token.ThrowIfCancellationRequested(); ticks += by.Ticks; return Task.CompletedTask; }
+    }
+
+    private sealed class LegacyBrainMonitor(BrainClock clock) : IMonitoringService
+    {
+        public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            var result = await new MonitoringRunner(clock, clock.Delay).RunAsync(duration, () =>
+            {
+                var sample = MonitoringSample.Unknown();
+                sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(48);
+                sample[MonitoringMetric.MemoryUsedPercent] = MetricReading.Valid(63);
+                sample[MonitoringMetric.CommitUsedPercent] = MetricReading.Valid(54);
+                return Task.FromResult(sample);
+            }, progress, cancellationToken);
+            return result with { CongestionRadar = null };
+        }
+    }
+
+    private async Task<(MainViewModel Main, ViewModelTests.FakeServices Host, TuneSession Owner)> ReviewBrain()
+    {
+        var (main, host) = Setup();
+        var clock = new BrainClock(DateTimeOffset.UtcNow.AddMinutes(-5));
+        host.MonitoringClock = clock;
+        host.SystemMonitoring = new LegacyBrainMonitor(clock);
+        host.Profile.Os.PendingReboot = false;
+        host.Profile.Thermals.ThrottleObserved = false;
+        host.Profile.Device.IsLaptop = false;
+        host.Profile.Device.FormFactorUnverified = false;
+        host.Profile.Power.OnAcPower = true;
+        host.Profile.Graphics.WindowedOptimizationsEnabled = false;
+        host.MonitoringAnalysisFixture = _ =>
+        {
+            var profile = host.MonitoringAnalyses == 1 ? host.Profile : FreshRead(host);
+            profile.CollectedAt = clock.GetUtcNow();
+            return Task.FromResult<AnalysisResult?>(Analyze(profile));
+        };
+        await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+        var owner = Assert.IsType<TuneSession>(main.Session);
+        Assert.True(owner.MonitoringReviewOnly);
+        Assert.True(main.QuickMonitor.HasReviewPlan);
+        Assert.True(owner.BrainReviewOnly);
+        Assert.Contains("Игровой режим Windows выключен", main.QuickMonitor.PlanText);
+        Assert.Contains("ничего не изменено", main.QuickMonitor.PlanText);
+        main.QuickMonitor.ReviewPlanCommand.Execute(null);
+        Assert.Same(main.Strategy, main.CurrentPage);
+        Assert.Contains("FPS игры не измерен", main.Strategy.MeasurementText);
+        Assert.Contains("A/B-проверка необязательна", main.Strategy.MeasurementText);
+        Assert.Equal(new[] { FixIds.GameModeOn }, main.Strategy.SelectedFixes().Select(f => f.Id));
+        Assert.Single(main.Strategy.Fixes);
+        Assert.Empty(main.Strategy.OptionalFixes);
+        Assert.Empty(main.Strategy.AbFixes);
+        Assert.Empty(host.Journal.GetAll());
+        return (main, host, owner);
+    }
+
+    [Fact]
+    public async Task BrainOneButtonUsesOnlyFreshBatchAndActualGuardedApplyWithoutAB()
+    {
+        var (main, host, owner) = await ReviewBrain();
+        int confirmations = 0;
+        host.Confirm = (_, text) =>
+        {
+            confirmations++;
+            Assert.DoesNotContain("60 → 120 Гц", text);
+            Assert.Contains("выключен → включён", text);
+            Assert.DoesNotContain("окон", text, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(host.Journal.GetAll());
+            return Task.FromResult(true);
+        };
+        await main.Strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.IsType<ApplyViewModel>(main.CurrentPage);
+        Assert.Equal(1, confirmations);
+        Assert.Equal(new[] { FixIds.GameModeOn }, owner.SelectedFixIds);
+        Assert.Single(host.Journal.GetAll());
+        Assert.Empty(host.Map[ChangeType.Display].Writes);
+        Assert.Single(host.Map[ChangeType.Registry].Writes);
+        Assert.False(owner.AutoMode);
+        Assert.Empty(owner.Before);
+        Assert.Empty(owner.After);
+        Assert.False(host.Restarted);
+        Assert.NotNull(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task BrainBatchUserDeselectionPersistsAndNeverAddsOtherActions()
+    {
+        var (main, host, owner) = await ReviewBrain();
+        main.Strategy.Fixes.Single(r => r.Id == FixIds.GameModeOn).IsSelected = false;
+        Assert.False(main.Strategy.ApplyCommand.CanExecute(null));
+        await main.Strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.Empty(owner.SelectedFixIds);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData("intent")]
+    [InlineData("profile")]
+    [InlineData("selection")]
+    public async Task BrainBatchCannotDispatchChangedSelectionOrReviewAfterConfirmation(string changed)
+    {
+        var (main, host, owner) = await ReviewBrain();
+        host.Confirm = (_, _) =>
+        {
+            if (changed == "intent") host.Settings.ExcludedFixIds.Add(FixIds.GameModeOn);
+            else if (changed == "profile") owner.Profile!.Graphics.GameModeEnabled = true;
+            else main.Strategy.Fixes.Single(r => r.Id == FixIds.GameModeOn).IsSelected = false;
+            return Task.FromResult(true);
+        };
+        await main.Strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.Same(main.Strategy, main.CurrentPage);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.Empty(owner.SelectedFixIds);
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task BrainFailedWriteDoesNotComparePerformanceOrWriteDisplay()
+    {
+        var (main, host, owner) = await ReviewBrain();
+        host.Map[ChangeType.Registry].FailWriteWhen = _ => true;
+        await main.Strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.IsType<ApplyViewModel>(main.CurrentPage);
+        Assert.Empty(host.Map[ChangeType.Registry].Writes);
+        Assert.Empty(host.Map[ChangeType.Display].Writes);
+        Assert.NotEmpty(owner.FailedFixes);
+        Assert.Empty(owner.Before);
+        Assert.Empty(owner.After);
+        var recheck = Assert.IsType<AdaptiveRecheckReceipt>(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+        Assert.Equal(AdaptiveRecheckState.ApplyUnconfirmed, recheck.State);
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task RehydratedBrainOriginCannotBecomeManualOrAcquireAnotherLiveApproval()
+    {
+        var (main, host, owner) = await ReviewBrain();
+        main.QuickMonitor.Shutdown();
+        var reopened = new MainViewModel(host);
+        await reopened.InitializeAsync();
+        var restored = Assert.IsType<TuneSession>(reopened.Session);
+        Assert.NotSame(owner, restored);
+        Assert.Equal(owner.Id, restored.Id);
+        Assert.True(restored.MonitoringReviewOnly);
+        Assert.True(restored.BrainReviewOnly);
+        Assert.False(reopened.QuickMonitor.HasReviewPlan);
+        Assert.Empty(reopened.QuickMonitor.ReviewedDefaultFixIds!);
+        reopened.NavigateToCommand.Execute(reopened.Nav[2]);
+        Assert.Same(reopened.Strategy, reopened.CurrentPage);
+        Assert.Empty(reopened.Strategy.Fixes);
+        Assert.Empty(reopened.Strategy.AbFixes);
+        Assert.False(reopened.Strategy.ApplyCommand.CanExecute(null));
+        var game = host.Workflow.Catalog.Single(f => f.Id == FixIds.GameModeOn);
+        Assert.Null(host.Workflow.PrepareAdaptiveSettingRecheck(restored, [game],
+            new HashSet<string> { game.Id }, host.MonitoringClock.GetUtcNow()));
+        Assert.Throws<InvalidOperationException>(() => host.Workflow.Apply(restored, [game]));
+        Assert.Throws<InvalidOperationException>(() => host.Workflow.StartAb(restored, FixIds.HagsAb));
+        Assert.Throws<InvalidOperationException>(() => host.Workflow.ApplyAbB(restored));
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        reopened.QuickMonitor.Shutdown();
+    }
+
     private static async Task<TuneSession> Review(MainViewModel main)
     {
         await main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);

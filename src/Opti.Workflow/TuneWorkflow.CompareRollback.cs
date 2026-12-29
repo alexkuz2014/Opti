@@ -130,7 +130,7 @@ public sealed partial class TuneWorkflow
             a.Notes.All(n => n is not null) && b.Notes.All(n => n is not null) &&
             Enum.IsDefined(a.Stage) && a.Stage == b.Stage && Enum.IsDefined(a.Outcome) && a.Outcome == b.Outcome &&
             (requireStopped ? !b.AutoMode : a.AutoMode == b.AutoMode) &&
-            a.MonitoringReviewOnly == b.MonitoringReviewOnly && a.AutomaticApplyPending == b.AutomaticApplyPending &&
+            a.MonitoringReviewOnly == b.MonitoringReviewOnly && a.BrainReviewOnly == b.BrainReviewOnly && a.AutomaticApplyPending == b.AutomaticApplyPending &&
             a.ResumeSuppressedByRollback == b.ResumeSuppressedByRollback && a.Maximum == b.Maximum &&
             a.SkipMeasure == b.SkipMeasure && a.Goal == b.Goal && a.MeasureMode == b.MeasureMode &&
             a.RebootRequired == b.RebootRequired && a.AppliedAt == b.AppliedAt &&

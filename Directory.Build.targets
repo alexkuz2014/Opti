@@ -1,4 +1,12 @@
-<Project>
+<Project TreatAsLocalProperty="_OptiDevBuild;_OptiEmbeddedCapture">
+  <!-- A late project/import edit which strips the effective guard is a build error,
+       not a fallback to the obsolete native acquisition path. -->
+  <Target Name="OptiPermanentGateCheck" BeforeTargets="CoreCompile;GetAssemblyAttributes">
+    <Error Condition="'$(OptiBlockUnsafeLegacyEtw)' != 'true' Or '$(_OptiLegacyEtwBlocked)' != 'true' Or '$(OptiPublicUpdateChannel)' != 'false'"
+           Text="Opti safety policy must block legacy ETW and public update checks." />
+    <Error Condition="!$([System.String]::Copy(';$(DefineConstants);').Contains(';OPTI_BLOCK_UNSAFE_LEGACY_ETW;'))"
+           Text="Opti permanent legacy ETW compiler guard is missing." />
+  </Target>
   <!-- SourceRevisionId becomes available during InitializeSourceControlInformation. Set metadata
        at the generated-assembly-attributes step rather than evaluating an empty early property.
        This preserves build identity for self-contained WPF and CLI without reading system paths. -->
@@ -19,7 +27,7 @@
       <AssemblyMetadata Include="OptiExperimentalNativeControlCompiledIn" Value="$(_OptiEmbeddedCapture)" />
       <AssemblyMetadata Include="OptiIncludeExperimentalCapture" Value="$(_OptiEmbeddedCapture)" />
       <AssemblyMetadata Include="OptiNativeCaptureAvailable" Value="false" />
-      <AssemblyMetadata Include="OptiPublicUpdateChannel" Value="$(OptiPublicUpdateChannel)" />
+      <AssemblyMetadata Include="OptiPublicUpdateChannel" Value="false" />
     </ItemGroup>
   </Target>
 </Project>

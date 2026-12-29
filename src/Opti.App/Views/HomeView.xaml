@@ -77,6 +77,12 @@
                     <Setter Property="Content" Value="Повторить проверку"/>
                     <Setter Property="AutomationProperties.Name" Value="Повторить проверку"/>
                     <Setter Property="AutomationProperties.HelpText" Value="Новая умная проверка заменит текущий результат на главной. Настройки ПК не меняются."/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="True"/>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasReviewPlan}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
                     <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
                     <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
                     <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
@@ -84,7 +90,20 @@
                     <Setter Property="MinHeight" Value="36"/>
                     <Setter Property="MinWidth" Value="0"/>
                     <Setter Property="FontWeight" Value="Normal"/>
-                </DataTrigger>
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="True"/>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasTrialApproval}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+                    <Setter Property="Padding" Value="14,8"/>
+                    <Setter Property="MinHeight" Value="36"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="FontWeight" Value="Normal"/>
+                </MultiDataTrigger>
             </Style.Triggers>
         </Style>
     </UserControl.Resources>
@@ -262,11 +281,18 @@
                     </TextBlock.Style>
                 </TextBlock>
                 <!-- These are review/export actions, never automatic application or automatic sharing. -->
-                <Button Content="Посмотреть исправления" Style="{StaticResource HomeReviewPlanButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
-                        Visibility="{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                        HorizontalAlignment="Left" Margin="0,8,0,8" FocusVisualStyle="{StaticResource FocusRing}"
-                        AutomationProperties.AutomationId="ReviewMonitorPlan" AutomationProperties.Name="Посмотреть исправления"
-                        AutomationProperties.HelpText="Посмотреть подготовленный план. Настройки не меняются, пока вы не подтвердите действие."/>
+                <WrapPanel AutomationProperties.AutomationId="MonitorResultActions">
+                    <Button Content="Посмотреть исправления" Style="{StaticResource HomeReviewPlanButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
+                            Visibility="{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                            HorizontalAlignment="Left" Margin="0,8,0,8" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ReviewMonitorPlan" AutomationProperties.Name="Посмотреть исправления"
+                            AutomationProperties.HelpText="Посмотреть подготовленный план. Настройки не меняются, пока вы не подтвердите действие."/>
+                    <Button Content="Открыть отчёт (HTML)" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.OpenHtmlCommand}"
+                            Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                            MinHeight="32" VerticalAlignment="Center" Margin="12,4,0,4" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="OpenMonitorHtml"
+                            AutomationProperties.HelpText="Создать и открыть локальный HTML-отчёт из завершённой проверки. Без нового анализа; ничего не отправляется."/>
+                </WrapPanel>
                 <!-- The Brain view model supplies only the actual current owner's bounded practical cards.
                      No example cards, new commands, or claims inferred by the view. -->
                 <StackPanel Margin="0,8,0,8" AutomationProperties.AutomationId="BrainResolvedChoices"
@@ -314,7 +340,7 @@
                                 AutomationProperties.AutomationId="OpenBrainDriverSupport"
                                 AutomationProperties.HelpText="Открыть предложенный официальный источник поддержки производителя. Opti не скачивает и не устанавливает драйвер и не меняет настройки."/>
                 </WrapPanel>
-                <Expander Header="Подробности и отчёт" IsExpanded="False" Margin="0,4,0,0"
+                <Expander Header="Подробности проверки" IsExpanded="False" Margin="0,4,0,0"
                           AutomationProperties.AutomationId="MonitorDetails" KeyboardNavigation.TabNavigation="Continue">
                     <StackPanel>
                         <TextBlock Text="{Binding Main.QuickMonitor.ResultText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
@@ -329,11 +355,6 @@
                         <TextBlock Text="{Binding Main.QuickMonitor.DetailText}" Style="{StaticResource Body}" TextWrapping="Wrap"
                                    Visibility="{Binding Main.QuickMonitor.DetailText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                        <Button Content="Подробный HTML" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.OpenHtmlCommand}"
-                                Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
-                                AutomationProperties.AutomationId="OpenMonitorHtml"
-                                AutomationProperties.HelpText="Создать и открыть локальный HTML-отчёт. Ничего не отправляется."/>
                     </StackPanel>
                 </Expander>
             </StackPanel>
@@ -417,7 +438,7 @@
                                 </StackPanel.Resources>
                                 <TextBlock Text="Opti может сохранить снимок ПК в локальной истории даже при выборе «Проверить настройки»."/>
                                 <TextBlock Text="Если сетевые тесты включены, отдельная проверка настроек и оптимизация проверяют пинг, DNS и подключение к сервисам по TCP. Наблюдение и проверка после него не запускают эти тесты. Даже без этих тестов Opti читает локальные параметры сети."/>
-                                <TextBlock Text="Если включён поиск обновлений, при запуске Opti отдельно отправляет запрос на GitHub с версией программы и ничего не устанавливает."
+                                <TextBlock Text="Если включён поиск обновлений, он выполняется отдельно от проверки ПК: при запуске Opti может отправить один запрос на GitHub с версией программы. Проверка откладывается при неизвестном контексте окна или распознанной игре. Список распознаваемых игр ограничен. Установочные файлы Opti не скачивает и ничего не устанавливает."
                                            Visibility="{Binding Main.SettingsPage.HasUpdateChannel, Converter={StaticResource BoolToVis}}"/>
                                 <TextBlock Text="Чтобы изменить сетевые проверки, откройте «Настройки» в боковом меню. После правок нажмите «Сохранить»."/>
                             </StackPanel>

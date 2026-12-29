@@ -11,6 +11,7 @@ using Opti.Core.Registry;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Sessions;
+using Opti.Workflow.Adaptive;
 
 namespace Opti.ViewModels;
 
@@ -93,14 +94,17 @@ public sealed partial class StrategyViewModel : PageViewModel
         _manualPlanInput = ManualPlanInput(s);
         Plan = Main.Services.Workflow.BuildPlan(s);
         _reviewDefaults = Main.QuickMonitor.ReviewedDefaultFixIdsFor(s);
+        bool brainBatch = Main.QuickMonitor.IsBrainReviewOwner(s);
         Header = $"Цель: {Plan.Goal.Ru()} · {Plan.Device.Describe()}";
-        MeasurementText = s.SkipMeasure || s.Before.Count == 0
+        MeasurementText = brainBatch
+            ? "FPS игры не измерен. Отдельная A/B-проверка необязательна."
+            : s.SkipMeasure || s.Before.Count == 0
             ? "Нет сравнения «до / после». Чтобы оценить эффект, начните с замера в разделе «Анализ»."
             : "Замер «до» сохранён. После применения можно повторить тот же тест.";
 
         // Бэкенд автозагрузки принимает имена через перевод строки, без учёта регистра.
         // Не предлагаем запись, если по имени нельзя отключить только один выбранный пункт.
-        bool hasStartup = Plan.Fixes.Any(p => p.Fix.Id == FixIds.StartupDisable);
+        bool hasStartup = !brainBatch && Plan.Fixes.Any(p => p.Fix.Id == FixIds.StartupDisable);
         var startupItems = profile.Background.StartupItems;
         var selectableStartup = hasStartup ? StartupDisableFix.SelectableStartupItems(startupItems).ToArray() : [];
         if (hasStartup && startupItems.Count(i => i.Enabled && i.ApprovedKey is not null) > selectableStartup.Length)
@@ -113,6 +117,10 @@ public sealed partial class StrategyViewModel : PageViewModel
         }
         foreach (var p in Plan.Fixes)
         {
+            // The one-button Brain review is a coherent, explicitly confirmed group.
+            // Separate manual settings are reached from a new ordinary analysis, not
+            // appended to this evidence-bound batch via optional checkboxes.
+            if (brainBatch && _reviewDefaults?.Contains(p.Fix.Id) != true) continue;
             if (p.ApplySeparately) { AbFixes.Add(new FixItem(p)); continue; }
             if (p.Fix.Id == FixIds.StartupDisable && StartupChoices.Count == 0) continue;
             bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
@@ -172,6 +180,8 @@ public sealed partial class StrategyViewModel : PageViewModel
     private string? BlockReason()
     {
         if (!Matches(Main.Session)) return "План устарел. Откройте раздел заново после анализа.";
+        if (Main.QuickMonitor.IsBrainReviewOwner(_session!) && _reviewDefaults is not { Count: > 0 })
+            return "Нет свежего подтверждённого пакета Brain. Для отдельных настроек выполните новый ручной анализ.";
         if (_session!.AutomaticApplyPending)
             return "Предыдущее автоприменение не завершилось. Проверьте записи в «Истории» и выполните новый анализ.";
         if (_session.Stage == SessionStage.Closed || _session.Outcome == SessionOutcome.RolledBack)
@@ -212,6 +222,8 @@ public sealed partial class StrategyViewModel : PageViewModel
     private bool CanAct() => !_confirming && !IsApplying && ReferenceEquals(Main.CurrentPage, this)
         && !Main.QuickMonitor.IsTrialActive && !Main.History.IsBusy && BlockReason() is null;
     private bool CanApply() => CanAct() && Fixes.Any(f => f.HasSelectedAction)
+        && (!Main.QuickMonitor.IsBrainReviewOwner(_session!) ||
+            SelectedFixes().All(f => _reviewDefaults?.Contains(f.Id) == true))
         && (!ShowStartupChoices || StartupChoices.Any(c => c.IsChecked)) && (!NeedsBitLockerAck || BitLockerAcknowledged);
     private bool CanStartAb(FixItem? item) => item is { IsAb: true } && AbFixes.Contains(item) && CanAct();
 
@@ -223,7 +235,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     }
 
     private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd,
-        ManualOptions? Options, ImmutableArray<string> RegistryReview);
+        ManualOptions? Options, ImmutableArray<string> RegistryReview, BrainBatchRow? BrainRow);
     private sealed record ManualApproval(TuneSession Session, StrategyPlan Plan, string Input,
         (bool Automatic, bool Maximum, bool SkipMeasure) Mode, bool BitLockerConfirmed,
         ImmutableArray<string> Startup, ImmutableArray<ManualFix> Fixes)
@@ -236,6 +248,7 @@ public sealed partial class StrategyViewModel : PageViewModel
                 pair.First.Title == pair.Second.Title && pair.First.RequiresReboot == pair.Second.RequiresReboot &&
                 pair.First.TouchesBcd == pair.Second.TouchesBcd &&
                 pair.First.RegistryReview.SequenceEqual(pair.Second.RegistryReview) &&
+                pair.First.BrainRow == pair.Second.BrainRow &&
                 (pair.First.Options is { } before
                     ? pair.Second.Options is { } after && before.SameAs(after)
                     : pair.Second.Options is null));
@@ -244,6 +257,13 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             var lines = Fixes.Select(f =>
             {
+                if (f.BrainRow is { } reviewed)
+                    return reviewed.Mechanism switch
+                    {
+                        AdaptiveMechanism.DisplayRefresh => $"{f.Title}: {reviewed.ObservedHz} → {reviewed.ProposedHz} Гц. Более высокая частота может увеличить расход энергии; это не прирост FPS.",
+                        AdaptiveMechanism.WindowsGameMode => f.Title + ": выключен → включён. Влияние зависит от игры и фоновой нагрузки.",
+                        _ => throw new InvalidOperationException("Неизвестная настройка пакета Brain."),
+                    };
                 if (!f.RegistryReview.IsEmpty)
                     return f.Title + ":\n  • " + string.Join("\n  • ", f.RegistryReview);
                 if (f.Id == FixIds.PageFileAuto)
@@ -276,7 +296,7 @@ public sealed partial class StrategyViewModel : PageViewModel
 
     private static string? ManualPlanInput(TuneSession s)
     {
-        try { return OptiJson.Serialize(new { s.Id, s.CreatedAt, s.Profile, s.Findings }); }
+        try { return OptiJson.Serialize(new { s.Id, s.CreatedAt, s.MonitoringReviewOnly, s.BrainReviewOnly, s.Profile, s.Findings }); }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException) { return null; }
     }
 
@@ -285,6 +305,10 @@ public sealed partial class StrategyViewModel : PageViewModel
         if (Plan is not { } plan || ManualPlanInput(s) is not { } input || input != _manualPlanInput ||
             s.Profile is not { } profile || s.FixOptions is null) return null;
         var selected = SelectedFixes();
+        bool brainBatch = Main.QuickMonitor.IsBrainReviewOwner(s);
+        var brainRows = brainBatch ? Main.QuickMonitor.BrainBatchRowsFor(s) : [];
+        if (brainBatch && (selected.Count == 0 || selected.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != selected.Count ||
+            selected.Any(f => brainRows.Count(r => r.FixId == f.Id) != 1))) return null;
         var selectStartup = selected.Any(f => f.Id == FixIds.StartupDisable);
         var startup = selectStartup ? StartupChoices.Where(c => c.IsChecked).Select(c => c.Name).ToImmutableArray() : [];
         var needsBitLocker = profile.Security.BitLockerOnSystemDrive == true && selected.Any(f => f.TouchesBcd);
@@ -318,7 +342,11 @@ public sealed partial class StrategyViewModel : PageViewModel
             if (values?.Values.Any(v => v is null) == true) return null;
             ManualOptions? options = values is null ? null : new(found ? saved.Key : fix.Id, values.Comparer,
                 values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToImmutableArray());
-            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview));
+            var brainRow = brainBatch ? brainRows.Single(r => r.FixId == fix.Id) : null;
+            if (brainRow is not null && (options is { Values.Length: > 0 } ||
+                fix.GetType() != (brainRow.Mechanism == AdaptiveMechanism.DisplayRefresh ? typeof(DisplayMaxHzFix) : typeof(GameModeOnFix))))
+                return null;
+            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow));
         }
         return new(s, plan, input, (s.AutoMode, s.Maximum, s.SkipMeasure), needsBitLocker, startup, fixes.MoveToImmutable());
     }
@@ -371,14 +399,19 @@ public sealed partial class StrategyViewModel : PageViewModel
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
-            approval.InstallOptions();
-            s.AutoMode = false;
             var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
             var adaptiveApproval = Main.QuickMonitor.CaptureAdaptiveApproval(s, fixes);
+            if (Main.QuickMonitor.IsBrainReviewOwner(s) && adaptiveApproval is null)
+            {
+                Main.ShowMessage("Пакет Brain уже не подтверждён. Повторите анализ, настройки не изменены.");
+                return;
+            }
+            approval.InstallOptions();
+            s.AutoMode = false;
 #if DEV
             var resumeCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
 #endif
-            var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
+            var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath, brainApproval: adaptiveApproval));
 #if DEV
             var resumeTasks = resumeCapture.Complete(ReferenceEquals(Main.Session, s) ? s : null);
 #endif

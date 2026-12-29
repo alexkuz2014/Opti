@@ -143,7 +143,7 @@ public sealed class StartupPassiveObservationTests : IDisposable
             Assert.Contains("ЦП 40%", main.QuickMonitor.StartupObservationSummary);
             Assert.Contains("ОЗУ 40%", main.QuickMonitor.StartupObservationSummary);
             Assert.Contains("Среднее:", main.QuickMonitor.StartupObservationSummary);
-            Assert.Contains("Подробно — «Ускорить»", main.QuickMonitor.StartupObservationSummary);
+            Assert.DoesNotContain("«Ускорить»", main.QuickMonitor.StartupObservationSummary);
             Assert.Null(main.Session);
             Assert.False(main.QuickMonitor.HasResult);
             Assert.Equal(0, host.MonitoringAnalyses);
@@ -162,6 +162,7 @@ public sealed class StartupPassiveObservationTests : IDisposable
         var updateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var updateFinished = new TaskCompletionSource<UpdateInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
         host.Settings.CheckForUpdates = true;
+        host.QuietForegroundSource = new StartupQuietForeground();
         host.UpdateCheckFixture = () => { updateStarted.TrySetResult(); return updateFinished.Task; };
         Task initialization = main.InitializeAsync(main.QuickMonitor.StartStartupObservation);
         try
@@ -185,6 +186,32 @@ public sealed class StartupPassiveObservationTests : IDisposable
     }
 
     [Fact]
+    public async Task StartupSecurityCannotOverlapActualAutomaticMetadataWorker()
+    {
+        var (main,host,provider)=Make();
+        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource<UpdateInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var security=new StartupSecurity();
+        host.SecurityEvidence=security;host.QuietForegroundSource=new StartupQuietForeground();
+        host.Settings.CheckForUpdates=true;
+        host.UpdateCheckTokenFixture=_=>{entered.TrySetResult();return release.Task;};
+        var init=main.InitializeAsync(main.QuickMonitor.StartStartupObservation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            var first=await provider.NextAsync();first.Complete.SetResult(true);
+            await UntilAsync(()=>main.QuickMonitor.StartupObservationSummary is not null);
+            Assert.Equal(0,security.Calls);
+            Assert.Contains("предыдущая проверка ещё завершается",main.QuickMonitor.StartupObservationSummary);
+        }
+        finally
+        {
+            release.TrySetResult(null);security.Release.TrySetResult();main.QuickMonitor.Shutdown();
+            await init.WaitAsync(TimeSpan.FromSeconds(4));
+        }
+    }
+
+    [Fact]
     public async Task FailedLocalHistoryCustodyDoesNotStartPassiveOrOptionalNetworkUpdate()
     {
         var (main, host, provider) = Make();
@@ -192,6 +219,7 @@ public sealed class StartupPassiveObservationTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(badPath)!);
         File.WriteAllText(badPath, "{ invalid session data");
         host.Settings.CheckForUpdates = true;
+        host.QuietForegroundSource = new StartupQuietForeground();
         int updates = 0;
         host.UpdateCheckFixture = () => { updates++; return Task.FromResult<UpdateInfo?>(null); };
         try
@@ -227,11 +255,34 @@ public sealed class StartupPassiveObservationTests : IDisposable
         main.QuickMonitor.StartStartupObservation();
         Assert.Equal(0, provider.Calls);
     }
-    private sealed class StartupSecurity : ISecurityEvidenceService
+    private sealed class StartupQuietForeground : IQuietForegroundSource
+    {
+        public Opti.Native.QuietForegroundState State { get; set; } = Opti.Native.QuietForegroundState.OtherObserved;
+        public Task<Opti.Native.QuietForegroundState> ReadAsync(CancellationToken token) => Task.FromResult(State);
+    }
+    private sealed class DelayedQuietForeground(int delayAt) : IQuietForegroundSource
+    {
+        private int _calls;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<Opti.Native.QuietForegroundState> ReadAsync(CancellationToken token)
+        {
+            if (Interlocked.Increment(ref _calls)==delayAt)
+            {
+                Entered.TrySetResult();
+                await Release.Task.WaitAsync(token);
+            }
+            return Opti.Native.QuietForegroundState.OtherObserved;
+        }
+    }
+    private sealed class ReplacementClock : TimeProvider { }
+    private sealed class StartupSecurity : IQuietSecurityEvidenceService
     {
         public int Calls;
         public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsQuietReadIdle => Calls == 0 || Release.Task.IsCompleted;
+        public Task WaitForQuietDrainAsync() => Release.Task;
         public async Task<SecurityEvidenceReceipt> ReadAsync(CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref Calls); Started.TrySetResult(cancellationToken);
@@ -249,6 +300,7 @@ public sealed class StartupPassiveObservationTests : IDisposable
         var (main, host, provider) = Make();
         var security = new StartupSecurity();
         host.SecurityEvidence = security;
+        host.QuietForegroundSource = new StartupQuietForeground();
         try
         {
             main.QuickMonitor.StartStartupObservation();
@@ -283,11 +335,85 @@ public sealed class StartupPassiveObservationTests : IDisposable
         finally { security.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }
     }
 
+    [Theory]
+    [InlineData(Opti.Native.QuietForegroundState.RecognizedGame)]
+    [InlineData(Opti.Native.QuietForegroundState.Unknown)]
+    public async Task StartupQuietDeferralKeepsPassiveSummaryWithoutSecurityAcquisition(Opti.Native.QuietForegroundState state)
+    {
+        var (main, host, provider) = Make();
+        var security = new StartupSecurity();
+        host.SecurityEvidence = security;
+        host.QuietForegroundSource = new StartupQuietForeground { State = state };
+        try
+        {
+            main.QuickMonitor.StartStartupObservation();
+            var first = await provider.NextAsync(); first.Complete.SetResult(true);
+            await UntilAsync(() => main.QuickMonitor.StartupObservationSummary is not null);
+            Assert.Equal(0, security.Calls);
+            Assert.Contains("Глубокая сводка отложена", main.QuickMonitor.StartupObservationSummary);
+            Assert.DoesNotContain("Defender сообщил", main.QuickMonitor.StartupObservationSummary);
+            Assert.False(main.QuickMonitor.HasResult);
+        }
+        finally { security.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData("foreground",1)]
+    [InlineData("security",1)]
+    [InlineData("session",1)]
+    [InlineData("clock",1)]
+    [InlineData("foreground",2)]
+    [InlineData("security",2)]
+    [InlineData("session",2)]
+    [InlineData("clock",2)]
+    public async Task StartupQuietAwaitedForegroundCannotInvokeStaleSecurityOwner(string replace,int delayAt)
+    {
+        var (main, host, provider)=Make();
+        var oldSecurity=new StartupSecurity();
+        var replacement=new StartupSecurity();
+        var foreground=new DelayedQuietForeground(delayAt);
+        host.SecurityEvidence=oldSecurity;
+        host.QuietForegroundSource=foreground;
+        try
+        {
+            main.QuickMonitor.StartStartupObservation();
+            var first=await provider.NextAsync();first.Complete.SetResult(true);
+            await foreground.Entered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            switch(replace)
+            {
+                case "foreground":host.QuietForegroundSource=new StartupQuietForeground();break;
+                case "security":host.SecurityEvidence=replacement;break;
+                case "session":main.Session=new Opti.Workflow.Sessions.TuneSession();break;
+                case "clock":host.MonitoringClock=new ReplacementClock();break;
+                default:throw new InvalidOperationException();
+            }
+            foreground.Release.TrySetResult();
+            if(replace=="session")
+            {
+                await provider.Started.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
+                Assert.Null(main.QuickMonitor.StartupObservationSummary);
+            }
+            else
+            {
+                await UntilAsync(()=>main.QuickMonitor.StartupObservationSummary is not null);
+                Assert.Contains("Глубокая сводка не завершена",main.QuickMonitor.StartupObservationSummary);
+                Assert.DoesNotContain("Defender сообщил",main.QuickMonitor.StartupObservationSummary);
+            }
+            Assert.Equal(0,oldSecurity.Calls);Assert.Equal(0,replacement.Calls);
+        }
+        finally
+        {
+            foreground.Release.TrySetResult();oldSecurity.Release.TrySetResult();replacement.Release.TrySetResult();
+            main.QuickMonitor.Shutdown();
+        }
+    }
+
     [Fact]
     public async Task StartupSecurityDoesNotPublishWindowFromReplacedSession()
     {
         var (main, host, provider) = Make();
         var security = new StartupSecurity(); host.SecurityEvidence = security;
+        host.QuietForegroundSource = new StartupQuietForeground();
         var summary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         main.QuickMonitor.PropertyChanged += (_, e) =>
         {

@@ -92,10 +92,18 @@ public sealed class HomeVisualHierarchyTests
             (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasResult}" && (string?)e.Attribute("Value") == "True");
         Assert.Equal("Повторить проверку", Setter(repeat, "Content"));
         Assert.Equal(Setter(repeat, "Content"), Setter(repeat, "AutomationProperties.Name"));
-        Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(repeat, "Background"));
-        Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(repeat, "Foreground"));
-        Assert.Equal("{DynamicResource CardStrokeColorDefaultBrush}", Setter(repeat, "BorderBrush"));
-        Assert.Equal("36", Setter(repeat, "MinHeight"));
+        Assert.DoesNotContain(repeat.Elements(), e => (string?)e.Attribute("Property") is "Background" or "Foreground" or "MinHeight");
+        var secondary = next.Descendants().Where(e => e.Name.LocalName == "MultiDataTrigger").ToArray();
+        Assert.Equal(2, secondary.Length);
+        foreach (var (trigger, action) in secondary.Zip(new[] { "HasReviewPlan", "HasTrialApproval" }))
+        {
+            Assert.Contains(trigger.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasResult}" && (string?)e.Attribute("Value") == "True");
+            Assert.Contains(trigger.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor." + action + "}" && (string?)e.Attribute("Value") == "True");
+            Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(trigger, "Background"));
+            Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(trigger, "Foreground"));
+            Assert.Equal("{DynamicResource CardStrokeColorDefaultBrush}", Setter(trigger, "BorderBrush"));
+            Assert.Equal("36", Setter(trigger, "MinHeight"));
+        }
         Assert.Contains("заменит текущий результат", Setter(repeat, "AutomationProperties.HelpText"));
         var notice = By(launch, "AutomationProperties.AutomationId", "MonitorRepeatNotice");
         Assert.Contains("HasResult", (string?)notice.Attribute("Visibility"));

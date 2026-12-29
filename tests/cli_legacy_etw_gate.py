@@ -37,7 +37,7 @@ class LegacyEtwGate(unittest.TestCase):
                             ("measure", "--mode", "presentmon", "--out", work / "capture.json"),
                             ("run", "--mode", "pm"), ("ab", "--mode", "presentmon")):
                 output = run(*command)
-                self.assertIn("проверочной сборке", output)
+                self.assertIn("В Opti", output)
                 self.assertIn("владения сессией Windows", output)
                 self.assertFalse(data.exists())
                 self.assertEqual([], list(work.iterdir()))

@@ -65,6 +65,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; } = new Opti.Workflow.Monitoring.WindowsMonitoringService();
     public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; } = new Opti.Workflow.Monitoring.WindowsReliabilityEvidence();
     public Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence { get; } = new Opti.Workflow.Monitoring.WindowsSecurityEvidence();
+    public Opti.Workflow.Monitoring.IQuietForegroundSource? QuietForegroundSource { get; } = new Opti.Workflow.Monitoring.WindowsQuietForegroundSource();
     public Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot { get; } = new Opti.Workflow.Monitoring.HardwareBehaviorSnapshotService();
     public Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation { get; } = new Opti.Workflow.Monitoring.WindowsIdleProcessObservationService();
     public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; } = new Opti.Workflow.Monitoring.WindowsWorkloadResourceObservationService();
@@ -194,6 +195,7 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     }
 
     public Task<UpdateInfo?> CheckForUpdatesAsync() => UpdateChecker.CheckAsync(AppVersion);
+    public Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken token) => UpdateChecker.CheckAsync(AppVersion,token);
 
     public IReadOnlyList<ICleanupTarget> CleanupTargets() => CleanupCatalog.ForWindows();
 

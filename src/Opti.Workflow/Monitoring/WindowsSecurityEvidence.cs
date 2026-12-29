@@ -22,8 +22,16 @@ public interface ISecurityEvidenceService
     Task<SecurityEvidenceReceipt> ReadAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>A background admission may hold ownership until real provider drain, even if
+/// the caller stopped waiting. No mutation, scan, or restart authority.</summary>
+public interface IQuietSecurityEvidenceService : ISecurityEvidenceService
+{
+    bool IsQuietReadIdle { get; }
+    Task WaitForQuietDrainAsync();
+}
+
 /// <summary>Bounded read-only Windows security evidence, no product names, raw event content, scans, or system changes.</summary>
-public sealed class WindowsSecurityEvidence : ISecurityEvidenceService
+public sealed class WindowsSecurityEvidence : IQuietSecurityEvidenceService
 {
     internal const int MaximumEventRows = 128;
     internal const string Channel = "Microsoft-Windows-Windows Defender/Operational";
@@ -32,6 +40,13 @@ public sealed class WindowsSecurityEvidence : ISecurityEvidenceService
     internal const string Query = "*[System[Provider[@Name='Microsoft-Windows-Windows Defender'] and (EventID=1116 or EventID=1117 or EventID=1118 or EventID=1119) and TimeCreated[timediff(@SystemTime) <= 90000000]]]";
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
     private static int _busy;
+    public bool IsQuietReadIdle => Volatile.Read(ref _busy) == 0 && !DefenderEvidence.CurrentReadInFlight;
+    public async Task WaitForQuietDrainAsync()
+    {
+        // Only a deferred worker cleanup observes this; no periodic collection, no retry.
+        // If a Windows provider is hung, keep the own-work lease until the actual return.
+        while (!IsQuietReadIdle) await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+    }
     internal readonly record struct EventObservation(int Id, DateTimeOffset? At, bool ExpectedProvider);
     internal sealed record LocalEvidence(SecurityCenterEvidence Center, DefenderEventEvidence Events);
 

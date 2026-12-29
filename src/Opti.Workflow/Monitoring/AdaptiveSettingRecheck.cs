@@ -69,7 +69,13 @@ public sealed class AdaptiveSettingApproval
         Owner = owner; OwnerId = owner.Id; CreatedAt = owner.CreatedAt;
         OriginalProfile = owner.Profile!; ApprovedAtUtc = approvedAtUtc; BeforeCollectedUtc = beforeCollectedUtc;
         Settings = settings; DisplayTopology = displayTopology;
+        BrainDispatchDigest = owner.BrainReviewOnly ? DispatchDigest(owner) : null;
     }
+    internal byte[]? BrainDispatchDigest { get; }
+    internal static byte[] DispatchDigest(TuneSession owner) =>
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            Opti.Core.Json.OptiJson.Serialize(new { owner.Id, owner.CreatedAt, owner.Goal, owner.MonitoringReviewOnly,
+                owner.BrainReviewOnly, owner.Profile, owner.Findings, owner.FixOptions })));
     internal TuneSession Owner { get; }
     internal string OwnerId { get; }
     internal DateTimeOffset CreatedAt { get; }
@@ -78,6 +84,8 @@ public sealed class AdaptiveSettingApproval
     internal DateTimeOffset BeforeCollectedUtc { get; }
     internal IReadOnlyList<AdaptiveApprovedSetting> Settings { get; }
     internal IReadOnlyList<AdaptiveDisplayIdentity> DisplayTopology { get; }
+    private int _brainDispatched;
+    internal bool TryBeginBrainDispatch() => Interlocked.Exchange(ref _brainDispatched, 1) == 0;
     private int _consumed;
     internal bool TryConsume() => Interlocked.Exchange(ref _consumed, 1) == 0;
 }
