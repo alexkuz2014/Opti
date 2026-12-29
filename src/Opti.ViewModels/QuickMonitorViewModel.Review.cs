@@ -69,7 +69,7 @@ public sealed partial class QuickMonitorViewModel
             // Rebuild using current catalog, exclusion policy and current immutable analysis input.
             var plan = main.Services.Workflow.BuildPlan(session);
             var input = new DiagnosticDecisionInput(_lastMonitoring, _lastReliability, session.Profile,
-                now, DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(receipt.Analysis, plan, receipt.ReviewedAtUtc));
+                now, DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(receipt.Analysis, plan, receipt.ReviewedAtUtc, receipt.BrainReview is not null));
             if (receipt.BrainReview is { } reviewed)
                 batch = BrainBatchPlan.Prepare(reviewed, input, main.Services.Settings.ExcludedFixIds.ToArray());
             var current = batch is not null
@@ -115,7 +115,7 @@ public sealed partial class QuickMonitorViewModel
             {
                 var plan = main.Services.Workflow.BuildPlan(owner);
                 var input = new DiagnosticDecisionInput(result, reliability, owner.Profile, now,
-                    DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(analysis, plan, now), prior);
+                    DiagnosticDecisionScope.CurrentLocalConfigurationReview, new(analysis, plan, now, owner.BrainReviewOnly), prior);
                 DiagnosticDecisionResult decision;
                 if (_brainMode)
                 {
@@ -197,6 +197,12 @@ public sealed partial class QuickMonitorViewModel
             main.Session is { BrainReviewOnly: true } owner && ReferenceEquals(owner, _planSession))
         {
             PlanText = "Игровой режим Windows выключен. Предлагаем включить; ничего не изменено.";
+            return;
+        }
+        if (!decision.StabilityStop && ids is { Count: > 0 } && ids.Contains(Opti.Core.Fixes.FixIds.GpuPrefDgpu) &&
+            main.Session is { BrainReviewOnly: true } gpuOwner && ReferenceEquals(gpuOwner, _planSession))
+        {
+            PlanText = $"Настройки для просмотра: {ids.Count}. Выбор GPU для одной игры ещё нужно проверить. Ничего не изменено.";
             return;
         }
         PlanText = decision.StabilityStop

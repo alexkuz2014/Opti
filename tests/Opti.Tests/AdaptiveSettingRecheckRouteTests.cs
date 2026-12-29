@@ -2,6 +2,8 @@ using Opti.Analysis;
 using Opti.Analysis.Collectors;
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
+using Opti.Core.Strategy;
+using Opti.Fixes.Catalog;
 using Opti.Fixes.Backends;
 using Opti.ViewModels;
 using Opti.Workflow.Monitoring;
@@ -15,6 +17,9 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
     private const string DisplayName = "PRIVATE-FIXTURE-DISPLAY";
     private static readonly string DisplayTarget = Targets.DisplayRefresh(DisplayName);
+    private const string OneGameExe = @"D:\Games\PRIVATE-FIXTURE-GAME\Game.exe";
+    private static readonly string GpuTarget = Targets.Reg(GpuPreferenceDgpuFix.Key, OneGameExe);
+    private static readonly string OtherGpuTarget = Targets.Reg(GpuPreferenceDgpuFix.Key, @"C:\Apps\Chrome\chrome.exe");
     private static readonly string GameModeTarget = Targets.Reg(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled");
 
     private sealed class SyntheticMonitor : IMonitoringService
@@ -45,12 +50,12 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
     private static AnalysisResult Analyze(SystemProfile profile)
     {
         var a = SystemAnalyzer.FromProfile(profile);
-        a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }
+        a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows", "Игры" }
             .Select(name => new CollectorTiming(name, TimeSpan.FromMilliseconds(20), null)));
         return a;
     }
 
-    private static SystemProfile FreshRead(ViewModelTests.FakeServices host)
+    private static SystemProfile FreshRead(ViewModelTests.FakeServices host, bool gpuCandidate = false)
     {
         var mode = host.Map[ChangeType.Registry].Read(GameModeTarget);
         var display = host.Map[ChangeType.Display].Read(DisplayTarget);
@@ -66,7 +71,24 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
                 CurrentHz = int.TryParse(display.Value, out int hz) ? hz : 0, MaxHzAtCurrentResolution = 120, VrrSupported = true }],
         };
         TestProfiles.CaptureSyntheticCurrentDisplays(profile);
+        if (gpuCandidate)
+        {
+            ConfigureSingleGame(profile);
+            var current = host.Map[ChangeType.Registry].Read(GpuTarget);
+            if (current == StateValue.Str("GpuPreference=2;"))
+                profile.Games.Single().ExeGpuPreferences.Add(OneGameExe, 2);
+        }
         return profile;
+    }
+
+    private static void ConfigureSingleGame(SystemProfile profile)
+    {
+        var hybrid = TestProfiles.Load("laptop-optimus");
+        profile.Gpus = hybrid.Gpus; profile.Hybrid = hybrid.Hybrid; profile.Displays = hybrid.Displays;
+        profile.Device = hybrid.Device; profile.Power = hybrid.Power;
+        profile.Power.OnAcPower = true; profile.Device.FormFactorUnverified = false;
+        profile.Games = [new GameInfo { Name = "PRIVATE-FIXTURE-GAME", Launcher = GameLauncher.Steam,
+            InstallDir = @"D:\Games\PRIVATE-FIXTURE-GAME", Executables = [OneGameExe] }];
     }
 
     private (MainViewModel Main, ViewModelTests.FakeServices Host) Setup()
@@ -95,9 +117,12 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
     private sealed class BrainClock(DateTimeOffset epoch) : TimeProvider
     {
         private long ticks;
+        private long? liveStart;
+        public void StartRealtime()
+        { ticks = Math.Max(ticks, (DateTimeOffset.UtcNow - epoch).Ticks); liveStart = global::System.Diagnostics.Stopwatch.GetTimestamp(); }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => ticks;
-        public override DateTimeOffset GetUtcNow() => epoch.AddTicks(ticks);
+        public override long GetTimestamp() => ticks + (liveStart is long start ? global::System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks : 0);
+        public override DateTimeOffset GetUtcNow() => epoch.AddTicks(GetTimestamp());
         public Task Delay(TimeSpan by, CancellationToken token)
         { token.ThrowIfCancellationRequested(); ticks += by.Ticks; return Task.CompletedTask; }
     }
@@ -119,7 +144,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         }
     }
 
-    private async Task<(MainViewModel Main, ViewModelTests.FakeServices Host, TuneSession Owner)> ReviewBrain()
+    private async Task<(MainViewModel Main, ViewModelTests.FakeServices Host, TuneSession Owner)> ReviewBrain(bool gpuCandidate = false, UserGoal gpuGoal = UserGoal.Smoothness)
     {
         var (main, host) = Setup();
         var clock = new BrainClock(DateTimeOffset.UtcNow.AddMinutes(-5));
@@ -131,9 +156,15 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         host.Profile.Device.FormFactorUnverified = false;
         host.Profile.Power.OnAcPower = true;
         host.Profile.Graphics.WindowedOptimizationsEnabled = false;
+        if (gpuCandidate)
+        {
+            ConfigureSingleGame(host.Profile);
+            main.Home.SelectedGoal = main.Home.Goals.Single(g => g.Goal == gpuGoal);
+            host.Map[ChangeType.Registry].Seed(OtherGpuTarget, StateValue.Str("GpuPreference=1;AutoHDREnable=1;"));
+        }
         host.MonitoringAnalysisFixture = _ =>
         {
-            var profile = host.MonitoringAnalyses == 1 ? host.Profile : FreshRead(host);
+            var profile = host.MonitoringAnalyses == 1 ? host.Profile : FreshRead(host, gpuCandidate);
             profile.CollectedAt = clock.GetUtcNow();
             return Task.FromResult<AnalysisResult?>(Analyze(profile));
         };
@@ -142,18 +173,108 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         Assert.True(owner.MonitoringReviewOnly);
         Assert.True(main.QuickMonitor.HasReviewPlan);
         Assert.True(owner.BrainReviewOnly);
-        Assert.Contains("Игровой режим Windows выключен", main.QuickMonitor.PlanText);
-        Assert.Contains("ничего не изменено", main.QuickMonitor.PlanText);
+        if (!gpuCandidate) Assert.Contains("Игровой режим Windows выключен", main.QuickMonitor.PlanText);
+        Assert.Contains("ничего не изменено", main.QuickMonitor.PlanText, StringComparison.OrdinalIgnoreCase);
         main.QuickMonitor.ReviewPlanCommand.Execute(null);
         Assert.Same(main.Strategy, main.CurrentPage);
         Assert.Contains("FPS игры не измерен", main.Strategy.MeasurementText);
         Assert.Contains("A/B-проверка необязательна", main.Strategy.MeasurementText);
-        Assert.Equal(new[] { FixIds.GameModeOn }, main.Strategy.SelectedFixes().Select(f => f.Id));
-        Assert.Single(main.Strategy.Fixes);
+        if (gpuCandidate)
+        {
+            Assert.Equal(2, main.Strategy.SelectedFixes().Count);
+            Assert.Contains(main.Strategy.SelectedFixes(), f => f.Id == FixIds.GpuPrefDgpu);
+            var gameRow = Assert.Single(main.Strategy.Fixes, f => f.Id == FixIds.GpuPrefDgpu);
+            Assert.Equal("Предпочтение видеокарты для одной игры", gameRow.Title);
+            Assert.Contains("в Windows", gameRow.Explanation);
+            Assert.Contains("прирост FPS не гарантированы", gameRow.Explanation);
+            Assert.IsType<GpuPreferenceDgpuFix>(gameRow.Fix);
+            Assert.Contains(main.Strategy.SelectedFixes(), f => f.Id == FixIds.GameModeOn);
+            Assert.Equal(2, main.Strategy.Fixes.Count);
+        }
+        else
+        {
+            Assert.Equal(new[] { FixIds.GameModeOn }, main.Strategy.SelectedFixes().Select(f => f.Id));
+            Assert.Single(main.Strategy.Fixes);
+        }
         Assert.Empty(main.Strategy.OptionalFixes);
         Assert.Empty(main.Strategy.AbFixes);
         Assert.Empty(host.Journal.GetAll());
+        if (gpuCandidate) clock.StartRealtime();
         return (main, host, owner);
+    }
+
+    [Fact]
+    public void OrdinaryStrategyKeepsGenericGpuPreferencePresentationAndCatalogIdentity()
+    {
+        var (main, host) = Setup();
+        ConfigureSingleGame(host.Profile);
+        var ordinary = host.Workflow.StartSession(Analyze(host.Profile), UserGoal.Smoothness);
+        main.Strategy.Load(ordinary);
+        var row = Assert.Single(main.Strategy.Fixes, f => f.Id == FixIds.GpuPrefDgpu);
+        var catalog = Assert.IsType<GpuPreferenceDgpuFix>(row.Fix);
+        Assert.Equal(catalog.Title, row.Title);
+        Assert.Equal(catalog.Explanation, row.Explanation);
+        Assert.Equal("Привязать игры к дискретной видеокарте", row.Title);
+        Assert.Empty(host.Journal.GetAll());
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData(UserGoal.Smoothness)]
+    [InlineData(UserGoal.MaxFps)]
+    public async Task BrainSingleGamePreferenceAndGameModeUseIndependentExactReadbackAndRollback(UserGoal goal)
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate: true, gpuGoal: goal);
+        host.Confirm = (_, text) =>
+        {
+            Assert.Contains("Game.exe", text);
+            Assert.Contains("Перезапустите игру вручную", text);
+            Assert.Empty(host.Journal.GetAll());
+            return Task.FromResult(true);
+        };
+        await main.Strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.IsType<ApplyViewModel>(main.CurrentPage);
+        Assert.Equal(2, host.Journal.GetAll().Count);
+        Assert.Equal(StateValue.Str("GpuPreference=2;"), host.Map[ChangeType.Registry].Read(GpuTarget));
+        Assert.Equal(StateValue.DWord(1), host.Map[ChangeType.Registry].Read(GameModeTarget));
+        Assert.Equal(StateValue.Str("GpuPreference=1;AutoHDREnable=1;"), host.Map[ChangeType.Registry].Read(OtherGpuTarget));
+        Assert.All(host.Map[ChangeType.Registry].Writes, w => Assert.Contains(w.Target, new[] { GpuTarget, GameModeTarget }));
+        Assert.False(host.Restarted);
+        var receipt = Assert.IsType<AdaptiveRecheckReceipt>(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+        Assert.Equal(AdaptiveRecheckState.VerifiedSettingsOnly, receipt.State);
+        var gpu = Assert.Single(receipt.Settings, r => r.Kind == AdaptiveSettingKind.SingleGameGpuPreference);
+        Assert.Equal(AdaptiveGameGpuPreference.Missing, gpu.Before.GameGpuPreference);
+        Assert.Equal(AdaptiveGameGpuPreference.HighPerformance, gpu.Observed!.GameGpuPreference);
+        Assert.False(receipt.CanClaimPerformanceEffect);
+        var feedback = Opti.Workflow.Reports.AdaptiveFeedbackReport.Capture(receipt)!;
+        Assert.True(feedback.ReceiptAccepted);
+        Assert.DoesNotContain("PRIVATE-FIXTURE", System.Text.Json.JsonSerializer.Serialize(feedback));
+        host.Confirm = (_, _) => Task.FromResult(true);
+        await ((ApplyViewModel)main.CurrentPage).RollbackCommand.ExecuteAsync(null);
+        Assert.Equal(StateValue.Missing, host.Map[ChangeType.Registry].Read(GpuTarget));
+        Assert.Equal(StateValue.DWord(0), host.Map[ChangeType.Registry].Read(GameModeTarget));
+        Assert.Equal(StateValue.Str("GpuPreference=1;AutoHDREnable=1;"), host.Map[ChangeType.Registry].Read(OtherGpuTarget));
+        main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData("GpuPreference=0;")]
+    [InlineData("GpuPreference=1;")]
+    [InlineData("AutoHDREnable=1;")]
+    public async Task BrainDoesNotWriteOpaqueOrExplicitChoiceAppearingDuringConsent(string existing)
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate: true);
+        host.Confirm = (_, _) =>
+        {
+            host.Map[ChangeType.Registry].Seed(GpuTarget, StateValue.Str(existing));
+            return Task.FromResult(true);
+        };
+        await main.Strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        Assert.Equal(StateValue.Str(existing), host.Map[ChangeType.Registry].Read(GpuTarget));
+        Assert.Empty(owner.SelectedFixIds);
+        main.QuickMonitor.Shutdown();
     }
 
     [Fact]

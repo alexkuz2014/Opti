@@ -5,6 +5,12 @@ using Opti.Workflow.Monitoring;
 
 namespace Opti.Tests;
 
+// The native observation service owns one process-wide lease. Its lifetime fixture must
+// not contend for scheduler slots with unrelated long-running test collections.
+[CollectionDefinition("GpuAdapterMemoryLifetimeLane", DisableParallelization = true)]
+public sealed class GpuAdapterMemoryLifetimeLane { }
+
+[Collection("GpuAdapterMemoryLifetimeLane")]
 public sealed class GpuAdapterMemoryObservationTests
 {
     private static readonly DateTimeOffset Now = new(2031, 2, 1, 14, 0, 0, TimeSpan.Zero);
@@ -160,21 +166,26 @@ public sealed class GpuAdapterMemoryObservationTests
         using var release=new ManualResetEventSlim(false);var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int calls=0;
         var first=new WindowsGpuResourceObservationService(_=>{Interlocked.Increment(ref calls);entered.TrySetResult();release.Wait();return GpuAdapterMemoryObservation.Unavailable(GpuResourceReason.NoCompatibleHardware);},TimeSpan.FromMilliseconds(60));
-        var next=new WindowsGpuResourceObservationService(_=>{Interlocked.Increment(ref calls);return GpuAdapterMemoryObservation.Unavailable(GpuResourceReason.ApiUnavailable);},TimeSpan.FromSeconds(2));
+        var next=new WindowsGpuResourceObservationService(_=>{Interlocked.Increment(ref calls);return GpuAdapterMemoryObservation.Unavailable(GpuResourceReason.ApiUnavailable);},TimeSpan.FromSeconds(10));
         var pending=first.ReadAsync();
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            // This watchdog bounds test infrastructure scheduling, not the actual 60 ms
+            // observer budget above. A leaked shared lease is still an immediate failure.
+            if (pending.IsCompletedSuccessfully)
+                Assert.NotEqual(GpuResourceReason.Busy, pending.Result.Reason);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal(GpuResourceReason.BudgetElapsed,(await pending).Reason);
             Assert.Equal(GpuResourceReason.Busy,(await next.ReadAsync()).Reason);
             Assert.Equal(1,Volatile.Read(ref calls));
         }
         finally { release.Set(); }
         GpuAdapterMemoryObservation? accepted=null;
-        for(int i=0;i<200;i++)
+        var retirementWatchdog = System.Diagnostics.Stopwatch.StartNew();
+        do
         {
             accepted=await next.ReadAsync();if(accepted.Reason!=GpuResourceReason.Busy)break;await Task.Delay(10);
-        }
+        } while (retirementWatchdog.Elapsed < TimeSpan.FromSeconds(15));
         Assert.Equal(GpuResourceReason.ApiUnavailable,accepted!.Reason);
         Assert.Equal(2,Volatile.Read(ref calls));
     }

@@ -9,9 +9,9 @@ using Opti.Workflow.Monitoring;
 namespace Opti.Workflow.Adaptive;
 
 public enum AdaptiveCandidateKind { ConfigurationCorrection, PerformanceTrial }
-public enum AdaptiveMechanism { DisplayRefresh, WindowsGameMode, WindowedPresentation }
-public enum AdaptiveCandidateScope { OneDisplayCurrentResolution, WindowsGameSetting }
-public enum AdaptiveCandidateReason { ConfirmedDisplayHzMismatch, GameModeExplicitOff }
+public enum AdaptiveMechanism { DisplayRefresh, WindowsGameMode, WindowedPresentation, SingleGameGpuPreference }
+public enum AdaptiveCandidateScope { OneDisplayCurrentResolution, WindowsGameSetting, OneDiscoveredGamePreference }
+public enum AdaptiveCandidateReason { ConfirmedDisplayHzMismatch, GameModeExplicitOff, SingleGamePreferenceNotSet }
 public enum AdaptiveConfigurationState
 {
     QualifiedForReview, NoQualifiedMismatch, SeparateLocalReviewRequired, StabilityReviewRequired,
@@ -31,8 +31,8 @@ public enum AdaptiveTrialUnavailableReason
 public sealed class AdaptiveCandidate
 {
     internal AdaptiveCandidate(AdaptiveMechanism mechanism, AdaptiveCandidateScope scope, AdaptiveCandidateReason reason,
-        DiagnosticDecisionEvidence evidence, int? observedHz = null, int? proposedHz = null)
-        => (Mechanism, Scope, Reason, Evidence, ObservedHz, ProposedHz) = (mechanism, scope, reason, evidence, observedHz, proposedHz);
+        DiagnosticDecisionEvidence evidence, int? observedHz = null, int? proposedHz = null, string? exactTarget = null)
+        => (Mechanism, Scope, Reason, Evidence, ObservedHz, ProposedHz, ExactTarget) = (mechanism, scope, reason, evidence, observedHz, proposedHz, exactTarget);
 
     public AdaptiveMechanism Mechanism { get; }
     public AdaptiveCandidateKind Kind => AdaptiveCandidateKind.ConfigurationCorrection;
@@ -41,22 +41,26 @@ public sealed class AdaptiveCandidate
     public DiagnosticDecisionEvidence Evidence { get; }
     public int? ObservedHz { get; }
     public int? ProposedHz { get; }
+    internal string? ExactTarget { get; } // Never exported or shown as a report identity.
     public string FixId => Mechanism switch
     {
         AdaptiveMechanism.DisplayRefresh => FixIds.DisplayMaxHz,
         AdaptiveMechanism.WindowsGameMode => FixIds.GameModeOn,
+        AdaptiveMechanism.SingleGameGpuPreference => FixIds.GpuPrefDgpu,
         _ => "",
     };
     public string Title => Mechanism switch
     {
         AdaptiveMechanism.DisplayRefresh => "Проверить частоту обновления экрана",
         AdaptiveMechanism.WindowsGameMode => "Проверить игровой режим Windows",
+        AdaptiveMechanism.SingleGameGpuPreference => "Предпочтение GPU для одной обнаруженной игры",
         _ => "",
     };
     public string Explanation => Mechanism switch
     {
         AdaptiveMechanism.DisplayRefresh => $"При текущем разрешении один экран работает на {ObservedHz} Гц, поддерживает {ProposedHz} Гц. Более высокая частота может увеличить расход энергии. Это настройка экрана, не замер кадров игры и не подтверждение ускорения.",
         AdaptiveMechanism.WindowsGameMode => "Игровой режим подтверждён как выключенный. Можно рассмотреть его включение отдельно; влияние зависит от игры и фоновой нагрузки. Это общая настройка Windows, не индивидуальный эксперимент над игрой.",
+        AdaptiveMechanism.SingleGameGpuPreference => "В снимке не найден явный выбор GPU для одного обнаруженного файла игры. Это не сбой и не доказательство использования встроенной видеокарты. По вашему выбору Opti проверит отсутствие настройки напрямую и задаст предпочтение высокой производительности; игру нужно запустить заново вручную, прирост FPS не доказан.",
         _ => "",
     };
     public bool RequiresExplicitConfirmation => true;
@@ -114,7 +118,7 @@ public sealed class AdaptiveCandidateEvaluation
 /// </summary>
 public static class AdaptiveCandidatePolicy
 {
-    public const int MaximumConfigurationCandidates = 2;
+    public const int MaximumConfigurationCandidates = 3;
     private const int MaximumMeasurementSteps = 4;
 
     public static AdaptiveCandidateEvaluation Evaluate(DiagnosticDecisionInput input, FramePacingEvidence? frames = null,
@@ -150,6 +154,14 @@ public static class AdaptiveCandidatePolicy
             cancellationToken.ThrowIfCancellationRequested();
             switch (review.Fix)
             {
+                case DiagnosticReviewFix.SingleGameGpuPreference:
+                    if (BrainGpuPreferenceTarget.ReviewPath(profile, plan.Goal) is not { } target ||
+                        !CanonicalReviewMatches(review, DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet,
+                            FixIds.GpuPrefDgpu, plan, profile, DiagnosticEvidenceStrength.ObservedStaticSnapshot))
+                    { withheld.Add(new(AdaptiveMechanism.SingleGameGpuPreference, AdaptiveWithheldReason.CatalogOrSnapshotChanged)); break; }
+                    candidates.Add(new(AdaptiveMechanism.SingleGameGpuPreference, AdaptiveCandidateScope.OneDiscoveredGamePreference,
+                        AdaptiveCandidateReason.SingleGamePreferenceNotSet, review.Evidence, exactTarget: target));
+                    break;
                 case DiagnosticReviewFix.WindowedOptimizations:
                     // The existing fix is a combined global windowed/VRR correction. No current source attests the
                     // exact game's graphics API, window mode, display, or compatibility. Keep ordinary DEC unchanged.
@@ -185,10 +197,10 @@ public static class AdaptiveCandidatePolicy
     }
 
     private static bool CanonicalReviewMatches(DiagnosticReviewCandidate review, DiagnosticDecisionReason reason, string id,
-        StrategyPlan plan, SystemProfile profile)
+        StrategyPlan plan, SystemProfile profile, DiagnosticEvidenceStrength strength = DiagnosticEvidenceStrength.ConfirmedSettingMismatch)
     {
         if (review.FixId != id || review.Evidence.Reason != reason || review.Evidence.Source != DiagnosticEvidenceSource.CurrentConfiguration ||
-            review.Evidence.Strength != DiagnosticEvidenceStrength.ConfirmedSettingMismatch || plan.Fixes is not { Count: <= 128 } ||
+            review.Evidence.Strength != strength || plan.Fixes is not { Count: <= 128 } ||
             FixCatalog.Find(id) is not { } canonical || canonical.Id != id) return false;
         // Never invoke a supplied custom fix's Apply or applicability method. Exact known catalog implementation only.
         var matches = plan.Fixes.Where(row => row?.Fix?.GetType() == canonical.GetType()).Take(2).ToArray();

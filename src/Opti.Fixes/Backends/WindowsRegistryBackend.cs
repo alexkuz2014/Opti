@@ -15,10 +15,46 @@ public sealed class WindowsRegistryBackend : IStateBackend
     {
         var (keyPath, name) = Targets.Split2(target);
         using var key = OpenKey(keyPath, writable: false, create: false);
-        if (key is null) return StateValue.Missing;
+        bool gpuPreference = IsGpuPreferenceTarget(keyPath, name);
+        if (key is null)
+        {
+            // OpenSubKey may return null for failures other than FILE_NOT_FOUND.
+            // Do not infer the per-game value is absent when the parent is unreadable.
+            if (gpuPreference) return ConfirmMissingGpuPreference(name, null);
+            return StateValue.Missing;
+        }
         var raw = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-        if (raw is null) return StateValue.Missing;
+        if (raw is null)
+        {
+            // GetValue does not support REG_NONE/REG_LINK and can return its default
+            // for an existing value. For the per-game graphics preference only,
+            // require a second, exact case-insensitive name observation. Access
+            // failures from GetValueNames propagate instead of becoming absence.
+            // These are best-effort reads, not an atomic registry compare/exchange.
+            if (gpuPreference)
+                return ConfirmMissingGpuPreference(name, key.GetValueNames());
+            return StateValue.Missing;
+        }
         return ToState(key.GetValueKind(name), raw);
+    }
+
+    private static bool IsGpuPreferenceKey(string keyPath) =>
+        string.Equals(keyPath, @"HKCU\Software\Microsoft\DirectX\UserGpuPreferences", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(keyPath, @"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsGpuPreferenceTarget(string keyPath, string name) =>
+        IsGpuPreferenceKey(keyPath) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
+    // Per-game preference authority depends on a readable existing parent. Never
+    // recreate it behind a stale read, unlike unrelated catalog registry settings.
+    internal static bool MayCreateValueParent(string keyPath, string name) => !IsGpuPreferenceTarget(keyPath, name);
+
+    internal static StateValue ConfirmMissingGpuPreference(string name, IEnumerable<string>? observedNames)
+    {
+        if (observedNames is null) throw new InvalidDataException("Папка настроек GPU не подтверждена. Opti сохраняет её без изменений.");
+        if (observedNames.Any(existing => string.Equals(existing, name, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Существующая настройка GPU недоступна для чтения. Opti сохраняет её без изменений.");
+        return StateValue.Missing;
     }
 
     public void Write(string target, StateValue value)
@@ -36,8 +72,10 @@ public sealed class WindowsRegistryBackend : IStateBackend
             if (name.Length == 0) PruneEmptyKey(keyPath, levels: 2);
             return;
         }
-        using var key = OpenKey(keyPath, writable: true, create: true)
-                        ?? throw new IOException($"Не удалось открыть ключ {keyPath}");
+        bool create = MayCreateValueParent(keyPath, name);
+        using var key = OpenKey(keyPath, writable: true, create: create)
+                        ?? throw new IOException(create ? $"Не удалось открыть ключ {keyPath}"
+                            : "Папка настроек GPU не подтверждена. Opti сохраняет её без изменений.");
         var (kind, data) = FromState(value);
         key.SetValue(name, data, kind);
     }

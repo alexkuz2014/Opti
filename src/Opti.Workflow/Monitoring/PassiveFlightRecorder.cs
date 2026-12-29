@@ -22,6 +22,9 @@ public sealed record FlightRecorderWindowSummary(DateTimeOffset StartedUtc, Date
     int PlannedSlots, int AttemptedSlots, int SkippedSlots, FlightRecorderCoverage Coverage,
     IReadOnlyList<MonitoringMetricSummary> Metrics)
 {
+    // Fixed five-minute aggregate from the same accepted system polls, not an event trace.
+    // NotRecorded/Invalid/Partial never means that no pressure occurred.
+    public CongestionRadarResult? Congestion { get; init; }
     public bool CanAuthorizeAction => false;
     public bool HasTargetFrameEvidence => false;
 }
@@ -125,8 +128,18 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
         int covered = core.Count(m => rows.Any(r => r.Metric == m && r.ValidSamples == result.ExpectedSamples));
         var coverage = covered == core.Length ? FlightRecorderCoverage.Complete : rows.Any(r => r.ValidSamples > 0)
             ? FlightRecorderCoverage.Partial : FlightRecorderCoverage.Unknown;
+        // Preserve the already-collected synchronized minute aggregates, not raw samples and
+        // not an additional provider call. The same 12-window / one-hour bound applies.
+        CongestionRadarResult congestion;
+        try { congestion = CongestionRadar.Evaluate(result, now); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IndexOutOfRangeException or OverflowException or NullReferenceException)
+        {
+            // An inconsistent optional aggregate must not erase the independently validated
+            // system metrics or become evidence of absent pressure.
+            congestion = new(CongestionCoverage.Invalid, null, null, null, []);
+        }
         var summary = new FlightRecorderWindowSummary(result.StartedUtc, result.EndedUtc, result.ExpectedSamples,
-            result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows));
+            result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows)) { Congestion = congestion };
         Prune();
         _history.Add(new(summary, stamp, exactScope));
         if (_history.Count > MaximumWindows) _history.RemoveAt(0);

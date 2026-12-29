@@ -4,19 +4,22 @@ using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Fixes.Services;
 using Opti.Workflow.Sessions;
+using Opti.Workflow.Adaptive;
 
 namespace Opti.Workflow.Monitoring;
 
 public enum AdaptiveRecheckState { VerifiedSettingsOnly, SettingsDiffer, ApplyUnconfirmed, RecheckUnavailable, RecheckCancelled, RecheckTimedOut, OwnerOrJournalChanged }
 public enum AdaptiveRecheckReason { None, DifferentSetting, UnknownSetting, ApplyReceiptNotConfirmed, ReadbackMarkerUnavailable, MissingOrStaleCollector, Cancelled, TimedOut, OwnerOrJournalChanged }
-public enum AdaptiveSettingKind { DisplayRefresh, GameMode, WindowedOptimizations }
+public enum AdaptiveSettingKind { DisplayRefresh, GameMode, WindowedOptimizations, SingleGameGpuPreference }
+public enum AdaptiveGameGpuPreference { Missing, SystemDefault, PowerSaving, HighPerformance }
 public enum AdaptiveSettingApplyState { Unconfirmed, ConfirmedWrite, NoWrite }
 public enum AdaptiveSettingReadbackState { NotChecked, Desired, Different, Unavailable }
 public enum AdaptivePerformanceTrialState { NativeTargetCaptureUnavailable }
 
 /// <summary>Fixed, bounded configuration values only. A null value is unknown, not disabled or zero.</summary>
 public sealed record AdaptiveSettingValue(int? RefreshHz = null, bool? GameModeEnabled = null,
-    bool? WindowedOptimizationsEnabled = null, bool? VrrOptimizationsEnabled = null);
+    bool? WindowedOptimizationsEnabled = null, bool? VrrOptimizationsEnabled = null,
+    AdaptiveGameGpuPreference? GameGpuPreference = null);
 
 public sealed record AdaptiveSettingCheck(AdaptiveSettingKind Kind, AdaptiveSettingValue Before,
     AdaptiveSettingValue Expected, AdaptiveSettingValue? Observed, AdaptiveSettingApplyState ApplyState,
@@ -94,7 +97,7 @@ internal sealed record AdaptiveDisplayIdentity(string Device, int Width, int Hei
     string? Adapter, string? FriendlyName, bool? IsInternal);
 internal sealed record AdaptiveApprovedSetting(AdaptiveSettingKind Kind, string FixId, ChangeType Type,
     string Target, AdaptiveSettingValue Before, AdaptiveSettingValue Expected, string Collector,
-    string? Display = null);
+    string? Display = null, string? GamePath = null);
 
 internal static class AdaptiveSettingRecheck
 {
@@ -136,6 +139,19 @@ internal static class AdaptiveSettingRecheck
                 return display is { } d && KnownHz(d.CurrentHz) ? new(RefreshHz: d.CurrentHz) : null;
             case AdaptiveSettingKind.GameMode:
                 return p.Graphics?.GameModeEnabled is bool mode ? new(GameModeEnabled: mode) : null;
+            case AdaptiveSettingKind.SingleGameGpuPreference:
+                if (!CollectorOk(fresh, "Видеокарты и экраны") || !CollectorOk(fresh, "Windows") ||
+                    BrainGpuPreferenceTarget.ReviewPath(p, approval.Owner.Goal, requireUnassigned: false) is not { } target ||
+                    !string.Equals(target, setting.GamePath, StringComparison.Ordinal)) return null;
+                var values = p.Games.Single().ExeGpuPreferences;
+                if (values.Count == 0) return new(GameGpuPreference: AdaptiveGameGpuPreference.Missing);
+                return values.Values.Single() switch
+                {
+                    0 => new(GameGpuPreference: AdaptiveGameGpuPreference.SystemDefault),
+                    1 => new(GameGpuPreference: AdaptiveGameGpuPreference.PowerSaving),
+                    2 => new(GameGpuPreference: AdaptiveGameGpuPreference.HighPerformance),
+                    _ => null,
+                };
             case AdaptiveSettingKind.WindowedOptimizations:
                 return CollectorOk(fresh, "Windows") && p.Os.IsWindows11 &&
                     p.Graphics is { WindowedOptimizationsEnabled: bool windowed, VrrOptimizationsEnabled: bool vrr }
@@ -152,6 +168,14 @@ internal static class AdaptiveSettingRecheck
             AdaptiveSettingKind.DisplayRefresh => observed.RefreshHz is int hz &&
                 current == StateValue.Str(hz.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             AdaptiveSettingKind.GameMode => observed.GameModeEnabled is bool mode && current == StateValue.DWord(mode ? 1u : 0u),
+            AdaptiveSettingKind.SingleGameGpuPreference => observed.GameGpuPreference switch
+            {
+                AdaptiveGameGpuPreference.Missing => current == StateValue.Missing,
+                AdaptiveGameGpuPreference.SystemDefault => current == StateValue.Str("GpuPreference=0;"),
+                AdaptiveGameGpuPreference.PowerSaving => current == StateValue.Str("GpuPreference=1;"),
+                AdaptiveGameGpuPreference.HighPerformance => current == StateValue.Str("GpuPreference=2;"),
+                _ => false,
+            },
             AdaptiveSettingKind.WindowedOptimizations => current is { Exists: true, Kind: "String", Value.Length: > 0 and <= 65536 },
             _ => false,
         };

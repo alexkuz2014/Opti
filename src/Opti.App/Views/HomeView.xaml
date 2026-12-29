@@ -363,8 +363,8 @@
                     Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="5 минут. Продление — только с разрешения в начале, до 60 минут всего. Ручной A/B не требуется. Ничего не меняем без подтверждения."
-                               Margin="0,0,0,8" AutomationProperties.AutomationId="QuickMonitorScope">
+                    <TextBlock Text="5 минут. До 60 минут — только с разрешения в начале. Ничего не меняем без подтверждения."
+                               Margin="0,0,0,8" TextWrapping="Wrap" AutomationProperties.AutomationId="QuickMonitorScope">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -399,24 +399,36 @@
                     Padding="0" Margin="0,4,0,0">
                 <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                    <!-- Current goal and actual committed check policy precede both real actions. -->
-                    <WrapPanel Margin="0,0,0,2">
-                        <TextBlock Text="{Binding GoalText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
-                                   MaxWidth="500" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
-                        <TextBlock Text="Отдельные проверки:" Style="{StaticResource Secondary}" Margin="0,0,6,0"/>
-                        <TextBlock Text="{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}" Style="{StaticResource Secondary}"
-                                   MaxWidth="500" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    </WrapPanel>
-                    <WrapPanel Margin="0,0,0,4">
-                        <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,12,4" VerticalAlignment="Center"/>
-                        <Button Content="Проверить настройки" Style="{StaticResource LinkButton}" Command="{Binding AnalyzeCommand}"
-                                HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
-                                AutomationProperties.Name="Проверить настройки"
-                                AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."/>
-                    </WrapPanel>
-                    <Expander IsExpanded="False" Header="Дополнительные параметры" AutomationProperties.AutomationId="HomeOptionalParameters"
+                    <Expander AutomationProperties.AutomationId="HomeOptionalParameters"
                               KeyboardNavigation.TabNavigation="Continue">
+                        <Expander.Style>
+                            <Style TargetType="Expander" BasedOn="{StaticResource {x:Type Expander}}">
+                                <Setter Property="Header" Value="Дополнительные параметры"/>
+                                <Setter Property="IsExpanded" Value="False"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Main.QuickMonitor.Available}" Value="False">
+                                        <Setter Property="Header" Value="Проверка настроек и дополнительные параметры"/>
+                                        <Setter Property="IsExpanded" Value="True"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Expander.Style>
                         <StackPanel>
+                            <!-- Current goal and actual committed check policy precede both separate actions. -->
+                            <WrapPanel Margin="0,0,0,2">
+                                <TextBlock Text="{Binding GoalText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                           MaxWidth="500" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock Text="Отдельные проверки:" Style="{StaticResource Secondary}" Margin="0,0,6,0"/>
+                                <TextBlock Text="{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}" Style="{StaticResource Secondary}"
+                                           MaxWidth="500" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,12,4" VerticalAlignment="Center"/>
+                                <Button Content="Проверить настройки" Style="{StaticResource LinkButton}" Command="{Binding AnalyzeCommand}"
+                                        HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
+                                        AutomationProperties.Name="Проверить настройки"
+                                        AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."/>
+                            </WrapPanel>
                         <!-- Действующие проверки, не черновик из настроек и не результат сетевого запроса. -->
                         <Expander Margin="0,6,0,6" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
                                   Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}"

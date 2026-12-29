@@ -6,6 +6,7 @@ using Opti.Fixes.Catalog;
 using Opti.Fixes.Services;
 using Opti.Workflow.Monitoring;
 using Opti.Workflow.Sessions;
+using Opti.Workflow.Adaptive;
 
 namespace Opti.Workflow;
 
@@ -20,7 +21,7 @@ public sealed partial class TuneWorkflow
             session.Stage >= SessionStage.Applied || session.AutomaticApplyPending ||
             session.AutoMode || session.Maximum || session.FailedFixes.Count != 0 || session.AppliedFixIds.Count != 0 ||
             session.Profile is not { } profile || !AdaptiveSettingRecheck.Fresh(profile.CollectedAt, now) ||
-            approved is not { Count: > 0 and <= 3 } || session.BrainReviewOnly && approved is not [GameModeOnFix] ||
+            approved is not { Count: > 0 and <= 3 } || session.BrainReviewOnly && (approved.Count > 2 || approved.Any(f => f is not (GameModeOnFix or GpuPreferenceDgpuFix))) ||
             reviewedIds is null || approved.Any(f => f is null) ||
             approved.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != approved.Count)
             return null;
@@ -46,6 +47,17 @@ public sealed partial class TuneWorkflow
                     rows.Add(new(AdaptiveSettingKind.GameMode, FixIds.GameModeOn, ChangeType.Registry,
                         Targets.Reg(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled"),
                         new(GameModeEnabled: false), new(GameModeEnabled: true), "Графические настройки Windows"));
+                else if (session.BrainReviewOnly && fix is GpuPreferenceDgpuFix &&
+                    BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is { } exe)
+                {
+                    var target = Targets.Reg(GpuPreferenceDgpuFix.Key, exe);
+                    // The launcher scan cannot attest absence: an opaque preference is
+                    // deliberately preserved. Require an actual exact read before approval is issued.
+                    if (_backends.Get(ChangeType.Registry).Read(target) != StateValue.Missing) return null;
+                    rows.Add(new(AdaptiveSettingKind.SingleGameGpuPreference, FixIds.GpuPrefDgpu,
+                        ChangeType.Registry, target, new(GameGpuPreference: AdaptiveGameGpuPreference.Missing),
+                        new(GameGpuPreference: AdaptiveGameGpuPreference.HighPerformance), "Игры", GamePath: exe));
+                }
                 else if (fix is WindowedOptimizationsFix && profile.Graphics is
                     { WindowedOptimizationsEnabled: bool windowed, VrrOptimizationsEnabled: bool vrr } && (!windowed || !vrr) && profile.Os.IsWindows11)
                     rows.Add(new(AdaptiveSettingKind.WindowedOptimizations, FixIds.WindowedOptimizations, ChangeType.Registry,
@@ -70,18 +82,30 @@ public sealed partial class TuneWorkflow
             session.Profile is not { } profile || approval is null || !ReferenceEquals(approval.Owner, session) ||
             approval.OwnerId != session.Id || !approval.CreatedAt.EqualsExact(session.CreatedAt) ||
             !ReferenceEquals(approval.OriginalProfile, profile) || approval.BeforeCollectedUtc != profile.CollectedAt ||
-            fixes is not [GameModeOnFix game] || approval.Settings is not [var setting] ||
-            setting.Kind != AdaptiveSettingKind.GameMode || setting.FixId != FixIds.GameModeOn ||
-            profile.Graphics.GameModeEnabled != false)
-            return false; // display topology/depth not re-observed before mutation; no broad batch here.
+            fixes is not { Count: > 0 and <= 2 } || approval.Settings.Count != fixes.Count ||
+            fixes.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != fixes.Count)
+            return false; // No display changes, broad GPU assignment or process actions.
         try
         {
             var now = DateTimeOffset.UtcNow;
             if (!AdaptiveSettingRecheck.Fresh(profile.CollectedAt, now) || !AdaptiveSettingRecheck.Fresh(approval.ApprovedAtUtc, now) ||
                 approval.ApprovedAtUtc < profile.CollectedAt || approval.BrainDispatchDigest is not { } digest ||
-                !digest.AsSpan().SequenceEqual(AdaptiveSettingApproval.DispatchDigest(session)) ||
-                !BuildPlan(session).Fixes.Any(p => ReferenceEquals(p.Fix, game) && AutoFixPolicy.IsUnattended(p)))
+                !digest.AsSpan().SequenceEqual(AdaptiveSettingApproval.DispatchDigest(session)))
                 return false;
+            var plan = BuildPlan(session);
+            foreach (var (fix, setting) in fixes.Zip(approval.Settings))
+            {
+                if (!plan.Fixes.Any(p => ReferenceEquals(p.Fix, fix) && AutoFixPolicy.IsUnattended(p)) ||
+                    setting.FixId != fix.Id) return false;
+                if (fix is GameModeOnFix && setting.Kind == AdaptiveSettingKind.GameMode &&
+                    profile.Graphics.GameModeEnabled == false) continue;
+                if (fix is GpuPreferenceDgpuFix && setting.Kind == AdaptiveSettingKind.SingleGameGpuPreference &&
+                    BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is { } target &&
+                    string.Equals(target, setting.GamePath, StringComparison.Ordinal) &&
+                    setting.Target == Targets.Reg(GpuPreferenceDgpuFix.Key, target) &&
+                    _backends.Get(ChangeType.Registry).Read(setting.Target) == StateValue.Missing) continue;
+                return false;
+            }
             Store.AssertCanApply(session);
             return approval.TryBeginBrainDispatch();
         }
@@ -109,6 +133,7 @@ public sealed partial class TuneWorkflow
             AdaptiveSettingKind.DisplayRefresh => previous == StateValue.Str(setting.Before.RefreshHz!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)) &&
                 after == StateValue.Str(setting.Expected.RefreshHz!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             AdaptiveSettingKind.GameMode => previous == StateValue.DWord(0) && after == StateValue.DWord(1),
+            AdaptiveSettingKind.SingleGameGpuPreference => previous == StateValue.Missing && after == StateValue.Str("GpuPreference=2;"),
             // Canonical WindowedOptimizationsFix checks and changes the exact two flags without
             // rewriting unrelated settings. Verify the entire exact recorded value at recheck.
             AdaptiveSettingKind.WindowedOptimizations =>

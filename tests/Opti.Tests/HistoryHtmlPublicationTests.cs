@@ -1,4 +1,5 @@
 using Opti.ViewModels;
+using Opti.Core.Fixes;
 using Opti.Workflow.Sessions;
 
 namespace Opti.Tests;
@@ -50,6 +51,28 @@ public sealed class HistoryHtmlPublicationTests : IDisposable
         Assert.DoesNotContain(Id, _main.Toast);
         Assert.DoesNotContain(_dir.FullName, _main.Toast);
         Assert.Empty(_services.Journal.GetAll());
+    }
+
+    [Fact]
+    public void BrainHistoryDefaultHtmlHidesExactGpuPathButPreservesJournalOwnership()
+    {
+        const string privateTarget = @"HKCU\Software\Microsoft\DirectX\UserGpuPreferences|D:\PRIVATE-GAME\game.exe";
+        var prior = _services.Workflow.Store.Load(Id)!;
+        var s = new TuneSession { Id = "brain-private-session", CreatedAt = prior.CreatedAt, Notes = [Note],
+            BrainReviewOnly = true, MonitoringReviewOnly = true };
+        _services.Workflow.Store.Save(s);
+        _services.Journal.Append(new ChangeRecord { FixId = FixIds.GpuPrefDgpu, SessionId = s.Id,
+            Type = ChangeType.Registry, Target = privateTarget, Before = StateValue.Missing,
+            Previous = StateValue.Missing, After = StateValue.Str("GpuPreference=2;") });
+        _main.History.RefreshCommand.Execute(null);
+        var row = Assert.Single(_main.History.Sessions, x => x.Session.Id == s.Id);
+        _main.History.OpenReportCommand.Execute(row);
+        var html = File.ReadAllText(Path.Combine(Reports, $"report-{s.Id}.html"));
+        Assert.Contains("сокращённая версия", html);
+        Assert.Contains("Записей об изменениях: 1", html);
+        Assert.DoesNotContain("PRIVATE-GAME", html);
+        Assert.DoesNotContain(Note, html);
+        Assert.Equal(privateTarget, Assert.Single(_services.Journal.GetAll()).Target);
     }
 
     [Fact]

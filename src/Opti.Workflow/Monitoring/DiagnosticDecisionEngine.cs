@@ -5,6 +5,7 @@ using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Stutter;
+using Opti.Workflow.Adaptive;
 
 namespace Opti.Workflow.Monitoring;
 
@@ -39,8 +40,9 @@ public enum DiagnosticDecisionReason
     MemoryReadJointCoverageMissing, MemoryReadContextInsufficient,
     PressurePageReadsTogether, PressureWithoutPageReads, PageReadsWithoutHighPressure,
     ElevatedReadWithPressureAndPageReads, ElevatedReadWithoutPressureOrPageReads, ElevatedReadWithOtherMemorySignals,
+    SingleGameGpuPreferenceNotSet,
 }
-public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations }
+public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations, SingleGameGpuPreference }
 
 /// <summary>Only fixed labels and bounded source observations. Counts/coverage are not probabilities, causal scores or FPS.</summary>
 public sealed record DiagnosticDecisionEvidence(DiagnosticDecisionReason Reason, DiagnosticEvidenceSource Source,
@@ -55,7 +57,9 @@ public sealed record DiagnosticDecisionEvidence(DiagnosticDecisionReason Reason,
 public sealed record DiagnosticRecommendation(DiagnosticDecisionStep Step, DiagnosticStepPriority Priority,
     IReadOnlyList<DiagnosticDecisionEvidence> Evidence)
 {
-    public string Title => DiagnosticRecommendationText.For(Step).Title;
+    public string Title => Step == DiagnosticDecisionStep.ReviewVerifiedConfiguration &&
+        Evidence.Any(e => e.Reason == DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet)
+        ? "Просмотрите доступные настройки" : DiagnosticRecommendationText.For(Step).Title;
     public string Instruction => DiagnosticRecommendationText.InstructionFor(Step, Evidence);
 }
 
@@ -65,6 +69,8 @@ public static class DiagnosticRecommendationText
     public static string InstructionFor(DiagnosticDecisionStep step, IReadOnlyList<DiagnosticDecisionEvidence> evidence)
     {
         bool Has(DiagnosticDecisionReason reason) => evidence.Any(e => e.Reason == reason);
+        if (step == DiagnosticDecisionStep.ReviewVerifiedConfiguration && Has(DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet))
+            return "Для одного обнаруженного файла игры можно отдельно проверить предпочтение GPU. Отсутствие явной настройки ещё нужно подтвердить чтением; это не диагноз и не измеренный эффект. Только выбранные вами настройки, проверка записи и доступный откат.";
         if (step == DiagnosticDecisionStep.CheckMemoryAndCommit)
         {
             if (Has(DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads))
@@ -135,12 +141,14 @@ public sealed record DiagnosticReviewCandidate(DiagnosticReviewFix Fix, Diagnost
         DiagnosticReviewFix.DisplayMaxHz => FixIds.DisplayMaxHz,
         DiagnosticReviewFix.GameModeOn => FixIds.GameModeOn,
         DiagnosticReviewFix.WindowedOptimizations => FixIds.WindowedOptimizations,
+        DiagnosticReviewFix.SingleGameGpuPreference => FixIds.GpuPrefDgpu,
         _ => "",
     };
 }
 
 /// <summary>Existing local analysis and plan are both rechecked against the same current profile, not an imported finding.</summary>
-public sealed record DiagnosticConfigurationReview(AnalysisResult ActualAnalysis, StrategyPlan ExistingPlan, DateTimeOffset ReviewedAtUtc);
+public sealed record DiagnosticConfigurationReview(AnalysisResult ActualAnalysis, StrategyPlan ExistingPlan, DateTimeOffset ReviewedAtUtc,
+    bool BrainReviewOnly = false);
 
 public sealed record DiagnosticDecisionInput(MonitoringResult? Observation, ReliabilityResult? Reliability,
     SystemProfile? CurrentProfile, DateTimeOffset EvaluatedAtUtc, DiagnosticDecisionScope Scope = DiagnosticDecisionScope.Unknown,
@@ -622,7 +630,7 @@ public static class DiagnosticDecisionEngine
         }
 
         void Check(DiagnosticReviewFix choice, DiagnosticDecisionReason reason, string findingId, IFix canonical,
-            string collector, bool mismatch)
+            string collector, bool mismatch, DiagnosticEvidenceStrength strength = DiagnosticEvidenceStrength.ConfirmedSettingMismatch)
         {
             if (!mismatch || !CollectorOk(collector)) return;
             // Do not call arbitrary IFix implementations supplied in a plan. Exact catalog classes only.
@@ -637,7 +645,7 @@ public static class DiagnosticDecisionEngine
             if (freshPlan.Fixes is not [var checkedCandidate] || !AutoFixPolicy.IsUnattended(checkedCandidate) ||
                 !canonical.IsApplicable(profile) || canonical.IsAlreadyApplied(profile)) return;
             candidates.Add(new(choice, new(reason, DiagnosticEvidenceSource.CurrentConfiguration,
-                DiagnosticEvidenceStrength.ConfirmedSettingMismatch, profile.CollectedAt.ToUniversalTime(), review.ReviewedAtUtc.ToUniversalTime())));
+                strength, profile.CollectedAt.ToUniversalTime(), review.ReviewedAtUtc.ToUniversalTime())));
         }
 
         try
@@ -650,6 +658,11 @@ public static class DiagnosticDecisionEngine
                 knownDisplay && profile.Displays.Count(d => d.MaxHzAtCurrentResolution - d.CurrentHz >= 2) == 1);
             Check(DiagnosticReviewFix.GameModeOn, DiagnosticDecisionReason.ExplicitGameModeMismatch, "GAME_MODE_OFF",
                 new GameModeOnFix(), "Графические настройки Windows", profile.Graphics?.GameModeEnabled == false);
+            // Absence of a parsed choice is not a defect or proof of the active GPU.
+            // This optional review requires an exact live missing-value read before approval.
+            Check(DiagnosticReviewFix.SingleGameGpuPreference, DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet, "HYBRID_GAME_ON_IGPU",
+                new GpuPreferenceDgpuFix(), "Игры", review.BrainReviewOnly && CollectorOk("Видеокарты и экраны") && CollectorOk("Windows") &&
+                BrainGpuPreferenceTarget.ReviewPath(profile, plan.Goal) is not null, DiagnosticEvidenceStrength.ObservedStaticSnapshot);
             Check(DiagnosticReviewFix.WindowedOptimizations, DiagnosticDecisionReason.ExplicitWindowedSettingMismatch, "WINDOWED_OPT_OFF",
                 new WindowedOptimizationsFix(), "Графические настройки Windows", CollectorOk("Windows") &&
                 profile.Os?.IsWindows11 == true && profile.Graphics is { WindowedOptimizationsEnabled: bool windowed, VrrOptimizationsEnabled: bool vrr } &&

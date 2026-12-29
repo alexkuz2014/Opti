@@ -39,7 +39,21 @@ public sealed class GuidedOptimizeTests : IDisposable
         Assert.True(XNode.DocumentOrderComparer.Compare(review, primary) < 0);
         var staticCheck = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding AnalyzeCommand}");
         Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
-        Assert.DoesNotContain(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander");
+        var optional = Assert.Single(view.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
+        Assert.Same(optional, Assert.Single(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander"));
+        var optionalStyle = Assert.Single(optional.Elements(), e => e.Name.LocalName == "Expander.Style").Elements().Single();
+        var defaultExpansion = Assert.Single(optionalStyle.Elements(), e => (string?)e.Attribute("Property") == "IsExpanded");
+        Assert.Equal("False", (string?)defaultExpansion.Attribute("Value"));
+        var fallback = Assert.Single(optionalStyle.Descendants(), e => e.Name.LocalName == "DataTrigger");
+        Assert.Equal("{Binding Main.QuickMonitor.Available}", (string?)fallback.Attribute("Binding"));
+        Assert.Equal("False", (string?)fallback.Attribute("Value"));
+        Assert.Equal("True", (string?)Assert.Single(fallback.Elements(), e => (string?)e.Attribute("Property") == "IsExpanded").Attribute("Value"));
+        Assert.DoesNotContain(optional, primary.Ancestors());
+        Assert.Contains("Available", (string?)primary.Attribute("Visibility"));
+        var scope = Assert.Single(view.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "QuickMonitorScope");
+        Assert.DoesNotContain(optional, scope.Ancestors());
+        Assert.Contains("без подтверждения", (string?)scope.Attribute("Text"));
         Assert.DoesNotContain(buttons, b => (string?)b.Attribute("Command") == "{Binding OptimizeCommand}");
         var optimization = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding MaximumCommand}");
         Assert.Equal("Оптимизировать ПК", (string?)optimization.Attribute("Content"));

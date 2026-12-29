@@ -176,11 +176,20 @@
                                             FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="OpenFlightRecorderSummary"
                                             AutomationProperties.HelpText="Открыть или скрыть уже собранную системную сводку без нового сканирования."/>
                                 </Grid>
-                                <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           Visibility="{Binding QuickMonitor.StartupObservationSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
-                                <TextBlock Text="{Binding QuickMonitor.FlightRecorderSummaryText}" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           AutomationProperties.AutomationId="FlightRecorderSummary" AutomationProperties.LiveSetting="Polite"
-                                           Visibility="{Binding QuickMonitor.FlightRecorderSummaryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                <!-- Bound the shared header, not the actual evidence. Keep long results scrollable
+                                     without pushing the working page out of view. Focus the viewer only on overflow. -->
+                                <ScrollViewer Style="{StaticResource MessageScroll}" MaxHeight="120"
+                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              AutomationProperties.AutomationId="BackgroundDetailsViewport"
+                                              AutomationProperties.Name="Последние данные и история фона">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                                   Visibility="{Binding QuickMonitor.StartupObservationSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                        <TextBlock Text="{Binding QuickMonitor.FlightRecorderSummaryText, NotifyOnTargetUpdated=True}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                                   TargetUpdated="OnMonitorStatusUpdated" AutomationProperties.AutomationId="FlightRecorderSummary" AutomationProperties.LiveSetting="Polite"
+                                                   Visibility="{Binding QuickMonitor.FlightRecorderSummaryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                    </StackPanel>
+                                </ScrollViewer>
                             </StackPanel>
                             <Grid Grid.Column="1" Visibility="{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                                 <Button Content="Пауза фона" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.PauseStartupObservationCommand}"
