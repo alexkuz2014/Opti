@@ -151,6 +151,10 @@ public sealed class HomeUniversalLayoutTests
     {
         var routes = ById("RepairRoutes");
         var hint = ById("HomeRouteHint");
+        var disclosure = ById("HomeRepairDisclosure");
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        Assert.Contains(disclosure,routes.Ancestors());
+        Assert.Contains("CanStartNewSession",(string?)disclosure.Attribute("Visibility"));
         Assert.Contains("необязательно", (string?)hint.Attribute("Text"));
         Assert.Contains("не запускает", (string?)hint.Attribute("Text"));
         var style = Assert.Single(routes.Descendants(), e => (string?)e.Attribute(X + "Key") == "RouteCheck");

@@ -32,7 +32,8 @@ public sealed record BrainHardwareContext(
     double? WarmestAcpiZoneC = null, double? ReportedNvidiaTemperatureC = null,
     double? AvailablePhysicalMiB = null, double? CommitHeadroomMiB = null, double? SnapshotCommitUsedPercent = null,
     double? ObservedMeanCommitPercent = null, double? ObservedMeanCpuPercent = null,
-    BrainPowerWindowSource PowerWindow = BrainPowerWindowSource.Unconfirmed);
+    BrainPowerWindowSource PowerWindow = BrainPowerWindowSource.Unconfirmed,
+    bool? BatteryPresentReported = null, int? BatteryChargePercent = null);
 
 /// <summary>Only a next read-only review. A settings URI is a literal navigation descriptor for an explicit
 /// existing local OpenPath action, not an apply command or proof the particular OEM exposes that control.</summary>
@@ -171,17 +172,17 @@ public static class BrainHardwareReview
                 id==Guid.Parse(PowerSchemes.PowerSaver)?BrainPowerScheme.PowerSaver:id==Guid.Parse(PowerSchemes.HighPerformance)?BrainPowerScheme.HighPerformance:
                 id==Guid.Parse(PowerSchemes.UltimatePerformance)?BrainPowerScheme.UltimatePerformance:BrainPowerScheme.Other:BrainPowerScheme.Unknown;
             context=context with {OnAcPower=power.OnAcPower,PowerMode=mode,PowerScheme=scheme,
+                BatteryPresentReported=power.BatteryPresentReported,
+                BatteryChargePercent=power.BatteryPresentReported==true&&power.BatteryPercent is >=0 and <=100?power.BatteryPercent:null,
                 PowerControl=mode!=BrainPowerMode.Unknown?BrainPowerControl.ObservedWindowsPowerMode:BrainPowerControl.Unknown,
                 AcProcessorMaximumPercent=power.OnAcPower==true&&scheme!=BrainPowerScheme.Unknown&&power.AcMaxProcessorState is >=1 and <=100?power.AcMaxProcessorState:null};
         }
-        if(CollectorOk("Температуры")&&p.Thermals is { } thermals && thermals.Source is {Length:>0 and <=128} src)
+        if(CollectorOk("Температуры")&&p.Thermals is { } thermals)
         {
-            var acpi=src.Contains("ACPI thermal zone",StringComparison.Ordinal)&&thermals.CpuTempC is >0 and <120?thermals.CpuTempC:null;
-            var nvidia=src.Split(',').Any(s=>s.Trim()=="nvidia-smi");
-            var gpu=nvidia&&thermals.GpuTempC is >0 and <120?thermals.GpuTempC:null;
-            context=context with {WarmestAcpiZoneC=acpi,ReportedNvidiaTemperatureC=gpu,Thermal=nvidia&&thermals.ThrottleObserved==true?
-                BrainThermalReading.NvidiaThermalLimitObserved:acpi>=ThermalThrottleDetector.CpuHotC||gpu>=ThermalThrottleDetector.GpuHotC?
-                BrainThermalReading.HighSnapshotReading:acpi is not null||gpu is not null?BrainThermalReading.SnapshotOnly:BrainThermalReading.Unknown};
+            var acpi=thermals.ReportedAcpiZoneC();
+            context=context with {WarmestAcpiZoneC=acpi,ReportedNvidiaTemperatureC=null,
+                Thermal=acpi>=ThermalInfo.AcpiReviewC?BrainThermalReading.HighSnapshotReading:
+                    acpi is not null?BrainThermalReading.SnapshotOnly:BrainThermalReading.Unknown};
         }
         if(CollectorOk("Память")&&p.Memory?.Pressure is { } memory&&Fresh(memory.CapturedAt,now,ProfileAge)&&memory.CapturedAt>=p.CollectedAt&&memory.CapturedAt<=review.ReviewedAtUtc)
         {
@@ -198,7 +199,7 @@ public static class BrainHardwareReview
             details.Sources.Any(r=>Stability.Contains(r.Source)&&r.Events.Any(e=>e.Count24h>0))||
             (CollectorOk("Windows")&&p.Os?.PendingReboot==true))
             return Next(BrainHardwareNextStep.ReviewStability);
-        if(context.Thermal is BrainThermalReading.HighSnapshotReading or BrainThermalReading.NvidiaThermalLimitObserved)
+        if(context.Thermal is BrainThermalReading.HighSnapshotReading)
             return Next(BrainHardwareNextStep.ReviewCooling);
         if(!Stability.All(s=>details.Sources.Any(r=>r.Source==s&&r.State==ReliabilityQueryState.CompleteRetained)))
             return Next(BrainHardwareNextStep.CompleteRetainedStabilitySources);

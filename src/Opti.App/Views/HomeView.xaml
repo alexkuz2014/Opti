@@ -90,7 +90,7 @@
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Focusable="False" KeyboardNavigation.TabNavigation="Continue">
-        <StackPanel Margin="32,24,32,24" MaxWidth="{StaticResource ContentMaxWidth}">
+        <StackPanel Margin="32,20,32,20" MaxWidth="{StaticResource ContentMaxWidth}">
             <TextBlock Text="Opti Brain" Style="{StaticResource WorkspacePageTitle}"
                        FontSize="28" AutomationProperties.HeadingLevel="Level1"/>
 
@@ -261,9 +261,6 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
-                <TextBlock Text="{Binding Main.QuickMonitor.PersonalMemoryText}" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,2,0,4"
-                           AutomationProperties.AutomationId="BrainPersonalMemory"
-                           Visibility="{Binding Main.QuickMonitor.PersonalMemoryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                 <!-- These are review/export actions, never automatic application or automatic sharing. -->
                 <Button Content="Посмотреть исправления" Style="{StaticResource HomeReviewPlanButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
                         Visibility="{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
@@ -274,23 +271,23 @@
                      No example cards, new commands, or claims inferred by the view. -->
                 <StackPanel Margin="0,8,0,8" AutomationProperties.AutomationId="BrainResolvedChoices"
                             Visibility="{Binding ElementName=BrainResolutionList, Path=HasItems, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                    <TextBlock Text="Что можно сделать" Style="{StaticResource HomeSectionTitle}" Margin="0,8,0,8"
+                    <TextBlock Text="Наблюдения и шаги" Style="{StaticResource HomeSectionTitle}" Margin="0,4,0,4"
                                AutomationProperties.HeadingLevel="Level2"/>
                     <ItemsControl x:Name="BrainResolutionList" ItemsSource="{Binding Main.QuickMonitor.BrainResolutionCards}"
                                   AutomationProperties.Name="Практические шаги по итогам Opti Brain">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="0,8,0,10">
+                                <Border BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="0,6,0,8">
                                     <StackPanel>
                                         <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"
                                                    AutomationProperties.HeadingLevel="Level3" Margin="0,0,0,4"/>
+                                        <TextBlock Text="{Binding Observed}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
                                         <TextBlock Text="{Binding NextTest}" Style="{StaticResource Body}" TextWrapping="Wrap"
                                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                        <Expander Header="По каким данным и что сравнить" IsExpanded="False" Margin="0,6,0,0"
-                                                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="По каким данным и что сравнить" AutomationProperties.ItemStatus="{Binding Title}">
+                                        <Expander Header="Как проверить и ограничения" IsExpanded="False" Margin="0,4,0,0"
+                                                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Как проверить и ограничения" AutomationProperties.ItemStatus="{Binding Title}">
                                             <StackPanel Margin="0,4,0,0">
-                                                <TextBlock Text="{Binding Observed}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
-                                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
                                                 <TextBlock Text="{Binding CheckResult}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
                                                            Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
                                                 <TextBlock Text="{Binding Tradeoff}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
@@ -303,6 +300,20 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </StackPanel>
+                <WrapPanel AutomationProperties.AutomationId="BrainEvidenceLinks">
+                        <Button Content="Открыть настройки Windows" Style="{StaticResource LinkButton}"
+                                Command="{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}"
+                                Visibility="{Binding Main.QuickMonitor.HasBrainHardwareSettings, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                MinHeight="32" HorizontalAlignment="Left" Margin="0,0,12,4" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="OpenBrainHardwareSettings"
+                                AutomationProperties.HelpText="Открыть предложенную страницу настроек Windows. Ничего не меняется автоматически."/>
+                        <Button Content="Официальная поддержка драйвера" Style="{StaticResource LinkButton}"
+                                Command="{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}"
+                                Visibility="{Binding Main.QuickMonitor.HasBrainDriverSupport, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                MinHeight="32" HorizontalAlignment="Left" Margin="0,0,12,4" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="OpenBrainDriverSupport"
+                                AutomationProperties.HelpText="Открыть предложенный официальный источник поддержки производителя. Opti не скачивает и не устанавливает драйвер и не меняет настройки."/>
+                </WrapPanel>
                 <Expander Header="Подробности и отчёт" IsExpanded="False" Margin="0,4,0,0"
                           AutomationProperties.AutomationId="MonitorDetails" KeyboardNavigation.TabNavigation="Continue">
                     <StackPanel>
@@ -311,21 +322,13 @@
                         <TextBlock Text="{Binding Main.QuickMonitor.PostActionText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
                                    Visibility="{Binding Main.QuickMonitor.PostActionText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                        <TextBlock Text="{Binding Main.QuickMonitor.PersonalMemoryText}" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,2,0,4"
+                                   AutomationProperties.AutomationId="BrainPersonalMemory"
+                                   Visibility="{Binding Main.QuickMonitor.PersonalMemoryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
                         <TextBlock Text="{Binding Main.QuickMonitor.DetailText}" Style="{StaticResource Body}" TextWrapping="Wrap"
                                    Visibility="{Binding Main.QuickMonitor.DetailText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                        <Button Content="Открыть настройки Windows" Style="{StaticResource LinkButton}"
-                                Command="{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}"
-                                Visibility="{Binding Main.QuickMonitor.HasBrainHardwareSettings, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
-                                AutomationProperties.AutomationId="OpenBrainHardwareSettings"
-                                AutomationProperties.HelpText="Открыть предложенную страницу настроек Windows. Ничего не меняется автоматически."/>
-                        <Button Content="Официальная поддержка драйвера" Style="{StaticResource LinkButton}"
-                                Command="{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}"
-                                Visibility="{Binding Main.QuickMonitor.HasBrainDriverSupport, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
-                                AutomationProperties.AutomationId="OpenBrainDriverSupport"
-                                AutomationProperties.HelpText="Открыть предложенный официальный источник поддержки производителя. Opti не скачивает и не устанавливает драйвер и не меняет настройки."/>
                         <Button Content="Подробный HTML" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.OpenHtmlCommand}"
                                 Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                 MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
@@ -339,7 +342,7 @@
                     Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="Углублённая проверка: сначала 5 минут наблюдения. Дополнительные опросы — только с разрешения в начале и при необходимости; общая длительность до 60 минут, если доступны. Ручной A/B не требуется. Ничего не меняем без подтверждения."
+                    <TextBlock Text="5 минут. Продление — только с разрешения в начале, до 60 минут всего. Ручной A/B не требуется. Ничего не меняем без подтверждения."
                                Margin="0,0,0,8" AutomationProperties.AutomationId="QuickMonitorScope">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
@@ -550,7 +553,9 @@
             <StackPanel AutomationProperties.AutomationId="HomeSecondaryRoutes"
                         Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
             <!-- Выбор ситуации показывает подсказку. Не меняет цель и не запускает проверку. -->
-            <StackPanel Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+            <Expander Header="Помощь по ситуации" IsExpanded="False" Margin="0,8,0,0"
+                      AutomationProperties.AutomationId="HomeRepairDisclosure" KeyboardNavigation.TabNavigation="Continue" IsEnabled="{Binding IsIdle}"
+                      Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel AutomationProperties.AutomationId="RepairRoutes" KeyboardNavigation.TabNavigation="Continue"
                             Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                     <StackPanel.Resources>
@@ -584,7 +589,7 @@
                     </StackPanel.Resources>
                     <TextBlock Text="Что вас беспокоит?" Style="{StaticResource HomeSectionTitle}" Margin="0,16,0,4"
                                AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>
-                    <TextBlock Text="Выбирать ситуацию необязательно. Она открывает подсказку, не запускает проверку."
+                    <TextBlock Text="Выбирать необязательно. Подсказка не запускает проверку."
                                AutomationProperties.AutomationId="HomeRouteHint" Style="{StaticResource Secondary}" Margin="0,0,0,10" TextWrapping="Wrap"/>
                     <ListBox Style="{StaticResource ChoiceList}" Margin="0,0,-8,0" SelectionMode="Single"
                              IsSynchronizedWithCurrentItem="False" KeyboardNavigation.TabNavigation="Once"
@@ -694,7 +699,7 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
-            </StackPanel>
+            </Expander>
 
             <Expander Header="Дополнительные инструменты" IsExpanded="False" Margin="0,8,0,0"
                       AutomationProperties.AutomationId="HomeToolsDisclosure" KeyboardNavigation.TabNavigation="Continue">

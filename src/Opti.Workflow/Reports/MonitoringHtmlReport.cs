@@ -206,6 +206,42 @@ public static class MonitoringHtmlReport
         Field(html, "Начало последнего окна (UTC)", Utc(report.FinalWindowStartedUtc!.Value));
         Field(html, "Конец завершённых окон (UTC)", Utc(report.OverallEndedUtc!.Value));
         html.Append("</dl><p>Общий интервал включает промежутки между окнами. Он не означает непрерывное покрытие счётчиков. Таблицы системных показателей и событий последнего окна не суммируются по всему сеансу.</p>");
+        if (report.IdleTrend is { } idle)
+        {
+            html.Append("<h3>Нагрузка и локальный ввод Windows</h3><p>"); Text(html, BrainIdleResolution.CoverageText(idle)); html.Append("</p>");
+            if (idle.Summary is { } trend)
+            {
+                html.Append("<table><thead><tr><th>Относительная минута</th><th>Простой / активность / неизвестно</th><th>Средние ЦП / ОЗУ / commit в простое (совместные)</th><th>Диск в простое: очередь / чтение / запись, мс</th></tr></thead><tbody>");
+                foreach (var m in trend.Minutes.Take(60))
+                {
+                    static string Num(double? n) => n is double value ? value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "—";
+                    string Counter(MonitoringMetric metric) => m.Idle.Counters.FirstOrDefault(c=>c.Metric==metric) is { } c ? $"{Num(c.Average)} ({c.CoveredSlots})" : "—";
+                    html.Append("<tr><td>"); Text(html, (m.MinuteIndex+1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    html.Append("</td><td>"); Text(html, $"{m.Idle.Slots}/{m.Active.Slots}/{m.Unknown.Slots}");
+                    html.Append("</td><td>"); Text(html, $"{Num(m.Idle.CpuAverage)}/{Num(m.Idle.RamAverage)}/{Num(m.Idle.CommitAverage)}% ({m.Idle.CoreCoveredSlots})");
+                    html.Append("</td><td>"); Text(html, $"{Counter(MonitoringMetric.DiskQueueLength)} / {Counter(MonitoringMetric.DiskAverageReadLatencyMilliseconds)} / {Counter(MonitoringMetric.DiskAverageWriteLatencyMilliseconds)}"); html.Append("</td></tr>");
+                }
+                html.Append("</tbody></table><p>Числа в скобках — покрытые опросы. Минуты между отдельными окнами не включены; последовательности не соединяются через разрывы.</p>");
+            }
+        }
+        if (report.IdleProcesses is { } idleProcesses)
+        {
+            html.Append("<h3>Отдельные показатели процессов (без имён)</h3>");
+            foreach(var card in idleProcesses.Cards())
+            { html.Append("<p>"); Text(html,card.Title+": "+card.Observed+" "+card.NextTest); html.Append("</p>"); }
+        }
+        if (report.HardwareBehavior is { } hardware)
+        {
+            html.Append("<h3>Поздний аппаратный снимок (отдельно от опросов)</h3>");
+            foreach(var line in hardware.DetailLines())
+            { html.Append("<p>"); Text(html,line); html.Append("</p>"); }
+        }
+        if (report.SecurityEvidence is not null)
+        {
+            html.Append("<h3>Локальная сводка безопасности</h3>");
+            foreach (var line in report.SecurityDetailLines())
+            { html.Append("<p>"); Text(html, line); html.Append("</p>"); }
+        }
         if (report.PowerComparison is { } powerComparison)
         {
             html.Append("<p class=\"note\">"); Text(html, PowerSourceEvidence.ComparisonText(powerComparison)); html.Append("</p>");

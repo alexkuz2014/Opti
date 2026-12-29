@@ -215,6 +215,35 @@ public sealed class DevShareReportTests
         Assert.Equal(JsonValueKind.Null,h.GetProperty("capabilities").GetProperty("cpuTempC").ValueKind);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ThermalZoneIsExplicitAndLegacyUnmatchedGpuNeverProjected(bool modern)
+    {
+        var thermal = new ThermalInfo { Source = ThermalInfo.AcpiSource + ", nvidia-smi", GpuTempC = 99, ThrottleObserved = true };
+        if (modern) thermal.WarmestAcpiZoneC=97; else thermal.CpuTempC=97;
+        var a = new AnalysisResult { Profile = new() { Thermals = thermal }, Findings = [] };
+        using var dto = Read(DevShareReport.Build(a,DevShareBuildIdentity.Unknown,Created,Created.AddMinutes(1)));
+        var capabilities=dto.RootElement.GetProperty("hardware").GetProperty("capabilities");
+        Assert.Equal(97,capabilities.GetProperty("warmestAcpiZoneC").GetDouble());
+        foreach(var name in new[]{"cpuTempC","gpuTempC","throttleObserved"})
+            Assert.Equal(JsonValueKind.Null,capabilities.GetProperty(name).ValueKind);
+    }
+
+    [Theory]
+    [InlineData(true,0,0)]
+    [InlineData(false,20,null)]
+    [InlineData(null,20,null)]
+    [InlineData(true,255,null)]
+    public void DevBatteryChargeRequiresConfirmedPresence(bool? presence,int charge,int? expected)
+    {
+        var a=new AnalysisResult{Profile=new(){Power=new(){BatteryPresentReported=presence,BatteryPercent=charge}},Findings=[]};
+        using var dto=Read(DevShareReport.Build(a,DevShareBuildIdentity.Unknown,Created,Created.AddMinutes(1)));
+        var cap=dto.RootElement.GetProperty("hardware").GetProperty("capabilities");
+        if(expected is int value) Assert.Equal(value,cap.GetProperty("batteryChargePercent").GetInt32());
+        else Assert.Equal(JsonValueKind.Null,cap.GetProperty("batteryChargePercent").ValueKind);
+    }
+
     [Fact]
     public void Explicit_section_exclusion_and_unverified_timestamps_do_not_leak_default_profile_values()
     {

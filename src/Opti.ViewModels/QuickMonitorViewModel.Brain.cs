@@ -39,23 +39,52 @@ public sealed partial class QuickMonitorViewModel
                     "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")];
             var workloadCard = WorkloadCard();
             var basic = PracticalMonitoringResolution.Project(observation, _lastReliability, includeGenericResourceChoices: workloadCard is null);
-            if (_lastDecision.StabilityStop || _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid) return basic;
+            if (_lastDecision.StabilityStop || _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid)
+                return _lastBrainReport?.SecurityCard() is { } importantSecurity ? basic.Concat([importantSecurity]).Take(4).ToArray() : basic;
             var cards = new List<PracticalResolutionCard>(4);
+            if (_lastBrainReport?.SecurityCard() is { } security) cards.Add(security);
+            if (_lastBrainReport?.HardwareBehavior?.CompactCard() is { } hardwareFact && cards.Count < 4) cards.Add(hardwareFact);
             var hardware = _brainHardwareReview;
             var strongHardware = hardware is { AcceptedCurrentContext: true, NextStep: BrainHardwareNextStep.ReviewStability or
                 BrainHardwareNextStep.ReviewCooling or BrainHardwareNextStep.CompleteRetainedStabilitySources or
                 BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
-            if (strongHardware) cards.Add(HardwareCard(hardware!));
+            if (strongHardware && cards.Count < 4) cards.Add(HardwareCard(hardware!));
             if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
+            var measuredProcesses = _lastBrainReport?.IdleProcesses?.CategorizedCards(includeLocalNames:true) ?? [];
+            var shownProcessCategories = new HashSet<BrainIdleProcessResolution.PressureCategory>();
+            if (_lastBrainReport?.IdleTrend is { } idle)
+                foreach (var item in BrainIdleResolution.Project(idle))
+                {
+                    if (cards.Count >= 4) break;
+                    var category = item.Title switch
+                    {
+                        "Давление памяти в простое" => BrainIdleProcessResolution.PressureCategory.Commit,
+                        "Задержка накопителей в простое" => BrainIdleProcessResolution.PressureCategory.Transfer,
+                        _ => BrainIdleProcessResolution.PressureCategory.Cpu,
+                    };
+                    var process = measuredProcesses.FirstOrDefault(c=>c.Category==category);
+                    shownProcessCategories.Add(category);
+                    if (process is null) cards.Add(item);
+                    else
+                    {
+                        cards.Add(item with { Observed=item.Observed+" "+process.Card.Observed, NextTest=process.Card.NextTest,
+                            CheckResult=process.Card.CheckResult, Tradeoff=process.Card.Tradeoff });
+                    }
+                }
+            foreach(var process in measuredProcesses)
+            {
+                if(cards.Count>=4)break;
+                if(shownProcessCategories.Add(process.Category)) cards.Add(process.Card);
+            }
             if (hardware?.DriverSupport is { } driver && cards.Count < 4)
                 cards.Add(new("Проверить графический драйвер", driver.Observation, driver.Instruction,
                     "После проверки повторите ту же сцену. Сравните записи Display отдельно от FPS.",
                     "Пакет не выбран и не устанавливается автоматически. Причина рывка ещё не установлена."));
-            if (workloadCard is not null && cards.Count < 4) cards.Add(workloadCard);
+            if (workloadCard is not null && cards.Count < 4 && measuredProcesses.Count == 0) cards.Add(workloadCard);
             if (_lastBrainReport?.GpuResources is { } gpu && cards.Count < 4) cards.Add(gpu.CompactCard());
             // App-specific guidance is conditional on a recognized name *and* current covered system evidence,
             // never a claim that the observed app caused contention. Preserve any measured generic findings.
-            if (workloadCard is null && _brainReserveReview is { } reserve)
+            if (workloadCard is null && measuredProcesses.Count == 0 && _brainReserveReview is { } reserve)
             {
                 foreach (var advice in reserve.Advice.Where(a => a.BasedOnNameMatch && a.Kind != GameReserveAdviceKind.PreserveAudio))
                 {
@@ -74,17 +103,36 @@ public sealed partial class QuickMonitorViewModel
                     if (cards.Count >= 3) break;
                 }
             }
-            if (!strongHardware && hardware is { AcceptedCurrentContext: true, NextStep: BrainHardwareNextStep.InspectPerAppGraphicsPreference })
+            if (!strongHardware && cards.Count < 4 && hardware is { AcceptedCurrentContext: true, NextStep: BrainHardwareNextStep.InspectPerAppGraphicsPreference })
                 cards.Add(HardwareCard(hardware));
             foreach (var card in basic)
             {
                 if (cards.Count >= 4) break;
-                if (cards.Any(c => c.Title == card.Title) || hardware?.DriverSupport is not null && card.Title == "Сбой отображения и запись") continue;
+                if (cards.Any(c => c.Title == card.Title) || hardware?.DriverSupport is not null && card.Title == "Сбой отображения и запись" ||
+                    card.Title == "Память при работающем браузере" && (shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Commit) || shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Resident)) ||
+                    card.Title == "Игра и запись: нагрузка CPU" && shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Cpu) ||
+                    card.Title == "Активный ввод-вывод и запись" && shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Transfer)) continue;
                 cards.Add(card);
             }
             if (cards.Count == 0 && hardware is { AcceptedCurrentContext: true }) cards.Add(HardwareCard(hardware));
             return cards.AsReadOnly();
         }
+    }
+
+    private async Task<(SecurityEvidenceReceipt Receipt, DateTimeOffset AcceptedUtc)?> ReadSecurityForWindowAsync(ISecurityEvidenceService source,
+        MonitoringResult result, CancellationToken token)
+    {
+        try
+        {
+            // Fixed bounded provider with cancellation; a result is never used for a later window.
+            var clock = main.Services.MonitoringClock;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(6));
+            var read = await source.ReadAsync(limit.Token).WaitAsync(limit.Token);
+            var now = clock.GetUtcNow();
+            return !limit.IsCancellationRequested && ReferenceEquals(clock, main.Services.MonitoringClock) && BrainSecurityResolution.MatchesWindow(read, result, now) ? (read, now) : null;
+        }
+        catch (Exception) { return null; }
     }
 
     private static PracticalResolutionCard HardwareCard(BrainHardwareReviewResult review) => new(review.Title,
@@ -220,24 +268,44 @@ public sealed partial class QuickMonitorViewModel
         var service = main.Services.SystemMonitoring;
         var workload = main.Services.WorkloadResourceObservation;
         var gpu = main.Services.GpuResourceObservation;
+        var securitySource = main.Services.SecurityEvidence;
+        var hardwareSource = main.Services.HardwareBehaviorSnapshot;
+        var idleSource = main.Services.IdleProcessObservation;
         bool extension = service is IBrainMonitoringService;
         _brainConsentPending = true;
         NotifyBrainConsent();
         bool agreed;
         try
         {
-            agreed = await main.Services.ConfirmAsync("Начать умную проверку Opti?",
-                "Начнём с пяти минут системного наблюдения без изменения настроек. " +
-                (extension ? "Подтвердите также разрешение продлить наблюдение в фоне, только если нужны дополнительные опросы, максимум до 60 минут. " :
-                    "Этот источник не поддерживает продление; проверка займёт около пяти минут. ") +
-                (workload is not null ? (service is IBrainPressureMonitoringService
-                    ? "Если высокие показатели повторяются, в ходе окна отдельно прочитаем счётчики известных групп процессов. Если такого замера ещё не было и требуется уточнение, сделаем его после окна. Одна попытка до девяти секунд без изменения приложений. "
-                    : "Если показания требуют уточнения, после системного окна отдельно прочитаем счётчики известных групп процессов, одна попытка до девяти секунд без изменения приложений. ") : "") +
-                (gpu is not null ? "При необходимости отдельно прочитаем память видеоадаптеров, одна попытка до четырёх секунд. Это может разбудить адаптер, но не меняет настройки. " : "") +
-                (service is IBrainForegroundEligibilityMonitoringService { CanObserveForegroundEligibility: true }
-                    ? "Во время системных опросов отдельно проверим загрузку распознанной игры на переднем плане и допустимых фоновых экземпляров Paint/Фотографий, если доступны. Только чтение, без изменения процессов. " : "") +
-                "Можно продолжать играть и работать, свернуть окно или остановить проверку. Активные браузер, удалённое соединение, звук и запись не будут приостановлены. " +
-                "Кадры выбранной игры эта проверка не записывает. Любое изменение настроек потребует отдельного подтверждения.");
+            // Copy only: preserve the same provider-dependent disclosures and initial consent.
+            var lines = new List<string>(6)
+            {
+                "• Начнём с пяти минут системного наблюдения. " +
+                    (extension ? "Разрешите продлить при необходимости, максимум до 60 минут всего."
+                        : "Источник не поддерживает продление.")
+            };
+            var resourceReads = new List<string>(2);
+            if (workload is not null)
+                resourceReads.Add(service is IBrainPressureMonitoringService
+                    ? "Если высокие показатели повторяются, в ходе окна отдельно прочитаем счётчики известных групп процессов; если не измерили — при необходимости после окна. Одна попытка до девяти секунд."
+                    : "При необходимости после окна отдельно прочитаем счётчики известных групп процессов, одна попытка до девяти секунд.");
+            if (gpu is not null)
+                resourceReads.Add("При необходимости прочитаем память видеоадаптеров, одна попытка до четырёх секунд (адаптер может проснуться).");
+            if (resourceReads.Count > 0) lines.Add("• " + string.Join(" ", resourceReads));
+            var localReads = new List<string>(4);
+            if (service is IBrainForegroundEligibilityMonitoringService { CanObserveForegroundEligibility: true })
+                localReads.Add("загрузка распознанной игры на переднем плане и допустимых фоновых Paint/Фотографий");
+            if (securitySource is not null)
+                localReads.Add("сводка защиты после окна (без сканирования)");
+            if (hardwareSource is not null)
+                localReads.Add("аппаратные датчики (до 15 секунд)");
+            if (idleSource is not null)
+                localReads.Add("ресурсы фоновых процессов при нагрузке в простое");
+            if (localReads.Count > 0) lines.Add("• Также прочитаем, если доступны: " + string.Join("; ", localReads) + ".");
+            lines.Add("• Можно работать, играть, свернуть окно или остановить проверку. Активные браузер, удалённое соединение, звук и запись не будут приостановлены.");
+            lines.Add("• Без записи кадров игры и изменения процессов или настроек.");
+            lines.Add("• Любое изменение настроек потребует отдельного подтверждения.");
+            agreed = await main.Services.ConfirmAsync("Начать умную проверку Opti?", string.Join("\n", lines));
         }
         catch (Exception)
         {
@@ -266,7 +334,10 @@ public sealed partial class QuickMonitorViewModel
         }
         await RunAsync(MonitoringDuration.Minutes5, new BrainObservationBudget(extension),
             ReferenceEquals(main.Services.WorkloadResourceObservation, workload) ? workload : null,
-            ReferenceEquals(main.Services.GpuResourceObservation, gpu) ? gpu : null);
+            ReferenceEquals(main.Services.GpuResourceObservation, gpu) ? gpu : null,
+            ReferenceEquals(main.Services.SecurityEvidence, securitySource) ? securitySource : null,
+            ReferenceEquals(main.Services.HardwareBehaviorSnapshot, hardwareSource) ? hardwareSource : null,
+            ReferenceEquals(main.Services.IdleProcessObservation, idleSource) ? idleSource : null);
     }
 
     private void NotifyBrainConsent()
@@ -317,6 +388,11 @@ public sealed partial class QuickMonitorViewModel
             }
         }
         else yield return "Текущий источник не поддерживает продление наблюдения.";
+        if (_lastBrainReport?.IdleTrend is { } idle) yield return BrainIdleResolution.CoverageText(idle);
+        if (_lastBrainReport?.HardwareBehavior is { } hardwareSnapshot) foreach(var line in hardwareSnapshot.DetailLines()) yield return line;
+        if (_lastBrainReport?.IdleProcesses is { } idleProcesses) foreach(var card in idleProcesses.Cards())
+        { yield return card.Observed; yield return card.NextTest; }
+        if (_lastBrainReport is { } securityReport) foreach (var line in securityReport.SecurityDetailLines()) yield return line;
         if (_lastBrainReport?.PowerComparison is { } powerComparison)
             yield return PowerSourceEvidence.ComparisonText(powerComparison);
         if (_lastBrainReport?.GameEligibility is { } eligibility)

@@ -79,7 +79,7 @@ public sealed class BrainGpuResourceReportTests
             case "earlier-stability": case "current-stability":
                 i=i with{Reliability=i.Reliability! with{Sources=i.Reliability.Sources.Select(s=>s.Source==ReliabilitySource.Hardware
                     ? s with{Events=[new(17,1,1,scenario=="earlier-stability"?0:1,End.AddMinutes(scenario=="earlier-stability"?-6:-1))]}:s).ToArray()}}; break;
-            case "cooling": i.CurrentProfile!.Thermals=new(){Source="nvidia-smi",ThrottleObserved=true,GpuTempC=85}; break;
+            case "cooling": i.CurrentProfile!.Thermals=new(){Source=ThermalInfo.AcpiSource,WarmestAcpiZoneC=95}; break;
             case "pending-reboot": i.CurrentProfile!.Os.PendingReboot=true; break;
             case "failed-gpu-inventory": i.CurrentProfile!.CollectorErrors.Add("Видеокарты и экраны: PRIVATE-ERROR"); break;
             case "ambiguous-hardware": i.CurrentProfile!.Gpus[1].Luid=i.CurrentProfile.Gpus[0].Luid; break;

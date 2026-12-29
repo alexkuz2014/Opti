@@ -152,7 +152,7 @@ class Private24FeedbackContextTests(unittest.TestCase):
             self.assertIn(value,script)
         for token in ('git push','git tag','gh release','upload-artifact','OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE','OPTI_NATIVE_ETW_SMOKE_AUTHORIZED','OPTI_RESUME_TASK_WINDOWS_SMOKE'):
             self.assertNotIn(token,script)
-        self.assertIn('<Version>'+P.OPTI24_BRAIN.version+'</Version>',(root/'Directory.Build.props').read_text())
+        self.assertIn('<Version>'+P.OPTI24_DIAGNOSTICS.version+'</Version>',(root/'Directory.Build.props').read_text())
         self.assertIn('/preview-24-feedback-test-materials/* -text',(root/'build/.gitattributes').read_text())
         for doc in MATERIALS.iterdir():
             raw=doc.read_bytes();self.assertNotIn(b'\r',raw);self.assertFalse(raw.startswith(b'\xef\xbb\xbf'))

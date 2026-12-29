@@ -28,7 +28,7 @@ internal sealed record SafeCapabilities(bool? OnAcPower, bool? ModernStandby, in
     bool? HagsSupported, bool? HagsEnabled, bool? GameModeEnabled, bool? GameDvrEnabled, bool? WindowedOptimizationsEnabled,
     bool? VrrOptimizationsEnabled, bool? ReportedResizableBarEnabled, int? ReportedBar1MiB, int? PcieWidthCurrent, int? PcieWidthMax,
     bool? HybridReported, bool? ReportedMuxAvailable, bool? InternalDisplayOnIntegrated, bool? PendingReboot,
-    double? CpuTempC, double? GpuTempC, bool? ThrottleObserved);
+    double? CpuTempC, double? GpuTempC, bool? ThrottleObserved, double? WarmestAcpiZoneC, bool? BatteryPresentReported, int? BatteryChargePercent);
 internal sealed record SafeHardware(ReportedFormFactor FormFactor, int? OsBuild, int? OsUpdateBuildRevision, SafeCpu? Cpu,
     IReadOnlyList<SafeGpu>? Gpus, SafeMemory? Memory, IReadOnlyList<SafeDisplay>? Displays, SafeStorage Storage,
     SafeCapabilities Capabilities, IReadOnlyList<SafeNetworkAdapter>? NetworkAdapters, bool InventoryLimitReached);
@@ -221,6 +221,7 @@ internal static class DevShareHardware
             graphics?.WindowedOptimizationsEnabled, graphics?.VrrOptimizationsEnabled, graphics?.ResizableBarEnabled,
             Positive(graphics?.Bar1TotalMb, 4 * 1024 * 1024), widthCurrent, widthMax,
             hybrid?.IsHybrid == true ? true : null, hybrid?.HasMux, hybrid?.InternalDisplayOnIntegrated, p.Os?.PendingReboot,
-            Number(thermal?.CpuTempC, -20, 150), Number(thermal?.GpuTempC, -20, 150), thermal?.ThrottleObserved);
+            null, null, null, thermal?.ReportedAcpiZoneC(),power?.BatteryPresentReported,
+            power?.BatteryPresentReported==true?Percent(power.BatteryPercent):null);
     }
 }

@@ -17,7 +17,7 @@ public sealed partial class QuickMonitorViewModel
     public bool StartupObservationControlsAvailable => _startupOpened && !_startupInitializationFailed && !_shutdown;
     public bool StartupObservationEnabled => main.Services.Settings.StartupPassiveObservation;
     [ObservableProperty] private bool _isStartupObservationRunning;
-    [ObservableProperty] private string _startupObservationStatus = "Фоновое наблюдение запускается после открытия Opti.";
+    [ObservableProperty] private string _startupObservationStatus = "Фон: подготовка Opti.";
     [ObservableProperty] private string? _startupObservationSummary;
     [ObservableProperty] private double _startupObservationProgress;
 
@@ -27,7 +27,7 @@ public sealed partial class QuickMonitorViewModel
         if (_shutdown || _startupOpened || _startupInitializationFailed) return;
         _startupOpened = true;
         NotifyStartupObservationControls();
-        if (!StartupObservationEnabled) StartupObservationStatus = "Фоновое наблюдение выключено.";
+        if (!StartupObservationEnabled) StartupObservationStatus = "Фон: пауза.";
         else EnsureStartupObservation();
     }
 
@@ -35,7 +35,7 @@ public sealed partial class QuickMonitorViewModel
     {
         if (_shutdown || _startupOpened) return;
         _startupInitializationFailed = true;
-        StartupObservationStatus = "Фоновое наблюдение не запущено: не удалось завершить подготовку Opti. Проверьте раздел «История» и откройте Opti снова.";
+        StartupObservationStatus = "Фон не запущен: проверьте «Историю» и откройте Opti снова.";
         NotifyStartupObservationControls();
     }
 
@@ -63,7 +63,7 @@ public sealed partial class QuickMonitorViewModel
         if (!enabled)
         {
             _startupLifetime?.Cancel();
-            StartupObservationStatus = "Фоновое наблюдение выключено.";
+            StartupObservationStatus = "Фон: пауза.";
             StartupObservationProgress = 0;
         }
         OnPropertyChanged(nameof(StartupObservationEnabled));
@@ -83,7 +83,7 @@ public sealed partial class QuickMonitorViewModel
             _active is not null || IsTrialActive || _startupLifetime is not null) return;
         if (main.Services.SystemMonitoring is not { } service)
         {
-            StartupObservationStatus = "Фоновые системные счётчики недоступны.";
+            StartupObservationStatus = "Фон: счётчики недоступны.";
             return;
         }
         var lifetime = new CancellationTokenSource();
@@ -105,26 +105,27 @@ public sealed partial class QuickMonitorViewModel
             {
                 if (!ReferenceEquals(main.Services.SystemMonitoring, service))
                 {
-                    StartupObservationStatus = "Источник наблюдения изменился. Возобновите наблюдение вручную.";
+                    StartupObservationStatus = "Фон: источник изменился. Возобновите вручную.";
                     return;
                 }
                 if (!CanObserve())
                 {
-                    StartupObservationStatus = "Фоновое наблюдение ждёт завершения операции Opti.";
+                    StartupObservationStatus = "Фон: ждёт окончания операции.";
                     await Task.Delay(TimeSpan.FromSeconds(5), token);
                     continue;
                 }
                 if (!await WaitForStartupSourceIdleAsync(service, token))
                 {
-                    StartupObservationStatus = "Источник ещё освобождается. Фоновое наблюдение остановлено; выключите и включите его для повтора.";
+                    StartupObservationStatus = "Фон остановлен: источник занят. Пауза → возобновить.";
                     return;
                 }
                 if (!CanObserve()) continue;
+                var windowOwner = main.Session;
                 using var window = CancellationTokenSource.CreateLinkedTokenSource(token);
                 _startupWindow = window;
                 IsStartupObservationRunning = true;
                 StartupObservationProgress = 0;
-                StartupObservationStatus = "Фоновое наблюдение: текущие системные счётчики, без записи кадров и изменения настроек.";
+                StartupObservationStatus = "Фон: системные счётчики (без кадров и изменений).";
                 var progress = new Progress<MonitoringProgress>(value =>
                 {
                     if (!IsCurrent() || !ReferenceEquals(_startupWindow, window) || window.IsCancellationRequested) return;
@@ -142,7 +143,7 @@ public sealed partial class QuickMonitorViewModel
                     StartupObservationProgress = 0;
                 }
                 if (!IsCurrent()) return;
-                if (CanObserve() && !window.IsCancellationRequested && result is { Cancelled: false, Duration: MonitoringDuration.Minutes5 })
+                if (CanObserve() && ReferenceEquals(main.Session, windowOwner) && !window.IsCancellationRequested && result is { Cancelled: false, Duration: MonitoringDuration.Minutes5 })
                 {
                     var now = main.Services.MonitoringClock.GetUtcNow();
                     var details = DiagnosticDecisionEngine.ValidatedDetails(result, null, now);
@@ -150,21 +151,39 @@ public sealed partial class QuickMonitorViewModel
                         result.Elapsed > TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(5)) || now - result.EndedUtc > TimeSpan.FromMinutes(5) ||
                         !details.Metrics.Any(m => m.ValidSamples > 0))
                     {
-                        StartupObservationStatus = "Фоновые счётчики не дали пригодных показаний. Наблюдение остановлено; выключите и включите его для повтора.";
+                        StartupObservationStatus = "Фон остановлен: нет пригодных показаний. Пауза → возобновить.";
                         return;
                     }
                     // Fixed-size summary only. Never authorize a fix, infer FPS, or label cause.
                     var cpu = details.Metrics.FirstOrDefault(m => m.Metric == MonitoringMetric.CpuPercent && m.ValidSamples > 0);
                     var ram = details.Metrics.FirstOrDefault(m => m.Metric == MonitoringMetric.MemoryUsedPercent && m.ValidSamples > 0);
-                    var fields = new List<string>(3) { $"Последнее окно: {result.EndedUtc.ToLocalTime():HH:mm}, опросов {result.AttemptedSamples}/{result.ExpectedSamples}" };
-                    if (cpu?.Average is double cpuMean) fields.Add($"ЦП {cpuMean:0}% в среднем ({cpu.ValidSamples}/{result.ExpectedSamples})");
-                    if (ram?.Average is double ramMean) fields.Add($"ОЗУ {ramMean:0}% в среднем ({ram.ValidSamples}/{result.ExpectedSamples})");
-                    StartupObservationSummary = string.Join(" · ", fields);
-                    StartupObservationStatus = "Последнее окно принято. Следующее наблюдение скоро начнётся.";
+                    var systemFacts = new List<string>(2);
+                    if (cpu?.Average is double cpuMean) systemFacts.Add($"ЦП {cpuMean:0}% ({cpu.ValidSamples}/{result.ExpectedSamples})");
+                    if (ram?.Average is double ramMean) systemFacts.Add($"ОЗУ {ramMean:0}% ({ram.ValidSamples}/{result.ExpectedSamples})");
+                    var idle = IdleHardwareTrendEvidence.Assess(result, now);
+                    // Present one qualified prioritized cue in the shell; full Brain details remain separate.
+                    var factCard = Opti.Workflow.Reports.BrainIdleResolution.Project(idle).FirstOrDefault();
+                    // Once per completed window; no security provider on every counter poll or while paused.
+                    if (main.Services.SecurityEvidence is { } securitySource)
+                    {
+                        StartupObservationStatus = "Фон: сводка безопасности Windows…";
+                        var security = await ReadSecurityForWindowAsync(securitySource, result, token);
+                        if (!CanObserve() || !ReferenceEquals(main.Session, windowOwner))
+                        { await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
+                        if (ReferenceEquals(main.Services.SecurityEvidence, securitySource) && security is { } read &&
+                            Opti.Workflow.Reports.BrainSecurityResolution.Project(read.Receipt, result, read.AcceptedUtc) is { } card)
+                            factCard = card;
+                    }
+                    if (!CanObserve() || !ReferenceEquals(main.Session, windowOwner))
+                    { await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
+                    string fact = factCard is not null ? factCard.Observed + " " + factCard.NextTest
+                        : (systemFacts.Count > 0 ? "Среднее: " + string.Join(" · ", systemFacts) + "." : "ЦП/ОЗУ: данных нет.") + " Подробно — «Ускорить».";
+                    StartupObservationSummary = $"{result.EndedUtc.ToLocalTime():HH:mm} · {result.AttemptedSamples}/{result.ExpectedSamples} опросов. {fact}";
+                    StartupObservationStatus = "Фон: следующее окно скоро.";
                 }
                 else if (CanObserve() && result is { Cancelled: true } && !window.IsCancellationRequested)
                 {
-                    StartupObservationStatus = "Источник остановил фоновое наблюдение. Выключите и включите его для повтора.";
+                    StartupObservationStatus = "Фон остановлен источником. Пауза → возобновить.";
                     return;
                 }
                 // No retry storm or tight native acquisition loop. Even fast synthetic providers
@@ -175,7 +194,7 @@ public sealed partial class QuickMonitorViewModel
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (IsCurrent()) StartupObservationStatus = "Фоновое наблюдение остановлено из-за ошибки чтения. Выключите и включите его для повтора.";
+            if (IsCurrent()) StartupObservationStatus = "Фон остановлен: ошибка чтения. Пауза → возобновить.";
         }
         finally
         {
@@ -185,7 +204,7 @@ public sealed partial class QuickMonitorViewModel
                 _startupTask = null;
                 IsStartupObservationRunning = false;
                 StartupObservationProgress = 0;
-                if (!_shutdown && !StartupObservationEnabled) StartupObservationStatus = "Фоновое наблюдение выключено.";
+                if (!_shutdown && !StartupObservationEnabled) StartupObservationStatus = "Фон: пауза.";
             }
             bool restartAfterCancelledDrain = token.IsCancellationRequested && !_shutdown && StartupObservationEnabled;
             lifetime.Dispose();
@@ -217,7 +236,7 @@ public sealed partial class QuickMonitorViewModel
             var pending = _startupTask;
             _startupLifetime?.Cancel();
             if (!_startupOpened && pending is null) { success = true; return hold; }
-            if (StartupObservationEnabled) StartupObservationStatus = "Фоновое наблюдение приостановлено на время операции Opti.";
+            if (StartupObservationEnabled) StartupObservationStatus = "Фон: пауза на время операции.";
             if (pending is not null)
                 await pending.WaitAsync(TimeSpan.FromSeconds(6), token);
             if (_shutdown || token.IsCancellationRequested ||
@@ -245,7 +264,7 @@ public sealed partial class QuickMonitorViewModel
     private void StopStartupObservationForShutdown()
     {
         _startupLifetime?.Cancel();
-        StartupObservationStatus = "Фоновое наблюдение остановлено.";
+        StartupObservationStatus = "Фон остановлен.";
         NotifyStartupObservationControls();
         StartupObservationProgress = 0;
     }

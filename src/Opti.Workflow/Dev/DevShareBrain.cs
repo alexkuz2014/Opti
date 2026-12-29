@@ -45,6 +45,12 @@ internal static class DevShareBrain
         int? DiscardedNativeReads, int? OverlapSkippedSlots, BrainGameEligibilityRole? CandidateRole,
         int? ConsecutivePressureIntervals, double? MinimumTotalCpuPercent, double? MinimumBackgroundShareOfTotalCpuPercent,
         bool ActionAuthorized, bool PerformanceEffectEstablished, bool ProtectedWorkloadQualityKnown);
+    internal sealed record SecurityCenterSummary(SecurityEvidenceCoverage Coverage, SecurityCenterAntivirusHealth? Health);
+    internal sealed record SecurityCurrentSummary(SecurityEvidenceCoverage Coverage, bool? Antivirus, bool? RealTime, int? ActiveTypes);
+    internal sealed record SecurityEventsSummary(SecurityEvidenceCoverage Coverage, int? DetectionRecords, int? ActionRecords, int? ActionFailureRecords);
+    internal sealed record SecuritySummary(DateTimeOffset ReadThroughUtc, DateTimeOffset AcceptedUtc, SecurityCenterSummary Center,
+        SecurityCurrentSummary Defender, SecurityEventsSummary RetainedEvents24h, bool ScanStarted,
+        bool RemediationEstablished, bool CauseEstablished);
     internal sealed record Summary(BrainMonitoringReport.ReceiptQuality Quality, BrainObservationReason? Reason,
         bool? ExtensionApproved, int? CompletedWindows, int? BudgetSeconds, double? ElapsedSeconds,
         DateTimeOffset? OverallStartedUtc, DateTimeOffset? FinalWindowStartedUtc, DateTimeOffset? OverallEndedUtc,
@@ -53,9 +59,12 @@ internal static class DevShareBrain
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WorkloadSummary? WorkloadResources,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GpuSummary? GpuResources,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] OwnProcessSummary? OwnProcessOverhead,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GameEligibilitySummary? GameEligibility);
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GameEligibilitySummary? GameEligibility,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] SecuritySummary? SecurityEvidence,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareIdleHardware.Summary? IdleHardwareEvidence,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DevShareIdleProcesses.Summary? IdleProcesses);
     internal static Summary? Project(BrainMonitoringReport report, MonitoringResult observation, ReliabilityResult? reliability,
-        DateTimeOffset? created, bool includeRetainedEvents, bool includeWorkloadResources = false, bool includeGpuResources = false)
+        DateTimeOffset? created, bool includeRetainedEvents, bool includeWorkloadResources = false, bool includeGpuResources = false, bool includeSecurityEvidence = false, bool includeIdleHardwareEvidence = false)
     {
         if (!report.Matches(observation, reliability) || created is null || observation.EndedUtc > created.Value)
             return null;
@@ -70,8 +79,39 @@ internal static class DevShareBrain
             includeGpuResources && report.GpuResources is { } g && g.Matches(observation) &&
                 (g.CapturedUtc is null || g.CapturedUtc <= created) ? ProjectGpu(g) : null,
             report.OwnProcessOverhead is { } own ? ProjectOwnProcess(own) : null,
-            includeWorkloadResources && report.GameEligibility is { } eligibility ? ProjectGameEligibility(eligibility) : null);
+            includeWorkloadResources && report.GameEligibility is { } eligibility ? ProjectGameEligibility(eligibility) : null,
+            includeSecurityEvidence ? ProjectSecurity(report, observation, created.Value) : null,
+            includeIdleHardwareEvidence ? DevShareIdleHardware.Project(report,observation,reliability,created.Value) : null,
+            includeWorkloadResources ? DevShareIdleProcesses.Project(report,observation,reliability,created.Value) : null);
     }
+    private static SecuritySummary? ProjectSecurity(BrainMonitoringReport report, MonitoringResult observation, DateTimeOffset created)
+    {
+        if (report.Quality != BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds ||
+            report.SecurityEvidence is not { } raw || report.SecurityAcceptedUtc is not { } accepted ||
+            accepted > created || raw.ReadThroughUtc.UtcDateTime.Year is < 2000 or > 2100 ||
+            accepted.UtcDateTime.Year is < 2000 or > 2100 ||
+            !BrainSecurityResolution.MatchesWindow(raw, observation, accepted)) return null;
+        var normalized = BrainSecurityResolution.Normalize(raw);
+        // Defense in depth: no impossible Complete state is serialized even if another
+        // caller constructs a malformed receipt. Excluded/unknown fields remain null.
+        var c = normalized.SecurityCenter;
+        var center = c.Coverage == SecurityEvidenceCoverage.Complete && c.Health.HasValue
+            ? new SecurityCenterSummary(c.Coverage, c.Health)
+            : new SecurityCenterSummary(c.Coverage == SecurityEvidenceCoverage.Complete ? SecurityEvidenceCoverage.Unavailable : c.Coverage, null);
+        var d = normalized.Defender;
+        var dCoverage = d.Coverage == SecurityEvidenceCoverage.Complete &&
+            (!d.Antivirus.HasValue || !d.RealTime.HasValue || !d.ActiveTypes.HasValue) ? SecurityEvidenceCoverage.Partial : d.Coverage;
+        var defender = new SecurityCurrentSummary(dCoverage, d.Antivirus, d.RealTime, d.ActiveTypes);
+        var e = normalized.DefenderEvents24h;
+        var eCoverage = e.Coverage == SecurityEvidenceCoverage.CompleteRetained &&
+            (!e.DetectionRecords.HasValue || !e.ActionRecords.HasValue || !e.ActionFailureRecords.HasValue)
+            ? SecurityEvidenceCoverage.Failed : e.Coverage;
+        var events = eCoverage == SecurityEvidenceCoverage.Failed
+            ? new SecurityEventsSummary(eCoverage, null, null, null)
+            : new SecurityEventsSummary(eCoverage, e.DetectionRecords, e.ActionRecords, e.ActionFailureRecords);
+        return new(raw.ReadThroughUtc.ToUniversalTime(), accepted.ToUniversalTime(), center, defender, events, false, false, false);
+    }
+
     private static GameEligibilitySummary ProjectGameEligibility(BrainGameEligibilityReceipt r) => BrainGameEligibilityEvidence.HasMeasuredCounts(r)
         ? new(r.State, r.PlannedSlots, r.ObservedPassiveSlots, r.CpuCoveredPassiveSlots, r.AttemptedNativeReads,
             r.ValidNativeSnapshots, r.UnavailableNativeReads, r.DiscardedNativeReads, r.OverlapSkippedSlots, r.CandidateRole,

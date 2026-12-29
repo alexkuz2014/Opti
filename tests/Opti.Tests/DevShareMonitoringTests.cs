@@ -43,6 +43,14 @@ public sealed class DevShareMonitoringTests
     }
 
     [Fact]
+    public void PortableStartup_DefaultSensitiveSectionsOff_MatchesPreview4SmokeContract()
+    {
+        using var startup = JsonDocument.Parse(Report(sections: DevShareSections.All & ~DevShareSections.SecurityEvidence, stage: DevShareStage.Startup).ToJson());
+        Assert.Equal("hardware, collectorStatus, diagnostics, measurements, actions, syntheticDemo, systemObservation, monitoring, reliabilityEvidence, browserMemory, adaptive, workloadResources, uiIssues, resumeTasks, gpuResources", startup.RootElement.GetProperty("includedSections").GetString());
+        Assert.False(startup.RootElement.TryGetProperty("brainObservation", out _));
+    }
+
+    [Fact]
     public void Stopped_receipt_keeps_monotonic_time_actual_slots_coverage_and_null_unavailable_values()
     {
         var rows = new[] { Gpu(), Cpu() };

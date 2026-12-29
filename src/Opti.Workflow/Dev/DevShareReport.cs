@@ -21,8 +21,9 @@ namespace Opti.Workflow.Dev;
 public enum DevShareSections
 {
     None=0, Hardware=1, CollectorStatus=2, Diagnostics=4, Measurements=8,
-    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512, Adaptive=1024, WorkloadResources=2048, UiIssues=4096, ResumeTasks=8192, GpuResources=16384,
-    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory|Adaptive|WorkloadResources|UiIssues|ResumeTasks|GpuResources,
+    Actions=16, SyntheticDemo=32, SystemObservation=64, Monitoring=128, ReliabilityEvidence=256, BrowserMemory=512, Adaptive=1024, WorkloadResources=2048, UiIssues=4096, ResumeTasks=8192, GpuResources=16384, IdleHardwareEvidence=32768, SecurityEvidence=65536,
+    // Legacy broad selection deliberately excludes the separately opted-in input activity summary.
+    All=Hardware|CollectorStatus|Diagnostics|Measurements|Actions|SyntheticDemo|SystemObservation|Monitoring|ReliabilityEvidence|BrowserMemory|Adaptive|WorkloadResources|UiIssues|ResumeTasks|GpuResources|SecurityEvidence,
 }
 
 public enum DevShareStage
@@ -60,7 +61,7 @@ public sealed class DevShareReport
         ApplyReport? applyReport=null, RollbackReport? rollbackReport=null, AntiStutterLabResult? demo=null,
         StutterResult? observation=null, MonitoringResult? monitoring=null, ReliabilityResult? reliability=null, AdaptiveFeedbackReport? adaptive=null, BrainMonitoringReport? brain=null, DevUiIssueSummary? uiIssues=null, DevShareResumeTasks? resumeTasks=null)
     {
-        sections &= DevShareSections.All;
+        sections &= DevShareSections.All | DevShareSections.IdleHardwareEvidence;
         // A standalone UI notification is deliberately metadata + fixed issue counts only.
         // It must not pretend the previous hardware/measurement/action belongs to this notification.
         if (stage is DevShareStage.UiIssueObserved or DevShareStage.ResumeTaskCompleted)
@@ -92,7 +93,7 @@ public sealed class DevShareReport
             Include(DevShareSections.Adaptive) && stage == DevShareStage.ActionCompleted && applyReport is not null && adaptive is not null
                 ? DevShareAdaptive.Project(adaptive,creation,applyReport) : null,
             Include(DevShareSections.Monitoring) && stage == DevShareStage.MonitoringCompleted && monitoring is not null && brain is not null
-                ? DevShareBrain.Project(brain, monitoring, reliability, creation, Include(DevShareSections.ReliabilityEvidence), Include(DevShareSections.WorkloadResources), Include(DevShareSections.GpuResources)) : null,
+                ? DevShareBrain.Project(brain, monitoring, reliability, creation, Include(DevShareSections.ReliabilityEvidence), Include(DevShareSections.WorkloadResources), Include(DevShareSections.GpuResources), Include(DevShareSections.SecurityEvidence), Include(DevShareSections.IdleHardwareEvidence)) : null,
             Include(DevShareSections.UiIssues) && build?.DevBuild == true && stage is not (DevShareStage.Startup or DevShareStage.StartupFailed)
                 ? uiIssues : null,
             Include(DevShareSections.ResumeTasks) && build?.DevBuild == true &&

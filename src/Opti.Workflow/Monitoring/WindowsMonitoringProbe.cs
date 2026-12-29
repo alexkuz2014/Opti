@@ -15,6 +15,7 @@ internal sealed class WindowsMonitoringProbe : IMonitoringProbe
     private bool _initializationAttempted;
     private MetricReading _pdhInitializationFailure = MetricReading.Unknown;
     private readonly NetworkRateTracker _network = new();
+    private readonly WindowsIdleInputProbe _idleInput = new();
     internal static readonly TimeSpan MaximumRateGap = MonitoringRunner.Interval * 2;
 
     public MonitoringSample Read(CancellationToken cancellationToken)
@@ -51,6 +52,10 @@ internal sealed class WindowsMonitoringProbe : IMonitoringProbe
             _pdhInitializationFailure = status;
             PdhSystemCounters.FillError(result, status);
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        // One categorical observation within the same accepted system polling budget.
+        // No last-input tick, session ID or raw activity timestamp enters the sample.
+        result.InputActivity = _idleInput.Read();
         cancellationToken.ThrowIfCancellationRequested();
         return result;
     }

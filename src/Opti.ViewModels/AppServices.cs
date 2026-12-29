@@ -52,6 +52,9 @@ public interface IAppServices
     /// <summary>Пассивная проверка, без ETW или изменения настроек Windows.</summary>
     Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring => null;
     Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
+    Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence => null;
+    Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot => null;
+    Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation => null;
     Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation => null;
     Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation => null;
     // Deliberately unavailable in ordinary/DEV Windows services. A reviewed coordinator

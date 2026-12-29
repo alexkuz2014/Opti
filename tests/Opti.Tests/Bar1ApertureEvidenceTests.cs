@@ -42,6 +42,22 @@ public sealed class Bar1ApertureEvidenceTests
         return runner;
     }
 
+    [Fact]
+    public void ProductionCollectorDoesNotLaunchTheHelperOrRetainStaleGpuEvidence()
+    {
+        var p = Profile();
+        p.Graphics.PcieWidthCurrent = 8;
+        p.Graphics.PcieWidthMax = 16;
+#pragma warning disable CA1416 // Production default is inert; no actual process or Windows API is called.
+        new ResizableBarCollector().Collect(p);
+#pragma warning restore CA1416
+        Assert.Null(p.Graphics.Bar1TotalMb);
+        Assert.Null(p.Graphics.ResizableBarEnabled);
+        Assert.Null(p.Graphics.PcieWidthCurrent);
+        Assert.Null(p.Graphics.PcieWidthMax);
+        Assert.DoesNotContain(TestProfiles.Findings(p), f => f.Id == "GPU_REBAR_CHECK");
+    }
+
     [Theory]
     [InlineData(256, true)]
     [InlineData(512, false)]

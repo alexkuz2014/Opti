@@ -191,14 +191,23 @@ public sealed class BrainHardwareReviewTests
     {
         var i=Input();i.CurrentProfile!.Power.PowerModeOverlay="BetterBattery";
         i=i with{Observation=i.Observation! with{PowerSourceSlots=new(30,30,0,0,59,1,0)}};
-        i.CurrentProfile.Thermals=new(){Source="nvidia-smi",ThrottleObserved=true,GpuTempC=85};
-        var r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewCooling,r.NextStep);Assert.Equal(BrainThermalReading.NvidiaThermalLimitObserved,r.Context.Thermal);Assert.Null(r.SettingsUri);
+        i.CurrentProfile.Thermals=new(){Source=ThermalInfo.AcpiSource,WarmestAcpiZoneC=95};
+        var r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewCooling,r.NextStep);Assert.Equal(BrainThermalReading.HighSnapshotReading,r.Context.Thermal);Assert.Null(r.SettingsUri);
         i=i with{Reliability=i.Reliability! with{Sources=i.Reliability.Sources.Select(s=>s.Source==ReliabilitySource.Hardware?
             s with{Events=[new(17,1,1,1,End.AddSeconds(-1))]}:s).ToArray()}};
         r=Review(i);Assert.Equal(BrainHardwareNextStep.ReviewStability,r.NextStep);Assert.Null(r.SettingsUri);
         // Independent source checks also catch the positive record with a stale decision object.
         r=BrainHardwareReview.Evaluate(i,new(false,[],[]));Assert.Equal(BrainHardwareNextStep.ReviewStability,r.NextStep);
     }
+    [Fact]
+    public void LegacyGpuTemperatureAndThrottleFlagAreNotCurrentIdentifiedReading()
+    {
+        var i=Input();i.CurrentProfile!.Thermals=new(){Source="nvidia-smi",GpuTempC=99,ThrottleObserved=true};
+        var r=Review(i);Assert.Equal(BrainThermalReading.Unknown,r.Context.Thermal);
+        Assert.Null(r.Context.ReportedNvidiaTemperatureC);Assert.Null(r.Context.WarmestAcpiZoneC);
+        Assert.NotEqual(BrainHardwareNextStep.ReviewCooling,r.NextStep);NoClaims(r);
+    }
+
     [Fact]
     public void MissingTemperaturesAndRetainedCoverageAreNotSafeOrNoThrottle()
     {

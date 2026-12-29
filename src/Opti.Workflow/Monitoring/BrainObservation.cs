@@ -25,9 +25,9 @@ public sealed class BrainObservationResult
     internal BrainObservationResult(BrainObservationReason reason, int completedWindows, TimeSpan? elapsed,
         MonitoringResult? lastWindow, IReadOnlyList<MonitoringResult> priorWindows, bool extensionApproved,
         DateTimeOffset? overallStartedUtc = null, DateTimeOffset? overallEndedUtc = null, BrainPressureCaptureResult? pressureCapture = null,
-        BrainOwnProcessOverhead? ownProcessOverhead = null, BrainGameEligibilityReceipt? gameEligibility = null)
-        => (Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, OwnProcessOverhead, GameEligibility) =
-           (reason, completedWindows, elapsed, lastWindow, priorWindows, extensionApproved, overallStartedUtc, overallEndedUtc, pressureCapture, ownProcessOverhead, gameEligibility);
+        BrainOwnProcessOverhead? ownProcessOverhead = null, BrainGameEligibilityReceipt? gameEligibility = null, BrainIdleHardwareTrendSummary? overallIdleHardwareTrend = null)
+        => (Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, OwnProcessOverhead, GameEligibility, OverallIdleHardwareTrend) =
+           (reason, completedWindows, elapsed, lastWindow, priorWindows, extensionApproved, overallStartedUtc, overallEndedUtc, pressureCapture, ownProcessOverhead, gameEligibility, overallIdleHardwareTrend);
     public BrainObservationReason Reason { get; }
     public int CompletedWindows { get; }
     public TimeSpan? Elapsed { get; }
@@ -40,12 +40,13 @@ public sealed class BrainObservationResult
     public BrainPressureCaptureResult? PressureCapture { get; }
     public BrainOwnProcessOverhead? OwnProcessOverhead { get; }
     public BrainGameEligibilityReceipt? GameEligibility { get; }
+    public BrainIdleHardwareTrendSummary? OverallIdleHardwareTrend { get; }
     internal BrainObservationResult WithPressureCapture(BrainPressureCaptureResult capture) =>
-        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, capture, OwnProcessOverhead, GameEligibility);
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, capture, OwnProcessOverhead, GameEligibility, OverallIdleHardwareTrend);
     internal BrainObservationResult WithOwnProcessOverhead(BrainOwnProcessOverhead? overhead) =>
-        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, overhead, GameEligibility);
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, overhead, GameEligibility, OverallIdleHardwareTrend);
     internal BrainObservationResult WithGameEligibility(BrainGameEligibilityReceipt? receipt) =>
-        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, OwnProcessOverhead, receipt);
+        new(Reason, CompletedWindows, Elapsed, LastWindow, PriorWindows, ExtensionApproved, OverallStartedUtc, OverallEndedUtc, PressureCapture, OwnProcessOverhead, receipt, OverallIdleHardwareTrend);
     public BrainObservationResult DiscardGameEligibility() => GameEligibility is null ? this : WithGameEligibility(null);
     public BrainObservationResult DiscardOwnProcessOverhead() =>
         OwnProcessOverhead is null ? this : WithOwnProcessOverhead(null);
@@ -230,7 +231,8 @@ internal sealed class BrainObservationRunner(TimeProvider clock)
             var elapsed = Elapsed();
             var prior = completed.Where(w => !ReferenceEquals(w, last)).TakeLast(3).ToArray();
             return new(reason, completed.Count, elapsed >= TimeSpan.Zero && elapsed <= budget.MaximumDuration ? elapsed : null, last,
-                Array.AsReadOnly(prior), budget.ExtensionApproved, completed.FirstOrDefault()?.StartedUtc, completed.LastOrDefault()?.EndedUtc);
+                Array.AsReadOnly(prior), budget.ExtensionApproved, completed.FirstOrDefault()?.StartedUtc, completed.LastOrDefault()?.EndedUtc,
+                overallIdleHardwareTrend: IdleHardwareTrendEvidence.Combine(completed,clock.GetUtcNow()));
         }
         BrainObservationReason next = BrainObservationReason.InitialObservation;
         for (int i = 0; i < budget.MaximumWindows; i++)

@@ -142,6 +142,8 @@ public sealed class StartupPassiveObservationTests : IDisposable
             Assert.Contains("60/60", main.QuickMonitor.StartupObservationSummary);
             Assert.Contains("ЦП 40%", main.QuickMonitor.StartupObservationSummary);
             Assert.Contains("ОЗУ 40%", main.QuickMonitor.StartupObservationSummary);
+            Assert.Contains("Среднее:", main.QuickMonitor.StartupObservationSummary);
+            Assert.Contains("Подробно — «Ускорить»", main.QuickMonitor.StartupObservationSummary);
             Assert.Null(main.Session);
             Assert.False(main.QuickMonitor.HasResult);
             Assert.Equal(0, host.MonitoringAnalyses);
@@ -199,8 +201,8 @@ public sealed class StartupPassiveObservationTests : IDisposable
             Assert.Equal(0, provider.Calls);
             Assert.False(main.QuickMonitor.IsStartupObservationRunning);
             Assert.NotNull(main.Home.HistoryIssue);
-            Assert.Contains("не запущено", main.QuickMonitor.StartupObservationStatus);
-            Assert.Contains("История", main.QuickMonitor.StartupObservationStatus);
+            Assert.Contains("не запущен", main.QuickMonitor.StartupObservationStatus);
+            Assert.Contains("Историю", main.QuickMonitor.StartupObservationStatus);
             Assert.False(main.QuickMonitor.StartupObservationControlsAvailable);
             Assert.False(main.QuickMonitor.PauseStartupObservationCommand.CanExecute(null));
             Assert.False(main.QuickMonitor.ResumeStartupObservationCommand.CanExecute(null));
@@ -225,4 +227,121 @@ public sealed class StartupPassiveObservationTests : IDisposable
         main.QuickMonitor.StartStartupObservation();
         Assert.Equal(0, provider.Calls);
     }
+    private sealed class StartupSecurity : ISecurityEvidenceService
+    {
+        public int Calls;
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<SecurityEvidenceReceipt> ReadAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref Calls); Started.TrySetResult(cancellationToken);
+            await Release.Task;
+            return new(DateTimeOffset.UtcNow, new(SecurityEvidenceCoverage.Complete, SecurityCenterAntivirusHealth.Good),
+                new(SecurityEvidenceCoverage.Complete, true, true, 3), new(SecurityEvidenceCoverage.CompleteRetained, 0, 0, 0));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupSecurityRunsOnceAfterCompletionAndPausePreventsPublication(bool pause)
+    {
+        var (main, host, provider) = Make();
+        var security = new StartupSecurity();
+        host.SecurityEvidence = security;
+        try
+        {
+            main.QuickMonitor.StartStartupObservation();
+            var first = await provider.NextAsync();
+            Assert.Equal(0, security.Calls);
+            first.Complete.SetResult(true);
+            var token = await security.Started.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(1, security.Calls);
+            if (pause) main.QuickMonitor.PauseStartupObservationCommand.Execute(null);
+            security.Release.TrySetResult();
+            if (pause)
+            {
+                using var hold = await main.QuickMonitor.SuspendStartupObservationAsync();
+                Assert.True(token.IsCancellationRequested);
+                Assert.Null(main.QuickMonitor.StartupObservationSummary);
+            }
+            else
+            {
+                await UntilAsync(() => main.QuickMonitor.StartupObservationSummary is not null);
+                Assert.Contains("Defender сообщил", main.QuickMonitor.StartupObservationSummary);
+                Assert.Contains("не вывод из загрузки", main.QuickMonitor.StartupObservationSummary);
+                Assert.Contains("Журнал защиты", main.QuickMonitor.StartupObservationSummary);
+                Assert.DoesNotContain("Среднее:", main.QuickMonitor.StartupObservationSummary);
+            }
+            Assert.Equal(1, security.Calls);
+            Assert.False(main.QuickMonitor.HasResult);
+            Assert.Equal(0, host.MonitoringAnalyses);
+#if DEV
+            Assert.Empty(host.DevMonitoringReceipts);
+#endif
+        }
+        finally { security.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task StartupSecurityDoesNotPublishWindowFromReplacedSession()
+    {
+        var (main, host, provider) = Make();
+        var security = new StartupSecurity(); host.SecurityEvidence = security;
+        var summary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        main.QuickMonitor.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(main.QuickMonitor.StartupObservationSummary) && main.QuickMonitor.StartupObservationSummary is not null)
+                summary.TrySetResult();
+        };
+        try
+        {
+            main.QuickMonitor.StartStartupObservation();
+            var first = await provider.NextAsync(); first.Complete.SetResult(true);
+            await security.Started.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            main.Session = new Opti.Workflow.Sessions.TuneSession();
+            security.Release.TrySetResult();
+            var next = provider.Started.Reader.ReadAsync().AsTask();
+            Task winner = await Task.WhenAny(next, summary.Task).WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Same(next, winner);
+            Assert.Null(main.QuickMonitor.StartupObservationSummary);
+            Assert.Equal(1, security.Calls);
+        }
+        finally { security.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }
+    }
+
+    private sealed class StartupForbiddenHardware : IHardwareBehaviorSnapshotService
+    {
+        public int Calls;
+        public Task<Opti.Core.Profile.HardwareBehaviorSnapshot> ReadAsync(CancellationToken token=default)
+        { Calls++; throw new InvalidOperationException("Startup may not request hardware snapshot."); }
+    }
+    private sealed class StartupForbiddenIdleProcess : IIdleProcessObservationService
+    {
+        public int Calls;
+        public Task WaitUntilIdleAsync(CancellationToken token)=>Task.CompletedTask;
+        public Task<Opti.Native.IdleProcessAttributionEvidence?> ReadAsync(int osBuild,int osRevision,CancellationToken token)
+        { Calls++; throw new InvalidOperationException("Startup may not request process cohort."); }
+    }
+    [Fact]
+    public async Task PassiveStartupCompletedWindowNeverInvokesConsentedHardwareOrIdleProcessFollowups()
+    {
+        var (main,host,monitor)=Make();
+        var hardware=new StartupForbiddenHardware();var process=new StartupForbiddenIdleProcess();
+        host.HardwareBehaviorSnapshot=hardware;host.IdleProcessObservation=process;
+        try
+        {
+            main.QuickMonitor.StartStartupObservation();
+            var first=await monitor.NextAsync(); first.Complete.SetResult(true);
+            await UntilAsync(()=>main.QuickMonitor.StartupObservationSummary is not null);
+            Assert.Equal(0,hardware.Calls);Assert.Equal(0,process.Calls);
+            Assert.Equal(1,monitor.Calls);Assert.Null(main.Session);Assert.False(main.QuickMonitor.HasResult);
+            Assert.Equal(0,host.MonitoringAnalyses);
+#if DEV
+            Assert.Empty(host.DevMonitoringReceipts);
+#endif
+        }
+        finally {main.QuickMonitor.Shutdown();}
+    }
+
 }

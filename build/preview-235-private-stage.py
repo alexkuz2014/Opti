@@ -73,9 +73,16 @@ OPTI24_BRAIN = StageConfig(I.PRIVATE_TEST_VERSION_24_BRAIN,
     "PRIVATE_2_4_PREVIEW_3_TEST_ARTIFACT_ONLY_NOT_RELEASE_APPROVAL",
     "opti.fdd.private-test.2.4-preview.3.v1",
     "private-test-receipt-24-preview3.json", "TEST-24-PREVIEW3-SHA256SUMS.txt")
-CONFIGS = (ORIGINAL, FEEDBACK, OPTI24, OPTI24_FEEDBACK, OPTI24_BRAIN)
-READONLY_PROOF_CONFIGS = (FEEDBACK, OPTI24, OPTI24_FEEDBACK, OPTI24_BRAIN)
-STRICT_24_CONFIGS = (OPTI24, OPTI24_FEEDBACK, OPTI24_BRAIN)
+OPTI24_DIAGNOSTICS = StageConfig(I.PRIVATE_TEST_VERSION_24_DIAGNOSTICS,
+    "dots/opti-2.4.0-diagnostics-preview4-20261229", OPTI24_BRAIN.head_ref,
+    "2a38019d53ca725092f6b56a30b90b980f9c3a9e",
+    "Opti-2.4.0-preview.4-private-test-win-x64-fdd.zip",
+    "PRIVATE_2_4_PREVIEW_4_TEST_ARTIFACT_ONLY_NOT_RELEASE_APPROVAL",
+    "opti.fdd.private-test.2.4-preview.4.v1",
+    "private-test-receipt-24-preview4.json", "TEST-24-PREVIEW4-SHA256SUMS.txt")
+CONFIGS = (ORIGINAL, FEEDBACK, OPTI24, OPTI24_FEEDBACK, OPTI24_BRAIN, OPTI24_DIAGNOSTICS)
+READONLY_PROOF_CONFIGS = (FEEDBACK, OPTI24, OPTI24_FEEDBACK, OPTI24_BRAIN, OPTI24_DIAGNOSTICS)
+STRICT_24_CONFIGS = (OPTI24, OPTI24_FEEDBACK, OPTI24_BRAIN, OPTI24_DIAGNOSTICS)
 
 
 def feedback_proof(evidence, expected_source, expected_ci):
@@ -223,8 +230,9 @@ def main():
         variants.add_argument("--opti24-preview", action="store_true", help="Explicit separate 2.4 test-only configuration")
         variants.add_argument("--opti24-feedback-preview", action="store_true", help="Explicit separate 2.4 preview.2 test-only configuration")
         variants.add_argument("--opti24-brain-preview", action="store_true", help="Explicit separate 2.4 preview.3 test-only configuration")
+        variants.add_argument("--opti24-diagnostics-preview", action="store_true", help="Explicit separate 2.4 preview.4 test-only configuration")
     args=parser.parse_args()
-    config = OPTI24_BRAIN if args.opti24_brain_preview else OPTI24_FEEDBACK if args.opti24_feedback_preview else OPTI24 if args.opti24_preview else FEEDBACK if args.feedback_preview else ORIGINAL
+    config = OPTI24_DIAGNOSTICS if args.opti24_diagnostics_preview else OPTI24_BRAIN if args.opti24_brain_preview else OPTI24_FEEDBACK if args.opti24_feedback_preview else OPTI24 if args.opti24_preview else FEEDBACK if args.feedback_preview else ORIGINAL
     try:
         if args.command=="verify-dev-report":
             verify_dev_report(args.report,args.commit,config)

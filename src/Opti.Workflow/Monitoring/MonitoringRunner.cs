@@ -186,6 +186,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         var memoryReadSlots = new MemoryReadSlotAccumulator();
         var powerSource = new PowerSourceAccumulator();
         var radar = new CongestionRadarAccumulator(expected);
+        var idleTrend = new IdleHardwareTrendAccumulator(expected);
         TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
         async Task WaitUntil(TimeSpan due)
         {
@@ -210,6 +211,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
             memoryReadSlots.Record(sample);
             powerSource.Record(acceptedSlot, sample.PowerSource);
             radar.Record(acceptedSlot, sample);
+            idleTrend.Record(acceptedSlot, sample);
         }
 
         try
@@ -271,7 +273,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         if (!cancelled) skipped = expected - attempted;
         Report();
         var result = new MonitoringResult(duration, startUtc, clock.GetUtcNow(), Elapsed(), Interval, expected, attempted, skipped, cancelled, Snapshot())
-        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot(), PowerSourceSlots = powerSource.Snapshot() };
+        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot(), PowerSourceSlots = powerSource.Snapshot(), IdleHardwareTrend = idleTrend.Snapshot() };
         if (pressureWindow is not null) pressure!.RecordWindowResult(pressureWindow, result);
         if (eligibilityWindow is not null) try { eligibility!.RecordWindowResult(eligibilityWindow, result); } catch (Exception) { }
         return result;

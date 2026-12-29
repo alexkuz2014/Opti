@@ -156,7 +156,7 @@ class FeedbackTrustedContextTests(unittest.TestCase):
         for token in ('gh release','git push','git tag','upload-artifact','OPTI_NATIVE_ETW_SMOKE_AUTHORIZED','OPTI_RESUME_TASK_WINDOWS_SMOKE'):
             self.assertNotIn(token,script)
         self.assertIn("$version = '"+F.version+"'",script)
-        self.assertIn('<Version>'+P.OPTI24_BRAIN.version+'</Version>',props)
+        self.assertIn('<Version>'+P.OPTI24_DIAGNOSTICS.version+'</Version>',props)
         self.assertIn('/preview-235-feedback-test-materials/* -text',(prior.ROOT/'build/.gitattributes').read_text(encoding='utf-8'))
         for document in MATERIALS.iterdir():
             raw=document.read_bytes()

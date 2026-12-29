@@ -135,6 +135,9 @@ public sealed class ViewModelTests : IDisposable
         public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; set; }
         public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; set; }
         public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; set; }
+        public Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence { get; set; }
+        public Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot { get; set; }
+        public Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation { get; set; }
         public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; set; }
         public Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation { get; set; }
         public Opti.Workflow.Adaptive.ClosedLoopTrialUiSession? ClosedLoopTrialSession { get; set; }

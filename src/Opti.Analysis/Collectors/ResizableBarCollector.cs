@@ -8,8 +8,10 @@ namespace Opti.Analysis.Collectors;
 [SupportedOSPlatform("windows")]
 public sealed class ResizableBarCollector : ICollector
 {
-    private readonly IProcessRunner _runner;
-    public ResizableBarCollector() : this(ProcessRunner.Instance) { }
+    // Production has no verified NVIDIA executable identity or adapter mapping.
+    // The injected runner is only a seam for offline parser fixtures.
+    private readonly IProcessRunner? _runner;
+    public ResizableBarCollector() { }
     internal ResizableBarCollector(IProcessRunner runner) => _runner = runner;
     public string Name => "NVIDIA: BAR1 и PCIe";
 
@@ -20,7 +22,7 @@ public sealed class ResizableBarCollector : ICollector
         p.Graphics.PcieWidthCurrent = null;
         p.Graphics.PcieWidthMax = null;
         // В профиле одна пара ширин без идентификатора GPU. Порядок в DXGI и nvidia-smi не связывает адаптеры.
-        if (p.DiscreteGpu is not { Vendor: GpuVendor.Nvidia, UsingBasicDriver: false } || p.Device.IsVirtualMachine
+        if (_runner is null || p.DiscreteGpu is not { Vendor: GpuVendor.Nvidia, UsingBasicDriver: false } || p.Device.IsVirtualMachine
             || p.Gpus.Count(g => !g.IsIntegrated && !g.IsSoftware) != 1) return;
         try
         {

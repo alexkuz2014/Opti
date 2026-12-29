@@ -130,7 +130,7 @@ public static partial class DevBundle
         yield return new("defender", "ps", "Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntivirusSignatureAge,QuickScanAge | Format-List | Out-String -Width 200");
         yield return new("startup-commands", "ps", "Get-CimInstance Win32_StartupCommand | Select-Object Name,Command,Location | Format-Table -AutoSize -Wrap | Out-String -Width 250");
         yield return new("physical-disk", "ps", "Get-PhysicalDisk | Select-Object FriendlyName,MediaType,BusType,HealthStatus,@{n='SizeGB';e={[int]($_.Size/1GB)}} | Format-Table -AutoSize | Out-String -Width 200");
-        yield return new("nvidia-smi", "cmd", "nvidia-smi & nvidia-smi -q -d PERFORMANCE,TEMPERATURE,CLOCK,POWER");
+        // No NVIDIA raw helper probe: executable identity and adapter association are unverified.
         yield return new("systeminfo", "cmd", "systeminfo", 60);
         if (!allowActiveNetwork) yield break;
 
@@ -202,6 +202,7 @@ public static partial class DevBundle
         sb.AppendLine("  logs/      журналы ошибок Opti");
         sb.AppendLine("  reports/   последние HTML-отчёты");
         sb.AppendLine("  system/    локальные сведения об устройствах и настройках; вывод активных сетевых проб добавляется только при явном разрешении в DEV.");
+        sb.AppendLine(NvidiaSmiEvidencePolicy.UnavailableReason);
         sb.AppendLine("Ограниченное скрытие имени пользователя, ПК и MAC не удаляет все личные сведения. Проверьте архив перед передачей.");
         return sb.ToString();
     }

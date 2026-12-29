@@ -85,7 +85,7 @@ def safe_tree(root, exclude=()):
 
 
 def checked_private_version(expected_version):
-    require(expected_version in (VERSION, I.PRIVATE_TEST_VERSION_235, I.PRIVATE_TEST_VERSION_235_FEEDBACK, I.PRIVATE_TEST_VERSION_24, I.PRIVATE_TEST_VERSION_24_FEEDBACK, I.PRIVATE_TEST_VERSION_24_BRAIN), "Unexpected private test version")
+    require(expected_version in (VERSION, I.PRIVATE_TEST_VERSION_235, I.PRIVATE_TEST_VERSION_235_FEEDBACK, I.PRIVATE_TEST_VERSION_24, I.PRIVATE_TEST_VERSION_24_FEEDBACK, I.PRIVATE_TEST_VERSION_24_BRAIN, I.PRIVATE_TEST_VERSION_24_DIAGNOSTICS), "Unexpected private test version")
     return expected_version
 
 
@@ -108,9 +108,12 @@ def verify_dev_report(path, commit, expected_version=VERSION):
     require(0 < ordinary(path).st_size <= 64 * 1024, "Missing/oversized startup report")
     value = read_json(path)
     absent = {"hardware", "collectorStatus", "diagnostics", "measurements", "actions", "syntheticDemo", "systemObservation", "analysisCollectedAtUtc"}
+    # Preview.4's portable DEV starts with both sensitive aggregate sections explicitly off.
+    # Existing immutable versions still require their original broad selection.
+    startup_sections = ('hardware, collectorStatus, diagnostics, measurements, actions, syntheticDemo, systemObservation, monitoring, reliabilityEvidence, browserMemory, adaptive, workloadResources, uiIssues, resumeTasks, gpuResources' if expected_version == I.PRIVATE_TEST_VERSION_24_DIAGNOSTICS else "all")
     require(set(value) == absent | {"schema", "createdAtUtc", "stage", "build", "includedSections"}
             and all(value[key] is None for key in absent) and value["schema"] == "opti.dev.share.v1"
-            and value["stage"] == "startup" and value["includedSections"] == "all", "Startup report not strictly bounded synthetic shape")
+            and value["stage"] == "startup" and value["includedSections"] == startup_sections, "Startup report not strictly bounded synthetic shape")
     created = datetime.fromisoformat(value["createdAtUtc"].replace("Z", "+00:00"))
     require(created.utcoffset() == timezone.utc.utcoffset(created) and 2000 <= created.year <= 2100, "Report UTC timestamp required")
     require(value["build"] == {"appVersion": expected_version, "sourceRevisionId": commit, "devBuild": True,
@@ -165,7 +168,7 @@ def verify_evidence(evidence, commit, tree, expected_version=VERSION):
     host=[p for p in packages if p["purl"]==f"pkg:nuget/{I.HOST_NAME.lower()}@{I.HOST_VERSION}"]
     require(len(host)==1 and host[0]["nupkgSha256"]==I.HOST_SHA and host[0]["licenseDeclaration"]=={"type":"expression","value":"MIT"}
             and {Path(d["path"]).name.casefold() for d in host[0]["documents"]}=={"license.txt","third-party-notices.txt"}, "Official host archive/legal texts required")
-    feedback_proof = {"workload-native-proof.json"} if expected_version in (I.PRIVATE_TEST_VERSION_235_FEEDBACK, I.PRIVATE_TEST_VERSION_24, I.PRIVATE_TEST_VERSION_24_FEEDBACK, I.PRIVATE_TEST_VERSION_24_BRAIN) else set()
+    feedback_proof = {"workload-native-proof.json"} if expected_version in (I.PRIVATE_TEST_VERSION_235_FEEDBACK, I.PRIVATE_TEST_VERSION_24, I.PRIVATE_TEST_VERSION_24_FEEDBACK, I.PRIVATE_TEST_VERSION_24_BRAIN, I.PRIVATE_TEST_VERSION_24_DIAGNOSTICS) else set()
     require(set(candidate["evidenceFiles"])==legal_paths|{"fdd-inventory.json","metadata-ordinary.json","metadata-dev.json","smoke.json"}|feedback_proof, "Unexpected evidence (no reports/logs/profile data)")
     smoke=read_json(evidence/"smoke.json")
     flags={"ordinaryHiddenUiPassed","devHiddenUiPassed","desktopRuntimeVerified","devSyntheticReportPassed","ordinaryDevReportRefused"}

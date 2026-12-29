@@ -145,3 +145,38 @@ Interpretation:
 Tests construct synthetic object graphs and deliberately untrusted free text.
 They do not run a real analysis, measure, lab, Windows application, or native
 capture.
+
+
+- Optional `brainObservation.securityEvidence` requires both Monitoring and explicit
+  SecurityEvidence section selection, MonitoringCompleted, and exact accepted
+  completed-window report with observation/acceptance timestamps not later than
+  snapshot creation. DEV's local report window starts with this choice disabled;
+  selecting it affects future snapshots in the current process only, not collection
+  or already-written files. No field exists when excluded. Fixed aggregate status,
+  nullable active-type count and retained 24h event counts are not a threat name,
+  threat ID, process name, raw log, scan, proof of removal, or idle-load diagnosis.
+  `scanStarted`, `remediationEstablished`, and `causeEstablished` are always false.
+
+The separate **idle/hardware evidence** selection (bit 32768) is off by default
+and intentionally excluded from the legacy broad `all` selection. The DEV
+preview checkbox affects future snapshots in the current process only; selecting
+it does not run a probe or rewrite an earlier file. Combined with `Monitoring`,
+the optional `brainObservation.idleHardwareEvidence` projects the exact accepted
+historical Brain report: at most 60 relative minute buckets, input-indication
+counts, idle-covered aggregates and bounded anonymous hardware snapshot facts.
+The hardware follow-up is separate from system polling, and its actual accepted
+completion must precede export. No input event timestamp, keys, mouse coordinates,
+device identity/model/serial, process name, PID, path or signer is included. This
+selection does not imply continuous load, user presence, cause, or action
+authorization. The report remains a local bounded diagnostic, not anonymization.
+
+The existing `Monitoring` plus `WorkloadResources` selection may also include
+`brainObservation.idleProcesses` from a separately accepted, exactly matching
+post-window process follow-up. It contains only the bounded initial-cohort
+coverage, historical read/acceptance times, anonymous per-follow-up ordinal and
+positive metric rank, paired duration, CPU share, last private resident/commit
+bytes and read/write transfer bytes. Null and measured zero remain distinct.
+There is no executable name, role hint, path category, PID, signer, raw identity,
+physical disk/network attribution, human-presence or causal claim. This projection
+does not start any collection, and the historical acceptance time must precede
+export.

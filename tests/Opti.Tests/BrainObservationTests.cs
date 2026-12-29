@@ -1014,6 +1014,9 @@ public sealed class BrainObservationTests
                 Assert.Contains("пяти минут", copy);
                 Assert.Contains("максимум до 60", copy);
                 Assert.Contains("отдельного подтверждения", copy);
+                Assert.Contains("Без записи кадров игры", copy);
+                Assert.InRange(copy.Split('\n').Length, 4, 6);
+                Assert.All(copy.Split('\n'), line => Assert.StartsWith("• ", line));
                 Assert.Contains("удалённое соединение, звук и запись не будут приостановлены", copy);
                 return Task.FromResult(agrees);
             };
@@ -1117,6 +1120,359 @@ public sealed class BrainObservationTests
             Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static SecurityEvidenceReceipt SecurityAt(DateTimeOffset through, int active = 2)
+        => new(through, new(SecurityEvidenceCoverage.Complete, SecurityCenterAntivirusHealth.Good),
+            new(SecurityEvidenceCoverage.Complete, true, true, active),
+            new(SecurityEvidenceCoverage.CompleteRetained, 3, 1, 0));
+
+    private sealed class ControlledSecurity(Clock clock) : ISecurityEvidenceService
+    {
+        public int Calls;
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<SecurityEvidenceReceipt> ReadAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref Calls);
+            Started.TrySetResult(cancellationToken);
+            // Intentionally ignores cancellation to test the route's bounded wait and stale publication guards.
+            await Release.Task;
+            return SecurityAt(clock.GetUtcNow());
+        }
+    }
+
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("stop")]
+    [InlineData("owner")]
+    [InlineData("source")]
+    [InlineData("later-owner")]
+    [InlineData("later-stop")]
+    [InlineData("monitor-source")]
+    [InlineData("later-null-owner")]
+    [InlineData("clock")]
+    public async Task CompletedBrainSecurityPublicationRequiresExactUncancelledOwnerAndSource(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-brain-security-").FullName;
+        var clock = new Clock(DateTimeOffset.UtcNow);
+        var monitor = new LegacyService(clock, false);
+        var security = new ControlledSecurity(clock);
+        var host = new ViewModelTests.FakeServices(dir, "desktop-rtx", _ => 16)
+        { SystemMonitoring = monitor, MonitoringClock = clock, ReliabilityEvidence = new CompleteEvents(), SecurityEvidence = security };
+        var analysisStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var analysisRelease = new TaskCompletionSource<AnalysisResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (scenario is "later-owner" or "later-stop" or "later-null-owner")
+            host.MonitoringAnalysisFixture = _ => { analysisStarted.TrySetResult(); return analysisRelease.Task; };
+        var main = new MainViewModel(host);
+        if (scenario == "later-null-owner") main.Session = new TuneSession { Profile = host.Profile };
+        Task work = main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+        try
+        {
+            var token = await security.Started.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(1, monitor.Calls);
+            Assert.Equal(1, security.Calls);
+            Assert.Equal(1, main.QuickMonitor.BrainObservation?.CompletedWindows);
+            if (scenario == "stop") main.QuickMonitor.StopCommand.Execute(null);
+            if (scenario == "owner") main.Session = new TuneSession();
+            if (scenario == "source") host.SecurityEvidence = new ControlledSecurity(clock);
+            if (scenario == "monitor-source") host.SystemMonitoring = new LegacyService(clock);
+            if (scenario == "clock") host.MonitoringClock = new Clock(clock.GetUtcNow());
+            security.Release.TrySetResult();
+            if (scenario is "later-owner" or "later-stop" or "later-null-owner")
+            {
+                await analysisStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                if (scenario == "later-owner") main.Session = new TuneSession();
+                else if (scenario == "later-null-owner") main.Session = null;
+                else main.QuickMonitor.StopCommand.Execute(null);
+                analysisRelease.TrySetResult(null);
+            }
+            await work.WaitAsync(TimeSpan.FromSeconds(4));
+            if (scenario == "stop") Assert.True(token.IsCancellationRequested);
+            Assert.Equal(scenario == "accepted", main.QuickMonitor.BrainResolutionCards.Any(c => c.Title == "Проверить находки Defender"));
+            if (scenario == "accepted")
+            {
+                Assert.Contains("не доказывает её причину", main.QuickMonitor.DetailText);
+                await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+                string html = System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(host.Opened)));
+                Assert.Contains("Локальная сводка безопасности", html);
+                Assert.Contains("не доказывает её причину", html);
+            }
+            else Assert.DoesNotContain("Defender: активных типов угроз", main.QuickMonitor.DetailText ?? "");
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+        }
+        finally
+        {
+            security.Release.TrySetResult();
+            analysisRelease.TrySetResult(null);
+            main.QuickMonitor.Shutdown();
+            await work.WaitAsync(TimeSpan.FromSeconds(5));
+            Directory.Delete(dir,true);
+        }
+    }
+
+    [Fact]
+    public async Task SecurityDevRequiresExplicitAggregateSectionExactReceiptAndAcceptedTime()
+    {
+        var clock = new Clock(DateTimeOffset.UtcNow);
+        var run = await Brain(clock, new BrainObservationBudget(false), (_, _) => Sample(40));
+        var window = Assert.IsType<MonitoringResult>(run.LastWindow);
+        var report = Assert.IsType<BrainMonitoringReport>(BrainMonitoringReport.Capture(run, null, window, null, clock.GetUtcNow()));
+        Assert.Equal(BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds, report.Quality);
+        var accepted = clock.GetUtcNow().AddSeconds(2);
+        report = report.WithSecurityEvidence(SecurityAt(accepted.AddSeconds(-1)), accepted);
+        Assert.NotNull(report.SecurityEvidence);
+        const DevShareSections selected = DevShareSections.Monitoring | DevShareSections.SecurityEvidence;
+        string Build(DevShareSections sections, DevShareStage stage, MonitoringResult observed, DateTimeOffset created)
+            => DevShareReport.Build(null, DevShareBuildIdentity.Unknown, created, sections: sections, stage: stage,
+                monitoring: observed, brain: report).ToJson();
+        var later = accepted.AddMinutes(20);
+        using var present = JsonDocument.Parse(Build(selected, DevShareStage.MonitoringCompleted, window, later));
+        var security = present.RootElement.GetProperty("brainObservation").GetProperty("securityEvidence");
+        Assert.Equal(accepted, security.GetProperty("acceptedUtc").GetDateTimeOffset());
+        Assert.Equal(2, security.GetProperty("defender").GetProperty("activeTypes").GetInt32());
+        Assert.Equal(3, security.GetProperty("retainedEvents24h").GetProperty("detectionRecords").GetInt32());
+        Assert.Equal(0, security.GetProperty("retainedEvents24h").GetProperty("actionFailureRecords").GetInt32());
+        foreach (var claim in new[] { "scanStarted", "remediationEstablished", "causeEstablished" })
+            Assert.False(security.GetProperty(claim).GetBoolean());
+        foreach (var forbidden in new[] { "threatId", "path", "message", "processName", "raw" })
+            Assert.DoesNotContain(forbidden, security.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        foreach (var json in new[]
+        {
+            Build(DevShareSections.Monitoring, DevShareStage.MonitoringCompleted, window, later),
+            Build(DevShareSections.SecurityEvidence, DevShareStage.MonitoringCompleted, window, later),
+            Build(selected, DevShareStage.AnalysisCompleted, window, later),
+            Build(selected, DevShareStage.MonitoringCompleted, window with { }, later),
+            Build(selected, DevShareStage.MonitoringCompleted, window, accepted.AddTicks(-1)),
+        })
+        {
+            using var excluded = JsonDocument.Parse(json);
+            if (excluded.RootElement.TryGetProperty("brainObservation", out var brain))
+                Assert.False(brain.TryGetProperty("securityEvidence", out _));
+        }
+    }
+
+    private sealed class ControlledHardware(Clock clock) : IHardwareBehaviorSnapshotService
+    {
+        public int Calls;
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<Opti.Core.Profile.HardwareBehaviorSnapshot> ReadAsync(CancellationToken token = default)
+        {
+            Interlocked.Increment(ref Calls);
+            var begin = clock.GetUtcNow();
+            Started.TrySetResult(token);
+            await Release.Task; // deliberate late-return test source
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            return new(begin,clock.GetUtcNow(),
+                Opti.Core.Profile.HardwareSnapshotCoverage.Available,[new(1,3200,4500)],
+                Opti.Core.Profile.HardwareSnapshotCoverage.Partial,[new(1,Opti.Core.Profile.DiskMediaType.Ssd,
+                    Opti.Core.Profile.HardwareDiskBus.Nvme,Opti.Core.Profile.HardwareDiskHealth.Warning,[Opti.Core.Profile.HardwareDiskOperation.Ok],
+                    Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,null,null)],
+                Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,
+                Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null);
+        }
+    }
+
+    private sealed class ControlledIdleProcess(Clock clock) : IIdleProcessObservationService
+    {
+        public int Calls;
+        public (int Build,int Revision)? Os;
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task WaitUntilIdleAsync(CancellationToken token) => Task.CompletedTask;
+        public async Task<IdleProcessAttributionEvidence?> ReadAsync(int osBuild,int osRevision,CancellationToken token)
+        {
+            Interlocked.Increment(ref Calls); Os=(osBuild,osRevision);
+            var begin=clock.GetUtcNow(); Started.TrySetResult(token);
+            await Release.Task;
+            clock.Advance(TimeSpan.FromSeconds(2));
+            return new(WorkloadResourceState.Partial,begin,clock.GetUtcNow(),2000,true,false,8,
+                new(1,1,1,1,0,0,0,0,0,Enum.GetValues<WorkloadPairOutcome>()
+                    .Select(x=>new WorkloadResourcePairCount(x,x==WorkloadPairOutcome.Paired?1:0)).ToArray()),
+                [new(1,"private-fixture.exe",IdleProcessRoleHint.Unknown,IdleProcessPathCategory.Unknown,IdleProcessSignerCategory.Unknown,
+                    2000,25,null,null,null,null,1,null,null,null)]);
+        }
+    }
+
+    private static ViewModelTests.FakeServices HardwareIdleHost(string dir,Clock clock,IMonitoringService monitor)
+    {
+        var host = WorkloadHost(dir,clock,monitor,null!);
+        host.WorkloadResourceObservation = null; // independent process cohort not requested by fixture
+        return host;
+    }
+
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("stop")]
+    [InlineData("owner")]
+    [InlineData("source")]
+    [InlineData("monitor-source")]
+    public async Task ManuallyConsentedHardwareFollowupReadsOnceAfterCompletedWindowAndDropsLateContext(string scenario)
+    {
+        var dir=Directory.CreateTempSubdirectory("opti-hardware-route-").FullName;
+        var clock=new Clock(DateTimeOffset.UtcNow);
+        var monitor=new LegacyService(clock);
+        var hardware=new ControlledHardware(clock);
+        var host=HardwareIdleHost(dir,clock,monitor);host.HardwareBehaviorSnapshot=hardware;
+        int confirmations=0;
+        host.Confirm=(_,copy)=>{confirmations++;Assert.Contains("аппаратные датчики",copy);Assert.Equal(0,hardware.Calls);return Task.FromResult(true);};
+        var main=new MainViewModel(host);
+        Task work=main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+        try
+        {
+            var token=await hardware.Started.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(1,confirmations);Assert.Equal(1,monitor.Calls);Assert.Equal(1,hardware.Calls);
+            Assert.Equal(1,main.QuickMonitor.BrainObservation?.CompletedWindows);
+            Assert.Equal(0,host.MonitoringAnalyses);
+            if(scenario=="stop")main.QuickMonitor.StopCommand.Execute(null);
+            if(scenario=="owner")main.Session=new TuneSession();
+            if(scenario=="source")host.HardwareBehaviorSnapshot=new ControlledHardware(clock);
+            if(scenario=="monitor-source")host.SystemMonitoring=new LegacyService(clock);
+            hardware.Release.TrySetResult();
+            await work.WaitAsync(TimeSpan.FromSeconds(4));
+            if(scenario=="stop")Assert.True(token.IsCancellationRequested);
+            Assert.Equal(scenario=="accepted",main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="Проверить накопитель"));
+            Assert.Equal(scenario=="accepted",(main.QuickMonitor.DetailText??"").Contains("Отдельный аппаратный снимок после системного окна",StringComparison.Ordinal));
+#if DEV
+            var dev=Assert.Single(host.DevMonitoringReceipts);
+            Assert.Equal(scenario=="accepted",dev.Brain?.HardwareBehavior is not null);
+            if(scenario=="accepted")Assert.False(dev.Brain!.HardwareBehavior!.CanAuthorizeAction);
+#endif
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally {hardware.Release.TrySetResult();main.QuickMonitor.Shutdown();await work.WaitAsync(TimeSpan.FromSeconds(5));Directory.Delete(dir,true);}
+    }
+
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("stop")]
+    [InlineData("owner")]
+    [InlineData("source")]
+    [InlineData("monitor-source")]
+    [InlineData("no-idle")]
+    [InlineData("no-pressure")]
+    [InlineData("no-analysis")]
+    [InlineData("invalid-os")]
+    [InlineData("idle60")]
+    public async Task ManualIdleProcessFollowupNeedsAcceptedFinalIdlePressureAndAnalysisOwner(string scenario)
+    {
+        var dir=Directory.CreateTempSubdirectory("opti-idle-process-route-").FullName;
+        var clock=new Clock(DateTimeOffset.UtcNow);
+        var monitor=new LegacyService(clock,false,_=>
+        {
+            var s=Sample(53,55,scenario=="no-pressure"?5:scenario=="idle60"?60:90);
+            s.InputActivity=scenario=="no-idle"?IdleInputReading.Active:IdleInputReading.Idle;
+            s.PowerSource=PowerSourceReading.Ac;
+            return s;
+        });
+        var process=new ControlledIdleProcess(clock);
+        var host=HardwareIdleHost(dir,clock,monitor);host.IdleProcessObservation=process;
+        if(scenario=="no-analysis")host.MonitoringAnalysisFixture=_=>Task.FromResult<AnalysisResult?>(null);
+        if(scenario=="invalid-os")host.Profile.Os.Ubr=-1;
+        host.Confirm=(_,copy)=>{Assert.Contains("ресурсы фоновых процессов",copy);Assert.Equal(0,process.Calls);return Task.FromResult(true);};
+        bool accepted=scenario is "accepted" or "idle60";
+        bool attempted=accepted||scenario is "stop" or "owner" or "source" or "monitor-source";
+        var main=new MainViewModel(host);
+        Task work=main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+        try
+        {
+            if(attempted)
+            {
+                var token=await process.Started.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                Assert.Equal(1,monitor.Calls);Assert.Equal(1,process.Calls);Assert.Equal((22621,2361),process.Os!.Value);
+                Assert.Equal(1,host.MonitoringAnalyses);Assert.NotNull(main.Session);
+                if(scenario=="stop")main.QuickMonitor.StopCommand.Execute(null);
+                if(scenario=="owner")main.Session=new TuneSession();
+                if(scenario=="source")host.IdleProcessObservation=new ControlledIdleProcess(clock);
+                if(scenario=="monitor-source")host.SystemMonitoring=new LegacyService(clock);
+                if(scenario=="stop")Assert.True(token.IsCancellationRequested);
+            }
+            process.Release.TrySetResult();
+            await work.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(attempted?1:0,process.Calls);
+            Assert.Equal(accepted,main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="Фоновая загрузка процессора" &&
+                c.Observed.Contains("Отдельный замер после системного окна",StringComparison.Ordinal)));
+            Assert.Equal(accepted,(main.QuickMonitor.DetailText??"").Contains("Отдельный замер после системного окна",StringComparison.Ordinal));
+            Assert.DoesNotContain("private-fixture.exe",main.QuickMonitor.DetailText??"");
+            if(accepted)
+            {
+                Assert.Contains(main.QuickMonitor.BrainResolutionCards,c=>c.Observed.Contains("private-fixture.exe",StringComparison.Ordinal));
+                await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+                string html=System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(host.Opened)));
+                Assert.Contains("Отдельные показатели процессов (без имён)",html);
+                Assert.DoesNotContain("private-fixture.exe",html);
+            }
+#if DEV
+            var dev=Assert.Single(host.DevMonitoringReceipts);
+            Assert.Equal(accepted,dev.Brain?.IdleProcesses is not null);
+            if(accepted)Assert.False(dev.Brain!.IdleProcesses!.CanAuthorizeProcessAction);
+#endif
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally {process.Release.TrySetResult();main.QuickMonitor.Shutdown();await work.WaitAsync(TimeSpan.FromSeconds(5));Directory.Delete(dir,true);}
+    }
+
+    [Theory]
+    [InlineData("security","confirm")]
+    [InlineData("hardware","confirm")]
+    [InlineData("process","confirm")]
+    [InlineData("security","mid-window")]
+    [InlineData("hardware","mid-window")]
+    [InlineData("process","mid-window")]
+    public async Task OptionalFollowupCannotInvokeProviderAddedAfterConsentOrReplacedMidWindow(string kind,string timing)
+    {
+        var dir=Directory.CreateTempSubdirectory("opti-consent-source-").FullName;
+        var clock=new Clock(DateTimeOffset.UtcNow);
+        var originalSecurity=new ControlledSecurity(clock);var newSecurity=new ControlledSecurity(clock);
+        var originalHardware=new ControlledHardware(clock);var newHardware=new ControlledHardware(clock);
+        var originalProcess=new ControlledIdleProcess(clock);var newProcess=new ControlledIdleProcess(clock);
+        // All fakes return bounded data immediately if a bug invokes them; the assertion
+        // then detects the unexpected invocation without waiting for a synthetic timeout.
+        originalSecurity.Release.TrySetResult();newSecurity.Release.TrySetResult();
+        originalHardware.Release.TrySetResult();newHardware.Release.TrySetResult();
+        originalProcess.Release.TrySetResult();newProcess.Release.TrySetResult();
+        ViewModelTests.FakeServices? host=null;
+        void SetProvider(bool replacement)
+        {
+            switch(kind)
+            {
+                case "security": host!.SecurityEvidence=replacement?newSecurity:originalSecurity;break;
+                case "hardware": host!.HardwareBehaviorSnapshot=replacement?newHardware:originalHardware;break;
+                case "process": host!.IdleProcessObservation=replacement?newProcess:originalProcess;break;
+                default: throw new InvalidOperationException();
+            }
+        }
+        var monitor=new LegacyService(clock,false,slot=>
+        {
+            if(slot==0&&timing=="mid-window")SetProvider(true);
+            var s=Sample(53,55,90);s.InputActivity=IdleInputReading.Idle;s.PowerSource=PowerSourceReading.Ac;return s;
+        });
+        host=HardwareIdleHost(dir,clock,monitor);
+        if(timing=="mid-window")SetProvider(false);
+        string disclosure=kind switch{"security"=>"сводка защиты","hardware"=>"аппаратные датчики",_=>"ресурсы фоновых процессов"};
+        int consent=0;string? actualDisclosure=null;
+        host.Confirm=(_,copy)=>
+        {
+            consent++;actualDisclosure=copy;
+            if(timing=="confirm")SetProvider(true);
+            return Task.FromResult(true);
+        };
+        var main=new MainViewModel(host);
+        Task work=main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+        try
+        {
+            await work.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(1,consent);Assert.NotNull(actualDisclosure);
+            if(timing=="mid-window"){Assert.Contains(disclosure,actualDisclosure);Assert.Equal(1,monitor.Calls);}
+            else {Assert.DoesNotContain(disclosure,actualDisclosure);Assert.InRange(monitor.Calls,0,1);} // reject context or continue without new provider
+            Assert.Equal(0,originalSecurity.Calls+newSecurity.Calls);
+            Assert.Equal(0,originalHardware.Calls+newHardware.Calls);
+            Assert.Equal(0,originalProcess.Calls+newProcess.Calls);
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally {main.QuickMonitor.Shutdown();await work.WaitAsync(TimeSpan.FromSeconds(5));Directory.Delete(dir,true);}
     }
 
 }

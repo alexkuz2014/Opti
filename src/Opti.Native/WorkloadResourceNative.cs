@@ -17,8 +17,12 @@ public static class WorkloadResourceNative
             return Task.FromResult(WorkloadResourceEvidence.Empty(WorkloadResourceState.Cancelled));
         if (!OperatingSystem.IsWindows())
             return Task.FromResult(WorkloadResourceEvidence.Empty(WorkloadResourceState.Unavailable));
+        var shared = ProcessResourceObservationLease.Shared.TryAcquire();
+        if (shared is null) return Task.FromResult(WorkloadResourceEvidence.Empty(WorkloadResourceState.Busy));
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
-            return Task.FromResult(WorkloadResourceEvidence.Empty(WorkloadResourceState.Busy));
+        { shared.Dispose(); return Task.FromResult(WorkloadResourceEvidence.Empty(WorkloadResourceState.Busy)); }
+        try
+        {
         return Task.Run(async () =>
         {
             try
@@ -29,8 +33,10 @@ public static class WorkloadResourceNative
             }
             catch (Exception ex) when (WorkloadResourceCollector.SourceError(ex))
             { return WorkloadResourceEvidence.Empty(WorkloadResourceState.Unavailable); }
-            finally { Volatile.Write(ref _busy, 0); }
+            finally { Volatile.Write(ref _busy, 0); shared.Dispose(); }
         });
+        }
+        catch { Volatile.Write(ref _busy, 0); shared.Dispose(); throw; }
     }
 }
 

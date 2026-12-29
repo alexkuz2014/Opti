@@ -138,7 +138,10 @@ public static class AdaptiveCandidatePolicy
             input.CurrentProfile is not { } profile || !ReferenceEquals(analysis.Profile, profile))
             return Empty(AdaptiveConfigurationState.NoQualifiedMismatch);
         if (profile.Os?.PendingReboot == true) return Empty(AdaptiveConfigurationState.RestartPending);
-        if (profile.Thermals?.ThrottleObserved == true) return Empty(AdaptiveConfigurationState.ThermalReviewRequired);
+        // An old unverified flag may conservatively postpone actions, but is not reported
+        // as a component-level measurement. A high ACPI-zone snapshot also merits review.
+        if (profile.Thermals?.ThrottleObserved == true || profile.Thermals?.ReportedAcpiZoneC() >= ThermalInfo.AcpiReviewC)
+            return Empty(AdaptiveConfigurationState.ThermalReviewRequired);
 
         var candidates = new List<AdaptiveCandidate>(MaximumConfigurationCandidates);
         var withheld = new List<AdaptiveWithheldConfiguration>();

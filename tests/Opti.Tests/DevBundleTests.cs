@@ -224,7 +224,7 @@ public sealed class DevProbePlanTests
         "powercfg-list", "powercfg-processor", "bcdedit", "netsh-wlan", "ipconfig", "netsh-tcp-global",
         "fsutil-trim", "registry-tuning", "netadapter", "netadapter-advanced", "netadapter-power",
         "hotfix", "video", "processes", "services", "defender", "startup-commands", "physical-disk",
-        "nvidia-smi", "systeminfo",
+        "systeminfo",
     ];
 
     [Fact]
@@ -232,6 +232,16 @@ public sealed class DevProbePlanTests
     {
         var plan = DevBundle.BuildProbePlan("192.0.2.1").ToArray();
         Assert.Equal(LocalProbes, plan.Select(p => p.Name));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NoLegacyNvidiaHelperEvenWithActiveNetworkOptIn(bool allow)
+    {
+        var plan = DevBundle.BuildProbePlan("192.0.2.1", allowActiveNetwork: allow).ToArray();
+        Assert.DoesNotContain(plan, p => p.Name.Contains("nvidia-smi", StringComparison.OrdinalIgnoreCase)
+            || p.Command.Contains("nvidia-smi", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

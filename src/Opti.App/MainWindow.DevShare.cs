@@ -98,6 +98,35 @@ internal sealed class DevSharePreviewWindow : Window
             body.Children.Add(Text(session.SavedNamesText, "Secondary"));
         body.Children.Add(Text("Передавайте только проверенные снимки. Другие файлы в папке Opti не проверял.", "Secondary"));
 
+        if (session is not null)
+        {
+            var security = new CheckBox
+            {
+                Content = "Добавлять сводку безопасности в следующие снимки DEV",
+                IsChecked = session.IncludeSecurityEvidence,
+                Margin = new Thickness(0, 4, 0, 4),
+            };
+            security.SetResourceReference(FocusVisualStyleProperty, "FocusRing");
+            AutomationProperties.SetAutomationId(security, "DevShareSecurityEvidence");
+            AutomationProperties.SetHelpText(security, "Только агрегаты обнаружений и статусы защиты. Без имён угроз, файлов или сканирования. Ранее сохранённые снимки не меняются.");
+            security.Checked += (_, _) => session.IncludeSecurityEvidence = true;
+            security.Unchecked += (_, _) => session.IncludeSecurityEvidence = false;
+            body.Children.Add(security);
+            var idleHardware = new CheckBox
+            {
+                Content = "Добавлять сведения о простое и аппаратном снимке в следующие снимки DEV",
+                IsChecked = session.IncludeIdleHardwareEvidence,
+                Margin = new Thickness(0, 4, 0, 4),
+            };
+            idleHardware.SetResourceReference(FocusVisualStyleProperty, "FocusRing");
+            AutomationProperties.SetAutomationId(idleHardware, "DevShareIdleHardwareEvidence");
+            AutomationProperties.SetHelpText(idleHardware, "Относительные минуты и агрегаты без точного времени ввода, имён или путей. Сбор не запускается. Прежние снимки не меняются.");
+            idleHardware.Checked += (_, _) => session.IncludeIdleHardwareEvidence = true;
+            idleHardware.Unchecked += (_, _) => session.IncludeIdleHardwareEvidence = false;
+            body.Children.Add(idleHardware);
+            body.Children.Add(Text("Выбор действует в этом запуске Opti; предыдущие файлы не меняются.", "Secondary"));
+        }
+
         if (session?.PreviewText is { } preview)
         {
             var text = new TextBox

@@ -181,7 +181,8 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         StartBrainCommand.NotifyCanExecuteChanged();
     }
 
-    private async Task RunAsync(MonitoringDuration duration, BrainObservationBudget? brain = null, IWorkloadResourceObservationService? workload = null, IGpuResourceObservationService? gpu = null)
+    private async Task RunAsync(MonitoringDuration duration, BrainObservationBudget? brain = null, IWorkloadResourceObservationService? workload = null, IGpuResourceObservationService? gpu = null,
+        ISecurityEvidenceService? consentSecurity = null, IHardwareBehaviorSnapshotService? consentHardware = null, IIdleProcessObservationService? consentIdle = null)
     {
         if (!CanStart || _active is not null || main.Services.SystemMonitoring is not { } service) return;
         if (!main.CanBeginMonitoring())
@@ -333,6 +334,39 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 main.Services.MonitoringClock.GetUtcNow(), includePressureResources: !discardPressure,
                 includeOwnProcessOverhead: OwnProcessScopeCurrent(), includeGameEligibility: OwnProcessScopeCurrent() && !stopped);
             if (discardPressure) _brainObservation = _brainObservation!.DiscardPressureCapture();
+            ISecurityEvidenceService? acceptedSecuritySource = null;
+            IHardwareBehaviorSnapshotService? acceptedHardwareSource = null;
+            IIdleProcessObservationService? acceptedIdleProcessSource = null;
+            if (_brainMode && !stopped && ReferenceEquals(main.Session, originalSession) && ReferenceEquals(main.Services.SystemMonitoring, service) && _lastBrainReport is { Quality: BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds } acceptedSecurityReport &&
+                consentSecurity is { } securitySource && ReferenceEquals(main.Services.SecurityEvidence, securitySource) && OwnProcessScopeCurrent())
+            {
+                StatusText = "Читаю сводку безопасности Windows…";
+                var security = await ReadSecurityForWindowAsync(securitySource, result, cts.Token);
+                if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                stopped = cts.IsCancellationRequested;
+                if (!stopped && ReferenceEquals(main.Session, originalSession) && ReferenceEquals(main.Services.SystemMonitoring, service) && ReferenceEquals(main.Services.SecurityEvidence, securitySource) &&
+                    ReferenceEquals(_lastBrainReport, acceptedSecurityReport) && security is { } read)
+                {
+                    _lastBrainReport = acceptedSecurityReport.WithSecurityEvidence(read.Receipt, read.AcceptedUtc);
+                    if (_lastBrainReport.SecurityEvidence is not null) acceptedSecuritySource = securitySource;
+                }
+            }
+
+            if (_brainMode && !stopped && ReferenceEquals(main.Session, originalSession) && ReferenceEquals(main.Services.SystemMonitoring, service) &&
+                _lastBrainReport is { Quality: BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds } acceptedHardwareReport &&
+                consentHardware is { } hardwareSource && ReferenceEquals(main.Services.HardwareBehaviorSnapshot, hardwareSource) && OwnProcessScopeCurrent())
+            {
+                StatusText = "Читаю доступные аппаратные показания…";
+                var receipt = await ReadHardwareBehaviorAsync(hardwareSource, result, cts.Token);
+                if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                stopped = cts.IsCancellationRequested;
+                if (!stopped && ReferenceEquals(main.Session, originalSession) && ReferenceEquals(main.Services.SystemMonitoring, service) &&
+                    ReferenceEquals(main.Services.HardwareBehaviorSnapshot, hardwareSource) && ReferenceEquals(_lastBrainReport, acceptedHardwareReport) && receipt is { } read)
+                {
+                    _lastBrainReport = acceptedHardwareReport.WithHardwareBehavior(read);
+                    if (_lastBrainReport.HardwareBehavior is not null) acceptedHardwareSource = hardwareSource;
+                }
+            }
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
             if (!stopped && brainAllowsReview && main.CanPrepareMonitoringPlan(originalSession))
             {
@@ -398,6 +432,31 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 else if (receipt is not null && _lastBrainReport is { } acceptedReport)
                     _lastBrainReport = acceptedReport.WithGpuResources(receipt);
             }
+            // A separately timed held-process follow-up only for a recent accepted idle-pressure window;
+            // not a re-attribution of the earlier system polls or a process intervention.
+            var finalIdle = IdleHardwareTrendEvidence.Assess(result, main.Services.MonitoringClock.GetUtcNow());
+            if (_brainMode && !stopped && !_lastDecision.StabilityStop && acceptedAnalysis?.Profile.Os is { Build: >0 and <=100000, Ubr: >=0 and <=1000000 } os &&
+                ReferenceEquals(main.Session, _planSession) && _planSession is not null && ReferenceEquals(main.Services.SystemMonitoring, service) &&
+                _lastBrainReport is { Quality: BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds } acceptedIdleReport &&
+                consentIdle is { } idleSource && ReferenceEquals(main.Services.IdleProcessObservation, idleSource) && OwnProcessScopeCurrent() &&
+                ReferenceEquals(_planSession.Profile, acceptedAnalysis.Profile) &&
+                (finalIdle.HasSustainedIdleHighCpu || finalIdle.HasSustainedIdleDiskPressure || finalIdle.HasSustainedIdleCommitPressure) &&
+                BrainIdleProcessResolution.NeedsFollowup(result,reliability,main.Services.MonitoringClock.GetUtcNow()))
+            {
+                var idleOwner = _planSession;
+                StatusText = "Измеряю ресурсы фоновых процессов…";
+                var receipt = await ReadIdleProcessesAsync(idleSource, result, reliability, os.Build, os.Ubr, cts.Token);
+                if (_shutdown || !ReferenceEquals(_active, cts)) return;
+                stopped = cts.IsCancellationRequested;
+                if (!stopped && OwnProcessScopeCurrent() && ReferenceEquals(main.Session, idleOwner) && ReferenceEquals(_planSession, idleOwner) &&
+                    ReferenceEquals(idleOwner.Profile, acceptedAnalysis.Profile) &&
+                    ReferenceEquals(main.Services.SystemMonitoring, service) && ReferenceEquals(main.Services.IdleProcessObservation, idleSource) &&
+                    ReferenceEquals(_lastBrainReport, acceptedIdleReport) && receipt is { } read)
+                {
+                    _lastBrainReport = acceptedIdleReport.WithIdleProcesses(read);
+                    if (_lastBrainReport.IdleProcesses is not null) acceptedIdleProcessSource = idleSource;
+                }
+            }
             // Keep a partial receipt after ordinary Stop when this is still the exact owner.
             // A stale task/provider/session cannot contribute its own-process figures to the accepted report.
             if (!OwnProcessScopeCurrent() ||
@@ -413,6 +472,15 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 _brainHardwareReview?.NextStep is not (BrainHardwareNextStep.CompareWithKnownPowerSource or
                     BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.ReviewStability or
                     BrainHardwareNextStep.ReviewCooling or BrainHardwareNextStep.CompleteRetainedStabilitySources));
+            bool followupOwnerCurrent = acceptedAnalysis is not null && _planSession is not null
+                ? ReferenceEquals(main.Session, _planSession) : ReferenceEquals(main.Session, originalSession);
+            bool followupCurrent = !stopped && !cts.IsCancellationRequested && followupOwnerCurrent && OwnProcessScopeCurrent() && ReferenceEquals(main.Services.SystemMonitoring, service);
+            if (acceptedSecuritySource is not null && (!followupCurrent || !ReferenceEquals(main.Services.SecurityEvidence, acceptedSecuritySource)))
+                _lastBrainReport = _lastBrainReport?.DiscardSecurityEvidence();
+            if (acceptedHardwareSource is not null && (!followupCurrent || !ReferenceEquals(main.Services.HardwareBehaviorSnapshot, acceptedHardwareSource)))
+                _lastBrainReport = _lastBrainReport?.DiscardHardwareBehavior();
+            if (acceptedIdleProcessSource is not null && (!followupCurrent || !ReferenceEquals(main.Services.IdleProcessObservation, acceptedIdleProcessSource)))
+                _lastBrainReport = _lastBrainReport?.DiscardIdleProcesses();
             var (summary, details) = MonitoringPresentation.Build(result, reliability, _lastDecision,
                 main.Services.MonitoringClock.GetUtcNow(), allowPowerAdvice);
             DetailText = details;

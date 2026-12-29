@@ -46,6 +46,10 @@ internal sealed class DevShareSession
     public string? PreviewText { get; private set; }
     public DevShareReportSaveResult? LastSaveResult { get; private set; }
     public bool Saved { get; private set; }
+    // Explicit, per-process choice for future snapshots only. No collection or rewrite.
+    public bool IncludeSecurityEvidence { get; set; }
+    public bool IncludeIdleHardwareEvidence { get; set; }
+
     public string SavedNamesText => _lastSavedName is null
         ? "В этом запуске ещё нет подтверждённых сохранённых снимков."
         : $"Последний подтверждённый файл этого запуска: {_lastSavedName}. Имен снимков: {_savedNames.Count}.";
@@ -145,7 +149,10 @@ internal sealed class DevShareSession
         try
         {
             var report = DevShareReport.Build(includeContext ? _analysis : null, _build, DateTimeOffset.UtcNow,
-                includeContext ? _collectedAt : null, stage: stage, measurements: includeContext ? _measurements : null,
+                includeContext ? _collectedAt : null,
+                sections: (IncludeSecurityEvidence ? DevShareSections.All : DevShareSections.All & ~DevShareSections.SecurityEvidence)
+                    | (IncludeIdleHardwareEvidence ? DevShareSections.IdleHardwareEvidence : DevShareSections.None),
+                stage: stage, measurements: includeContext ? _measurements : null,
                 applyReport: includeContext ? _apply : null, rollbackReport: includeContext ? _rollback : null,
                 demo: includeContext ? _demo : null, observation: includeContext ? _observation : null,
                 monitoring: monitoring, reliability: reliability, adaptive: adaptive, brain: brain, uiIssues: _uiIssues.Snapshot(), resumeTasks: resumeTasks);

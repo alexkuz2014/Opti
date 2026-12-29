@@ -81,9 +81,11 @@ public class ReportTests
     public void Report_WorksWithAnalysisOnly()
     {
         var profile = TestProfiles.Load("weak-pc");
+        profile.Thermals = new Opti.Core.Profile.ThermalInfo { WarmestAcpiZoneC=97, Source=Opti.Core.Profile.ThermalInfo.AcpiSource };
         var s = new TuneSession { Profile = profile, Findings = TestProfiles.Findings(profile) };
         var html = HtmlReport.Build(new ReportData { Session = s });
-        Assert.Contains("Нагрев ограничивает частоту", html);
+        Assert.Contains("Зона ACPI показала высокую температуру", html);
+        Assert.DoesNotContain("Нагрев ограничивает частоту", html);
         Assert.DoesNotContain("<polyline", html);
     }
 

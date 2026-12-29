@@ -42,6 +42,25 @@ public sealed class BatteryCapacityIdentityTests
         Assert.Contains(findings, f => f.Id == "POWER_ON_BATTERY");
     }
 
+    [Theory]
+    [InlineData(true,0,80,true,80)]
+    [InlineData(true,8,0,true,0)]
+    [InlineData(true,128,80,false,null)]
+    [InlineData(true,255,80,null,null)]
+    [InlineData(true,16,80,null,null)]
+    [InlineData(true,0,255,true,null)]
+    [InlineData(false,0,80,null,null)]
+    public void CurrentBatteryChargeRequiresSameReadConfirmedBatteryFlag(bool ok,int flag,int rawPercent,bool? expectedPresent,int? expectedCharge)
+    {
+        var power=new PowerInfo{BatteryPercent=99,BatteryPresentReported=true,BatteryHealthPercent=44};
+        var native=PowerNative.ReadStatus(()=> (ok,(byte)1,(byte)flag,(byte)rawPercent),out bool absent,out bool present);
+#pragma warning disable CA1416 // Pure projection, no Windows API.
+        PowerCollector.ApplyReportedPowerStatus(power,native.OnAc,native.Percent,absent,present);
+#pragma warning restore CA1416
+        Assert.Equal(expectedPresent,power.BatteryPresentReported);Assert.Equal(expectedCharge,power.BatteryPercent);
+        Assert.Equal(ok?(bool?)true:null,power.OnAcPower);Assert.Equal(44,power.BatteryHealthPercent);
+    }
+
     [Fact]
     public void SameActiveInstanceAndTag_UsesAbsoluteCapacity_NotCurrentCharge()
     {

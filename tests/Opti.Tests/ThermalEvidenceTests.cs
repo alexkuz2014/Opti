@@ -19,7 +19,7 @@ public sealed class ThermalEvidenceTests
         p.Thermals = new ThermalInfo
         {
             Source = "ACPI thermal zone (приблизительно), nvidia-smi",
-            CpuTempC = ThermalThrottleDetector.CpuHotC, GpuTempC = 66, ThrottleObserved = observed,
+            CpuTempC = ThermalInfo.AcpiReviewC, GpuTempC = 66, ThrottleObserved = observed,
         };
         p.Cpu.PerformancePercent = 32;
         var findings = TestProfiles.Findings(p);
@@ -40,24 +40,54 @@ public sealed class ThermalEvidenceTests
     [InlineData("Not Active, Not Active", false)]
     [InlineData("Not Active, Active", true)]
     [InlineData("Active, Not Active", true)]
-    public void SameGpuTemperature_OnlyExplicitThermalEventConfirmsThrottling(string flags, bool observed)
+    public void LegacyFirstGpuTemperatureAndFlagHaveNoMatchingAdapterIdentity(string flags, bool observed)
     {
+        Assert.Equal(observed,ToolParsers.ParseNvidiaThrottleActive(flags));
         var p = new SystemProfile
         {
-            Thermals =
-            {
-                GpuTempC = ThermalThrottleDetector.GpuHotC, Source = "nvidia-smi",
-                ThrottleObserved = ToolParsers.ParseNvidiaThrottleActive(flags) ? true : null,
-            },
+            Thermals = { GpuTempC = 99, Source = "nvidia-smi", ThrottleObserved = observed },
         };
-        var f = Assert.Single(TestProfiles.Findings(p), f => f.Id.StartsWith("THERMAL_"));
-        Assert.Equal(observed ? "THERMAL_THROTTLE" : "THERMAL_HIGH_READING", f.Id);
-        Assert.Equal(observed ? Severity.Critical : Severity.Advice, f.Severity);
-        Assert.Equal(observed, f.IsHardwareLimitation);
-        Assert.Contains(f.Evidence, e => e.Contains("GPU") && e.Contains("87"));
-        if (observed) Assert.Contains(f.Evidence, e => e.Contains("nvidia-smi"));
-        Assert.DoesNotContain(f.ManualSteps, s => s.Contains("ноутбук", StringComparison.OrdinalIgnoreCase));
-        Assert.Empty(f.FixIds);
+        Assert.DoesNotContain(TestProfiles.Findings(p), f => f.Id.StartsWith("THERMAL_"));
+    }
+
+    [Fact]
+    public void AcpiConversionPreservesDistinctZoneAndUnknownComponentReadings()
+    {
+        var t = ThermalInfo.FromAcpiDeciKelvin([null,0,2900,3682,10000]);
+        Assert.Equal(95.05,t.WarmestAcpiZoneC!.Value,precision:2);
+        Assert.Equal(t.WarmestAcpiZoneC,t.ReportedAcpiZoneC());
+        Assert.Null(t.CpuTempC);Assert.Null(t.GpuTempC);Assert.Null(t.ThrottleObserved);
+        var p = new SystemProfile { Thermals = t };
+        var f = Assert.Single(TestProfiles.Findings(p), f => f.Id == "THERMAL_HIGH_READING");
+        Assert.Equal(Severity.Advice,f.Severity);Assert.False(f.IsHardwareLimitation);
+        Assert.Null(ThermalInfo.FromAcpiDeciKelvin(Enumerable.Repeat<long?>(3682,65)).ReportedAcpiZoneC());
+        Assert.Null(ThermalInfo.FromAcpiDeciKelvin([null,0,10000]).ReportedAcpiZoneC());
+    }
+
+    [Fact]
+    public void LegacyZoneMigrationRequiresExactSourceAndRejectsConflictingNewValue()
+    {
+        var t = new ThermalInfo { Source = "ACPI thermal zone (приблизительно), nvidia-smi", CpuTempC = 97 };
+        Assert.Equal(97,t.ReportedAcpiZoneC());
+        t.WarmestAcpiZoneC = 80;Assert.Null(t.ReportedAcpiZoneC());
+        t.WarmestAcpiZoneC = double.NaN;Assert.Null(t.ReportedAcpiZoneC());
+        t.WarmestAcpiZoneC = null;t.Source = "unverified ACPI thermal zone";Assert.Null(t.ReportedAcpiZoneC());
+    }
+
+    [Fact]
+    public void LiveThermalCollectorCannotLaunchLegacyVendorHelperOrTreatZoneAsCpu()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,"Directory.Build.props"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src/Opti.Analysis/Collectors/SystemCollectors.cs"));
+        var collector=source.Split("public sealed class ThermalCollector",StringSplitOptions.None)[1]
+            .Split("public sealed partial class PowerCollector",StringSplitOptions.None)[0];
+        Assert.Contains("MSAcpi_ThermalZoneTemperature",collector);
+        Assert.Contains("FromAcpiDeciKelvin",collector);
+        Assert.DoesNotContain("ProcessRunner",collector);
+        Assert.DoesNotContain("CpuTempC =",collector);
+        Assert.DoesNotContain("GpuTempC =",collector);
     }
 
     [Theory]
@@ -73,15 +103,9 @@ public sealed class ThermalEvidenceTests
     }
 
     [Fact]
-    public void ExplicitEventWithoutReliableTemperature_StaysActionableWithoutGuessingTheComponent()
+    public void LegacyFlagWithoutVerifiedComponentIsNotThermalEventProof()
     {
         var p = new SystemProfile { Thermals = { ThrottleObserved = true, CpuTempC = double.NaN, GpuTempC = -1 } };
-        var f = Assert.Single(TestProfiles.Findings(p), f => f.Id == "THERMAL_THROTTLE");
-        Assert.Equal(Severity.Critical, f.Severity);
-        var evidence = Assert.Single(f.Evidence);
-        Assert.DoesNotContain("CPU", evidence);
-        Assert.DoesNotContain("GPU", evidence);
-        Assert.DoesNotContain("°C", evidence);
-        Assert.NotEmpty(f.ManualSteps);
+        Assert.DoesNotContain(TestProfiles.Findings(p), f => f.Id.StartsWith("THERMAL_"));
     }
 }

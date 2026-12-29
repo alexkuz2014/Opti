@@ -64,6 +64,9 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; } = new Opti.Analysis.Collectors.WmiStutterSampler();
     public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; } = new Opti.Workflow.Monitoring.WindowsMonitoringService();
     public Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence { get; } = new Opti.Workflow.Monitoring.WindowsReliabilityEvidence();
+    public Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence { get; } = new Opti.Workflow.Monitoring.WindowsSecurityEvidence();
+    public Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot { get; } = new Opti.Workflow.Monitoring.HardwareBehaviorSnapshotService();
+    public Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation { get; } = new Opti.Workflow.Monitoring.WindowsIdleProcessObservationService();
     public Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation { get; } = new Opti.Workflow.Monitoring.WindowsWorkloadResourceObservationService();
     public Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation { get; } = new Opti.Workflow.Monitoring.WindowsGpuResourceObservationService();
     public Opti.Core.Stutter.IStallProbe? StallProbe { get; } = new Opti.Measure.Capture.SpinStallProbe();

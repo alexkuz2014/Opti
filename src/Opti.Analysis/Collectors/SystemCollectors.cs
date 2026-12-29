@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Management;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -188,32 +189,26 @@ public sealed class ThermalCollector : ICollector
 
     public void Collect(SystemProfile p)
     {
-        var sources = new List<string>();
+        // A thermal zone can contain several devices. Never label it as CPU package.
+        // https://learn.microsoft.com/windows-hardware/drivers/bringup/acpi-defined-devices
+        // This collector reads only fixed Windows WMI metadata; no PATH executable,
+        // first-GPU guess, vendor download, fan/power/throttle inference or writes.
+        p.Thermals = new ThermalInfo();
         try
         {
-            var zones = Wmi.Query("SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature", @"root\WMI");
-            var temps = zones.Select(z => z.Long("CurrentTemperature")).Where(t => t > 0).Select(t => t!.Value / 10.0 - 273.15)
-                             .Where(c => c is > 10 and < 120).ToList();
-            if (temps.Count > 0) { p.Thermals.CpuTempC = temps.Max(); sources.Add("ACPI thermal zone (приблизительно)"); }
-        }
-        catch { /* часто недоступно */ }
-
-        if (p.Gpus.Any(g => g.Vendor == GpuVendor.Nvidia))
-        {
-            try
+            using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\WMI"),
+                new ObjectQuery("SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"));
+            searcher.Options.Timeout = TimeSpan.FromSeconds(5);
+            using var rows = searcher.Get();
+            var values = new List<long?>();
+            foreach (ManagementBaseObject zone in rows)
             {
-                var r = ProcessRunner.Instance.Run("nvidia-smi", "--query-gpu=temperature.gpu,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown --format=csv,noheader,nounits", TimeSpan.FromSeconds(10));
-                if (r.Ok)
-                {
-                    var parts = r.StdOut.Split('\n')[0].Split(',').Select(s => s.Trim()).ToArray();
-                    if (parts.Length > 0 && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var t)) p.Thermals.GpuTempC = t;
-                    if (parts.Length >= 3 && ToolParsers.ParseNvidiaThrottleActive(string.Join(",", parts.Skip(1)))) p.Thermals.ThrottleObserved = true;
-                    sources.Add("nvidia-smi");
-                }
+                using (zone) values.Add(zone.Long("CurrentTemperature"));
+                if (values.Count > ThermalInfo.MaximumAcpiZoneRows) break;
             }
-            catch { /* nvidia-smi не установлен */ }
+            p.Thermals = ThermalInfo.FromAcpiDeciKelvin(values);
         }
-        p.Thermals.Source = sources.Count > 0 ? string.Join(", ", sources) : null;
+        catch { /* missing/unsupported sensor remains unknown, not zero */ }
     }
 }
 
@@ -225,9 +220,8 @@ public sealed partial class PowerCollector : ICollector
 
     public void Collect(SystemProfile p)
     {
-        var (ac, _, pct) = PowerNative.GetStatus();
-        p.Power.OnAcPower = ac;
-        p.Power.BatteryPercent = p.Device.HasBattery ? pct : null;
+        var (ac, _, pct) = PowerNative.GetStatus(out bool absent, out bool present);
+        ApplyReportedPowerStatus(p.Power, ac, pct, absent, present);
         p.Power.PowerModeOverlay = PowerNative.GetOverlayMode();
         p.Power.ModernStandby = PowerNative.GetCapabilities().ModernStandby;
 
@@ -248,6 +242,13 @@ public sealed partial class PowerCollector : ICollector
         }
         ReadBatteryHealth(p, ProcessRunner.Instance.RunPowerShell);
         p.Power.PowerThrottlingDisabledGlobally = Reg.Int(@"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff") == 1;
+    }
+
+    internal static void ApplyReportedPowerStatus(PowerInfo power,bool? ac,int? percent,bool absent,bool present)
+    {
+        power.OnAcPower=ac;
+        power.BatteryPresentReported=absent==present?null:present;
+        power.BatteryPercent=power.BatteryPresentReported==true&&percent is >=0 and <=100?percent:null;
     }
 
     private sealed record FullCapacity(string? InstanceName, uint? Tag, bool? Active, uint? FullChargedCapacity);
