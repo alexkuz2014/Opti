@@ -94,6 +94,17 @@ public sealed class DefenderEvidenceTests
     }
 
     [Fact]
+    public void CurrentOnlyNeverRequestsDetectionHistoryEvenWithActiveTypes()
+    {
+        bool queried = false;
+        var evidence = DefenderEvidence.Inspect(Through, new Clock(), () => [(true, true)],
+            () => [(1L, true), (1L, true), (2L, false)], () => { queried = true; return []; },
+            includeHistory: false);
+        Assert.Equal(new DefenderEvidence(Through, true, true, 1, null), evidence);
+        Assert.False(queried);
+    }
+
+    [Fact]
     public async Task SingleFlightDoesNotStartAnotherProviderWhenAnEarlierCallBlocks()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

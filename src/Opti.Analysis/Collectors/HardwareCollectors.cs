@@ -217,23 +217,15 @@ public sealed class GpuDisplayCollector : ICollector
         {
             var mode = DisplayNative.GetCurrentMode(d.DeviceName);
             if (mode is null) continue;
-            int maxHz = DisplayNative.GetModes(d.DeviceName)
-                .Where(m => m.Width == mode.Width && m.Height == mode.Height)
-                .Select(m => m.Hz).DefaultIfEmpty(mode.Hz).Max();
+            var modes = DisplayNative.GetModes(d.DeviceName);
+            var display = DisplayRefreshObservation.FromModes(d.DeviceName, mode, modes, DisplayNative.GetCurrentMode(d.DeviceName));
             var t = targets.FirstOrDefault(x => string.Equals(x.GdiDeviceName, d.DeviceName, StringComparison.OrdinalIgnoreCase));
-            p.Displays.Add(new DisplayInfo
-            {
-                DeviceName = d.DeviceName,
-                FriendlyName = t?.FriendlyName,
-                Width = mode.Width,
-                Height = mode.Height,
-                CurrentHz = mode.Hz,
-                MaxHzAtCurrentResolution = maxHz,
-                IsPrimary = d.IsPrimary,
-                IsInternal = t?.IsInternal,
-                HdrEnabled = t?.HdrEnabled,
-                AdapterName = outputToAdapter.GetValueOrDefault(d.DeviceName) ?? d.AdapterName,
-            });
+            display.FriendlyName = t?.FriendlyName;
+            display.IsPrimary = d.IsPrimary;
+            display.IsInternal = t?.IsInternal;
+            display.HdrEnabled = t?.HdrEnabled;
+            display.AdapterName = outputToAdapter.GetValueOrDefault(d.DeviceName) ?? d.AdapterName;
+            p.Displays.Add(display);
         }
 
         var igpu = p.IntegratedGpu;
@@ -267,6 +259,11 @@ public sealed partial class MemoryCollector : ICollector
             return (os?.Long("TotalVisibleMemorySize"), os?.Long("FreePhysicalMemory"));
         });
 
+        // A separate bounded read of process counters, not a reconstruction from WorkingSet64 or private commit.
+        p.Memory.TopConsumers = [];
+        p.Memory.ProcessMemory = ProcessMemoryCollector.Collect(() => OperatingSystem.IsWindows()
+            ? ProcessMemoryNative.ReadSnapshot(p.Os.Build, p.Os.Ubr) : null, TimeProvider.System);
+
         var channels = new HashSet<string>();
         foreach (var m in Wmi.Query("SELECT Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, BankLabel, PartNumber, Manufacturer FROM Win32_PhysicalMemory"))
         {
@@ -286,11 +283,7 @@ public sealed partial class MemoryCollector : ICollector
         p.Memory.ChannelsPopulated = channels.Count > 0 && channels.Count <= p.Memory.Modules.Count ? channels.Count : null;
         p.Memory.TotalSlots = (int?)Wmi.Query("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray").Sum(a => a.Long("MemoryDevices") ?? 0);
 
-        p.Memory.TopConsumers = Process.GetProcesses()
-            .Select(pr => { try { return (pr.ProcessName, pr.WorkingSet64); } catch { return (pr.ProcessName, 0L); } finally { pr.Dispose(); } })
-            .GroupBy(x => x.ProcessName, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new ProcessUsage { Name = g.Key, WorkingSetMb = g.Sum(x => x.Item2) / (1024 * 1024) })
-            .OrderByDescending(x => x.WorkingSetMb).Take(10).ToList();
+
     }
 
     /// <summary>Один локальный замер, без новых запросов WMI и без изменения настроек.</summary>

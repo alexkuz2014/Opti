@@ -88,7 +88,14 @@ public sealed class CanceledNoWriteEvidenceTests : IDisposable
         Assert.False(fake.Awake);
         Assert.False(main.Session!.AutoMode);
         Assert.Equal(2, capture.Calls);
-        Assert.Empty(main.Session.MaxSteps!);
+        if (scenario == "failed")
+        {
+            // Fail-stop is stronger than cancellation in extras: the failed first receipt must
+            // prevent entering that page at all, even if it reports no durable change record.
+            Assert.Null(main.Session.MaxSteps);
+            Assert.False(main.Session.AutomaticApplyPending);
+        }
+        else Assert.Empty(main.Session.MaxSteps!);
         return (main, capture, apply);
     }
 
@@ -141,9 +148,10 @@ public sealed class CanceledNoWriteEvidenceTests : IDisposable
     {
         var (main, capture, apply) = await StopAtExtras(scenario);
         var saved = capture.Workflow.Store.Load(main.Session!.Id)!;
-        Assert.False(saved.SkipMeasure);
-        Assert.True(apply.SuggestRollback);
+        Assert.Equal(scenario == "failed", saved.SkipMeasure); // a stopped zero-row failed batch has no comparable effect
+        Assert.Equal(scenario != "failed", apply.SuggestRollback); // no retained record is not an actionable rollback
         Assert.DoesNotContain("не изменены", apply.Headline);
+        if (scenario == "failed") Assert.Contains("нет подтверждённых записей", apply.Headline);
         Assert.Empty(saved.After);
         if (scenario == "applied") Assert.Contains(FixIds.DisplayMaxHz, saved.AppliedFixIds);
         if (scenario == "failed") Assert.NotEmpty(saved.FailedFixes);

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Opti.Core.Fixes;
 using Opti.Core.Json;
 using Opti.Core.Strategy;
 using Opti.Workflow.Sessions;
@@ -207,6 +208,7 @@ public sealed partial class AutoSetupViewModel : PageViewModel
     private string Review(IReadOnlyList<FixItem> selected)
     {
         var rows = selected.Select(f => $"• {f.Title}" +
+            (f.Id == FixIds.MpoReset ? " — удалить только найденное переопределение OverlayTestMode = 5. Если оно устраняет мерцание, сохраните его." : "") +
             (OptionalFixes.Contains(f) ? $" (по выбору, риск: {f.RiskText})" : "") +
             (f.RequiresReboot ? " · нужна перезагрузка" : ""));
         var when = HasBefore || SkipTest ? "Сразу после подтверждения" : "После замера «до» без повторного запроса";

@@ -83,7 +83,9 @@ public sealed class WorkflowTests : IDisposable
         var (wf, map, sched, _, s) = Create("desktop-rtx", UserGoal.LowLatency);
         wf.RecordBefore(s, Runs(8.5, 25, 1));
         var plan = wf.BuildPlan(s);
-        var fixes = plan.Fixes.Where(f => f.Selected && !f.ApplySeparately).Select(f => f.Fix).ToList();
+        // The user explicitly opts into MPO after reviewing the observed value.
+        Assert.False(plan.Fixes.Single(f => f.Fix.Id == FixIds.MpoReset).Selected);
+        var fixes = plan.Fixes.Where(f => (f.Selected || f.Fix.Id == FixIds.MpoReset) && !f.ApplySeparately).Select(f => f.Fix).ToList();
         var report = wf.Apply(s, fixes, resumeExe: @"C:\Program Files\Opti\Opti.exe");
 
         Assert.True(report.RebootRequired);                    // MPO / BCD требуют перезагрузки
@@ -136,7 +138,15 @@ public sealed class WorkflowTests : IDisposable
         var (wf, map, _, _, s) = Create("desktop-rtx", UserGoal.MaxFps);
         var before = map[ChangeType.Registry].Snapshot();
         wf.RecordBefore(s, Runs(7.0, 8, 1));
-        wf.Apply(s, new IFix[] { new GameModeOnFix(), new MpoResetFix() });
+        var report = wf.Apply(s, new IFix[] { new GameModeOnFix(), new MpoResetFix() });
+        Assert.True(report.RebootRequired);
+        // Same fake backend/restart evidence as FullScenario_RebootContinuation:
+        // the compared state must have been checked after the required reboot.
+        s.AppliedAt = RebootHelper.LastBootTime.AddMinutes(-5);
+        var verification = wf.ResumeIfRebooted(s);
+        Assert.NotNull(verification);
+        Assert.True(verification.Healthy);
+        Assert.True(verification.Verified > 0);
         wf.RecordAfter(s, Runs(8.5, 25, 50));
         var cmp = wf.Compare(s);
         Assert.Equal(Recommendation.SuggestRollback, cmp.Recommendation);
@@ -511,6 +521,8 @@ public class UpdateCheckerTests
     [Theory]
     [InlineData("2.1.0")]
     [InlineData("2.2.0")]
+    [InlineData("2.4.0")]
+    [InlineData("2.4.0-preview.4")]
     public async Task PrivateNumberedDistributionDoesNotConsultAnUpstreamFeed(string version)
     {
         Assert.False(AppInfo.AllowsPublicUpdates(version));

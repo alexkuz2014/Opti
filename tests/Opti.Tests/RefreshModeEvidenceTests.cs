@@ -33,6 +33,7 @@ public sealed class RefreshModeEvidenceTests
         var p = TestProfiles.Load("laptop-optimus");
         p.Displays.Add(new DisplayInfo { DeviceName = "DISPLAY2", FriendlyName = "External",
             Width = secondWidth, Height = 1440, CurrentHz = secondHz, MaxHzAtCurrentResolution = 165 });
+        TestProfiles.CaptureSyntheticCurrentDisplay(p.Displays[1]);
         var plan = new StrategyEngine(FixCatalog.All()).Build(p, TestProfiles.Findings(p), UserGoal.MaxFps);
 
         Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.DisplayMaxHz);
@@ -49,7 +50,7 @@ public sealed class RefreshModeEvidenceTests
         var p = TestProfiles.Load("laptop-optimus");
         var panel = Assert.Single(p.Displays);
         var other = new DisplayInfo { DeviceName = "DISPLAY2", Width = 2560, Height = 1440, CurrentHz = 165, MaxHzAtCurrentResolution = 165 };
-        p.Displays.Add(other);
+        p.Displays.Add(TestProfiles.CaptureSyntheticCurrentDisplay(other));
         var plan = new StrategyEngine(FixCatalog.All()).Build(p, TestProfiles.Findings(p), UserGoal.MaxFps);
         Assert.Contains(plan.Fixes, f => f.Fix.Id == FixIds.DisplayMaxHz && AutoFixPolicy.IsUnattended(f));
 

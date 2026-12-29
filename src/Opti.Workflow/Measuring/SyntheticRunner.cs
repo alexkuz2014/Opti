@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.Versioning;
 using Opti.Core.Json;
 using Opti.Measure.Stats;
+using Opti.Measure.Capture;
 
 namespace Opti.Workflow.Measuring;
 
@@ -151,8 +152,15 @@ public static class MeasureRunnerFactory
     {
         Sessions.MeasureMode.Synthetic => new SyntheticRunner(SyntheticRunner.Locate()
             ?? throw new FileNotFoundException("Не удалось определить путь к программе для запуска теста.")),
-        Sessions.MeasureMode.PresentMon => new PresentMonRunner(PresentMonRunner.Locate(settings.PresentMonPath)
-            ?? throw new FileNotFoundException("PresentMon не найден. Скачайте PresentMon (https://github.com/GameTechDev/PresentMon/releases), положите рядом с Opti или укажите путь в настройках.")),
+        Sessions.MeasureMode.PresentMon => CreatePresentMon(settings),
         _ => new EtwGameRunner(),
     };
+
+    [SupportedOSPlatform("windows")]
+    private static IMeasureRunner CreatePresentMon(OptiSettings settings)
+    {
+        LegacyEtwPolicy.RequirePresentMonAllowed();
+        return new PresentMonRunner(PresentMonRunner.Locate(settings.PresentMonPath)
+            ?? throw new FileNotFoundException("PresentMon не найден. Скачайте PresentMon (https://github.com/GameTechDev/PresentMon/releases), положите рядом с Opti или укажите путь в настройках."));
+    }
 }

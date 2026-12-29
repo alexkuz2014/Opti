@@ -8,32 +8,62 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Демонстрация Anti-Stutter, импорт и системный опрос">
+                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Системный опрос и импорт отчёта">
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Фризы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
                 <TextBlock Style="{StaticResource Secondary}"
                            Text="Системный опрос показывает нагрузку и паузы тестового потока. При доступности отдельно записывается DPC/ISR. Это не запись кадров выбранной цели: FPS и причина рывков не определяются. Настройки не меняются."/>
 
-                <v:AntiStutterLabPanel DataContext="{Binding OfflineLab}" Margin="0,14,0,0"/>
+                <Expander Header="Учебная демонстрация — DEV" IsExpanded="False" Margin="0,12,0,0"
+                          AutomationProperties.AutomationId="DevStutterDemo"
+                          Visibility="{Binding Main.ShowDeveloperTools, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                    <v:AntiStutterLabPanel DataContext="{Binding OfflineLab}"/>
+                </Expander>
 
-                <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="14,10">
+                <Border Margin="0,12,0,0" Padding="0,6">
                     <StackPanel>
-                        <TextBlock Text="Отчёт Stuttometer" Style="{StaticResource Strong}"
+                        <TextBlock Text="Импорт отчёта Stuttometer" Style="{StaticResource Strong}"
                                    AutomationProperties.HeadingLevel="Level2"/>
                         <TextBlock Text="Opti только читает выбранный файл. Настройки не меняются."
                                    Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                        <WrapPanel Margin="0,6,0,0">
-                            <Button Content="Открыть отчёт JSON" Command="{Binding OpenStuttometerReportCommand}"
+                        <TextBlock x:Name="ImportStatus" Text="{Binding StuttometerReportAnnouncement, NotifyOnTargetUpdated=True}"
+                                   Style="{StaticResource Strong}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{StaticResource FocusRing}"
+                                   AutomationProperties.LiveSetting="Polite" TargetUpdated="OnImportStatusUpdated"/>
+                        <WrapPanel x:Name="ImportActions" Margin="0,6,0,0">
+                            <Button x:Name="ImportOpen" Content="Открыть отчёт" Command="{Binding OpenStuttometerReportCommand}"
+                                    IsEnabledChanged="OnImportOpenEnabledChanged"
                                     IsEnabled="{Binding CanImportStuttometerReport}" MinHeight="40"
                                     Margin="0,0,8,4" FocusVisualStyle="{StaticResource FocusRing}"
-                                    AutomationProperties.HelpText="Выбрать локальный файл отчёта Stuttometer. Замер не запускается."/>
-                            <Button Content="Отменить чтение" Command="{Binding CancelStuttometerImportCommand}"
+                                    AutomationProperties.HelpText="Выбрать локальный JSON-отчёт Stuttometer (.json или .txt). Замер не запускается."/>
+                            <Button x:Name="ImportCancel" Content="Отменить чтение" Command="{Binding CancelStuttometerImportCommand}"
                                     Visibility="{Binding IsImportingStuttometer, Converter={StaticResource BoolToVis}}"
                                     MinHeight="40" Margin="0,0,0,4" FocusVisualStyle="{StaticResource FocusRing}"/>
                         </WrapPanel>
-                        <TextBlock Text="{Binding StuttometerReportText}" Style="{StaticResource Body}" TextWrapping="Wrap"
-                                   Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"
-                                   Visibility="{Binding StuttometerReportText, Converter={StaticResource StrToVis}}"/>
+                        <TextBlock Text="{Binding StuttometerReportDetailText}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Margin="0,4,0,0" Visibility="{Binding StuttometerReportDetailText, Converter={StaticResource StrToVis}}"/>
+                        <StackPanel Margin="0,12,0,0" Visibility="{Binding HasStuttometerLocalDetails, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="Записи по имени процесса" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                            <TextBlock Text="{Binding StuttometerProcessOverview}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,6"/>
+                            <StackPanel Visibility="{Binding HasStuttometerProcessRows, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="Фокус отчёта (по имени)" Style="{StaticResource Secondary}"/>
+                                <ComboBox ItemsSource="{Binding StuttometerProcessOptions}" SelectedItem="{Binding SelectedStuttometerProcess, Mode=TwoWay}"
+                                          IsEnabled="{Binding CanImportStuttometerReport}" DisplayMemberPath="SafeName" IsSynchronizedWithCurrentItem="False"
+                                          AutomationProperties.Name="Выбрать имя процесса из отчёта" MinHeight="36" Margin="0,4,0,4"/>
+                                <TextBlock Text="{Binding StuttometerFocusText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <TextBlock Text="Что проверить дальше" Style="{StaticResource Strong}" Margin="0,12,0,4" AutomationProperties.HeadingLevel="Level3"/>
+                            <TextBlock Text="{Binding StuttometerNextChecks}" Style="{StaticResource Body}" TextWrapping="Wrap"/>
+                            <Button Content="К проверке ПК" Style="{StaticResource LinkButton}" Command="{Binding OpenStuttometerBrainCheckCommand}"
+                                    Visibility="{Binding CanOpenStuttometerBrainCheck, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                    HorizontalAlignment="Left" MinHeight="32" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.AutomationId="StuttometerOpenBrainCheck"
+                                    AutomationProperties.HelpText="Открыть главную. Там нажмите «Ускорить», если доступно, или «Проверить настройки». Переход не запускает проверку и не меняет настройки; FPS не измеряется."/>
+                        </StackPanel>
+                        <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasStuttometerLocalDetails, Converter={StaticResource BoolToVis}}">
+                            <Button Content="Открыть HTML без имён" Command="{Binding OpenStuttometerHtmlCommand}" MinHeight="36"
+                                    AutomationProperties.HelpText="Явно сохранить и открыть локальный обезличенный HTML без имён процессов и путей. Замер не запускается."/>
+                        </WrapPanel>
                     </StackPanel>
                 </Border>
 

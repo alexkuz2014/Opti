@@ -45,6 +45,64 @@ public sealed class CompareEvidenceTests : IDisposable
         Assert.Same(s.Before[1].FrameTimesMs, vm.BeforeFrames);
     }
 
+    [Theory]
+    [InlineData("pending")]
+    [InlineData("zero")]
+    [InlineData("stale")]
+    [InlineData("healthy")]
+    public void RestartProofControlsWhetherComparableSyntheticSeriesCanSupportAConclusion(string proof)
+    {
+        var applied = DateTimeOffset.UtcNow.AddHours(-2);
+        var s = new TuneSession
+        {
+            Stage = SessionStage.Compared, Outcome = SessionOutcome.Improved,
+            RebootRequired = true, AppliedAt = applied,
+            Before = [Run(20, "Opti.Bench", frames:500), Run(20, "Opti.Bench", frames:500)],
+            After = [Run(10, "Opti.Bench", frames:1000), Run(10, "Opti.Bench", frames:1000)],
+        };
+        s.PostReboot = proof switch
+        {
+            "zero" => new() { Verified = 0, CheckedAt = applied.AddMinutes(10) },
+            "stale" => new() { Verified = 1, CheckedAt = applied.AddMinutes(-10) },
+            "healthy" => new() { Verified = 1, CheckedAt = applied.AddMinutes(10) },
+            _ => null,
+        };
+        var vm = CompareViewModel.ForSession(_main, s);
+        Assert.Equal(proof == "healthy", vm.ShowVerdict);
+        Assert.Equal(proof == "healthy", vm.HasEvidence);
+        Assert.Equal(SessionOutcome.Improved, s.Outcome); // archived decision stays intact
+        Assert.Equal(SessionStage.Compared, s.Stage);
+        Assert.Contains("синтетическая сцена, а не замер в игре", vm.MeasuredSummary);
+        if (proof == "healthy")
+            Assert.StartsWith("Только встроенная 3D-сцена:", vm.Message);
+        else
+        {
+            Assert.Equal(Recommendation.NeedMoreData, vm.Recommendation);
+            Assert.Contains("только для справки", vm.MeasuredSummary);
+            Assert.False(vm.ShowRollbackHint);
+        }
+        Assert.Empty(_main.Services.Journal.GetAll());
+    }
+
+    [Fact]
+    public void PendingAbNeverShowsPositiveResultEvenIfProvidedSeriesIsComparable()
+    {
+        var s = new TuneSession();
+        var ab = new AbTestRecord
+        {
+            FixId = "HAGS_AB", Phase = AbPhase.AwaitRebootB,
+            RunsA = [Run(20, "Opti.Bench", frames:500), Run(20, "Opti.Bench", frames:500)],
+            RunsB = [Run(10, "Opti.Bench", frames:1000), Run(10, "Opti.Bench", frames:1000)],
+        };
+        var vm = CompareViewModel.ForAb(_main, s, ab, new Comparer().Compare(ab.RunsA, ab.RunsB));
+        Assert.False(vm.ShowVerdict);
+        Assert.False(vm.ShowRollbackHint);
+        Assert.Contains("Перезагрузка для варианта B не подтверждена", vm.Message);
+        Assert.Contains("после перезагрузки", vm.NextStep);
+        Assert.Equal(AbPhase.AwaitRebootB, ab.Phase);
+        Assert.Empty(_main.Services.Journal.GetAll());
+    }
+
     [Fact]
     public void OneRunPerSide_ShowsOnlyObservationsEvenIfFpsDoubles()
     {

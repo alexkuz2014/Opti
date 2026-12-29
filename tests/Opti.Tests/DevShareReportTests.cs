@@ -85,7 +85,7 @@ public sealed class DevShareReportTests
             Gpus=[new(){Name="NVIDIA GeForce RTX 4070 "+Secret,Vendor=GpuVendor.Nvidia,DedicatedVramMb=12288,
                 DriverVersion="31.0.15.1234",Luid=Secret,PnpDeviceId=Secret}],
             Displays=[new(){DeviceName=Secret,FriendlyName=Secret,Width=1920,Height=1080,CurrentHz=60,
-                MaxHzAtCurrentResolution=240,AdapterName=Secret,IsPrimary=true}],
+                MaxHzAtCurrentResolution=240, CompatibleRefreshModeBitsPerPixel = 32,AdapterName=Secret,IsPrimary=true}],
             Memory=new(){TotalMb=32768,AvailableMb=8192,Modules=[new(){PartNumber=Secret,Slot=Secret,ConfiguredSpeed=5600,RatedSpeed=6000}]},
             Disks=[new(){Model=Secret,DriveLetter=Secret,DriveLetters=[Secret],IsSystem=true,SizeGb=100,FreeGb=10,
                 AvailableFreeBytes=10_000_000_000,MediaType=DiskMediaType.Nvme}],
@@ -125,6 +125,8 @@ public sealed class DevShareReportTests
         Assert.Equal("amdRyzen7",h.GetProperty("cpu").GetProperty("family").GetString());
         Assert.Equal("nvidiaGeForceRtx40",h.GetProperty("gpus")[0].GetProperty("family").GetString());
         Assert.Equal(240,h.GetProperty("displays")[0].GetProperty("maxRefreshAtResolutionHz").GetInt32());
+        Assert.Equal(32,h.GetProperty("displays")[0].GetProperty("compatibleModeBitsPerPixel").GetInt32());
+        Assert.False(h.GetProperty("displays")[0].GetProperty("localModeEnumerationObserved").GetBoolean());
         Assert.Equal(10,h.GetProperty("storage").GetProperty("reportedSystemVolumeAvailableGb").GetDouble());
         var collectors=root.GetProperty("collectorStatus");
         Assert.Equal(5,collectors.GetProperty("timingRows").GetInt32());
@@ -154,6 +156,33 @@ public sealed class DevShareReportTests
     }
 
     [Fact]
+    public void BcdFailureSharesOnlyTypedCatalogEvidenceAndBoundedExitCode()
+    {
+        var apply = new ApplyReport { SessionId = Secret, RestorePointWarning = Secret };
+        var known = new BcdFailureEvidence(BcdFailurePhase.Write, BcdFailureReason.NonzeroExit, 5);
+        apply.Results.Add(new(FixIds.BcdTimersReset,FixOutcome.Failed,[],Secret) { BcdFailure = known });
+        apply.Results.Add(new(FixIds.BcdBootLimitsReset,FixOutcome.Unverified,[],Secret)
+            { BcdFailure = new(BcdFailurePhase.Readback,BcdFailureReason.OutputUnusable,65536) });
+        apply.Results.Add(new(FixIds.DisplayMaxHz,FixOutcome.Failed,[],Secret) { BcdFailure = known });
+        apply.Results.Add(new(FixIds.BcdTimersReset,FixOutcome.NothingToChange,[]) { BcdFailure = known });
+        apply.Results.Add(new(FixIds.BcdTimersReset,FixOutcome.Failed,[],Secret)
+            { BcdFailure = new((BcdFailurePhase)999,BcdFailureReason.Unknown) });
+        var report = DevShareReport.Build(null,BuildIdentity(),Created,stage:DevShareStage.ActionCompleted,applyReport:apply);
+        var json = report.ToJson();
+        Assert.DoesNotContain(Secret,json);
+        using var doc = JsonDocument.Parse(json);
+        var action = doc.RootElement.GetProperty("actions").GetProperty("apply");
+        Assert.True(action.GetProperty("restorePointWarningPresent").GetBoolean());
+        var rows = action.GetProperty("rows");
+        var observed = rows[0].GetProperty("bcdFailure");
+        Assert.Equal("write",observed.GetProperty("phase").GetString());
+        Assert.Equal("nonzeroExit",observed.GetProperty("reason").GetString());
+        Assert.Equal(5,observed.GetProperty("processExitCode").GetInt32());
+        Assert.Equal(JsonValueKind.Null,rows[1].GetProperty("bcdFailure").GetProperty("processExitCode").ValueKind);
+        for (int i = 2; i < rows.GetArrayLength(); i++) Assert.False(rows[i].TryGetProperty("bcdFailure",out _));
+    }
+
+    [Fact]
     public void Missing_invalid_or_incompatible_measurement_values_are_not_relabelled_as_evidence()
     {
         var unknown=Run(Secret);
@@ -177,8 +206,42 @@ public sealed class DevShareReportTests
         var h=root.GetProperty("hardware");
         Assert.Equal("unknown",h.GetProperty("formFactor").GetString());
         Assert.Equal(JsonValueKind.Null,h.GetProperty("cpu").GetProperty("cores").ValueKind);
+        var display = h.GetProperty("displays")[0];
+        Assert.Equal(JsonValueKind.Null, display.GetProperty("refreshHz").ValueKind);
+        Assert.Equal(JsonValueKind.Null, display.GetProperty("maxRefreshAtResolutionHz").ValueKind);
+        Assert.Equal(JsonValueKind.Null, display.GetProperty("compatibleModeBitsPerPixel").ValueKind);
+        Assert.False(display.GetProperty("localModeEnumerationObserved").GetBoolean());
         Assert.Equal(JsonValueKind.Null,h.GetProperty("memory").GetProperty("totalMiB").ValueKind);
         Assert.Equal(JsonValueKind.Null,h.GetProperty("capabilities").GetProperty("cpuTempC").ValueKind);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ThermalZoneIsExplicitAndLegacyUnmatchedGpuNeverProjected(bool modern)
+    {
+        var thermal = new ThermalInfo { Source = ThermalInfo.AcpiSource + ", nvidia-smi", GpuTempC = 99, ThrottleObserved = true };
+        if (modern) thermal.WarmestAcpiZoneC=97; else thermal.CpuTempC=97;
+        var a = new AnalysisResult { Profile = new() { Thermals = thermal }, Findings = [] };
+        using var dto = Read(DevShareReport.Build(a,DevShareBuildIdentity.Unknown,Created,Created.AddMinutes(1)));
+        var capabilities=dto.RootElement.GetProperty("hardware").GetProperty("capabilities");
+        Assert.Equal(97,capabilities.GetProperty("warmestAcpiZoneC").GetDouble());
+        foreach(var name in new[]{"cpuTempC","gpuTempC","throttleObserved"})
+            Assert.Equal(JsonValueKind.Null,capabilities.GetProperty(name).ValueKind);
+    }
+
+    [Theory]
+    [InlineData(true,0,0)]
+    [InlineData(false,20,null)]
+    [InlineData(null,20,null)]
+    [InlineData(true,255,null)]
+    public void DevBatteryChargeRequiresConfirmedPresence(bool? presence,int charge,int? expected)
+    {
+        var a=new AnalysisResult{Profile=new(){Power=new(){BatteryPresentReported=presence,BatteryPercent=charge}},Findings=[]};
+        using var dto=Read(DevShareReport.Build(a,DevShareBuildIdentity.Unknown,Created,Created.AddMinutes(1)));
+        var cap=dto.RootElement.GetProperty("hardware").GetProperty("capabilities");
+        if(expected is int value) Assert.Equal(value,cap.GetProperty("batteryChargePercent").GetInt32());
+        else Assert.Equal(JsonValueKind.Null,cap.GetProperty("batteryChargePercent").ValueKind);
     }
 
     [Fact]
@@ -252,7 +315,7 @@ public sealed class DevShareReportTests
         var ids=TweakCatalog.All.Select(t=>t.FixId).Distinct(StringComparer.Ordinal).Take(128).ToArray();
         var profile=new SystemProfile { Gpus=Enumerable.Range(0,16).Select(_=>new GpuInfo{
               Name="NVIDIA GeForce RTX 4070",Vendor=GpuVendor.Nvidia,DriverVersion="31.0.15.1234",DedicatedVramMb=12288}).ToList(),
-            Displays=Enumerable.Range(0,16).Select(_=>new DisplayInfo{Width=1920,Height=1080,CurrentHz=240,MaxHzAtCurrentResolution=240}).ToList(),
+            Displays=Enumerable.Range(0,16).Select(_=>new DisplayInfo{Width=1920,Height=1080,CurrentHz=240,MaxHzAtCurrentResolution=240, CompatibleRefreshModeBitsPerPixel = 32}).ToList(),
             Disks=Enumerable.Range(0,64).Select(_=>new DiskInfo{MediaType=DiskMediaType.Nvme,HealthStatus="Healthy",TrimEnabled=true,TemperatureC=30}).ToList(),
             Network=Enumerable.Range(0,32).Select(_=>new NetAdapterInfo{Kind=NetAdapterKind.WiFi,IsUp=true,WifiSignalPercent=70}).ToList() };
         var a=new AnalysisResult { Profile=profile,Findings=Enumerable.Range(0,128).Select(_=>Finding("DISP_LOW_HZ",ids)).ToList() };

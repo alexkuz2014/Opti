@@ -1,4 +1,4 @@
-<Project TreatAsLocalProperty="OptiPreviewGateRequired;_OptiLegacyEtwBlocked">
+<Project TreatAsLocalProperty="OptiPreviewGateRequired;OptiBlockUnsafeLegacyEtw;_OptiLegacyEtwBlocked;OptiPublicUpdateChannel;DefineConstants">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>12</LangVersion>
@@ -8,19 +8,17 @@
     <Deterministic>true</Deterministic>
     <Company>Opti</Company>
     <Product>Opti</Product>
-    <Version>2.2.0-preview</Version>
-    <OptiPublicUpdateChannel Condition="'$(OptiPublicUpdateChannel)' == ''">false</OptiPublicUpdateChannel>
-    <!-- This preview deliberately refuses legacy ETW; neither an explicit false gate nor an
-         optional engineering link may make the older global/by-name acquisition available. -->
+    <Version>2.4.0</Version>
+    <!-- Safety policy is independent of the version suffix and cannot be disabled by
+         command-line global properties. Experimental inclusion is compile-only and
+         never confers native capture availability. Public update checks remain off. -->
+    <OptiPublicUpdateChannel>false</OptiPublicUpdateChannel>
     <OptiIncludeExperimentalCapture Condition="'$(OptiIncludeExperimentalCapture)' == ''">false</OptiIncludeExperimentalCapture>
+    <OptiPreviewGateRequired>false</OptiPreviewGateRequired>
     <OptiPreviewGateRequired Condition="$([System.String]::Copy('$(Version)').Contains('-preview'))">true</OptiPreviewGateRequired>
-    <OptiPreviewGateRequired Condition="'$(OptiPreviewGateRequired)' == ''">false</OptiPreviewGateRequired>
-    <OptiBlockUnsafeLegacyEtw Condition="'$(OptiBlockUnsafeLegacyEtw)' == '' And ('$(OptiIncludeExperimentalCapture)' == 'true' Or '$(OptiPreviewGateRequired)' == 'true')">true</OptiBlockUnsafeLegacyEtw>
-    <OptiBlockUnsafeLegacyEtw Condition="'$(OptiBlockUnsafeLegacyEtw)' == ''">false</OptiBlockUnsafeLegacyEtw>
-    <!-- One effective guard for the compiled policy, package graph and entry metadata. It is not a public override. -->
-    <_OptiLegacyEtwBlocked>false</_OptiLegacyEtwBlocked>
-    <_OptiLegacyEtwBlocked Condition="'$(OptiBlockUnsafeLegacyEtw)' == 'true' Or '$(OptiIncludeExperimentalCapture)' == 'true' Or '$(OptiPreviewGateRequired)' == 'true'">true</_OptiLegacyEtwBlocked>
-    <DefineConstants Condition="'$(_OptiLegacyEtwBlocked)' == 'true'">$(DefineConstants);OPTI_BLOCK_UNSAFE_LEGACY_ETW</DefineConstants>
+    <OptiBlockUnsafeLegacyEtw>true</OptiBlockUnsafeLegacyEtw>
+    <_OptiLegacyEtwBlocked>true</_OptiLegacyEtwBlocked>
+    <DefineConstants>$(DefineConstants);OPTI_BLOCK_UNSAFE_LEGACY_ETW</DefineConstants>
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
     <Authors>Opti</Authors>
     <RepositoryUrl>https://github.com/alexkuz2014/Opti</RepositoryUrl>

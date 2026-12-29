@@ -31,7 +31,9 @@ public static class DiagnosticCard
             var speed = mods.Count > 0 ? $", {mods.Max(m => m.ConfiguredSpeed)} МТ/с" : "";
             sb.AppendLine($"RAM: {p.Memory.TotalMb / 1024.0:0.#} ГБ{(mods.Count > 0 ? $" ({mods.Count} шт.)" : "")}{speed}");
         }
-        if (p.PrimaryDisplay is { } d) sb.AppendLine($"Экран: {d.Width}×{d.Height} @ {d.CurrentHz} Гц" + (d.MaxHzAtCurrentResolution > d.CurrentHz + 1 ? $" (макс. {d.MaxHzAtCurrentResolution})" : ""));
+        if (p.PrimaryDisplay is { } d)
+            sb.AppendLine($"Экран: {(d.Width > 0 && d.Height > 0 ? $"{d.Width}×{d.Height} @ " : "")}{DisplayRefreshEvidence.HzText(d.CurrentHz)}" +
+                $" (макс. в списке режимов с той же глубиной: {DisplayRefreshEvidence.CompatibleMaximumText(d)})");
         if (p.SystemDisk is { } sd) sb.AppendLine($"Системный диск: {sd.MediaType}, {VolumeSpace.SystemText(p)}" + (sd.TrimEnabled == false ? ", TRIM выкл" : ""));
         if (p.Os.Build > 0) sb.AppendLine($"Windows: сборка {p.Os.Build}.{p.Os.Ubr}");
         if (p.NetQuality is { } q)

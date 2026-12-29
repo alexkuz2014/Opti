@@ -130,7 +130,8 @@ public sealed class BcdBootLimitsResetFix : FixBase
     protected override void Execute(ChangeContext ctx)
     {
         if (ctx.Profile.Security.BitLockerOnSystemDrive == true && !ctx.Options.ContainsKey("bitlockerAcknowledged"))
-            throw new ChangeAbortedException("Включён BitLocker: подтвердите, что ключ восстановления под рукой (опция bitlockerAcknowledged).");
+            throw new ChangeAbortedException("Включён BitLocker: подтвердите, что ключ восстановления под рукой (опция bitlockerAcknowledged).",
+                bcdFailure: new(BcdFailurePhase.Guard, BcdFailureReason.AcknowledgementRequired));
         foreach (var limit in Opti.Core.Os.BootLimits.Find(ctx.Profile))
         {
             var t = Targets.Bcd(limit.Element);

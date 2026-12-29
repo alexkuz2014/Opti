@@ -210,14 +210,8 @@ public sealed partial class SettingsViewModel : PageViewModel
     {
         if (!HasUpdateChannel) return;
         UpdateStatus = "Проверяю…";
-        var u = await Main.Services.CheckForUpdatesAsync();
-        UpdateStatus = u is null ? "Не удалось получить список версий Opti с GitHub."
-                     : u.IsNewer ? $"Доступна версия {u.LatestVersion}." : "Новых версий Opti не найдено.";
-        if (u is { IsNewer: true })
-        {
-            Main.UpdateMessage = $"Доступна новая версия {u.LatestVersion}";
-            Main.UpdateUrl = u.Url;
-        }
+        var result = await Main.CheckExplicitUpdateMetadataAsync();
+        if (!Main.QuietUpdateChecksStopped) UpdateStatus = MainViewModel.UpdateCheckStatus(result,automatic:false);
     }
 
     [RelayCommand] private void OpenDataDir() => Main.Services.OpenPath(DataDir);

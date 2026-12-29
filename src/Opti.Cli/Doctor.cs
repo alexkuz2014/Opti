@@ -58,8 +58,8 @@ internal static class Doctor
             return (true, $"{j.GetAll().Count} записей, активных {j.GetAll().Count(r => !r.RolledBack)}");
         });
         Check("Синтетический тест", () => SyntheticRunner.Locate() is { } b ? (true, b) : (false, "Opti.Bench.exe не найден рядом с программой"), critical: false);
-        Check("PresentMon", () => PresentMonRunner.Locate(OptiSettings.Load().PresentMonPath) is { } pm ? (true, pm) : (false, "не найден — режим «Игра через PresentMon» недоступен (необязательно)"), critical: false);
-        Check("nvidia-smi", () => { var r = ProcessRunner.Instance.Run("nvidia-smi", "-L", TimeSpan.FromSeconds(5)); return (r.Ok, r.StdOut.Split('\n')[0].Trim()); }, critical: false);
+        Check("PresentMon", () => LegacyEtwPolicy.PresentMonUnavailableReason is { } pmBlocked ? (false, pmBlocked) : PresentMonRunner.Locate(OptiSettings.Load().PresentMonPath) is { } pm ? (true, pm) : (false, "не найден — режим «Игра через PresentMon» недоступен (необязательно)"), critical: false);
+        Check("nvidia-smi", () => (false, NvidiaSmiEvidencePolicy.UnavailableReason), critical: false);
         Check("Задача продолжения", () => new Opti.Workflow.Sessions.WindowsResumeScheduler().IsScheduled()
             ? (true, "запланирована (ожидается перезагрузка)") : (true, "не запланирована"), critical: false);
 

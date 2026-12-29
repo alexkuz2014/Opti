@@ -3,21 +3,23 @@ using System.Text.RegularExpressions;
 using System.Windows.Input;
 using System.Xml;
 using System.Xml.Linq;
+using CommunityToolkit.Mvvm.Input;
 using Opti.ViewModels;
+using Opti.Workflow.Adaptive;
 using Xunit.Abstractions;
 
 namespace Opti.Tests;
 
 /// <summary>
 /// Portable command contracts only. Never constructs a view or VM, reads a property value, or invokes a command.
-/// This cannot test native WPF binding, parameters, CanExecute, keyboard focus or layout.
+/// This cannot test native WPF binding/parameter delivery, CanExecute, keyboard focus or layout.
 /// </summary>
 public sealed class ShellCommandBindingTests(ITestOutputHelper output)
 {
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
     private static readonly Regex Binding = new(
-        @"^\{Binding\s+(?:Path\s*=\s*)?(?<path>[\w.]+)(?:\s*,\s*RelativeSource\s*=\s*\{RelativeSource\s+AncestorType\s*=\s*(?<owner>\w+)\})?\s*\}$",
+        @"^\{Binding\s+(?:Path\s*=\s*)?(?<path>[\w.]+)(?:\s*,\s*RelativeSource\s*=\s*\{RelativeSource\s+AncestorType\s*=\s*(?:(?<owner>\w+)|\{x:Type\s+(?<typedOwner>\w+)\})\})?\s*\}$",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static string AppDirectory()
@@ -45,18 +47,79 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             e.Elements().Any(c => c.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)))) return null;
 
         var path = match.Groups["path"].Value;
-        if (match.Groups["owner"].Success)
+        bool typedAncestor = match.Groups["typedOwner"].Success;
+        bool relativeAncestor = typedAncestor || match.Groups["owner"].Success;
+        if (relativeAncestor)
         {
             const string prefix = "DataContext.";
-            if (match.Groups["owner"].Value != root || !path.StartsWith(prefix, StringComparison.Ordinal)
-                || chain.Count(e => e.Name == Wpf + root) != 1) return null;
+            // Both the existing plain form and explicit XAML Type markup must
+            // name the same single root. The latter is not an arbitrary prefix.
+            if (typedAncestor && node.GetNamespaceOfPrefix("x") != X) return null;
+            var ancestor = match.Groups[typedAncestor ? "typedOwner" : "owner"].Value;
+            if (ancestor != root || !path.StartsWith(prefix, StringComparison.Ordinal) ||
+                chain.Count(e => e.Name == Wpf + root) != 1) return null;
             path = path[prefix.Length..];
         }
         else if (chain.Any(e => e.Name == Wpf + "DataTemplate")) return null; // item, not the page
 
-        var property = model.GetProperty(path, BindingFlags.Instance | BindingFlags.Public);
-        return property?.GetMethod is { IsPublic: true } && property.GetIndexParameters().Length == 0 &&
-            typeof(ICommand).IsAssignableFrom(property.PropertyType) ? path : null;
+        var commandType = ResolvePath(model, path);
+        if (commandType is null || !typeof(ICommand).IsAssignableFrom(commandType)) return null;
+
+        // An approval is not just any ICommand: its parameter must be the exact
+        // typed offer from the same immutable card in this specific Home template.
+        if ((string?)node.Attribute("AutomationProperties.AutomationId") == "ApproveClosedLoopTrial" ||
+            path.Split('.')[^1] == nameof(QuickMonitorViewModel.ApproveClosedLoopTrialCommand))
+        {
+            if (!relativeAncestor || !ResolveTrialApproval(node, chain, model, path, commandType)) return null;
+        }
+        return path;
+    }
+
+    private static Type? ResolvePath(Type model, string path)
+    {
+        // Walk each exact public instance property, never invoke getters.
+        var current = model;
+        foreach (var segment in path.Split('.'))
+        {
+            if (string.IsNullOrEmpty(segment)) return null;
+            var property = current.GetProperty(segment, BindingFlags.Instance | BindingFlags.Public);
+            if (property?.GetMethod is not { IsPublic: true, IsStatic: false } ||
+                property.GetIndexParameters().Length != 0) return null;
+            current = property.PropertyType;
+        }
+        return current;
+    }
+
+    private const string TrialApprovalPath = "Main.QuickMonitor.ApproveClosedLoopTrialCommand";
+
+    private static bool ResolveTrialApproval(XElement node, XElement[] chain, Type model, string path, Type commandType)
+    {
+        if (model != typeof(HomeViewModel) || path != TrialApprovalPath ||
+            (string?)chain[^1].Attribute(X + "Class") != "Opti.App.Views.HomeView" ||
+            node.Name != Wpf + "Button" || (string?)node.Attribute("AutomationProperties.AutomationId") != "ApproveClosedLoopTrial" ||
+            node.Attribute("Click") is not null || node.Attribute("IsDefault") is not null ||
+            !typeof(IAsyncRelayCommand<ClosedLoopTrialOffer>).IsAssignableFrom(commandType)) return false;
+
+        var templates = chain.Where(e => e.Name == Wpf + "DataTemplate").ToArray();
+        if (templates.Length != 1 || templates[0].Parent is not { } slot ||
+            slot.Name != Wpf + "ContentControl.ContentTemplate" || slot.Parent is not { } card ||
+            card.Name != Wpf + "ContentControl" ||
+            (string?)card.Attribute("AutomationProperties.AutomationId") != "ClosedLoopTrialApproval" ||
+            (string?)card.Attribute("Content") != "{Binding Main.QuickMonitor.TrialApprovalCard}" ||
+            (string?)card.Attribute("Visibility") != "{Binding Main.QuickMonitor.HasTrialApproval, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}")
+            return false;
+
+        var cardType = ResolvePath(model, "Main.QuickMonitor.TrialApprovalCard");
+        if (cardType != typeof(ClosedLoopTrialApprovalCard) || ResolvePath(model, "Main.QuickMonitor.HasTrialApproval") != typeof(bool) ||
+            ResolvePath(cardType, "Offer") != typeof(ClosedLoopTrialOffer) ||
+            ResolvePath(cardType, "Description") != typeof(string)) return false;
+
+        // Same template item supplies the exact offer and the displayed copy; a
+        // string, raw identity, ambient DataContext or another card is not enough.
+        return (string?)node.Attribute("CommandParameter") == "{Binding Offer}" &&
+            (string?)node.Attribute("AutomationProperties.HelpText") == "{Binding Description}" &&
+            templates[0].Descendants(Wpf + "TextBlock")
+                .Count(e => (string?)e.Attribute("Text") == "{Binding Description}") == 1;
     }
 
     [Fact]
@@ -104,6 +167,81 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             files.Order());
         output.WriteLine($"Shell + {files.Count} pages: {actions.Count} bindings, {actions.Count(a => a.Nested)} in templates, " +
             $"{actions.DistinctBy(a => (a.Model, a.Name)).Count()} compiled commands.");
+    }
+
+    [Theory]
+    [InlineData("{Binding Main.MainNotAPropertyCommand}", false)]
+    [InlineData("{Binding Main..NavigateToCommand}", false)]
+    [InlineData("{Binding Main.NavigateToCommand.Bad}", false)]
+    [InlineData("{Binding Main.NavigateToCommand}", true)]
+    [InlineData("{Binding Main.Home}", false)]
+    public void ValidatesEveryNestedPropertyBeforeFinalCommand(string binding, bool expected)
+    {
+        var button = new XElement(Wpf + "Button", new XAttribute("Command", binding));
+        _ = new XElement(Wpf + "UserControl", button);
+        Assert.Equal(expected, Resolve(button, typeof(HomeViewModel)) is not null);
+    }
+
+    [Theory]
+    [InlineData("{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", true, true)]
+    [InlineData("{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", false, false)]
+    [InlineData("{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType={x:Type Window}}}", true, false)]
+    [InlineData("{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType={other:Type UserControl}}}", true, false)]
+    [InlineData("{Binding DataContext.RollbackFixCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}, AncestorLevel=2}}", true, false)]
+    public void TypedAncestorRequiresExactRootAndXamlNamespace(string binding, bool correctNamespace, bool expected)
+    {
+        var button = new XElement(Wpf + "Button", new XAttribute("Command", binding));
+        _ = new XElement(Wpf + "UserControl",
+            new XAttribute(XNamespace.Xmlns + "x", correctNamespace ? X.NamespaceName : "urn:not-xaml"),
+            new XElement(Wpf + "DataTemplate", button));
+        Assert.Equal(expected, Resolve(button, typeof(CompareViewModel)) is not null);
+    }
+
+    [Theory]
+    [InlineData("command")]
+    [InlineData("owner")]
+    [InlineData("parameter")]
+    [InlineData("rawParameter")]
+    [InlineData("id")]
+    [InlineData("content")]
+    [InlineData("gate")]
+    [InlineData("copy")]
+    [InlineData("default")]
+    [InlineData("context")]
+    [InlineData("ancestor")]
+    public void ActualHomeTrialApprovalRejectsChangedSourceOrParameterScope(string mutation)
+    {
+        var view = XElement.Load(Path.Combine(AppDirectory(), "Views", "HomeView.xaml"));
+        var button = Assert.Single(view.Descendants(Wpf + "Button"),
+            e => (string?)e.Attribute("AutomationProperties.AutomationId") == "ApproveClosedLoopTrial");
+        Assert.Equal(TrialApprovalPath, Resolve(button, typeof(HomeViewModel)));
+        var card = Assert.Single(button.Ancestors(Wpf + "ContentControl"),
+            e => (string?)e.Attribute("AutomationProperties.AutomationId") == "ClosedLoopTrialApproval");
+        switch (mutation)
+        {
+            case "command":
+                // Another real command is still the wrong approval action.
+                button.SetAttributeValue("Command", "{Binding DataContext.Main.QuickMonitor.StopClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}");
+                break;
+            case "owner":
+                button.SetAttributeValue("Command", "{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type Window}}}");
+                break;
+            case "parameter": button.SetAttributeValue("CommandParameter", "{Binding Description}"); break;
+            case "rawParameter": button.SetAttributeValue("CommandParameter", "unexpected literal"); break;
+            case "id": button.SetAttributeValue("AutomationProperties.AutomationId", "OtherAction"); break;
+            case "content": card.SetAttributeValue("Content", "{Binding Main.QuickMonitor.ResultText}"); break;
+            case "gate": card.SetAttributeValue("Visibility", "Visible"); break;
+            case "copy": button.SetAttributeValue("AutomationProperties.HelpText", "{Binding Offer}"); break;
+            case "default": button.SetAttributeValue("IsDefault", "True"); break;
+            case "context": card.SetAttributeValue("DataContext", "{Binding Main}"); break;
+            case "ancestor":
+                var parent = button.Parent!;
+                button.Remove();
+                parent.Add(new XElement(Wpf + "UserControl", button));
+                break;
+            default: throw new InvalidOperationException("Unknown source-test mutation.");
+        }
+        Assert.Null(Resolve(button, typeof(HomeViewModel)));
     }
 
     [Theory]

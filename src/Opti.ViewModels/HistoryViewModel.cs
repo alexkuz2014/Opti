@@ -6,6 +6,7 @@ using Opti.Core.Strategy;
 using Opti.Fixes.Services;
 using Opti.Workflow;
 using Opti.Workflow.Reports;
+using Opti.Workflow.Dev;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -224,59 +225,18 @@ public sealed partial class HistoryViewModel : PageViewModel
                 Catalog = Main.Services.Workflow.Catalog,
                 AppVersion = Main.Services.AppVersion,
             });
-            var path = PublishReport(Main.Services.ReportsDir, s.Id, html);
-            Main.Services.OpenPath(path);
+            var path = FullHtmlReportFile.Save(Main.Services.ReportsDir, FullHtmlReportKind.Comparison, s.Id, html);
+            LocalReportOpenResult opened;
+            try { opened = Main.Services.RequestOpenFullReport(path, FullHtmlReportKind.Comparison, s.Id); }
+            catch (Exception) { opened = LocalReportOpenResult.Failed; }
+            if (opened != LocalReportOpenResult.Requested)
+                Main.ShowMessage("HTML сохранён, но открыть отчёт не удалось. Файл остаётся в локальной папке отчётов.", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
+            else Main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
         }
         catch
         {
             Refresh();
-            Main.ShowMessage("Не удалось открыть отчёт. Проверьте состояние сессии и доступ к папке отчётов.", error: true);
-        }
-    }
-
-    // Current загрузил сессию через SessionStore и проверил её ID как одно имя файла.
-    private static string PublishReport(string reportsDir, string sessionId, string html)
-    {
-        static (FileAttributes Flags, long Bytes, DateTime Created, DateTime Written)? Snapshot(string path)
-        {
-            var file = new FileInfo(path);
-            // Нельзя подтвердить наличие обычного файла — разрешена только публикация без замены.
-            if (!file.Exists) return null;
-            const FileAttributes ordinary = FileAttributes.Normal | FileAttributes.Archive | FileAttributes.NotContentIndexed;
-            if ((file.Attributes & ~ordinary) != 0) throw new IOException();
-            return (file.Attributes, file.Length, file.CreationTimeUtc, file.LastWriteTimeUtc);
-        }
-
-        var folder = Directory.CreateDirectory(reportsDir);
-        if ((folder.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device | FileAttributes.ReadOnly)) != 0)
-            throw new IOException();
-        var path = Path.Combine(folder.FullName, $"report-{sessionId}.html");
-        var previous = Snapshot(path);
-        var temp = Path.Combine(folder.FullName, $".report-{Guid.NewGuid():N}.tmp");
-        var stage = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        try
-        {
-            using (stage)
-            {
-                using (var text = new StreamWriter(stage, leaveOpen: true)) text.Write(html);
-                stage.Flush(flushToDisk: true);
-            }
-
-            if (previous is null) File.Move(temp, path);
-            else
-            {
-                if (Snapshot(path) != previous) throw new IOException();
-                // Разрешение заменять файлы в папке не означает права записывать в сам отчёт.
-                using (File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read)) { }
-                File.Replace(temp, path, null);
-            }
-            return path;
-        }
-        catch
-        {
-            try { File.Delete(temp); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            throw;
+            Main.ShowMessage("Не удалось открыть отчёт. Проверьте состояние сессии и доступ к папке отчётов.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
         }
     }
 
@@ -314,7 +274,7 @@ public sealed partial class HistoryViewModel : PageViewModel
             if (affected.Any(s => s.AutoMode))
                 scope += "\nЗапланированный автозамер затронутых сессий остановится даже при неполном откате.";
             if (!await Main.Services.ConfirmAsync(item is null ? "Откат всего журнала" : "Откат сессии",
-                    $"{scope}\nЗаписей для проверки: {selected.Count}. Если текущее значение отличается от записанного Opti, программа его пропустит.")) return;
+                    $"{scope}\nЗаписей Opti для проверки: {selected.Count}. Откат пытается вернуть прежние значения из журнала, а не стандартные настройки Windows. Если текущее значение отличается от записанного Opti, программа его пропустит.")) return;
 
             // Не останавливаем автоцикл из-за уже снятых записей и не расширяем подтверждённый набор.
             if (item is not null) session = Current(item);
@@ -338,6 +298,9 @@ public sealed partial class HistoryViewModel : PageViewModel
             finally
             {
                 // Автоцикл мог уже остановиться, даже если откат или сохранение следующей сессии не удалось.
+                // History may roll back several owners or reload a different object. Do not retain a stale comparison.
+                if (Main.Session is { } reviewed && selected.Any(r => TuneWorkflow.OwnsChange(reviewed, r)))
+                    Main.QuickMonitor.InvalidateReviewedReceipts(reviewed);
                 if (Main.Session is { } current && selected.Any(r => TuneWorkflow.OwnsChange(current, r))
                     && wf.Store.Load(current.Id) is { } saved && saved.CreatedAt == current.CreatedAt && Usable(saved))
                 {

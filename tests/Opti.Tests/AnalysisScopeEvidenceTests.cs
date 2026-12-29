@@ -95,8 +95,9 @@ public sealed class AnalysisScopeEvidenceTests : IDisposable
         Assert.Contains(page.Errors, line => line.StartsWith("Графика:"));
         Assert.Contains(page.Errors, line => line.StartsWith("Экран:"));
         Assert.Contains(page.Errors, line => line.StartsWith("Память:"));
-        Assert.Contains(page.ProfileLines, line => line.Contains("сейчас: нет данных"));
-        Assert.DoesNotContain(page.ProfileLines, line => line.Contains("сейчас: 1 Гц"));
+        Assert.Contains(page.ProfileLines, line => line.Contains("частота в снимке: нет данных"));
+        Assert.DoesNotContain(page.ProfileLines, line => line.Contains("частота в снимке: 1 Гц"));
+        Assert.Contains(page.ProfileLines, line => line.Contains("макс. в списке режимов с той же глубиной: не подтверждено"));
         page.FilterManual = true;
         Assert.Contains("фильтр", page.EmptyText);
         page.ClearFilterCommand.Execute(null);

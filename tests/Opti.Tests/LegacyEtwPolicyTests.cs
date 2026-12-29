@@ -10,29 +10,19 @@ namespace Opti.Tests;
 public sealed class LegacyEtwPolicyTests
 {
     [Fact]
-    public void CompiledPolicyKeepsNativeLabDisabledAndStandardBehaviorUnchanged()
+    public void CompiledPolicyKeepsNativeLabAndLegacyCaptureDisabledForEveryVersion()
     {
-#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
         Assert.True(LegacyEtwPolicy.IsBlocked);
-        Assert.Contains("проверочной сборке", LegacyEtwPolicy.DpcUnavailableReason);
+        Assert.Contains("В Opti", LegacyEtwPolicy.DpcUnavailableReason);
         Assert.Contains("владения сессией", LegacyEtwPolicy.PresentUnavailableReason);
+        Assert.Contains("готовый CSV", LegacyEtwPolicy.PresentMonUnavailableReason);
         var row = StutterSource.DriverTrace(null, 60, LegacyEtwPolicy.DpcUnavailableReason);
         Assert.True(row.Incomplete);
         Assert.Contains("отключена", row.Detail);
         Assert.DoesNotContain("потребоваться права", row.Detail);
-#else
-        Assert.False(LegacyEtwPolicy.IsBlocked);
-        Assert.Null(LegacyEtwPolicy.DpcUnavailableReason);
-        Assert.Null(LegacyEtwPolicy.PresentUnavailableReason);
-        LegacyEtwPolicy.RequireDpcAllowed(); // no native code in either policy method
-        LegacyEtwPolicy.RequirePresentAllowed();
-        var row = StutterSource.DriverTrace(null, 60);
-        Assert.Equal("Для записи могут потребоваться права администратора. Проценты времени ЦП не заменяют эти данные.", row.Detail);
-#endif
         Assert.False(AntiStutterOfflineLab.NativeCaptureAvailable);
     }
 
-#if OPTI_BLOCK_UNSAFE_LEGACY_ETW
     [Fact]
     public async Task GuardedEntryPointsRefuseBeforeAnyNativeOrPlatformProbe()
     {
@@ -60,16 +50,22 @@ public sealed class LegacyEtwPolicyTests
         var runner = new EtwGameRunner();
         Assert.Equal(LegacyEtwPolicy.PresentUnavailableReason,
             (await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(new("synthetic refusal fixture", 10, 0)))).Message);
+        var pm = new PresentMonRunner("unreachable-helper-fixture.exe");
+        Assert.Equal(LegacyEtwPolicy.PresentMonUnavailableReason,
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => pm.RunAsync(new("refusal", 10, 0), ct: cancelled.Token))).Message);
+        Assert.Equal(LegacyEtwPolicy.PresentMonUnavailableReason,
+            Assert.Throws<InvalidOperationException>(() => MeasureRunnerFactory.Create(Opti.Workflow.Sessions.MeasureMode.PresentMon,
+                new Opti.Workflow.OptiSettings { PresentMonPath = "invalid\0path" })).Message);
 #pragma warning restore CA1416
     }
-#endif
 
     [Fact]
-    public void MeasureAssemblyReferencesTraceEventOnlyWhenTheLegacyPathIsCompiled()
+    public void MeasureAssemblyNeverReferencesLegacyTraceEvent()
     {
-        // Assembly metadata only: neither branch starts or attaches to a capture.
+        // Assembly metadata only: no acquisition starts or attaches.
         var names = typeof(EtwPresentCapture).Assembly.GetReferencedAssemblies().Select(a => a.Name);
-        Assert.Equal(!LegacyEtwPolicy.IsBlocked, names.Contains("Microsoft.Diagnostics.Tracing.TraceEvent", StringComparer.Ordinal));
+        Assert.True(LegacyEtwPolicy.IsBlocked);
+        Assert.DoesNotContain("Microsoft.Diagnostics.Tracing.TraceEvent", names);
     }
 
     [Fact]
@@ -79,18 +75,30 @@ public sealed class LegacyEtwPolicyTests
         string Read(string path) => File.ReadAllText(Path.Combine(root, path));
         var props = XElement.Load(Path.Combine(root, "Directory.Build.props"));
         var symbol = Assert.Single(props.Descendants("DefineConstants"), x => x.Value.Contains("OPTI_BLOCK_UNSAFE_LEGACY_ETW"));
-        Assert.Equal("'$(_OptiLegacyEtwBlocked)' == 'true'", (string?)symbol.Attribute("Condition"));
-        var effective = Assert.Single(props.Descendants("_OptiLegacyEtwBlocked"), x => x.Value == "true");
-        Assert.Contains("'$(OptiBlockUnsafeLegacyEtw)' == 'true' Or '$(OptiIncludeExperimentalCapture)' == 'true'", (string?)effective.Attribute("Condition"));
-        Assert.Contains("'$(OptiPreviewGateRequired)' == 'true'", (string?)effective.Attribute("Condition"));
-        Assert.Contains("_OptiLegacyEtwBlocked", (string?)props.Attribute("TreatAsLocalProperty"));
+        Assert.Null(symbol.Attribute("Condition"));
+        var effective = Assert.Single(props.Descendants("_OptiLegacyEtwBlocked"));
+        Assert.Equal("true", effective.Value);
+        Assert.Null(effective.Attribute("Condition"));
+        var requested = Assert.Single(props.Descendants("OptiBlockUnsafeLegacyEtw"));
+        Assert.Equal("true", requested.Value);
+        Assert.Null(requested.Attribute("Condition"));
+        var update = Assert.Single(props.Descendants("OptiPublicUpdateChannel"));
+        Assert.Equal("false", update.Value);
+        Assert.Null(update.Attribute("Condition"));
+        var local = ((string?)props.Attribute("TreatAsLocalProperty") ?? "").Split(';');
+        Assert.All(new[] { "_OptiLegacyEtwBlocked", "OptiBlockUnsafeLegacyEtw", "OptiPublicUpdateChannel", "DefineConstants" },
+            name => Assert.Contains(name, local));
         var measure = XElement.Load(Path.Combine(root, "src/Opti.Measure/Opti.Measure.csproj"));
-        var trace = Assert.Single(measure.Descendants("PackageReference"), x => (string?)x.Attribute("Include") == "Microsoft.Diagnostics.Tracing.TraceEvent");
-        Assert.Equal("'$(_OptiLegacyEtwBlocked)' != 'true'", (string?)trace.Attribute("Condition"));
+        Assert.DoesNotContain(measure.Descendants("PackageReference"), x =>
+            (string?)x.Attribute("Include") == "Microsoft.Diagnostics.Tracing.TraceEvent");
         var metadata = XElement.Load(Path.Combine(root, "Directory.Build.targets"));
         var field = Assert.Single(metadata.Descendants("AssemblyMetadata"), x => (string?)x.Attribute("Include") == "OptiLegacyEtwBlocked");
         Assert.Equal("$(_OptiLegacyEtwBlocked)", (string?)field.Attribute("Value"));
-        Assert.Empty(metadata.Descendants("_OptiLegacyEtwBlocked"));
+        Assert.Equal("false", (string?)Assert.Single(metadata.Descendants("AssemblyMetadata"), x =>
+            (string?)x.Attribute("Include") == "OptiPublicUpdateChannel").Attribute("Value"));
+        Assert.NotEmpty(Assert.Single(metadata.Descendants("Target"), x =>
+            (string?)x.Attribute("Name") == "OptiPermanentGateCheck").Descendants("Error"));
+        Assert.Contains("#error Opti legacy ETW capture must remain blocked", Read("src/Opti.Measure/Capture/LegacyEtwPolicy.cs"));
 
         var kernel = Read("src/Opti.Measure/Capture/EtwDpcCapture.cs");
         var frames = Read("src/Opti.Measure/Capture/EtwPresentCapture.cs");
@@ -98,6 +106,14 @@ public sealed class LegacyEtwPolicyTests
             kernel.IndexOf("TraceEventSession.IsElevated()", StringComparison.Ordinal));
         Assert.True(frames.IndexOf("LegacyEtwPolicy.RequirePresentAllowed();", StringComparison.Ordinal) <
             frames.IndexOf("TraceEventSession.IsElevated()", StringComparison.Ordinal));
+        var pm = Read("src/Opti.Workflow/Measuring/PresentMonRunner.cs");
+        Assert.True(pm.IndexOf("LegacyEtwPolicy.RequirePresentMonAllowed();", StringComparison.Ordinal) <
+            pm.IndexOf("Path.GetTempPath()", StringComparison.Ordinal));
+        Assert.True(pm.IndexOf("LegacyEtwPolicy.RequirePresentMonAllowed();", StringComparison.Ordinal) <
+            pm.IndexOf("Process.Start", StringComparison.Ordinal));
+        var factory = Read("src/Opti.Workflow/Measuring/SyntheticRunner.cs");
+        Assert.True(factory.IndexOf("LegacyEtwPolicy.RequirePresentMonAllowed();", StringComparison.Ordinal) <
+            factory.IndexOf("PresentMonRunner.Locate", StringComparison.Ordinal));
         var service = Read("src/Opti.App/Services/WindowsAppServices.cs");
         Assert.Contains("MeasureMode.Game => !LegacyEtwPolicy.IsBlocked", service);
         Assert.Contains("LegacyEtwPolicy.IsBlocked ? Task.FromResult<Opti.Core.Profile.DpcLatencyInfo?>(null)", service);

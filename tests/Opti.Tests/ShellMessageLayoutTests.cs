@@ -46,23 +46,19 @@ public sealed class ShellMessageLayoutTests
     [Fact]
     public void MenuHeadingsWrapAndManagementRemainsOutsideTheScrollableSections()
     {
-        var heading = Bound("Text", "Header");
-        var top = Bound("ItemsSource", "NavTop");
+        var top = Bound("ItemsSource", "NavPrimary");
+        var tools = Bound("ItemsSource", "NavTools");
         var bottom = Bound("ItemsSource", "NavBottom");
-        Assert.Equal("{Binding Header, Converter={StaticResource StrToVis}}", (string?)heading.Attribute("Visibility"));
-        Assert.Equal("ScrollViewer", top.Parent!.Name.LocalName);
-        Assert.Equal("Disabled", (string?)top.Parent.Attribute("HorizontalScrollBarVisibility"));
+        var scroll = Assert.Single(top.Ancestors(), e => e.Name.LocalName == "ScrollViewer");
+        Assert.Equal("Disabled", (string?)scroll.Attribute("HorizontalScrollBarVisibility"));
+        Assert.Contains(scroll, tools.Ancestors());
+        var disclosure = Assert.Single(tools.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        Assert.Equal("Инструменты", (string?)disclosure.Attribute("Header"));
         Assert.DoesNotContain(bottom.Ancestors(), e => e.Name.LocalName == "ScrollViewer");
         Assert.Equal("2", (string?)bottom.Parent!.Attribute("Grid.Row"));
-        var group = bottom.Parent.Descendants().Single(e => (string?)e.Attribute("AutomationProperties.HeadingLevel") == "Level2");
-        Assert.True(XNode.DocumentOrderComparer.Compare(group, bottom) < 0);
-        foreach (var title in new[] { heading, group })
-        {
-            Assert.Equal("Level2", (string?)title.Attribute("AutomationProperties.HeadingLevel"));
-            Assert.Equal("Wrap", (string?)title.Attribute("TextWrapping"));
-        }
-        Assert.Contains(bottom.ElementsAfterSelf().SelectMany(e => e.DescendantsAndSelf()),
-            e => e.Attribute("Text")?.Value.Contains("Tab: кнопки и сообщения") == true);
+        Assert.DoesNotContain(Window.Descendants(), e => (string?)e.Attribute("Text") == "Оптимизация ПК" ||
+            ((string?)e.Attribute("Text"))?.Contains("Tab: кнопки и сообщения") == true);
     }
 
     [Fact]

@@ -42,7 +42,18 @@ public sealed class ChangeContext
     public IReadOnlyList<VerifiedPostWriteReadback> TrackVerifiedReadbacks() =>
         (_verifiedReadbacks ??= new()).AsReadOnly();
 
-    public StateValue Read(ChangeType type, string target) => _backends.Get(type).Read(target);
+    // Keep the terminating BCD phase, or the first uncertain readback, without recording raw target/output.
+    public BcdFailureEvidence? BcdFailure { get; private set; }
+
+    public StateValue Read(ChangeType type, string target)
+    {
+        try { return _backends.Get(type).Read(target); }
+        catch (Exception ex) when (type == ChangeType.Bcd)
+        {
+            BcdFailure = BcdFailureEvidence.From(BcdFailurePhase.InitialRead, ex);
+            throw;
+        }
+    }
 
     /// <summary>Устанавливает значение с журналированием. Возвращает null, если значение уже такое.</summary>
     public ChangeRecord? Set(ChangeType type, string target, StateValue value, long? restoreDriftId = null) =>
@@ -64,7 +75,11 @@ public sealed class ChangeContext
         var backend = _backends.Get(type);
         StateValue current;
         try { current = backend.Read(target); }
-        catch (Exception ex) { throw new ChangeAbortedException($"Не удалось прочитать исходное значение {type} {target}: {ex.Message}", ex); }
+        catch (Exception ex)
+        {
+            if (type == ChangeType.Bcd) BcdFailure = BcdFailureEvidence.From(BcdFailurePhase.BeforeWrite, ex);
+            throw new ChangeAbortedException($"Не удалось прочитать исходное значение {type} {target}: {ex.Message}", ex);
+        }
 
         // Даже совпадающее новое значение мог выбрать пользователь. Не присваиваем его себе.
         // Два чтения файла создают разные пути копий: сверяем их байты, не декодированный текст.
@@ -93,11 +108,16 @@ public sealed class ChangeContext
             };
             record.Id = _journal.Append(record);
         }
-        catch (Exception ex) { throw new ChangeAbortedException($"Не удалось сохранить исходное значение в журнал: {ex.Message}", ex); }
+        catch (Exception ex)
+        {
+            if (type == ChangeType.Bcd) BcdFailure = BcdFailureEvidence.From(BcdFailurePhase.JournalIntent, ex, BcdFailureReason.JournalIntentUnconfirmed);
+            throw new ChangeAbortedException($"Не удалось сохранить исходное значение в журнал: {ex.Message}", ex);
+        }
 
         try { backend.Write(target, value); }
         catch (Exception ex)
         {
+            if (type == ChangeType.Bcd) BcdFailure = BcdFailureEvidence.From(BcdFailurePhase.Write, ex);
             // Сбой мог произойти и после изменения (например, на втором вызове powercfg).
             // Удалить запись можно, только если удалось подтвердить, что исходное состояние сохранено.
             var message = $"Не удалось изменить {type} {target}: {ex.Message}";
@@ -124,8 +144,16 @@ public sealed class ChangeContext
         _records.Add(record);
         bool verified = false;
         try { verified = backend.IsCurrent(target, value); }
-        catch { /* Ошибка чтения — не подтверждение. */ }
-        if (!verified) _unverified.Add(record);
+        catch (Exception ex)
+        {
+            // Ошибка чтения — не подтверждение.
+            if (type == ChangeType.Bcd) BcdFailure ??= BcdFailureEvidence.From(BcdFailurePhase.Readback, ex);
+        }
+        if (!verified)
+        {
+            _unverified.Add(record);
+            if (type == ChangeType.Bcd) BcdFailure ??= new(BcdFailurePhase.Readback, BcdFailureReason.StateMismatch);
+        }
         else if (_verifiedReadbacks is not null) _verifiedReadbacks.Add(new VerifiedPostWriteReadback(record));
         return record;
     }
@@ -153,5 +181,7 @@ public sealed class VerifiedPostWriteReadback
 
 public sealed class ChangeAbortedException : Exception
 {
-    public ChangeAbortedException(string message, Exception? inner = null) : base(message, inner) { }
+    public BcdFailureEvidence? BcdFailure { get; }
+    public ChangeAbortedException(string message, Exception? inner = null, BcdFailureEvidence? bcdFailure = null)
+        : base(message, inner) => BcdFailure = bcdFailure;
 }

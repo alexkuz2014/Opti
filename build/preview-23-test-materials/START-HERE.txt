@@ -1,0 +1,7 @@
+Opti 2.3.0-preview • PRIVATE engineering test only • Windows x64 • framework-dependent • unsigned
+
+This package is not a public release or a distribution approval. Its two GUI executables come from the same exact source commit and tree. Read TEST-NOTES.md, PRIVACY-NOTICE.txt and THIRD-PARTY-NOTICES.md; keep all contents and notices together. SHA256SUMS.txt identifies every included payload file. The surrounding private test artifact records exact candidate evidence and package SHA-256; it must never be treated as a promotion manifest.
+
+This package does NOT include or install the .NET runtime. A supported Microsoft .NET 10 Desktop Runtime for Windows x64 is required (10.0.16 or a later supported .NET 10 patch). Obtain it independently from the official Microsoft page https://dotnet.microsoft.com/en-us/download/dotnet/10.0. The isolated CI stage checks already-installed base and Desktop runtime 10.0.16; normal .NET patch selection may roll forward. Opti does not download the Desktop Runtime here.
+
+Opti.exe is ordinary. Opti.Dev.exe can write bounded local reports beside the DEV executable. Native experimental capture is unavailable and legacy ETW is refused in this test configuration. Hidden layout/report smoke is not a physical gaming, driver, native capture or performance acceptance test. Review the exact candidate before running settings changes.

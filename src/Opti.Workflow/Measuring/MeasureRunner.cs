@@ -43,7 +43,8 @@ public static class MeasureConditions
 [SupportedOSPlatform("windows")]
 public sealed class ThrottleProbe
 {
-    private volatile bool _gpuThermal;
+    // 0 = unavailable/unknown, 1 = a negative fixture observation, 2 = positive retained observation.
+    private int _gpuThermalEvidence;
     private volatile bool _cpuLowObserved;
     private bool _previousCpuLow;
     private int _busy;
@@ -55,19 +56,21 @@ public sealed class ThrottleProbe
         _ = Task.Run(() => { try { Sample(); } finally { Volatile.Write(ref _busy, 0); } });
     }
 
-    public bool Throttled => _gpuThermal;
-    public string? Reason => _gpuThermal ? "тепловой троттлинг GPU (nvidia-smi)"
+    /// <summary>True only for a retained positive observation; false alone does not establish absence.</summary>
+    public bool Throttled => Volatile.Read(ref _gpuThermalEvidence) == 2;
+    public bool? GpuThermalObserved => Volatile.Read(ref _gpuThermalEvidence) switch
+    {
+        1 => false, 2 => true, _ => null,
+    };
+    public string? Reason => Throttled ? "тепловой троттлинг GPU (nvidia-smi)"
         : _cpuLowObserved ? "Windows: в двух замерах подряд производительность ЦП ниже 60 % от номинала при показателе нагрузки выше 70 %. Причина не установлена"
         : null;
 
-    public void Sample() => Sample(GpuThermal, CpuReadings);
+    public void Sample() => SampleCpuOnly(CpuReadings);
 
-    private static bool GpuThermal()
-    {
-        var r = ProcessRunner.Instance.Run("nvidia-smi",
-            "--query-gpu=clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown --format=csv,noheader", TimeSpan.FromSeconds(5));
-        return r.Ok && ToolParsers.ParseNvidiaThrottleActive(r.StdOut);
-    }
+    // Production has no verified GPU helper or adapter association. The CPU reader remains independent.
+    internal void SampleCpuOnly(Func<IEnumerable<(object? Performance, object? Utility)>> cpu) =>
+        Sample(() => null, cpu);
 
     private static IEnumerable<(object? Performance, object? Utility)> CpuReadings()
     {
@@ -78,10 +81,17 @@ public sealed class ThrottleProbe
             using (o) yield return (o["PercentProcessorPerformance"], o["PercentProcessorUtility"]);
     }
 
-    internal void Sample(Func<bool> gpu, Func<IEnumerable<(object? Performance, object? Utility)>> cpu)
+    internal void Sample(Func<bool?> gpu, Func<IEnumerable<(object? Performance, object? Utility)>> cpu)
     {
-        try { if (gpu()) _gpuThermal = true; }
-        catch { /* nvidia-smi недоступен */ }
+        try
+        {
+            if (gpu() is { } observed)
+            {
+                if (observed) Volatile.Write(ref _gpuThermalEvidence, 2);
+                else Interlocked.CompareExchange(ref _gpuThermalEvidence, 1, 0);
+            }
+        }
+        catch { /* GPU evidence unavailable */ }
 
         static double? Counter(object? raw) => raw is null or DBNull or bool ? null : Convert.ToDouble(raw);
 

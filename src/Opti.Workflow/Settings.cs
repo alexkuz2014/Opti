@@ -28,6 +28,8 @@ public sealed class OptiSettings
     public bool RollbackWhenNoEffect { get; set; }
     /// <summary>Проверять наличие новой версии на GitHub (только уведомление, ничего не скачивается).</summary>
     public bool CheckForUpdates { get; set; } = true;
+    /// <summary>Пассивные счётчики только пока пользователь открыл Opti. Не автозапуск Windows.</summary>
+    public bool StartupPassiveObservation { get; set; } = true;
     /// <summary>Отдельное согласие на измеряемый EcoQoS. Старый флаг ThrottleBackground не переносится.</summary>
     [System.Text.Json.Serialization.JsonPropertyName("gameCpuEcoQoS")]
     public bool ThrottleBackground { get; set; }

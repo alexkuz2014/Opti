@@ -1,5 +1,6 @@
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
+using Opti.Core.Registry;
 using Opti.Core.Strategy;
 using Opti.Fixes.Backends;
 using Opti.Fixes.Catalog;
@@ -54,7 +55,13 @@ public class RollbackTests
         var journal = new InMemoryChangeJournal();
 
         var fixes = FixCatalog.All().Where(f => f.IsApplicable(profile)).ToList();
-        var report = new ApplyService(reg, journal, null).Apply(profile, fixes, UserGoal.MaxFps, Options);
+        var explicitOptions = new Dictionary<string, IReadOnlyDictionary<string, string>>(Options);
+        foreach (var (fixId, group) in new[] { (FixIds.RegistryPerfDefaults, RegistryRuleGroup.Performance),
+                     (FixIds.RegistrySecurityDefaults, RegistryRuleGroup.UpdatesAndSecurity) })
+            if (fixes.Any(f => f.Id == fixId))
+                explicitOptions[fixId] = new Dictionary<string, string> { [RegistryDefaultsFixBase.RulesOption] =
+                    string.Join(',', RegistryAuditCatalog.Violations(profile.RegistryAudit, group).Select(r => r.Id)) };
+        var report = new ApplyService(reg, journal, null).Apply(profile, fixes, UserGoal.MaxFps, explicitOptions);
         Assert.DoesNotContain(report.Results, r => r.Outcome == FixOutcome.Failed && !r.FixId.StartsWith("OBS_GAME"));
         // После применения каждое «уже применено» должно стать правдой хотя бы для данных эмуляции
         Assert.True(report.Results.Count(r => r.Outcome == FixOutcome.Applied) > 0);

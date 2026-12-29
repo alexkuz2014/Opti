@@ -5,7 +5,9 @@ using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow.Dev;
 using Opti.Workflow.Game;
+using Opti.Workflow.Monitoring;
 using Opti.Workflow.Stutter;
+using Opti.Workflow.Reports;
 
 namespace Opti.App.Services;
 
@@ -24,6 +26,7 @@ internal sealed class DevShareSession
     private readonly List<string> _savedNames = new();
     private string? _lastSavedName;
     private bool _runtimeFailureRecorded;
+    private readonly DevUiIssueLedger _uiIssues = new();
 
     private DevShareSession(string? executablePath)
     {
@@ -41,7 +44,12 @@ internal sealed class DevShareSession
 
     public string StatusText { get; private set; } = "Отчёт DEV ещё не подготовлен.";
     public string? PreviewText { get; private set; }
+    public DevShareReportSaveResult? LastSaveResult { get; private set; }
     public bool Saved { get; private set; }
+    // Explicit, per-process choice for future snapshots only. No collection or rewrite.
+    public bool IncludeSecurityEvidence { get; set; }
+    public bool IncludeIdleHardwareEvidence { get; set; }
+
     public string SavedNamesText => _lastSavedName is null
         ? "В этом запуске ещё нет подтверждённых сохранённых снимков."
         : $"Последний подтверждённый файл этого запуска: {_lastSavedName}. Имен снимков: {_savedNames.Count}.";
@@ -57,7 +65,21 @@ internal sealed class DevShareSession
         Publish(DevShareStage.RuntimeFailed);
     }
 
+    // Only the first four distinct UI errors/blocks may create an additional standalone snapshot.
+    // Later ordinary completion snapshots include the cumulative bounded receipt; no click history, exit writer or retry loop.
+    public void UiIssueObserved(DevUiRoute route, DevUiIssueCode code, DevUiRoute target)
+    {
+        if (_build.DevBuild != true) return;
+        if (_uiIssues.Record(route, code, target)) Publish(DevShareStage.UiIssueObserved, includeContext: false);
+    }
+
     public void AnalysisCompleted(AnalysisResult result)
+    {
+        AcceptAnalysisContext(result);
+        Publish(DevShareStage.AnalysisCompleted);
+    }
+
+    private void AcceptAnalysisContext(AnalysisResult result)
     {
         _analysis = result;
         _collectedAt = result.Profile.CollectedAt.ToUniversalTime();
@@ -67,7 +89,6 @@ internal sealed class DevShareSession
         _rollback = null;
         _demo = null;
         _observation = null;
-        Publish(DevShareStage.AnalysisCompleted);
     }
 
     public void MeasurementCompleted(IReadOnlyList<MeasurementRun> runs)
@@ -76,16 +97,24 @@ internal sealed class DevShareSession
         Publish(DevShareStage.MeasurementCompleted);
     }
 
-    public void ActionCompleted(ApplyReport result)
+    public void ActionCompleted(ApplyReport result, AdaptiveFeedbackReport? adaptive = null, DevShareResumeTasks? resumeTasks = null)
     {
         _apply = result;
-        Publish(DevShareStage.ActionCompleted);
+        Publish(DevShareStage.ActionCompleted, adaptive: adaptive, resumeTasks: resumeTasks);
     }
 
-    public void RollbackCompleted(RollbackReport result)
+    public void RollbackCompleted(RollbackReport result, DevShareResumeTasks? resumeTasks = null)
     {
         _rollback = result;
-        Publish(DevShareStage.RollbackCompleted);
+        Publish(DevShareStage.RollbackCompleted, resumeTasks: resumeTasks);
+    }
+
+    // Actual standalone reboot-resume operation has no ordinary action report. Only a new
+    // operation-owned cleanup receipt supplied by the existing terminal route reaches here.
+    public void ResumeTaskCompleted(DevShareResumeTasks resumeTasks)
+    {
+        if (_build.DevBuild == true && resumeTasks.Cleanup is not null)
+            Publish(DevShareStage.ResumeTaskCompleted, includeContext: false, resumeTasks: resumeTasks);
     }
 
     public void SystemObservationCompleted(StutterResult result)
@@ -100,18 +129,37 @@ internal sealed class DevShareSession
         Publish(DevShareStage.SyntheticDemoCompleted);
     }
 
-    private void Publish(DevShareStage stage)
+    // Once after an ordinary terminal monitoring result and its optional accepted follow-up analysis.
+    // The compound operation adopts a fresh analysis context but never consumes a separate Analysis slot.
+    // With no accepted follow-up, publish the independently timed monitor only; other ordinary operations
+    // may still use the previously retained analysis context, but it does not describe this monitoring run.
+    public void MonitoringCompleted(MonitoringResult result, ReliabilityResult? reliability = null, AnalysisResult? analysis = null, BrainMonitoringReport? brain = null)
+    {
+        if (result is null || (result.AttemptedSamples <= 0 && analysis is null)) return;
+        if (analysis is not null) AcceptAnalysisContext(analysis);
+        Publish(DevShareStage.MonitoringCompleted, monitoring: result, reliability: reliability, includeContext: analysis is not null, brain: brain);
+    }
+
+    private void Publish(DevShareStage stage, MonitoringResult? monitoring = null, ReliabilityResult? reliability = null,
+        bool includeContext = true, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null, DevShareResumeTasks? resumeTasks = null)
     {
         Saved = false;
         PreviewText = null;
+        LastSaveResult = null;
         try
         {
-            var report = DevShareReport.Build(_analysis, _build, DateTimeOffset.UtcNow, _collectedAt,
-                stage: stage, measurements: _measurements, applyReport: _apply, rollbackReport: _rollback,
-                demo: _demo, observation: _observation);
+            var report = DevShareReport.Build(includeContext ? _analysis : null, _build, DateTimeOffset.UtcNow,
+                includeContext ? _collectedAt : null,
+                sections: (IncludeSecurityEvidence ? DevShareSections.All : DevShareSections.All & ~DevShareSections.SecurityEvidence)
+                    | (IncludeIdleHardwareEvidence ? DevShareSections.IdleHardwareEvidence : DevShareSections.None),
+                stage: stage, measurements: includeContext ? _measurements : null,
+                applyReport: includeContext ? _apply : null, rollbackReport: includeContext ? _rollback : null,
+                demo: includeContext ? _demo : null, observation: includeContext ? _observation : null,
+                monitoring: monitoring, reliability: reliability, adaptive: adaptive, brain: brain, uiIssues: _uiIssues.Snapshot(), resumeTasks: resumeTasks);
             var prepared = DevShareReportFile.Prepare(report);
             if (prepared.IsReady) PreviewText = prepared.PreviewText;
             var result = prepared.SavePortableSnapshot(_executablePath);
+            LastSaveResult = result;
             Saved = result.Status == DevShareReportSaveStatus.Saved;
             // Keep only successful fixed writer receipts, never infer authorship from the folder contents.
             if (Saved && result.SnapshotFileName is { } name &&

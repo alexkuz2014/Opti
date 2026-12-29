@@ -6,6 +6,7 @@ using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow;
 using Opti.Workflow.Reports;
+using Opti.Workflow.Dev;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -49,6 +50,9 @@ public sealed partial class CompareViewModel : PageViewModel
                 && result.Overall == Verdict.Worse)
                 NextStep = "Полный откат не подтверждён. Сначала проверьте оставшиеся записи в «Истории».";
         }
+        if (ShowVerdict && before.Concat(after).Any() &&
+            before.Concat(after).All(r => string.Equals(r.Source?.Trim(), "Opti.Bench", StringComparison.OrdinalIgnoreCase)))
+            Message = "Только встроенная 3D-сцена: " + Message;
         MessageColor = !ShowVerdict ? Palette.Neutral : result.Overall switch
             { Verdict.Better => Palette.Good, Verdict.Worse => Palette.Bad, _ => Palette.Neutral };
         foreach (var m in result.Metrics)
@@ -80,7 +84,10 @@ public sealed partial class CompareViewModel : PageViewModel
             && s.Before.Count > 0 && s.After.Count > 0)
             outcome = m.Services.Workflow.Compare(s);
         if (outcome is not null)
+        {
+            m.QuickMonitor.CaptureReviewedCompare(s, outcome);
             return new CompareViewModel(m, s, outcome.Result, outcome.Message, outcome.Recommendation, null);
+        }
 
         var result = TuneWorkflow.CompareMeasurements(s);
         var (message, recommendation) = result.Overall switch
@@ -141,13 +148,26 @@ public sealed partial class CompareViewModel : PageViewModel
     public string MeasuredSummary { get; }
     public string? UniversalSummary { get; }
     public bool HasUniversalSummary => UniversalSummary is not null;
+    private AdaptiveFeedbackReport? CurrentAdaptiveFeedback => !IsAb && ReferenceEquals(Main.Session,_session)
+        ? AdaptiveFeedbackReport.Capture(Main.QuickMonitor.AdaptiveRecheckForCurrentOwner()) : null;
+    public bool HasAdaptiveFeedback => CurrentAdaptiveFeedback is not null;
+    public string? AdaptiveHeadline => CurrentAdaptiveFeedback?.Headline;
+    public string? AdaptiveActionText => CurrentAdaptiveFeedback?.ActionText;
+    public string? AdaptiveMemoryText => CurrentAdaptiveFeedback?.MemoryText;
+    public string? AdaptiveSettingsText => CurrentAdaptiveFeedback?.SettingsText;
+    public string? AdaptiveNextStep => CurrentAdaptiveFeedback?.NextStep;
 
     private (string Reason, string Next)? CheckCoverage(List<MeasurementRun> before, List<MeasurementRun> after)
     {
         var series = IsAb ? "A и B" : "«до» и «после»";
+        if (_ab is { Phase: AbPhase.AwaitRebootB })
+            return ("Перезагрузка для варианта B не подтверждена.", "Продолжите проверку после перезагрузки или проверьте откат в «Истории». Эти данные не подтверждают эффект.");
+        if (!IsAb && (_session.Stage == SessionStage.AwaitingReboot || _session.RebootRequired && _session.PostReboot is null))
+            return ("Проверка после перезагрузки не завершена.", "Проверьте состояние сессии на главной или в «Истории». Эти данные не подтверждают эффект.");
         if (!IsAb && _session.PostReboot is { SuggestRollback: true })
             return ("После изменений отмечены сбои системы.", "Сначала проверьте записи в «Истории» и рассмотрите откат. Не повторяйте нагрузочный тест до выяснения причин.");
-        if (!IsAb && (_session.FailedFixes.Count > 0 || _session.PostReboot is { Healthy: false }))
+        if (!IsAb && (_session.FailedFixes.Count > 0 || _session.PostReboot is { Healthy: false } or { Verified: <= 0 }
+            || _session.PostReboot?.CheckedAt < _session.AppliedAt))
             return ("Не все изменения подтверждены.", "Откройте «Историю» и проверьте, какие изменения остались. Повторный тест сам по себе не подтвердит применение настроек.");
         if (before.Count == 0 || after.Count == 0)
             return ("Нет двух серий для сравнения.", $"Для следующего сравнения запишите {series}. Нужны хотя бы два полных прогона в каждой серии.");
@@ -239,6 +259,7 @@ public sealed partial class CompareViewModel : PageViewModel
         FixedSummary = total == 0 ? "В журнале этой сессии нет записей об изменениях."
             : $"Настроек в журнале сессии: {total}. Не снято с учёта: {active}.";
         OnPropertyChanged(nameof(FixedSummary));
+        RefreshAdaptiveFeedback();
     }
 
     private bool _rollbackReviewPending;
@@ -305,6 +326,8 @@ public sealed partial class CompareViewModel : PageViewModel
                 return;
             }
 
+            if (result.Status == CompareRollbackStatus.Completed && result.Report is { } actualRollback)
+                Main.QuickMonitor.CaptureReviewedRollback(_session, actualRollback);
             try { LoadFixes(); }
             catch { Main.ShowMessage("Не удалось обновить журнал. Проверьте итог в «Истории».", error: true); return; }
             if (fixId is null)
@@ -352,15 +375,39 @@ public sealed partial class CompareViewModel : PageViewModel
     public override void OnShown()
     {
         Main.PropertyChanged -= OnShareRevealContextChanged;
-        if (ReferenceEquals(Main.CurrentPage, this)) Main.PropertyChanged += OnShareRevealContextChanged;
+        Main.QuickMonitor.PropertyChanged -= OnAdaptiveFeedbackChanged;
+        if (ReferenceEquals(Main.CurrentPage, this))
+        {
+            Main.PropertyChanged += OnShareRevealContextChanged;
+            Main.QuickMonitor.PropertyChanged += OnAdaptiveFeedbackChanged;
+        }
         RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+        RefreshAdaptiveFeedback();
     }
 
     private void OnShareRevealContextChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is not (nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))) return;
-        if (!ReferenceEquals(Main.CurrentPage, this)) Main.PropertyChanged -= OnShareRevealContextChanged;
+        if (!ReferenceEquals(Main.CurrentPage, this))
+        {
+            Main.PropertyChanged -= OnShareRevealContextChanged;
+            Main.QuickMonitor.PropertyChanged -= OnAdaptiveFeedbackChanged;
+        }
         RevealRedactedCopyCommand.NotifyCanExecuteChanged();
+        RefreshAdaptiveFeedback();
+    }
+
+    private void OnAdaptiveFeedbackChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(QuickMonitorViewModel.AdaptiveRecheckText) or nameof(QuickMonitorViewModel.PostActionText))
+            RefreshAdaptiveFeedback();
+    }
+
+    private void RefreshAdaptiveFeedback()
+    {
+        OnPropertyChanged(nameof(HasAdaptiveFeedback)); OnPropertyChanged(nameof(AdaptiveHeadline));
+        OnPropertyChanged(nameof(AdaptiveActionText)); OnPropertyChanged(nameof(AdaptiveMemoryText));
+        OnPropertyChanged(nameof(AdaptiveSettingsText)); OnPropertyChanged(nameof(AdaptiveNextStep));
     }
 
     private bool CanRevealRedactedCopy() => !_sharePreviewPending && _shareCopyPath is not null
@@ -371,6 +418,7 @@ public sealed partial class CompareViewModel : PageViewModel
         Session = _session,
         Comparison = _ab is null ? Result : (_session.Before.Count > 0 && _session.After.Count > 0 ? TuneWorkflow.CompareMeasurements(_session) : null),
         CompareMessage = _ab is null ? Message : null,
+        Adaptive = CurrentAdaptiveFeedback,
         Changes = Main.Services.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(_session, r)).ToList(),
         Catalog = Main.Services.Workflow.Catalog,
         AppVersion = Main.Services.AppVersion,
@@ -379,10 +427,22 @@ public sealed partial class CompareViewModel : PageViewModel
     [RelayCommand]
     private void ExportHtml()
     {
-        Directory.CreateDirectory(Main.Services.ReportsDir);
-        var path = Path.Combine(Main.Services.ReportsDir, $"report-{_session.Id}.html");
-        File.WriteAllText(path, HtmlReport.Build(CreateReportData()));
-        Main.Services.OpenPath(path);
+        string path;
+        try
+        {
+            path = FullHtmlReportFile.Save(Main.Services.ReportsDir, FullHtmlReportKind.Comparison, _session.Id, HtmlReport.Build(CreateReportData()));
+        }
+        catch (Exception)
+        {
+            Main.ShowMessage("Не удалось сохранить полный HTML. Проверьте доступ к папке отчётов и свободное место.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
+            return;
+        }
+        LocalReportOpenResult opened;
+        try { opened = Main.Services.RequestOpenFullReport(path, FullHtmlReportKind.Comparison, _session.Id); }
+        catch (Exception) { opened = LocalReportOpenResult.Failed; }
+        if (opened != LocalReportOpenResult.Requested)
+            Main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов.", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
+        else Main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
     }
 
     [RelayCommand]

@@ -22,6 +22,8 @@ public sealed class AutoFixPolicyTests
         IFix[] rejected =
         [
             new RegistrySecurityDefaultsFix(),
+            new RegistryPerfDefaultsFix(),
+            new PageFileAutoFix(),
             new BcdTimersResetFix(),
             new HagsAbFix(),
             new StartupDisableFix(),

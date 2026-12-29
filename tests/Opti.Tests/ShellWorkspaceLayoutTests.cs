@@ -9,19 +9,95 @@ public sealed class ShellWorkspaceLayoutTests
     private static readonly XElement App = Load("App.xaml");
 
     [Fact]
-    public void HeaderReportsTheCurrentSectionAndKeepsNavigationKeyboardGroupsIntact()
+    public void HeaderOnlyReportsActualOperationsAndKeepsNavigationKeyboardGroupsIntact()
     {
         var header = Assert.Single(Window.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "WorkspaceHeader");
-        Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Text") == "{Binding CurrentPage.Title}");
+        Assert.DoesNotContain(header.Descendants(), e => (string?)e.Attribute("Text") is "{Binding CurrentPage.Title}" or "РАЗДЕЛ" or "Проверка и оптимизация");
         Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Property") == "AutomationProperties.LiveSetting" ||
             (string?)e.Attribute("Style") == "{StaticResource StepCaption}");
-        Assert.DoesNotContain(header.DescendantsAndSelf(), e => e.Attribute("Command") is not null ||
-            (string?)e.Attribute("Focusable") == "True");
+        Assert.Equal(new[]
+        {
+            // Exactly one retained read-only summary link, never another operation/start button.
+            "{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}",
+            "{Binding QuickMonitor.PauseStartupObservationCommand}", "{Binding QuickMonitor.ResumeStartupObservationCommand}",
+            "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}", "{Binding QuickMonitor.StopClosedLoopTrialCommand}",
+        }, header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
+
+        // One distinct global trial stop slot, not a new navigation/action group.
+        // Terminal recovery attention can stay visible, but Stop exists only while
+        // the actual actor is active. The old passive monitor header does not compete.
+        var trial = Assert.Single(header.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "GlobalClosedLoopTrial");
+        Assert.Equal("{Binding QuickMonitor.ShowGlobalTrialStatus, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)trial.Attribute("Visibility"));
+        var stop = Assert.Single(trial.Descendants(), e => e.Attribute("Command") is not null);
+        Assert.Equal("StopClosedLoopTrial", (string?)stop.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{Binding QuickMonitor.StopClosedLoopTrialCommand}", (string?)stop.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.IsTrialActive, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)stop.Attribute("Visibility"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)stop.Attribute("FocusVisualStyle"));
+        Assert.Null(stop.Attribute("CommandParameter"));
+        Assert.Null(stop.Attribute("Click"));
+        Assert.Null(stop.Attribute("IsDefault"));
+        var status = Assert.Single(trial.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "ClosedLoopTrialStatus");
+        Assert.Equal("{Binding QuickMonitor.TrialStatusText, NotifyOnTargetUpdated=True}", (string?)status.Attribute("Text"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("OnMonitorStatusUpdated", (string?)status.Attribute("TargetUpdated"));
+        Assert.DoesNotContain(trial.Descendants(), e => e.Name.LocalName == "ProgressBar");
+        var monitor = Assert.Single(header.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "GlobalMonitorStatus");
+        Assert.Contains(monitor.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
+            (string?)e.Attribute("Binding") == "{Binding QuickMonitor.IsTrialActive}" && (string?)e.Attribute("Value") == "True" &&
+            e.Elements().Any(v => (string?)v.Attribute("Property") == "Visibility" && (string?)v.Attribute("Value") == "Collapsed"));
+        Assert.Equal(typeof(bool), typeof(Opti.ViewModels.QuickMonitorViewModel).GetProperty("ShowGlobalTrialStatus")?.PropertyType);
+        Assert.Equal(typeof(bool), typeof(Opti.ViewModels.QuickMonitorViewModel).GetProperty("IsTrialActive")?.PropertyType);
+        Assert.DoesNotContain(header.DescendantsAndSelf(), e => (string?)e.Attribute("Focusable") == "True");
         var page = Assert.Single(Window.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "CurrentPage");
         Assert.Equal("Once", (string?)page.Attribute("KeyboardNavigation.ControlTabNavigation"));
+        Assert.Equal("{Binding CurrentPage.Title}", (string?)page.Attribute("AutomationProperties.Name"));
         Assert.True(XNode.DocumentOrderComparer.Compare(header, page) < 0);
+    }
+
+    [Fact]
+    public void ContinuousObservationHasOneReadOnlyStatusAndExplicitPauseOrResumeWithoutFakeProgress()
+    {
+        XElement ById(string id) => Assert.Single(Window.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == id);
+        var card = ById("StartupObservationStatusCard");
+        var status = ById("StartupObservationStatus");
+        var pause = ById("PauseStartupObservation");
+        var resume = ById("ResumeStartupObservation");
+        Assert.Equal("{Binding QuickMonitor.StartupObservationStatus, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)card.Attribute("Visibility"));
+        Assert.Contains(ById("WorkspaceHeader"), card.Ancestors());
+        Assert.DoesNotContain(ById("CurrentPage"), card.Ancestors());
+        Assert.Equal("{Binding QuickMonitor.StartupObservationStatus}", (string?)status.Attribute("Text"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Null(status.Attribute("TargetUpdated")); // passive status must not take keyboard focus
+        Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
+        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", (string?)resume.Attribute("Visibility"));
+        var history = ById("OpenFlightRecorderSummary");
+        var summary = ById("FlightRecorderSummary");
+        Assert.Equal(new[] { history, pause, resume }, card.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.Same(status.Parent, history.Parent); // compact link alongside real status
+        Assert.Equal("{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}", (string?)history.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.FlightRecorderSummaryButtonText}", (string?)history.Attribute("Content"));
+        Assert.Contains("HasFlightRecorderHistory", (string?)history.Attribute("Visibility"));
+        Assert.Contains("без нового сканирования", (string?)history.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("FlightRecorderSummaryText", (string?)summary.Attribute("Visibility"));
+        Assert.Same(pause.Parent, resume.Parent);
+        Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Parent?.Attribute("Visibility"));
+        foreach (var button in new[] { history, pause, resume })
+        {
+            Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
+            Assert.Null(button.Attribute("IsDefault"));
+            Assert.Null(button.Attribute("Click"));
+        }
+        Assert.Contains("Закрытие Opti завершает наблюдение", (string?)pause.Attribute("AutomationProperties.HelpText"));
+        Assert.DoesNotContain(card.Descendants(), e => e.Name.LocalName == "ProgressBar");
     }
 
     [Theory]

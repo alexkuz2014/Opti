@@ -12,6 +12,21 @@ public sealed class ThrottleProbeEvidenceTests
 {
     private static void Low(ThrottleProbe probe) => probe.Sample(() => false, () => [(45u, 85ul)]);
 
+    [Fact]
+    public void ProductionCpuOnlySamplingDoesNotClaimNegativeGpuThermalEvidence()
+    {
+        var probe = new ThrottleProbe();
+        Assert.Null(probe.GpuThermalObserved);
+        probe.SampleCpuOnly(() => [(45, 85)]);
+        Assert.Null(probe.GpuThermalObserved);
+        Assert.False(probe.Throttled);
+        Assert.Null(probe.Reason);
+        probe.SampleCpuOnly(() => [(45, 85)]);
+        Assert.Null(probe.GpuThermalObserved);
+        Assert.False(probe.Throttled);
+        Assert.Contains("ЦП", probe.Reason);
+    }
+
     [Theory]
     [InlineData("empty")]
     [InlineData("timeout")]
@@ -82,6 +97,7 @@ public sealed class ThrottleProbeEvidenceTests
         if (!gpuFirst) Gpu();
         probe.Sample(() => throw new InvalidOperationException(), () => []);
         Assert.True(probe.Throttled);
+        Assert.True(probe.GpuThermalObserved == true);
         Assert.Contains("nvidia-smi", probe.Reason);
         Assert.Contains("GPU", probe.Reason);
     }

@@ -1,0 +1,106 @@
+using Opti.Workflow.Monitoring;
+
+namespace Opti.Tests;
+
+public sealed class PassiveFlightRecorderTests
+{
+    private sealed class Clock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddYears(55).AddTicks(_ticks);
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
+    private static MonitoringResult Complete(Clock clock, int attempted = 60, int valid = 60)
+    {
+        var start = clock.GetUtcNow(); clock.Advance(TimeSpan.FromMinutes(5));
+        var metrics = new[] { MonitoringMetric.CpuPercent, MonitoringMetric.MemoryUsedPercent, MonitoringMetric.CommitUsedPercent }
+            .Select(m => new MonitoringMetricSummary(m, valid == 60 ? MonitoringAvailability.Available : valid > 0 ? MonitoringAvailability.Partial : MonitoringAvailability.Unknown,
+                valid, 0, attempted-valid, 0, valid > 0 ? 20d : null, valid > 0 ? 40d : null, valid > 0 ? 60d : null, 100d*valid/60)).ToArray();
+        return new(MonitoringDuration.Minutes5, start, clock.GetUtcNow(), TimeSpan.FromMinutes(5),
+            TimeSpan.FromSeconds(5), 60, attempted, 60-attempted, false, metrics);
+    }
+
+    [Fact]
+    public void StartPauseResumeExitAndReopenNeverReviveOldTickets()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();
+        Assert.Null(recorder.BeginWindow(owner)); Assert.True(recorder.Start(owner)); Assert.False(recorder.Start(owner));
+        var pending = recorder.BeginWindow(owner)!; Assert.NotNull(pending); Assert.Null(recorder.BeginWindow(owner));
+        Assert.True(recorder.Pause(owner)); var result = Complete(clock); Assert.False(recorder.AcceptWindow(owner, pending, result));
+        Assert.Null(recorder.LatestForBrain(owner)); Assert.True(recorder.Resume(owner));
+        var fresh = recorder.BeginWindow(owner)!; Assert.True(recorder.AcceptWindow(owner, fresh, Complete(clock)));
+        Assert.NotNull(recorder.LatestForBrain(owner)); Assert.True(recorder.Close(owner)); Assert.Null(recorder.Snapshot(owner));
+        Assert.True(recorder.Start(owner)); Assert.Empty(recorder.Snapshot(owner)!.Windows);
+        Assert.False(recorder.AcceptWindow(owner, fresh, result));
+    }
+
+    [Fact]
+    public void ExactOwnerAndScopeRequired_NoGameInferenceFromUnknownOrRetiredScope()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();
+        using var a = new FlightRecorderHeldGameScope(); using var b = new FlightRecorderHeldGameScope();
+        recorder.Start(owner); var ticket = recorder.BeginWindow(owner, a)!; var result = Complete(clock);
+        Assert.False(recorder.AcceptWindow(new object(), ticket, result, a));
+        Assert.False(recorder.AcceptWindow(owner, ticket, result, b)); Assert.False(recorder.AcceptWindow(owner, ticket, result, a));
+        ticket = recorder.BeginWindow(owner, a)!; Assert.True(recorder.AcceptWindow(owner, ticket, Complete(clock), a));
+        Assert.True(recorder.Snapshot(owner, a)!.ExactHeldGameScopeMatched); Assert.Empty(recorder.Snapshot(owner, b)!.Windows);
+        Assert.False(recorder.Snapshot(owner)!.ExactHeldGameScopeMatched);
+        Assert.Null(recorder.LatestForBrain(owner, b)); Assert.False(recorder.LatestForBrain(owner, a)!.HasTargetFrameEvidence);
+        a.Dispose(); Assert.Null(recorder.Snapshot(owner, a)); Assert.Null(recorder.LatestForBrain(owner, a));
+    }
+
+    [Fact]
+    public void RolloverAndGapDoNotInventSlots_UnknownLatestDoesNotResurrectEarlierFact()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object(); recorder.Start(owner);
+        for (int i = 0; i < 13; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(5)); var ticket = recorder.BeginWindow(owner)!;
+            Assert.True(recorder.AcceptWindow(owner, ticket, Complete(clock, 50, 20)));
+        }
+        var summary = recorder.Snapshot(owner)!;
+        Assert.Equal(12, summary.Windows.Count); Assert.Equal(720, summary.PlannedSlots); Assert.Equal(600, summary.AttemptedSlots);
+        Assert.Equal(120, summary.SkippedSlots); Assert.Equal(TimeSpan.FromSeconds(55), summary.UnobservedHandoffTime);
+        Assert.All(summary.Windows, w => Assert.Equal(FlightRecorderCoverage.Partial, w.Coverage));
+        Assert.NotNull(recorder.LatestForBrain(owner));
+        var unknown = recorder.BeginWindow(owner)!; Assert.True(recorder.AcceptWindow(owner, unknown, Complete(clock, 0, 0)));
+        Assert.Null(recorder.LatestForBrain(owner)); Assert.Equal(FlightRecorderCoverage.Unknown, recorder.Snapshot(owner)!.Windows[^1].Coverage);
+        clock.Advance(TimeSpan.FromHours(1).Add(TimeSpan.FromSeconds(1))); Assert.Empty(recorder.Snapshot(owner)!.Windows);
+    }
+
+    [Fact]
+    public void FreshnessAndInvalidLedgerAreFailClosed()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object(); recorder.Start(owner);
+        var ticket = recorder.BeginWindow(owner)!; var result = Complete(clock);
+        Assert.False(recorder.AcceptWindow(owner, ticket, result with { SkippedSamples = 1 }));
+        Assert.Empty(recorder.Snapshot(owner)!.Windows);
+        ticket = recorder.BeginWindow(owner)!; Assert.True(recorder.AcceptWindow(owner, ticket, Complete(clock)));
+        Assert.Equal(FlightRecorderCoverage.Complete, recorder.LatestForBrain(owner)!.Coverage);
+        clock.Advance(TimeSpan.FromMinutes(2).Add(TimeSpan.FromSeconds(1)));
+        Assert.Null(recorder.LatestForBrain(owner)); Assert.Single(recorder.Snapshot(owner)!.Windows);
+    }
+
+    [Fact]
+    public void ReadPresentationUsesExistingHistoryAndLabelsFreshnessAtOpening()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object(); recorder.Start(owner);
+        var ticket = recorder.BeginWindow(owner)!; Assert.True(recorder.AcceptWindow(owner, ticket, Complete(clock, 50, 20)));
+        var text = FlightRecorderSummaryPresentation.Format(recorder.Snapshot(owner)!, clock.GetUtcNow(), recorder.LatestForBrain(owner));
+        Assert.Contains("50/60", text); Assert.Contains("пропущено 10", text); Assert.Contains("свежее", text);
+        Assert.Contains("частичные", text); Assert.Contains("Без кадров игры", text);
+        Assert.Contains("ЦП 60% (20/60)", text); Assert.Contains("ОЗУ 60% (20/60)", text);
+        Assert.Contains("выделенная память 60% (20/60)", text); Assert.DoesNotContain("диска", text);
+        clock.Advance(TimeSpan.FromMinutes(3));
+        text = FlightRecorderSummaryPresentation.Format(recorder.Snapshot(owner)!, clock.GetUtcNow(), recorder.LatestForBrain(owner));
+        Assert.Contains("историческое", text); Assert.Contains("3 мин назад", text);
+        Assert.DoesNotContain("свежее", text);
+        Assert.True(recorder.Pause(owner));
+        Assert.Null(recorder.LatestForBrain(owner)); Assert.Single(recorder.Snapshot(owner)!.Windows);
+        Assert.True(recorder.Resume(owner)); Assert.Null(FlightRecorderSummaryPresentation.Format(recorder.Snapshot(owner)!, clock.GetUtcNow(), null));
+    }
+
+}

@@ -68,6 +68,7 @@ public sealed partial class ApplyViewModel : PageViewModel
             : Log.Any(item => item.Color is Palette.Good or Palette.Accent) ? "Изменения записаны." : "На этом этапе Opti не менял настройки.";
         NextText = _session is null && Main.Session is not null
             ? "Этот отчёт относится к другой сессии. Найдите её в «Истории» перед продолжением или откатом."
+            : RebootRequired && _abMode ? "Вариант B записан, но ещё не подтверждён. После перезагрузки повторите тот же тест. Оценки эффекта пока нет. Если не хотите продолжать, выберите «Позже» и проверьте откат в «Истории»."
             : RebootRequired ? "Для части изменений нужна перезагрузка. Сохраните работу. Перезагрузить компьютер можно сейчас или позже."
             : HistoryOnly ? "Сравнения не будет. Эффект изменений не проверен. Отчёт доступен в «Истории»."
             : _abMode ? "Теперь замер варианта B в тех же условиях." : "Теперь замер «после» в тех же условиях.";
@@ -78,12 +79,37 @@ public sealed partial class ApplyViewModel : PageViewModel
 
     public override string Title => _abMode ? "A/B: вариант B" : "Применение";
     public string? ReadbackEvidenceNotice { get; }
+    /// <summary>Scheduling is independent of writing/verification of the setting, and no future launch is guaranteed.</summary>
+    public string? ResumeScheduleNotice
+    {
+        get
+        {
+            if (!RebootRequired || _session is not { } s || !ReferenceEquals(Main.Session,s) ||
+                s.Stage != SessionStage.AwaitingReboot && !s.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB)) return null;
+            const string manual = " После перезагрузки откройте Opti вручную, если окно не появилось. Не применяйте настройки повторно.";
+            var r = s.ResumeTaskScheduleReceipt;
+            return r is { Operation: ResumeTaskOperation.Schedule, Outcome: ResumeTaskOutcome.Scheduled, Phase: ResumeTaskPhase.Readback, NativeCode: null, Mismatch: ResumeTaskMismatch.None }
+                ? "Запись продолжения подтверждена; это не гарантия будущего запуска." + manual
+                : r is { Operation: ResumeTaskOperation.Schedule, Outcome: ResumeTaskOutcome.PendingStateMismatch }
+                    ? "Сохранённая сессия изменилась. Сначала проверьте записи в «Истории». Не применяйте настройки повторно."
+                    : r is { Operation: ResumeTaskOperation.Schedule, Outcome: ResumeTaskOutcome.RegistrationUnconfirmed,
+                            Phase: ResumeTaskPhase.Input, NativeCode: null, Mismatch: ResumeTaskMismatch.None }
+                        ? "Автоматическое создание задачи продолжения отключено в этой сборке. Существующая запись не проверялась." + manual
+                        : r is { Operation: ResumeTaskOperation.Schedule, Outcome: ResumeTaskOutcome.AlreadyPresent or ResumeTaskOutcome.IdentityMismatch }
+                            ? "Принадлежность существующей записи этому продолжению не подтверждена. Opti её не перезаписывал." + manual
+                            : r is { Operation: ResumeTaskOperation.Schedule, Outcome: ResumeTaskOutcome.NotRequested }
+                                ? "Автоматический запуск не запрошен." + manual
+                                : r is { Operation: ResumeTaskOperation.Schedule, Outcome: ResumeTaskOutcome.PermissionDenied }
+                                    ? "Автоматическое продолжение не подтверждено. Планировщик Windows отказал в доступе." + manual
+                                    : "Автоматическое продолжение не подтверждено." + manual;
+        }
+    }
     public ObservableCollection<ApplyOverviewItem> Overview { get; } = new();
     public ObservableCollection<LogItem> Log { get; } = new();
     public ObservableCollection<LogItem> PostRebootItems { get; } = new();
     [ObservableProperty] private string? _headline;
     [ObservableProperty] private string? _restorePoint;
-    [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(RebootNowCommand))] private bool _rebootRequired;
+    [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(RebootNowCommand))] [NotifyPropertyChangedFor(nameof(ResumeScheduleNotice))] private bool _rebootRequired;
     [ObservableProperty] private string? _nextText;
     [ObservableProperty] private bool _suggestRollback;
     [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(RollbackCommand))] private int _pendingCount;
@@ -107,6 +133,7 @@ public sealed partial class ApplyViewModel : PageViewModel
 
     public override void OnShown()
     {
+        OnPropertyChanged(nameof(ResumeScheduleNotice));
         PendingCount = 0;
         Overview.Clear();
         if (!IsCurrent || _abMode) return;
@@ -232,21 +259,53 @@ public sealed partial class ApplyViewModel : PageViewModel
             var s = _session!;
             var selected = PendingIds();
             if (selected.Length == 0) { Main.ShowMessage("Нет записей для отката."); return; }
-            if (!await Main.Services.ConfirmAsync("Откат сессии",
-                $"Откатить изменения этой сессии? Записей для проверки: {selected.Length}. Если значение изменилось вне Opti, программа его пропустит.")) return;
-            if (!IsCurrent || Main.History.IsBusy) return;
-            if (!selected.SequenceEqual(PendingIds()))
-            {
-                Main.ShowMessage("Состав записей изменился. Проверьте журнал перед повторной попыткой.", error: true);
-                return;
-            }
             var wf = Main.Services.Workflow;
-            var r = await Task.Run(() => wf.RollbackSession(s));
+            RollbackReport r;
+            if (s.MonitoringReviewOnly)
+            {
+                // The new guided flow binds rollback to the exact immutable set reviewed by the user,
+                // using the existing compare rollback custody check rather than reselecting at execution.
+                IDisposable? hold = null;
+                try
+                {
+                    var reviewed = await wf.ReviewCompareRollbackAsync(s, null, async selection =>
+                    {
+                        if (!IsCurrent || Main.History.IsBusy || !selected.SequenceEqual(PendingIds()) || selection.Count != selected.Length)
+                            return false;
+                        var agreed = await Main.Services.ConfirmAsync("Откат сессии",
+                            $"Откатить изменения этой сессии? Записей для проверки: {selection.Count}. Если значение изменилось вне Opti, программа его пропустит.");
+                        if (!agreed || !IsCurrent || Main.History.IsBusy) return false;
+                        hold = Main.HoldForApply();
+                        return true;
+                    }, () => IsCurrent && !Main.History.IsBusy);
+                    if (reviewed.Status == CompareRollbackStatus.Cancelled) return;
+                    if (reviewed.Status != CompareRollbackStatus.Completed || reviewed.Report is not { } exactReceipt)
+                    {
+                        Main.ShowMessage("Откат не выполнен: не удалось подтвердить прежний состав записей. Проверьте «Историю».", error: true);
+                        return;
+                    }
+                    r = exactReceipt;
+                }
+                finally { hold?.Dispose(); }
+            }
+            else
+            {
+                if (!await Main.Services.ConfirmAsync("Откат сессии",
+                    $"Откатить изменения этой сессии? Записей для проверки: {selected.Length}. Если значение изменилось вне Opti, программа его пропустит.")) return;
+                if (!IsCurrent || Main.History.IsBusy) return;
+                if (!selected.SequenceEqual(PendingIds()))
+                {
+                    Main.ShowMessage("Состав записей изменился. Проверьте журнал перед повторной попыткой.", error: true);
+                    return;
+                }
+                r = await Task.Run(() => wf.RollbackSession(s));
+            }
 #if DEV
             DevCompletion.Rollback(Main.Services, r);
 #endif
             bool incomplete = PendingIds().Length > 0 || r.Errors.Count > 0 || r.SkippedChangedExternally.Count > 0;
             if (!incomplete && r.Restored.Count + r.SkippedSupersededBy.Count > 0) wf.Close(s);
+            Main.QuickMonitor.CaptureReviewedRollback(s, r);
             Main.ShowMessage((incomplete ? $"Откат не завершён. Осталось записей: {PendingCount}. " : "") + $"Восстановлено настроек: {r.Restored.Count}."
                 + (r.SkippedSupersededBy.Count > 0 ? $" Снято старых записей: {r.SkippedSupersededBy.Count}. Более поздние изменения сохранены." : "")
                 + (r.SkippedChangedExternally.Count > 0 ? $" Значение отличается от записанного. Пропущено записей: {r.SkippedChangedExternally.Count}." : "")

@@ -33,6 +33,8 @@ public sealed class MeasureHistoryVisualHierarchyTests
                    e => Assert.StartsWith("{DynamicResource ", (string?)e.Attribute("Value")));
         var fps = By(inset, "Text", "{Binding LiveFps}");
         Assert.Equal("Wrap", (string?)fps.Attribute("TextWrapping"));
+        var scopedHeading = By(inset, "Text", "{Binding LiveFramesHeading}");
+        Before(scopedHeading, fps);
         var caveat = Assert.Single(inset.Descendants(), e =>
             ((string?)e.Attribute("Text"))?.Contains("поле FPS может быть пустым") == true);
         Before(fps, caveat);

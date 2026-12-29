@@ -1,4 +1,5 @@
 using Opti.Core.Fixes;
+using Opti.Core.Registry;
 using Opti.Fixes.Backends;
 using Opti.Fixes.Catalog;
 using Opti.ViewModels;
@@ -121,6 +122,58 @@ public sealed class HomeDriftEvidenceTests : IDisposable
         main.Home.RestoreDriftCommand.Execute(null);
         Assert.Equal(current, services.Map[ChangeType.Registry].Read(target));
         Assert.Single(services.Journal.GetAll());
+    }
+
+    [Fact]
+    public void ChangedPageFileAndRegistryBaselineAreNeutralAndNeverOfferGenericRestore()
+    {
+        var services = new ViewModelTests.FakeServices(_root.FullName, "desktop-rtx", _ => 8);
+        var main = new MainViewModel(services);
+        string pagefile = Targets.Reg(PageFileAutoFix.Key, "PagingFiles");
+        var custom = new StateValue(true, "MultiString", @"X:\fixture-pagefile.sys 2048 4096");
+        var rule = RegistryAuditCatalog.Find("LARGE_SYSTEM_CACHE")!;
+        string registry = Targets.Reg(rule.Key, rule.ValueName);
+        services.Journal.Append(new ChangeRecord
+        {
+            SessionId = "fixture", FixId = FixIds.PageFileAuto, Type = ChangeType.Registry,
+            Target = pagefile, Before = new StateValue(true, "MultiString", ""),
+            After = new StateValue(true, "MultiString", @"?:\pagefile.sys"),
+        });
+        services.Journal.Append(new ChangeRecord
+        {
+            SessionId = "fixture", FixId = FixIds.RegistryPerfDefaults, Type = ChangeType.Registry,
+            Target = registry, Before = StateValue.DWord(1), After = StateValue.DWord(0),
+        });
+        var backend = services.Map[ChangeType.Registry];
+        backend.Seed(pagefile, custom);
+        backend.Seed(registry, StateValue.DWord(1));
+
+        main.Home.CheckDrift();
+
+        Assert.Contains("отличаются от записанных Opti: 2", main.Home.DriftText);
+        Assert.Contains("Текущие значения оставлены без изменений", main.Home.DriftText);
+        Assert.Equal(Palette.Neutral, main.Home.DriftTone);
+        Assert.Equal("\uE946", main.Home.DriftIcon);
+        Assert.False(main.Home.HasDriftChanges);
+        Assert.False(main.Home.RestoreDriftCommand.CanExecute(null));
+        main.Home.RestoreDriftCommand.Execute(null);
+        Assert.Equal(custom, backend.Read(pagefile));
+        Assert.Equal(StateValue.DWord(1), backend.Read(registry));
+        Assert.Empty(backend.Writes);
+        Assert.Equal(2, services.Journal.GetAll().Count);
+
+        // Отдельное неизвестное состояние сохраняет прежний предупреждающий тон.
+        services.Journal.Append(new ChangeRecord
+        {
+            SessionId = "fixture", FixId = FixIds.PowerSchemePerf, Type = ChangeType.PowerSetting,
+            Target = "unreadable-power-state", Before = StateValue.Str("original"), After = StateValue.Str("applied"),
+        });
+        main.Home.CheckDrift();
+        Assert.Contains("отличаются от записанных Opti: 2", main.Home.DriftText);
+        Assert.Contains("Не удалось проверить настроек: 1", main.Home.DriftText);
+        Assert.Equal(Palette.Warn, main.Home.DriftTone);
+        Assert.False(main.Home.HasDriftChanges);
+        Assert.Empty(backend.Writes);
     }
 
     [Fact]

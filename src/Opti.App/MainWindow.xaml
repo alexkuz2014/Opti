@@ -10,8 +10,14 @@
     <Window.Resources>
         <Style x:Key="StepCaption" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
             <Setter Property="Text" Value=""/>
-            <Setter Property="TextAlignment" Value="Right"/>
+            <Setter Property="TextAlignment" Value="Left"/>
+            <Setter Property="Margin" Value="24,8,24,0"/>
             <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="MessageHeading" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
             <Setter Property="Text" Value="Сообщение"/>
@@ -36,20 +42,17 @@
         </Style>
         <DataTemplate x:Key="NavItemTemplate">
             <StackPanel>
-                <TextBlock Text="{Binding Header}" Style="{StaticResource NavHeader}" AutomationProperties.HeadingLevel="Level2"
-                           Margin="20,14,9,4" TextWrapping="Wrap"
-                           Visibility="{Binding Header, Converter={StaticResource StrToVis}}"/>
                 <Grid>
                     <Border x:Name="Selection" CornerRadius="9" Margin="6,1" Visibility="Collapsed"
                             Background="{DynamicResource OptiRailSelectionBrush}"
                             BorderBrush="{DynamicResource OptiRailSelectionStrokeBrush}" BorderThickness="1"/>
-                    <Button x:Name="NavBtn" Style="{StaticResource NavButton}" MinHeight="38"
+                    <Button x:Name="NavBtn" Style="{StaticResource NavButton}" MinHeight="36"
                             IsEnabled="{Binding IsEnabled}" AutomationProperties.Name="{Binding Title}"
                             ToolTipService.ShowOnDisabled="True" CommandParameter="{Binding}"
                             Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}">
                         <Grid>
                             <Border x:Name="Pill" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" Margin="-10,0,0,0"
-                                    Background="{StaticResource BrandGradientBrush}" Visibility="Hidden"/>
+                                    Background="{DynamicResource AccentFillColorDefaultBrush}" Visibility="Hidden"/>
                             <DockPanel>
                                 <TextBlock x:Name="NavIcon" Text="{Binding Icon}" Style="{StaticResource Icon}" Width="27"/>
                                 <TextBlock x:Name="NavTitle" Text="{Binding Title}" VerticalAlignment="Center" TextWrapping="Wrap"/>
@@ -87,7 +90,7 @@
     <!-- Ctrl+Tab меняет область. Обычный Tab по-прежнему доступен для каждой кнопки, в том числе уведомлений. -->
     <Grid KeyboardNavigation.ControlTabNavigation="Cycle" Background="{DynamicResource OptiRailBrush}">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" MinWidth="178" MaxWidth="214"/>
+            <ColumnDefinition Width="*" MinWidth="174" MaxWidth="206"/>
             <ColumnDefinition Width="4*"/>
         </Grid.ColumnDefinitions>
 
@@ -101,48 +104,45 @@
                 <RowDefinition/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Border Margin="10,1,10,11" Padding="10,9" CornerRadius="12"
-                    Background="{DynamicResource OptiShellHeaderBrush}"
-                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                <DockPanel LastChildFill="True">
-                    <Border Width="38" Height="38" CornerRadius="10" Margin="0,0,10,0" VerticalAlignment="Center"
-                            Background="{DynamicResource OptiRailSelectionBrush}">
-                        <Image Source="pack://application:,,,/Assets/opti.png" Width="27" Height="27"
-                               RenderOptions.BitmapScalingMode="HighQuality"/>
-                    </Border>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="Opti" FontFamily="{StaticResource DisplayFont}" FontSize="21" FontWeight="Bold"/>
-                        <TextBlock Text="Оптимизация ПК" Style="{StaticResource Caption}"/>
-                    </StackPanel>
-                </DockPanel>
-            </Border>
+            <DockPanel Margin="12,4,8,20" LastChildFill="True">
+                <Image Source="pack://application:,,,/Assets/opti.png" Width="28" Height="28" Margin="0,0,10,0"
+                       RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center"/>
+                <TextBlock Text="Opti" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="Bold" VerticalAlignment="Center"/>
+            </DockPanel>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Focusable="False" KeyboardNavigation.TabNavigation="Continue">
-                <ItemsControl ItemsSource="{Binding NavTop}" Focusable="False" Margin="4"
-                              ItemTemplate="{StaticResource NavItemTemplate}" AutomationProperties.Name="Основные разделы"/>
+                <StackPanel Margin="4,0">
+                    <ItemsControl ItemsSource="{Binding NavPrimary}" Focusable="False" ItemTemplate="{StaticResource NavItemTemplate}"
+                                  AutomationProperties.Name="Основные разделы">
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Style.Triggers>
+                                    <!-- Unavailable workflow steps are not cold-start navigation noise. -->
+                                    <DataTrigger Binding="{Binding IsEnabled}" Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
+                    </ItemsControl>
+                    <Expander x:Name="ToolsMenu" Header="Инструменты" IsExpanded="False" Margin="6,6,6,0"
+                              AutomationProperties.AutomationId="ToolsMenu" AutomationProperties.Name="Инструменты"
+                              KeyboardNavigation.TabNavigation="Continue">
+                        <ItemsControl ItemsSource="{Binding NavTools}" Focusable="False" ItemTemplate="{StaticResource NavItemTemplate}"
+                                      AutomationProperties.Name="Все инструменты Opti"/>
+                    </Expander>
+                </StackPanel>
             </ScrollViewer>
             <StackPanel Grid.Row="2" x:Name="ManagementArea">
-                <DockPanel Margin="22,6,16,4">
-                    <TextBlock Text="УПРАВЛЕНИЕ" Style="{StaticResource NavHeader}" Margin="0,0,8,0"
-                               AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>
-                    <Border Style="{StaticResource Divider}" Margin="0" VerticalAlignment="Center"/>
-                </DockPanel>
+                <Border Style="{StaticResource Divider}" Margin="12,8,12,4"/>
                 <ItemsControl ItemsSource="{Binding NavBottom}" Focusable="False" Margin="4,0"
                               ItemTemplate="{StaticResource NavItemTemplate}" AutomationProperties.Name="История и настройки"/>
-                <Border Margin="10,5,10,0" CornerRadius="8" Padding="10,6"
-                        Background="{DynamicResource OptiShellHeaderBrush}">
-                    <StackPanel>
-                        <TextBlock Text="{Binding WindowTitle}" Style="{StaticResource Mono}"/>
-                        <TextBlock Text="Ctrl+Tab: меню ↔ страница" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-                        <TextBlock Text="Tab: кнопки и сообщения" Style="{StaticResource Caption}"/>
-                    </StackPanel>
-                </Border>
             </StackPanel>
         </Grid>
 
         <!-- Содержимое -->
-        <Border Grid.Column="1" Margin="0,7,7,7" Background="{DynamicResource OptiWorkspaceBrush}"
-                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="13">
+        <Border Grid.Column="1" Background="{DynamicResource OptiWorkspaceBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -150,20 +150,129 @@
                     <RowDefinition/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Border Padding="26,11" BorderThickness="0,0,0,1" CornerRadius="13,13,0,0"
-                        Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                        AutomationProperties.AutomationId="WorkspaceHeader">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <DockPanel LastChildFill="True" VerticalAlignment="Center">
-                            <TextBlock Text="РАЗДЕЛ" Style="{StaticResource Mono}" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="{Binding CurrentPage.Title}" Style="{StaticResource Strong}" VerticalAlignment="Center"/>
-                        </DockPanel>
-                        <ContentControl Grid.Column="1" Content="{Binding CurrentPage}" Focusable="False"
-                                        MaxWidth="230" Margin="16,0,0,0" VerticalAlignment="Center">
+                <!-- Only real operation status; no duplicate page title or idle badge. -->
+                <StackPanel AutomationProperties.AutomationId="WorkspaceHeader">
+                    <!-- Continuous observation is a separate read-only lane, not another optimisation run.
+                         No progress percentage for a loop; status updates do not steal page focus. -->
+                    <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1" Padding="24,6" AutomationProperties.AutomationId="StartupObservationStatusCard"
+                            Visibility="{Binding QuickMonitor.StartupObservationStatus, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,12,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding QuickMonitor.StartupObservationStatus}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" AutomationProperties.AutomationId="StartupObservationStatus" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Grid.Column="1" Content="{Binding QuickMonitor.FlightRecorderSummaryButtonText}" Style="{StaticResource LinkButton}" Margin="8,0,0,0"
+                                            Command="{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}"
+                                            Visibility="{Binding QuickMonitor.HasFlightRecorderHistory, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                            FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="OpenFlightRecorderSummary"
+                                            AutomationProperties.HelpText="Открыть или скрыть уже собранную системную сводку без нового сканирования."/>
+                                </Grid>
+                                <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                           Visibility="{Binding QuickMonitor.StartupObservationSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                <TextBlock Text="{Binding QuickMonitor.FlightRecorderSummaryText}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="FlightRecorderSummary" AutomationProperties.LiveSetting="Polite"
+                                           Visibility="{Binding QuickMonitor.FlightRecorderSummaryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                            </StackPanel>
+                            <Grid Grid.Column="1" Visibility="{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                                <Button Content="Пауза фона" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.PauseStartupObservationCommand}"
+                                        Visibility="{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                        MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="PauseStartupObservation"
+                                        AutomationProperties.HelpText="Приостановить пассивное наблюдение Brain. Его можно возобновить вручную. Закрытие Opti завершает наблюдение."/>
+                                <Button Content="Возобновить фон" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.ResumeStartupObservationCommand}"
+                                        Visibility="{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"
+                                        MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResumeStartupObservation"
+                                        AutomationProperties.HelpText="Продолжить пассивное наблюдение без изменения настроек ПК."/>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                    <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1" Padding="24,8"
+                            KeyboardNavigation.ControlTabNavigation="None" AutomationProperties.AutomationId="GlobalMonitorStatus">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="{Binding QuickMonitor.StatusText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding QuickMonitor.IsAdaptiveRechecking}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding QuickMonitor.IsTrialActive}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock x:Name="MonitorStatus" Text="{Binding QuickMonitor.StatusText, NotifyOnTargetUpdated=True}"
+                                           TargetUpdated="OnMonitorStatusUpdated" Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           AutomationProperties.LiveSetting="Polite"
+                                           Visibility="{Binding QuickMonitor.IsAdaptiveRechecking, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"/>
+                                <!-- This is the actual independent readback phase after a separately approved action, not another write. -->
+                                <TextBlock x:Name="BrainRecheckStatus" Text="{Binding QuickMonitor.AdaptiveRecheckText, NotifyOnTargetUpdated=True}"
+                                           TargetUpdated="OnMonitorStatusUpdated" Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="GlobalAdaptiveRecheck"
+                                           Visibility="{Binding QuickMonitor.IsAdaptiveRechecking, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                            </StackPanel>
+                            <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,4,0,0" Visibility="{Binding QuickMonitor.IsRunning, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Margin="0,0,12,0" Visibility="{Binding QuickMonitor.IsStopping, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
+                                    <StackPanel Visibility="{Binding QuickMonitor.RemainingText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                                        <TextBlock Text="{Binding QuickMonitor.RemainingText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                                        <ProgressBar Value="{Binding QuickMonitor.ProgressPercent, Mode=OneWay}" Maximum="100" Height="5" Margin="0,4,0,0"
+                                                     AutomationProperties.Name="Ход текущего окна наблюдения" AutomationProperties.HelpText="Прогресс отдельного окна, не всей умной проверки."/>
+                                    </StackPanel>
+                                </Grid>
+                                <Button Grid.Column="1" Content="Остановить" Command="{Binding QuickMonitor.StopCommand}" MinHeight="36"
+                                        VerticalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="StopMonitor"
+                                        AutomationProperties.HelpText="Остановить Opti Brain и его текущую проверку. Можно свернуть окно; наблюдение продолжится до остановки или закрытия программы."/>
+                            </Grid>
+                            <Button Grid.Column="1" Content="Посмотреть результат" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.OpenResultCommand}"
+                                    HorizontalAlignment="Right" Margin="12,0,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.AutomationId="OpenMonitorResult"
+                                    Visibility="{Binding QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                        </Grid>
+                    </Border>
+                    <!-- Actual actor phase only. Stop remains global even if the page/owner changes;
+                         a terminal unresolved receipt is attention, never an active busy state. -->
+                    <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1" Padding="24,8" AutomationProperties.AutomationId="GlobalClosedLoopTrial"
+                            Visibility="{Binding QuickMonitor.ShowGlobalTrialStatus, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding QuickMonitor.TrialStatusText, NotifyOnTargetUpdated=True}" TargetUpdated="OnMonitorStatusUpdated"
+                                       Style="{StaticResource Strong}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="ClosedLoopTrialStatus" AutomationProperties.LiveSetting="Polite"/>
+                            <Button Grid.Column="1" Content="Остановить пробу" Command="{Binding QuickMonitor.StopClosedLoopTrialCommand}"
+                                    MinHeight="36" Margin="12,0,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.AutomationId="StopClosedLoopTrial"
+                                    AutomationProperties.HelpText="Запросить остановку пробы и проверку исходного значения. Возврат подтверждается только после проверки."
+                                    Visibility="{Binding QuickMonitor.IsTrialActive, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                        </Grid>
+                    </Border>
+                    <ContentControl Content="{Binding CurrentPage}" Focusable="False">
                             <ContentControl.Resources>
                                 <DataTemplate DataType="{x:Type vm:PageViewModel}">
                                     <TextBlock x:Name="Step" Style="{StaticResource StepCaption}"/>
@@ -174,10 +283,13 @@
                                         <DataTrigger Binding="{Binding Main.History.IsBusy}" Value="True">
                                             <Setter TargetName="Step" Property="Text" Value="Запрошен откат…"/>
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding Main.QuickMonitor.IsAdaptiveRechecking}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value=""/>
+                                        </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type vm:HomeViewModel}">
-                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}" Text="Проверка и оптимизация"/>
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}"/>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding WaitingForReboot}" Value="True">
                                             <Setter TargetName="Step" Property="Text" Value="Нужна перезагрузка"/>
@@ -188,10 +300,13 @@
                                         <DataTrigger Binding="{Binding AnalyzeCommand.IsRunning}" Value="True">
                                             <Setter TargetName="Step" Property="Text" Value="Проверка без изменений…"/>
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding Main.QuickMonitor.IsRunning}" Value="True">
+                                            <Setter TargetName="Step" Property="Text" Value=""/>
+                                        </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type vm:AutoSetupViewModel}">
-                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}" Text="{Binding SelectedCount, StringFormat='Выбрано: {0}'}"
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}"
                                                ToolTip="{Binding PlanText}" AutomationProperties.HelpText="{Binding PlanText}"/>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding StartCommand.IsRunning}" Value="True">
@@ -211,7 +326,7 @@
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type vm:ApplyViewModel}">
-                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}" Text="Состояние настроек"/>
+                                    <TextBlock x:Name="Step" Style="{StaticResource StepCaption}"/>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding RebootRequired}" Value="True">
                                             <Setter TargetName="Step" Property="Text" Value="Нужна перезагрузка"/>
@@ -223,8 +338,7 @@
                                 </DataTemplate>
                             </ContentControl.Resources>
                         </ContentControl>
-                    </Grid>
-                </Border>
+                </StackPanel>
                 <Border Grid.Row="1" Margin="24,14,24,0" Padding="14,10" CornerRadius="6" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                         KeyboardNavigation.ControlTabNavigation="None"
                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
@@ -238,7 +352,7 @@
                         <TextBlock Text="{Binding UpdateMessage}" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
                 </Border>
-                <ContentControl Grid.Row="2" Content="{Binding CurrentPage}" Focusable="False"
+                <ContentControl x:Name="PageHost" Grid.Row="2" Content="{Binding CurrentPage}" Focusable="False"
                                 KeyboardNavigation.ControlTabNavigation="Once" KeyboardNavigation.TabNavigation="Continue"
                                 AutomationProperties.AcceleratorKey="Ctrl+Tab"
                                 AutomationProperties.AutomationId="CurrentPage" AutomationProperties.Name="{Binding CurrentPage.Title}">

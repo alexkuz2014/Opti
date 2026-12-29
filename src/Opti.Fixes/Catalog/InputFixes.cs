@@ -72,10 +72,12 @@ public sealed class PageFileAutoFix : FixBase
 {
     public const string Key = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
     public override string Id => FixIds.PageFileAuto;
-    public override string Title => "Вернуть файл подкачки, управляемый системой";
+    public override string Title => "Включить системное управление файлом подкачки";
     public override string Explanation => "После перезагрузки Windows сможет выбирать размер файла подкачки. Он займёт место на диске. " +
                                           "Если вы отключили его намеренно, не выбирайте этот пункт.";
     public override RiskLevel Risk => RiskLevel.Moderate;
+    // An observed absence can be intentional. Never normalize a baseline in the automatic/guided plan.
+    public override bool NeedsUserChoice => true;
     public override bool RequiresReboot => true;
     public override FixCategory Category => FixCategory.Power;
     public override bool IsApplicable(SystemProfile p) => p.Memory.PageFileDisabled == true;

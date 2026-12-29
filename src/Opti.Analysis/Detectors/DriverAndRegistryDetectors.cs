@@ -46,7 +46,7 @@ public sealed class DriverAuditDetector : DetectorBase
     }
 }
 
-/// <summary>Нестандартные значения реестра, оставленные «оптимизаторами»: возвращаем стандарт Windows.</summary>
+/// <summary>Наблюдения за известными настройками реестра. Не считаем пользовательскую конфигурацию доказанной проблемой.</summary>
 public sealed class RegistryAuditDetector : DetectorBase
 {
     public override string Id => "REGISTRY_AUDIT";
@@ -56,27 +56,27 @@ public sealed class RegistryAuditDetector : DetectorBase
         var perf = RegistryAuditCatalog.Violations(p.RegistryAudit, RegistryRuleGroup.Performance).ToList();
         if (perf.Count > 0)
             yield return Build("REGISTRY_TWEAKS", FixIds.RegistryPerfDefaults, perf, p,
-                "Реестр: вредные «твики» производительности",
-                "В реестре найдены значения, которые обычно оставляют «оптимизаторы» и твик-паки. Они не ускоряют игры, а некоторые — вредят: " +
-                "забирают память, прячут зависания драйвера или замедляют запуск программ. Opti вернёт стандартные значения Windows (с откатом).");
+                "Реестр: настроенная производительность",
+                "Обнаружены настройки, которые могут влиять на память, восстановление драйвера или запуск программ. " +
+                "Отклонение от типового значения не доказывает проблему или потери FPS. Сохраняем текущую конфигурацию; меняйте только конкретные правила после проверки.", Severity.Advice);
         var sec = RegistryAuditCatalog.Violations(p.RegistryAudit, RegistryRuleGroup.UpdatesAndSecurity).ToList();
         if (sec.Count > 0)
             yield return Build("REGISTRY_SECURITY", FixIds.RegistrySecurityDefaults, sec, p,
-                "Отключены обновления или защита Windows",
-                "Через реестр отключены обновления, службы или встроенная защита. Для FPS это почти ничего не даёт, а компьютер перестаёт получать " +
-                "исправления безопасности и драйверы. Opti вернёт стандарт (с откатом).");
+                "Реестр: параметры обновлений, служб и защиты",
+                "Найдены параметры, которые могут ограничивать обновления, работу служб или защиту. Это наблюдение конфигурации, не доказательство текущей неполадки или выигрыша FPS. " +
+                "Учитывайте риск безопасности и заданные вами или администратором политики. Никаких изменений без выбора конкретных правил.", sec.Max(r => r.Severity));
     }
 
-    private static Finding Build(string id, string fixId, List<RegistryRule> rules, SystemProfile p, string title, string explanation)
+    private static Finding Build(string id, string fixId, List<RegistryRule> rules, SystemProfile p, string title, string explanation, Severity severity)
     {
         var f = new Finding
         {
             Id = id, Title = title, Explanation = explanation,
-            Severity = rules.Max(r => r.Severity),
+            Severity = severity,
             FixIds = { fixId },
         };
         foreach (var r in rules)
-            f.Evidence.Add($"{r.Title}: {r.Key}\\{r.ValueName} = {p.RegistryAudit.GetValueOrDefault(r.Id)} (стандарт — {r.DefaultText})");
+            f.Evidence.Add($"{r.Title}: {r.Key}\\{r.ValueName} = {p.RegistryAudit.GetValueOrDefault(r.Id)} (вариант для ручного изменения — {r.DefaultText})");
         foreach (var link in rules.Select(r => r.Link).OfType<string>().Distinct()) f.Links.Add(link);
         return f;
     }

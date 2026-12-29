@@ -83,6 +83,6 @@ public sealed class HtmlRetiredJournalBannerTests
         Assert.DoesNotContain(Badge, html);
         Assert.DoesNotContain("Изменения откачены", html);
         if (mixed) Assert.Contains(share ? "Записей об изменениях: 2. Снято с учёта: 1." : "ещё в журнале", html);
-        else Assert.DoesNotContain(share ? "Записей об изменениях" : "Что изменено", html);
+        else Assert.DoesNotContain(share ? "Записей об изменениях" : "Записи об изменениях Opti", html);
     }
 }

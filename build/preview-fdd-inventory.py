@@ -15,6 +15,20 @@ SPEC = importlib.util.spec_from_file_location("composition", Path(__file__).with
 C = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(C)
 VERSION, SDK, HOST_VERSION = "2.2.0-preview", "10.0.405", "10.0.16"
+PRIVATE_TEST_VERSION = "2.3.0-preview"
+PRIVATE_TEST_EVIDENCE_STATUS = "PRIVATE_2_3_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_235 = "2.3.5-preview"
+PRIVATE_TEST_EVIDENCE_STATUS_235 = "PRIVATE_2_3_5_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_235_FEEDBACK = "2.3.5-preview.2"
+PRIVATE_TEST_EVIDENCE_STATUS_235_FEEDBACK = "PRIVATE_2_3_5_PREVIEW_2_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_24 = "2.4.0-preview"
+PRIVATE_TEST_EVIDENCE_STATUS_24 = "PRIVATE_2_4_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_24_FEEDBACK = "2.4.0-preview.2"
+PRIVATE_TEST_EVIDENCE_STATUS_24_FEEDBACK = "PRIVATE_2_4_PREVIEW_2_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_24_BRAIN = "2.4.0-preview.3"
+PRIVATE_TEST_EVIDENCE_STATUS_24_BRAIN = "PRIVATE_2_4_PREVIEW_3_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
+PRIVATE_TEST_VERSION_24_DIAGNOSTICS = "2.4.0-preview.4"
+PRIVATE_TEST_EVIDENCE_STATUS_24_DIAGNOSTICS = "PRIVATE_2_4_PREVIEW_4_EVIDENCE_ONLY_NOT_RELEASE_APPROVAL"
 HOST_NAME = "Microsoft.NETCore.App.Host.win-x64"
 HOST_ARCHIVE = f"{HOST_NAME.lower()}.{HOST_VERSION}.nupkg"
 HOST_SHA = "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555"
@@ -114,7 +128,27 @@ def read_inputs(path, roots):
     return host, inputs
 
 
-def framework_contract(files, deps, config):
+def checked_version(expected_version):
+    # The old CLI/default and its promotion gate remain pinned to 2.2. Only separate
+    # nonpublishing version-specific entry points opt into the additional exact literals.
+    require(expected_version in (VERSION, PRIVATE_TEST_VERSION, PRIVATE_TEST_VERSION_235, PRIVATE_TEST_VERSION_235_FEEDBACK, PRIVATE_TEST_VERSION_24, PRIVATE_TEST_VERSION_24_FEEDBACK, PRIVATE_TEST_VERSION_24_BRAIN, PRIVATE_TEST_VERSION_24_DIAGNOSTICS), "Unexpected preview version")
+    return expected_version
+
+
+def evidence_status(expected_version):
+    checked_version(expected_version)
+    return {VERSION:"PRIVATE_EVIDENCE_ONLY_RIGHTS_REVIEW_REQUIRED",
+            PRIVATE_TEST_VERSION:PRIVATE_TEST_EVIDENCE_STATUS,
+            PRIVATE_TEST_VERSION_235:PRIVATE_TEST_EVIDENCE_STATUS_235,
+            PRIVATE_TEST_VERSION_235_FEEDBACK:PRIVATE_TEST_EVIDENCE_STATUS_235_FEEDBACK,
+            PRIVATE_TEST_VERSION_24:PRIVATE_TEST_EVIDENCE_STATUS_24,
+            PRIVATE_TEST_VERSION_24_FEEDBACK:PRIVATE_TEST_EVIDENCE_STATUS_24_FEEDBACK,
+            PRIVATE_TEST_VERSION_24_BRAIN:PRIVATE_TEST_EVIDENCE_STATUS_24_BRAIN,
+            PRIVATE_TEST_VERSION_24_DIAGNOSTICS:PRIVATE_TEST_EVIDENCE_STATUS_24_DIAGNOSTICS}[expected_version]
+
+
+def framework_contract(files, deps, config, expected_version=VERSION):
+    checked_version(expected_version)
     rt = config["runtimeOptions"]
     require(rt.get("tfm") == "net10.0" and "includedFrameworks" not in rt and "framework" not in rt,
             "Expected external .NET frameworks")
@@ -127,7 +161,7 @@ def framework_contract(files, deps, config):
         name, version = C.package_key(key)
         kind = desc.get("type")
         if kind == "project":
-            require(name in PROJECTS and version == VERSION, "Unexpected project or source version")
+            require(name in PROJECTS and version == expected_version, "Unexpected project or source version")
             projects.add(name)
         else:
             lower = name.casefold()
@@ -168,7 +202,8 @@ def package_inventory(cache, packages, members):
     return records, docs, matches
 
 
-def prepare(root, cache, sdk_root, commit, tree):
+def prepare(root, cache, sdk_root, commit, tree, expected_version=VERSION):
+    checked_version(expected_version)
     require(COMMIT.fullmatch(commit) and COMMIT.fullmatch(tree), "Invalid source identity")
     evidence = root / "evidence"; evidence.mkdir()
     inspect = root / "inspect"; inspect.mkdir()
@@ -194,7 +229,7 @@ def prepare(root, cache, sdk_root, commit, tree):
         raw = exe.read_bytes()
         image = pe_text(raw)
         require(image["textSha256"] == host_code["textSha256"] and image["certificateDirectory"] == [0,0], "FDD host code or unsigned disposition differs")
-        packages = framework_contract(files,deps,config)
+        packages = framework_contract(files,deps,config,expected_version)
         roots={"source":(root/"sources"/variant).resolve(), "nuget":cache.resolve(), "sdk":sdk_root.resolve()}
         host, inputs=read_inputs(root/"input-records"/(variant+".txt"),roots)
         member_rows={}; spans=[]; folder=inspect/variant;folder.mkdir()
@@ -233,34 +268,36 @@ def prepare(root, cache, sdk_root, commit, tree):
         rel=C.safe_path(path); destination=evidence.joinpath(*rel.parts);destination.parent.mkdir(parents=True,exist_ok=True)
         require(not destination.exists(), "Duplicate legal evidence")
         destination.write_bytes(data)
-    write(evidence/"fdd-inventory.json",{"status":"REVIEW_REQUIRED_NOT_RELEASE_APPROVAL","source":{"commit":commit,"tree":tree,"version":VERSION,"sdk":SDK},
+    write(evidence/"fdd-inventory.json",{"status":"REVIEW_REQUIRED_NOT_RELEASE_APPROVAL","source":{"commit":commit,"tree":tree,"version":expected_version,"sdk":SDK},
            "runtimePrerequisite":{"name":"Microsoft .NET Desktop Runtime x64","requiredRunnerVersion":HOST_VERSION,"official":"https://dotnet.microsoft.com/en-us/download/dotnet/10.0"},
            "variants":variants,"packages":list(package_records.values()),"notes":"Package declarations and exact bytes are evidence, not concluded redistribution rights. No shipped shared runtime; host remains licensed. Review notices and native components separately."})
 
 
-def finalize(root):
+def finalize(root, expected_version=VERSION):
+    checked_version(expected_version)
     evidence=root/"evidence"
     inv=C.json_read((evidence/"fdd-inventory.json").read_bytes()); sm=C.json_read((evidence/"smoke.json").read_bytes())
     commit=inv["source"]["commit"]
+    require(inv["source"]["version"]==expected_version, "Expected exact FDD source version")
     for variant,name in VARIANTS.items():
         actual=sha(root/"binaries"/name,64*1024**2)
         metadata=C.json_read((evidence/f"metadata-{variant}.json").read_bytes())
         require(actual==inv["variants"][variant]["sha256"]==sm[variant+"Sha256"] and metadata["sourceRevisionId"]==commit
-                and metadata["version"]==VERSION and metadata["variant"]==variant, "Metadata or smoke byte provenance differs")
+                and metadata["version"]==expected_version and metadata["variant"]==variant, "Metadata or smoke byte provenance differs")
         expected_flags = {"OptiSourceRevisionId":commit, "OptiDevBuild":"true" if variant=="dev" else "false",
                           "OptiLegacyDevRawExportEnabled":"false", "OptiLegacyEtwBlocked":"true",
                           "OptiExperimentalNativeControlCompiledIn":"true", "OptiIncludeExperimentalCapture":"true",
                           "OptiNativeCaptureAvailable":"false", "OptiPublicUpdateChannel":"false"}
         assemblies=metadata["assemblies"]
         require(set(assemblies)=={"Opti", "Opti.Workflow", "Opti.Measure", "Opti.AntiStutterCapture.Experimental"}
-                and all(a.get("InformationalVersion")==VERSION+"+"+commit for a in assemblies.values())
+                and all(a.get("InformationalVersion")==expected_version+"+"+commit for a in assemblies.values())
                 and all(assemblies["Opti"].get(k)==v for k,v in expected_flags.items())
                 and assemblies["Opti.Workflow"].get("OptiIncludeExperimentalCapture")=="true"
                 and assemblies["Opti.Workflow"].get("OptiPublicUpdateChannel")=="false", "Embedded metadata flags differ")
     require(all(sm[k] is True for k in ("ordinaryHiddenUiPassed","devHiddenUiPassed","devSyntheticReportPassed","ordinaryDevReportRefused","desktopRuntimeVerified"))
             and sm["nativeCaptureRan"] is False, "Missing isolated FDD acceptance evidence")
     files={p.relative_to(evidence).as_posix():sha(p) for p in sorted(evidence.rglob("*")) if p.is_file()}
-    write(evidence/"candidate.json",{"status":"PRIVATE_EVIDENCE_ONLY_RIGHTS_REVIEW_REQUIRED","source":inv["source"],"evidenceFiles":files,
+    write(evidence/"candidate.json",{"status":evidence_status(expected_version),"source":inv["source"],"evidenceFiles":files,
          "artifacts":{v:inv["variants"][v]["sha256"] for v in VARIANTS},"signature":"unsigned","nativeAcceptance":"not-executed"})
 
 

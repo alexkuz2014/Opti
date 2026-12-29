@@ -17,7 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.0" />
-    <AssemblyMetadata Include="OptiPublicUpdateChannel" Value="$(OptiPublicUpdateChannel)" />
+    <AssemblyMetadata Include="OptiPublicUpdateChannel" Value="false" />
     <AssemblyMetadata Include="OptiIncludeExperimentalCapture" Value="$(OptiIncludeExperimentalCapture)" />
   </ItemGroup>
 </Project>

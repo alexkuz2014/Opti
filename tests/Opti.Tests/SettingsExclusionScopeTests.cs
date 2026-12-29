@@ -26,7 +26,7 @@ public sealed class SettingsExclusionScopeTests
         var text = note.Attribute("Text")!.Value;
         Assert.Contains("После сохранения отмеченные исправления не попадут в новый план", text);
         Assert.Contains("«Оптимизировать ПК» может применить игровые твики без дополнительного подтверждения", text);
-        Assert.Contains("«Только проверить»", text);
+        Assert.Contains("Для отдельного отчёта без изменений выберите «Проверить настройки»", text);
         Assert.Equal("Wrap", note.Attribute("TextWrapping")?.Value);
         Assert.Equal("True", note.Attribute("Focusable")?.Value);
         Assert.Equal("True", note.Attribute("KeyboardNavigation.IsTabStop")?.Value);

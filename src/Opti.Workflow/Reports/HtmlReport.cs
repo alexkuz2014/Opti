@@ -16,6 +16,7 @@ public sealed class ReportData
     public required TuneSession Session { get; init; }
     public ComparisonResult? Comparison { get; init; }
     public string? CompareMessage { get; init; }
+    public AdaptiveFeedbackReport? Adaptive { get; init; }
     public IReadOnlyList<ChangeRecord> Changes { get; init; } = Array.Empty<ChangeRecord>();
     public IReadOnlyList<IFix> Catalog { get; init; } = Array.Empty<IFix>();
     public string AppVersion { get; init; } = "";
@@ -79,6 +80,7 @@ public static class HtmlReport
 
         // ---------- Сравнение ----------
         AppendEvidence(sb, d, limit, intervals);
+        if(d.Adaptive is { } adaptive) AdaptiveFeedbackHtml.Append(sb,adaptive);
         if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
         {
             sb.Append("<section><h2>Сравнение «до / после»</h2><div class=\"cards\">");
@@ -118,10 +120,11 @@ public static class HtmlReport
         // ---------- Изменения ----------
         if (d.Changes.Count > 0)
         {
-            sb.Append("<section><h2>Что изменено</h2><table><thead><tr><th>Исправление</th><th>Настройка</th><th>Было</th><th>Стало</th><th>Статус</th></tr></thead><tbody>");
+            sb.Append("<section><h2>Записи об изменениях Opti</h2><table><thead><tr><th>Исправление</th><th>Настройка</th><th>Прежнее значение</th><th>Записанное намерение</th><th>Статус</th></tr></thead><tbody>");
             foreach (var c in d.Changes)
                 sb.Append($"<tr><td>{E(Title(d, c.FixId))}</td><td class=\"mono\">{E(c.Type.ToString())} {E(c.Target)}</td><td class=\"mono\">{E((c.Previous ?? c.Before).ToString())}</td><td class=\"mono\">{E(c.After.ToString())}</td><td>{(c.RolledBack ? "снято с учёта" : "ещё в журнале")}</td></tr>");
             sb.Append("</tbody></table>");
+            sb.Append("<p class=\"muted small\">Прежние значения сохранены в журнале Opti, а не взяты из стандартных настроек Windows. Запись сама по себе не подтверждает текущее значение. При откате обнаруженные внешние изменения пропускаются.</p>");
             sb.Append($"<p class=\"muted small\">Откат всей сессии: <code>opti-cli rollback --session {E(s.Id)}</code>, одного исправления: <code>opti-cli rollback --fix ID --session {E(s.Id)}</code>, или кнопка «Откатить» в программе.</p></section>");
         }
 
@@ -145,7 +148,7 @@ public static class HtmlReport
         // ---------- Найденные проблемы ----------
         if (s.Findings.Count > 0)
         {
-            sb.Append($"<section><h2>Найденные проблемы ({s.Findings.Count})</h2>");
+            sb.Append($"<section><h2>Наблюдения и рекомендации ({s.Findings.Count})</h2><p class=\"muted small\">Снимок не устанавливает, кем или зачем были выбраны прежние настройки. Рекомендации сами ничего не меняют.</p>");
             foreach (var f in s.Findings)
             {
                 var cls = f.Severity switch { Severity.Critical => "crit", Severity.Important => "imp", _ => "adv" };
@@ -239,6 +242,11 @@ public static class HtmlReport
         int startOfEvidence = sb.Length;
         AppendEvidence(sb, d, limit, intervals);
         if (sb.Length > startOfEvidence) previewFields?.Add("Статус проверки и ограничения выводов");
+        if (d.Adaptive is { } adaptive)
+        {
+            AdaptiveFeedbackHtml.Append(sb,adaptive);
+            previewFields?.Add("Повторная проверка: фиксированные виды настроек, значения до/ожидаемое/прочитанное, статус и ограничения эффекта");
+        }
         if (d.Comparison is { } cmp && cmp.Metrics.Count > 0)
         {
             sb.Append("<section><h2>Сравнение «до / после»</h2>");
@@ -296,7 +304,7 @@ public static class HtmlReport
         return sb.Append("</main></body></html>").ToString();
     }
 
-    private static string Hz(int value) => value > 1 ? $"{value} Гц" : "нет данных";
+    private static string Hz(int value) => DisplayRefreshEvidence.HzText(value);
     private static string DisplayMode(DisplayInfo d) =>
         (d.Width > 0 && d.Height > 0 ? $"{d.Width}×{d.Height} @ " : "") + Hz(d.CurrentHz);
 
@@ -313,7 +321,7 @@ public static class HtmlReport
         var missing = new List<string>();
         if (p.Gpus.Count == 0) missing.Add("видеокарта");
         if (p.Memory.TotalMb <= 0) missing.Add("объём ОЗУ");
-        if (p.Displays.Count == 0 || p.Displays.Any(d => d.Width <= 0 || d.Height <= 0 || d.CurrentHz <= 1 || d.MaxHzAtCurrentResolution <= 1))
+        if (p.Displays.Count == 0 || p.Displays.Any(d => !d.CompatibleRefreshMaximumHz.HasValue))
             missing.Add("разрешение или частота экрана");
         if (missing.Count > 0 || p.CollectorErrors.Count > 0)
         {
@@ -428,7 +436,7 @@ public static class HtmlReport
             Row(g.IsIntegrated ? "Встроенная графика" : "Видеокарта", g.Name +
                 (g.DriverVersion is null ? "" : $", драйвер {g.DriverVersion}") +
                 (g.DriverDate is null ? "" : $" от {g.DriverDate:dd.MM.yyyy}"));
-        foreach (var disp in p.Displays) Row("Экран", $"{disp.FriendlyName ?? disp.DeviceName}: {DisplayMode(disp)} (макс. {Hz(disp.MaxHzAtCurrentResolution)})");
+        foreach (var disp in p.Displays) Row("Экран", $"{disp.FriendlyName ?? disp.DeviceName}: {DisplayMode(disp)} (макс. в списке режимов с той же глубиной: {DisplayRefreshEvidence.CompatibleMaximumText(disp)})");
         Row("Память", p.Memory.TotalMb > 0 ? $"{F(p.Memory.TotalMb / 1024.0)} ГБ" +
             (p.Memory.Modules.Count > 0 ? $", модулей: {p.Memory.Modules.Count}" : "") : null);
         if (p.SystemDisk is { } sd) Row("Системный диск", $"{sd.Model} ({sd.MediaType}), {VolumeSpace.SystemText(p)}");

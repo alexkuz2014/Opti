@@ -5,6 +5,7 @@ using Opti.Fixes.Catalog;
 using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow.Sessions;
+using Opti.Workflow.Monitoring;
 
 namespace Opti.Workflow;
 
@@ -24,6 +25,11 @@ public sealed partial class TuneWorkflow
     private readonly IRestorePointService? _restore;
     private readonly IResumeScheduler? _scheduler;
     private readonly ICrashEventSource? _crashes;
+    // Intentionally not serialized or reconstructed by Store.Load. This is custody of a
+    // locally started Brain session, not a permission to apply any particular fix.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TuneSession, object> _liveBrainSessions = new();
+    private bool IsLiveBrainSession(TuneSession session) => session.BrainReviewOnly &&
+        _liveBrainSessions.TryGetValue(session, out _);
 
     public TuneWorkflow(OptiSettings settings, SessionStore store, IBackendRegistry backends, IChangeJournal journal,
         IRestorePointService? restore = null, IResumeScheduler? scheduler = null, ICrashEventSource? crashes = null,
@@ -46,10 +52,12 @@ public sealed partial class TuneWorkflow
     /// <summary>Бэкенды настроек — для полного отката вне сессий.</summary>
     public IBackendRegistry BackendsForRollback => _backends;
 
-    public TuneSession StartSession(AnalysisResult analysis, UserGoal goal)
+    public TuneSession StartSession(AnalysisResult analysis, UserGoal goal, bool monitoringReviewOnly = false, bool brainReviewOnly = false)
     {
-        var s = new TuneSession { Goal = goal, Profile = analysis.Profile, Findings = analysis.Findings };
+        var s = new TuneSession { Goal = goal, Profile = analysis.Profile, Findings = analysis.Findings,
+            MonitoringReviewOnly = monitoringReviewOnly || brainReviewOnly, BrainReviewOnly = brainReviewOnly };
         Store.Save(s);
+        if (brainReviewOnly) _liveBrainSessions.Add(s, new object());
         return s;
     }
 
@@ -76,12 +84,32 @@ public sealed partial class TuneWorkflow
     /// Применяет исправления. Если нужна перезагрузка — ставит задачу продолжения при входе
     /// (resumeCommand — «"путь к exe" аргументы»).
     /// </summary>
-    public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume")
+    public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume",
+        AdaptiveSettingApproval? brainApproval = null)
     {
+        if (s.BrainReviewOnly && !ValidateBrainDispatch(s, fixes, brainApproval))
+            throw new InvalidOperationException("Пакет Brain не подтверждён в текущей проверке. Выполните новый анализ. Настройки не изменены.");
+        bool automatic = s.AutoMode;
+        if (s.MonitoringReviewOnly && automatic)
+            throw new InvalidOperationException("После наблюдения разрешён только явный просмотр и подтверждение исправлений.");
+        bool guardedBatch = automatic || s.MonitoringReviewOnly;
+        if (s.AutomaticApplyPending || guardedBatch && s.FailedFixes.Count > 0)
+        {
+            s.AutoMode = false;
+            throw new InvalidOperationException("Предыдущее автоприменение требует проверки. Проверьте «Историю» и выполните новый анализ.");
+        }
         Store.AssertCanApply(s);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
+        if (guardedBatch)
+        {
+            // Publication before the first backend operation. Losing the process or a
+            // subsequent journal/session receipt cannot leave an auto-resumable execution.
+            s.AutoMode = false;
+            s.AutomaticApplyPending = true;
+            Store.Save(s);
+        }
         var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id,
-            recordReadbackEvidence: !s.AutoMode && !s.Maximum);
+            recordReadbackEvidence: !automatic && !s.Maximum, stopAutomaticBatchOnReview: guardedBatch);
         s.SelectedFixIds = fixes.Select(f => f.Id).ToList();
         foreach (var r in report.Results)
         {
@@ -92,6 +120,19 @@ public sealed partial class TuneWorkflow
                 s.FailedFixes.Add(problem);
                 s.Notes.Add(problem);
             }
+            else if (guardedBatch && r.Outcome == FixOutcome.Skipped)
+                s.Notes.Add($"{r.FixId}: {r.Error ?? "не выполнялось"}");
+        }
+        if (guardedBatch && report.RequiresAutomaticReview)
+        {
+            s.Notes.Add(s.MonitoringReviewOnly
+                ? "Подтверждённый пакет остановлен: результат не подтверждён. Повтор не запускается."
+                : "Автоплан остановлен: результат не подтверждён. Автоматический повтор не запускается.");
+            if (report.ReadbackEvidenceWarning is { } custodyWarning) s.FailedFixes.Add(custodyWarning);
+            // No new remaining rows in this stopped batch: do not offer a comparison
+            // purporting to measure the effect of this batch.
+            if (!report.RebootRequired && report.Results.All(r => r.Changes.Count == 0 && !r.CompensationIncomplete))
+                s.SkipMeasure = true;
         }
         s.AppliedAt = DateTimeOffset.Now;
         s.RestorePoint ??= report.RestorePoint;
@@ -99,12 +140,14 @@ public sealed partial class TuneWorkflow
         if (report.ReadbackEvidenceWarning is { } evidenceWarning) s.Notes.Add(evidenceWarning);
         s.RebootRequired = report.RebootRequired;
         s.Stage = report.RebootRequired ? SessionStage.AwaitingReboot : SessionStage.Applied;
-        if (report.RebootRequired && _scheduler is not null && resumeExe is not null)
+        if (guardedBatch)
         {
-            try { _scheduler.ScheduleOnLogon(resumeExe, resumeArgs); }
-            catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message + ". После перезагрузки запустите Opti вручную."); }
+            s.AutomaticApplyPending = false;
+            s.AutoMode = automatic && !report.RequiresAutomaticReview;
         }
-        try { Store.Save(s); }
+        if (report.RebootRequired) PrepareResumeReceipt(s, resumeExe);
+        bool published = false;
+        try { Store.Save(s); published = true; }
         catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
             or InvalidOperationException or InvalidDataException or ArgumentException or NotSupportedException or System.Text.Json.JsonException)
             && report.Results.Any(r => r.Changes.Any(c => !c.RolledBack)))
@@ -113,7 +156,48 @@ public sealed partial class TuneWorkflow
             throw new InvalidOperationException("Не удалось сохранить результат сессии. Настройки могли измениться. " +
                 "Не повторяйте применение до проверки записей в «Истории».", ex);
         }
+        finally
+        {
+            if (guardedBatch && !published)
+            {
+                s.AutoMode = false;
+                s.AutomaticApplyPending = true;
+            }
+        }
+        if (report.RebootRequired) ScheduleDurableResume(s, resumeExe, resumeArgs);
         return report;
+    }
+
+    /// <summary>
+    /// Explicit History recovery only. No setting writes, rollback, comparison or auto continuation.
+    /// A zero active owned-row check retires an interrupted plan, not an assertion that Windows never changed.
+    /// </summary>
+    public TuneSession? ResolveInterruptedAutomaticApply(TuneSession owner)
+    {
+        if (!owner.AutomaticApplyPending || owner.AutoMode) return null;
+        Store.AssertCanApply(owner);
+        var saved = Store.Load(owner.Id);
+        if (saved is not { AutomaticApplyPending: true, AutoMode: false } ||
+            saved.CreatedAt != owner.CreatedAt || saved.BrainReviewOnly != owner.BrainReviewOnly ||
+            saved.MonitoringReviewOnly != owner.MonitoringReviewOnly || saved.Stage == SessionStage.AwaitingReboot ||
+            saved.AbTests.Any(a => a.Phase != AbPhase.Decided)) return null;
+
+        var records = _journal.GetAll();
+        // An unrecognized owner could be one of this session's rows; do not infer absence.
+        if (records.Any(r => r is null || string.IsNullOrWhiteSpace(r.SessionId)) ||
+            records.Any(r => !r.RolledBack && OwnsChange(saved, r))) return null;
+        Store.AssertCanApply(owner);
+        Store.AssertCanApply(saved);
+
+        // Only publish the exact re-read owner, never the caller's possibly edited profile.
+        saved.AutoMode = false;
+        saved.AutomaticApplyPending = false;
+        saved.SkipMeasure = true;
+        saved.Stage = SessionStage.Closed;
+        if (saved.Outcome != SessionOutcome.RolledBack) saved.Outcome = SessionOutcome.Unknown;
+        saved.Notes.Add("Проверка истории: активных записей этой сессии не обнаружено. Итог прерванного автоплана неизвестен; автоматический повтор и сравнение не запускаются.");
+        Store.Save(saved);
+        return saved;
     }
 
     /// <summary>Перезагрузка понадобилась уже после применения (например, из-за драйверов): ставим продолжение на вход пользователя.</summary>
@@ -122,12 +206,66 @@ public sealed partial class TuneWorkflow
         if (s.RebootRequired) return;
         s.RebootRequired = true;
         s.Stage = SessionStage.AwaitingReboot;
-        if (_scheduler is not null && resumeExe is not null)
-        {
-            try { _scheduler.ScheduleOnLogon(resumeExe, "resume"); }
-            catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message + ". После перезагрузки запустите Opti вручную."); }
-        }
+        PrepareResumeReceipt(s, resumeExe);
         Store.Save(s);
+        ScheduleDurableResume(s, resumeExe, "resume");
+    }
+
+    // Before creating a possible next-logon action, prove that the exact pending state is
+    // already durable. A later receipt write failure cannot erase this initial pending state.
+    private void PrepareResumeReceipt(TuneSession s, string? exe)
+    {
+        s.ResumeTaskCleanupReceipt = null;
+        // A crash between this saved receipt and registration leaves an unknown attempt, not a proven task.
+        s.ResumeTaskScheduleReceipt = new(ResumeTaskOperation.Schedule,
+            _scheduler is null || exe is null ? ResumeTaskOutcome.NotRequested : ResumeTaskOutcome.Unknown, ResumeTaskPhase.Input);
+    }
+
+    private void ScheduleDurableResume(TuneSession s, string? exe, string args)
+    {
+        if (_scheduler is null || exe is null) return;
+        try
+        {
+            ValidateResumeOwner(s, ResumeTaskOperation.Schedule);
+            _scheduler.ScheduleOnLogon(exe, args);
+            s.ResumeTaskScheduleReceipt = (_scheduler as IResumeSchedulerReceipts)?.LastReceipt;
+        }
+        catch (Exception ex)
+        {
+            s.ResumeTaskScheduleReceipt = ex is ResumeSchedulerException typed ? typed.Receipt :
+                new(ResumeTaskOperation.Schedule, ResumeTaskOutcome.Unknown, ResumeTaskPhase.Register);
+            s.Notes.Add("Не удалось создать или подтвердить задачу продолжения. " +
+                (ex is ResumeSchedulerException ? ex.Message : "Итог планировщика неизвестен.") +
+                " После перезагрузки запустите Opti вручную.");
+        }
+        try { Store.Save(s); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            InvalidDataException or System.Security.SecurityException or System.Text.Json.JsonException)
+        {
+            // The pending state was published first. No additional application/registration/overwrite.
+            s.Notes.Add("Не удалось сохранить подтверждение планировщика. Состояние продолжения проверьте в «Истории».");
+        }
+    }
+
+    private void ValidateResumeOwner(TuneSession s, ResumeTaskOperation operation)
+    {
+        try
+        {
+            Store.AssertCanApply(s);
+            var saved = Store.Load(s.Id);
+            var pendingAb = s.AbTests.Where(a => a.Phase == AbPhase.AwaitRebootB).Select(a => a.FixId).ToArray();
+            if (saved is not null && saved.CreatedAt == s.CreatedAt && s.AppliedAt is not null &&
+                saved.AppliedAt == s.AppliedAt && saved.Stage == s.Stage && saved.RebootRequired == s.RebootRequired &&
+                saved.AbTests.Where(a => a.Phase == AbPhase.AwaitRebootB).Select(a => a.FixId).SequenceEqual(pendingAb) &&
+                (s.Stage == SessionStage.AwaitingReboot && pendingAb.Length == 0 || pendingAb.Length == 1 && s.Stage != SessionStage.AwaitingReboot))
+            {
+                Store.AssertCanApply(s);
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            InvalidDataException or System.Security.SecurityException or System.Text.Json.JsonException) { }
+        throw new ResumeSchedulerException(new(operation, ResumeTaskOutcome.PendingStateMismatch, ResumeTaskPhase.Input));
     }
 
     private const string ResumeCleanupWarning = "Не удалось подтвердить отмену задачи продолжения.";
@@ -138,17 +276,26 @@ public sealed partial class TuneWorkflow
 
     private void TryCancelResume(TuneSession s)
     {
-        try { _scheduler?.Cancel(); }
+        try
+        {
+            if (_scheduler is IResumeSchedulerReceipts) ValidateResumeOwner(s, ResumeTaskOperation.Cancel);
+            _scheduler?.Cancel();
+            s.ResumeTaskCleanupReceipt = (_scheduler as IResumeSchedulerReceipts)?.LastReceipt;
+        }
         catch (Exception ex)
         {
             // Ошибка планировщика не говорит о состоянии применённых настроек.
-            s.Notes.Add(ResumeCleanupWarning + " При следующем входе Opti может запуститься снова. " + ex.Message);
+            s.ResumeTaskCleanupReceipt = ex is ResumeSchedulerException typed ? typed.Receipt :
+                new(ResumeTaskOperation.Cancel, ResumeTaskOutcome.Unknown, ResumeTaskPhase.Delete);
+            s.Notes.Add(ResumeCleanupWarning + " При следующем входе Opti может запуститься снова. " +
+                (ex is ResumeSchedulerException ? ex.Message : "Итог планировщика неизвестен."));
         }
     }
 
     /// <summary>Вызывается при запуске программы: если сессия ждала перезагрузку и она была — самопроверка.</summary>
     public PostRebootReport? ResumeIfRebooted(TuneSession s)
     {
+        if (s.BrainReviewOnly) return null;
         if (s.Stage != SessionStage.AwaitingReboot || s.AppliedAt is null) return null;
         if (!RebootHelper.RebootedSince(s.AppliedAt.Value)) return null;
         TryCancelResume(s);
@@ -173,8 +320,13 @@ public sealed partial class TuneWorkflow
 
     private static string? ValidationWarning(TuneSession s) => s.PostReboot switch
     {
+        _ when s.Stage == SessionStage.AwaitingReboot || s.RebootRequired && s.PostReboot is null
+            => "Проверка после перезагрузки не завершена. Замеры показаны только для справки.",
         { SuggestRollback: true } => "После изменений были сбои системы. Рекомендуется откат.",
         { NotApplied.Count: > 0 } or { ReadErrors.Count: > 0 } => "После перезагрузки не удалось подтвердить все изменения.",
+        { Verified: <= 0 } => "После перезагрузки нет подтверждённых изменений. Замеры показаны только для справки.",
+        { } check when check.CheckedAt < s.AppliedAt
+            => "Проверка предшествует применению изменений. Эффект не подтверждён.",
         _ when s.FailedFixes.Count > 0 => "Не все исправления применены и подтверждены. По этим замерам нельзя оценить эффект всего набора.",
         // Ручной план мог целиком оказаться уже выполненным. Без сведений о выборе
         // нельзя делать такой вывод, а у «Максимума» есть отдельные шаги вне AppliedFixIds.
@@ -382,6 +534,7 @@ public sealed partial class TuneWorkflow
     /// <summary>Начало A/B: вариант A — текущее состояние системы.</summary>
     public AbTestRecord StartAb(TuneSession s, string fixId, string? variantB = null)
     {
+        if (s.BrainReviewOnly) throw new InvalidOperationException("Для отдельной A/B-проверки выполните новый ручной анализ.");
         var fix = FindFix(fixId);
         if (!fix.RequiresAbTest && fix.Risk == RiskLevel.Safe)
             throw new ArgumentException($"{fixId} не требует A/B-проверки.");
@@ -428,6 +581,7 @@ public sealed partial class TuneWorkflow
     /// <summary>Применяет вариант B отдельной подсессией журнала («{id}-ab-{fix}»), чтобы откатывать его независимо.</summary>
     public ApplyReport ApplyAbB(TuneSession s, string? resumeExe = null)
     {
+        if (s.BrainReviewOnly) throw new InvalidOperationException("Для отдельной A/B-проверки выполните новый ручной анализ.");
         var ab = CurrentAb(s);
         if (ab.Phase != AbPhase.ApplyB) throw new InvalidOperationException("Сейчас нельзя применять вариант B.");
         Store.AssertCanApply(s);
@@ -469,18 +623,16 @@ public sealed partial class TuneWorkflow
         }
         s.AppliedAt = DateTimeOffset.Now;
         ab.Phase = report.RebootRequired ? AbPhase.AwaitRebootB : AbPhase.MeasureB;
-        if (report.RebootRequired && _scheduler is not null && resumeExe is not null)
-        {
-            try { _scheduler.ScheduleOnLogon(resumeExe, "resume"); }
-            catch (Exception ex) { s.Notes.Add("Задача продолжения не создана: " + ex.Message); }
-        }
+        if (report.RebootRequired) PrepareResumeReceipt(s, resumeExe);
         Store.Save(s);
+        if (report.RebootRequired) ScheduleDurableResume(s, resumeExe, "resume");
         return report;
     }
 
     /// <summary>После перезагрузки в A/B: переводит в фазу замера B.</summary>
     public bool ResumeAbIfRebooted(TuneSession s)
     {
+        if (s.BrainReviewOnly) return false;
         var ab = s.AbTests.LastOrDefault(a => a.Phase == AbPhase.AwaitRebootB);
         if (ab is null || s.AppliedAt is null || !RebootHelper.RebootedSince(s.AppliedAt.Value)) return false;
         TryCancelResume(s);

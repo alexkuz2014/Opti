@@ -19,6 +19,15 @@ public sealed class BackgroundCollector(
         folder => Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify),
         Directory.EnumerateFiles, Process.GetProcesses) { }
 
+    /// <summary>Automatic monitoring follow-up: local registry/process metadata, no redirected startup directories.</summary>
+    [SupportedOSPlatform("windows")]
+    public static BackgroundCollector CreateMonitoringOnly() => CreateMonitoringOnly(WindowsValues, Process.GetProcesses);
+
+    internal static BackgroundCollector CreateMonitoringOnly(Func<string, IEnumerable<(string Name, object? Value)>> readValues,
+        Func<Process[]> processes) => new(readValues, _ => "", _ => Array.Empty<string>(), processes) { CollectObservedWorkload = true };
+
+    private bool CollectObservedWorkload { get; init; }
+
     public string Name => "Фоновые программы";
 
     private const string Explorer = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
@@ -142,22 +151,31 @@ public sealed class BackgroundCollector(
 
     public void Collect(SystemProfile p)
     {
+        p.Background.ObservedWorkload = null;
         p.Background.StartupItems.AddRange(ReadStartup(p));
+        var observedAtUtc = DateTimeOffset.UtcNow;
+        if (CollectObservedWorkload)
+            p.Background.ObservedWorkload = new(observedAtUtc, WorkloadObservationCoverage.Unavailable, ObservedWorkloadClass.None);
         var procs = processes();
         try
         {
+            var observation = CollectObservedWorkload ? new WorkloadNameObservation(procs.Length, observedAtUtc) : null;
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var t0 = new Dictionary<int, (string Name, TimeSpan Cpu, long Ws)>();
             foreach (var pr in procs)
             {
+                string? observedName = null;
                 try
                 {
                     var name = pr.ProcessName;
+                    observedName = name;
                     names.Add(name);
                     t0[pr.Id] = (name, pr.TotalProcessorTime, pr.WorkingSet64);
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+                finally { observation?.Observe(observedName); } // a name match alone never depends on successful CPU/memory access
             }
+            if (observation is not null) p.Background.ObservedWorkload = observation.Snapshot();
             p.Background.RunningOverlays = OverlayProcesses.Where(kv => names.Contains(kv.Key)).Select(kv => kv.Value).ToList();
             p.Background.NetworkHeavyApps = Opti.Core.Network.NetworkApps.Match(names).ToList();
             p.Background.PeripheralApps = Opti.Core.Hardware.PeripheralApps.Match(names).ToList();

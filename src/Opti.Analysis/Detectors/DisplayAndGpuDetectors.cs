@@ -10,24 +10,29 @@ public sealed class DisplayLowHzDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        // DisplayMaxHzFix меняет сразу все экраны с разницей от 2 Гц (59/60 и 143/144 пропускает).
+        // DisplayMaxHzFix выбирает только одну однозначную цель с разницей от 2 Гц (59/60 и 143/144 пропускает).
         // У EnumDisplaySettings значения 0 и 1 означают режим по умолчанию, а не частоту в Гц.
-        var targets = p.Displays.Where(d => d.MaxHzAtCurrentResolution - d.CurrentHz >= 2).ToList();
-        var low = targets.Where(d => d.CurrentHz > 1 && d.Width > 0 && d.Height > 0).ToList();
+        var targets = p.Displays.Where(d => (long)d.MaxHzAtCurrentResolution - d.CurrentHz >= 2).ToList();
+        var low = targets.Where(d => d.CompatibleRefreshMaximumHz.HasValue).ToList();
         if (low.Count == 0) yield break;
 
         var device = low[0].DeviceName;
-        bool canApply = targets.Count == 1 && !string.IsNullOrWhiteSpace(device) &&
+        bool canApply = targets.Count == 1 && low[0].HasLocalCompatibleRefreshObservation && !string.IsNullOrWhiteSpace(device) &&
+                        device == device.Trim() && !device.Any(c => c == '|' || char.IsControl(c)) &&
                         p.Displays.Count(d => string.Equals(d.DeviceName, device, StringComparison.OrdinalIgnoreCase)) == 1;
         yield return new Finding
         {
             Id = Id,
-            Title = "При текущем разрешении доступна более высокая частота",
+            Title = low.All(d => d.HasLocalCompatibleRefreshObservation)
+                ? "Windows перечисляет более высокую частоту для текущего режима"
+                : "В снимке есть более высокая частота; требуется новая проверка",
             Severity = canApply ? Severity.Critical : Severity.Advice,
             Explanation = canApply
-                ? "Более высокая частота обновления может сделать движение плавнее. Если вы специально выбрали меньшую или динамическую частоту, оставьте её."
-                : "Opti не может изменить частоту только у нужного экрана. Проверьте его отдельно, чтобы сохранить выбранные режимы остальных дисплеев.",
-            Evidence = low.Select(d => $"{Label(d)}: {d.Width}×{d.Height}, сейчас {d.CurrentHz} Гц, доступно {d.MaxHzAtCurrentResolution} Гц").ToList(),
+                ? "В списке Windows есть более высокая частота с теми же разрешением и глубиной (бит/пиксель). Это не предел монитора и не гарантия применения. Если вы специально выбрали меньшую или динамическую частоту, оставьте её."
+                : !low[0].HasLocalCompatibleRefreshObservation
+                    ? "Это сведения снимка, а не свежая проверка текущего режима. Перед сменой частоты заново проверьте экран в Opti."
+                    : "Opti не может изменить частоту только у нужного экрана. Проверьте его отдельно, чтобы сохранить выбранные режимы остальных дисплеев.",
+            Evidence = low.Select(d => $"{Label(d)}: {d.Width}×{d.Height}, {(d.HasLocalCompatibleRefreshObservation ? "сейчас" : "в снимке")} {d.CurrentHz} Гц, перечислено {d.CompatibleRefreshMaximumHz} Гц при той же глубине").ToList(),
             FixIds = canApply ? [FixIds.DisplayMaxHz] : [],
             ManualSteps =
             {

@@ -112,9 +112,26 @@ public sealed class RamPressureDetector : DetectorBase
             f.Evidence.Add($"Доступно {m.AvailableMb} МБ из {m.TotalMb} МБ");
         if (committed.HasValue)
             f.Evidence.Add($"Выделено (commit) {Mb(reading!.CommitTotalBytes!.Value)} МБ из текущего предела {Mb(reading.CommitLimitBytes!.Value)} МБ ({committed:0.#} %).");
-        if (lowRam)
-            foreach (var c in m.TopConsumers.Where(c => c.WorkingSetMb > 0 && !string.IsNullOrWhiteSpace(c.Name)).Take(8))
-                f.Evidence.Add($"{c.Name}: рабочие наборы {c.WorkingSetMb} МБ. Общие страницы могут учитываться несколько раз; это не объём освобождаемой ОЗУ.");
+        if (m.ProcessMemory is not null)
+        {
+            foreach (var line in ProcessMemoryEvidence.Describe(m.ProcessMemory)) f.Evidence.Add(line);
+            if (ProcessMemoryEvidence.HasMeasuredChrome(m.ProcessMemory))
+            {
+                f.ManualSteps.Add(ProcessMemoryEvidence.ChromeReviewHint);
+                f.ManualSteps.Add("В Chrome → Настройки → Производительность можно вручную попробовать экономию памяти; не закрывайте вкладки с несохранённой работой. Расширения проверяйте по одному, только по собственному выбору.");
+                f.ManualSteps.Add("Сравните Chrome до/после либо другой браузер на одинаковой нагрузке (те же вкладки, время и фон). Снимите новый анализ и сравните частную ОЗУ, private commit и системные «Доступно»/«Выделено». Это не замер прироста FPS.");
+                f.Links.Add("https://support.google.com/chrome/answer/1385029");
+                f.Links.Add("https://support.google.com/chrome/answer/12929150");
+                f.Links.Add("https://support.google.com/chrome/answer/157179");
+            }
+        }
+        else if (lowRam && m.TopConsumers is { Count: <= ProcessMemorySnapshot.MaximumProcesses })
+        {
+            int ordinal = 0;
+            foreach (var c in m.TopConsumers.Where(c => c is not null && c.WorkingSetMb > 0 &&
+                c.WorkingSetMb <= ProcessMemorySnapshot.MaximumPerProcessBytes / mib).Take(8))
+                f.Evidence.Add($"{ProcessMemoryEvidence.LegacyLabel(c.Name, ++ordinal)}: рабочие наборы {c.WorkingSetMb} МБ (старый снимок). Общие страницы могут учитываться несколько раз; это не объём освобождаемой ОЗУ.");
+        }
         yield return f;
     }
 }
@@ -122,47 +139,24 @@ public sealed class RamPressureDetector : DetectorBase
 public sealed class ThermalThrottleDetector : DetectorBase
 {
     public override string Id => "THERMAL_THROTTLE";
-    public const double CpuHotC = 95;
-    public const double GpuHotC = 87;
-
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var t = p.Thermals;
-        // Одно горячее показание и низкая частота CPU без данных о нагрузке не доказывают троттлинг.
-        var cpu = Reading(t.CpuTempC);
-        var gpu = Reading(t.GpuTempC);
-        bool observed = t.ThrottleObserved == true;
-        if (!observed && !(cpu >= CpuHotC || gpu >= GpuHotC)) yield break;
-
-        // ThermalCollector хранит в CpuTempC максимум по зонам ACPI, а не температуру ядра CPU.
-        bool acpi = t.Source?.Contains("ACPI", StringComparison.OrdinalIgnoreCase) == true;
-        bool nvidia = t.Source?.Contains("nvidia-smi", StringComparison.OrdinalIgnoreCase) == true;
+        var zone = p.Thermals?.ReportedAcpiZoneC();
+        if (zone is not >= ThermalInfo.AcpiReviewC) yield break;
         var f = new Finding
         {
-            Id = observed ? Id : "THERMAL_HIGH_READING",
-            Title = observed ? "Нагрев ограничивает частоту" : "Датчик показал высокую температуру",
-            Severity = observed ? Severity.Critical : Severity.Advice,
-            Explanation = observed
-                ? "Зафиксировано снижение частоты из-за нагрева. Это может снижать FPS, но по одному замеру нельзя определить причину всех просадок."
-                : "Разовый замер не подтверждает перегрев или снижение частоты. Допустимая температура зависит от модели и нагрузки.",
-            IsHardwareLimitation = observed,
+            Id = "THERMAL_HIGH_READING", Title = "Зона ACPI показала высокую температуру",
+            Severity = Severity.Advice,
+            Explanation = "Разовый замер зоны ACPI не подтверждает перегрев CPU, GPU или снижение частоты. Допустимая температура зависит от зоны, устройства и нагрузки.",
+            IsHardwareLimitation = false,
         };
-        if (observed)
-            f.Evidence.Add(nvidia ? "nvidia-smi: активно тепловое ограничение частоты GPU" : "Зафиксировано тепловое ограничение частоты");
-        if (cpu is { } c) f.Evidence.Add(acpi ? $"Самая горячая зона ACPI: ≈{c:0} °C (компонент неизвестен)" : $"CPU: {c:0} °C");
-        if (gpu is { } g) f.Evidence.Add($"GPU: {g:0} °C");
-
+        f.Evidence.Add($"Самая горячая из прочитанных зон ACPI: ≈{zone:0} °C (компонент неизвестен)");
         f.ManualSteps.Add(p.Device.IsLaptop
             ? "Дайте ноутбуку остыть. Поставьте его на твёрдую ровную поверхность и освободите вентиляционные решётки."
             : "Дайте компьютеру остыть. Проверьте, не перекрыты ли вентиляционные отверстия корпуса.");
         f.ManualSteps.Add("Сравните показания в простое и в одной и той же игровой сцене при одинаковом питании. Сверьте температуру и частоту с данными утилиты производителя.");
-        if (observed)
-            f.ManualSteps.Add("Попробуйте снизить лимит FPS в игре. Если ограничение частоты повторяется даже при небольшой нагрузке, проверьте систему охлаждения в сервисе.");
         yield return f;
     }
-
-    // Как и при сборе температур, не используем пустые и неправдоподобные значения датчиков.
-    private static double? Reading(double? value) => value is > 0 and < 120 ? value : null;
 }
 
 public sealed class DiskFullDetector : DetectorBase

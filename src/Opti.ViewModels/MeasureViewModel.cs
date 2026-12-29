@@ -113,6 +113,14 @@ public sealed partial class MeasureViewModel : PageViewModel
             "Перезагрузка не подтверждена. Если завершить проверку сейчас, Opti попытается отменить вариант B.",
         _ => "Проверяем изменённую настройку. Повторите сцену и условия варианта A.",
     };
+    // Source travels with the actual on-screen recent-frame number. A synthetic
+    // scene cannot acquire the appearance of a measurement in the user's game.
+    public string LiveFramesHeading => SelectedMode.Mode switch
+    {
+        MeasureMode.Synthetic => "Кадры встроенной сцены (не FPS игры)",
+        MeasureMode.Game => "Кадры выбранной игры",
+        _ => "Кадры: исходный режим неизвестен",
+    };
     public IReadOnlyList<ModeOption> Modes { get; }
     public bool ModeLocked { get; }
     public bool TimingEditable => !IsRunning && !IsFinishing && !_finished && Completed.Count == 0 && _timing != TimingSource.Recorded
@@ -217,6 +225,7 @@ public sealed partial class MeasureViewModel : PageViewModel
             Duration = IsGameMode ? st.MeasureDurationSec : st.SyntheticDurationSec;
             Warmup = IsGameMode ? st.MeasureWarmupSec : 5;
             OnPropertyChanged(nameof(IsGameMode));
+            OnPropertyChanged(nameof(LiveFramesHeading));
             Refresh();
         }
     }
@@ -396,6 +405,13 @@ public sealed partial class MeasureViewModel : PageViewModel
         ShowFrames([]);
         try
         {
+            // Every real runner (manual, A/B or auto) waits for the shared passive lane to drain.
+            // Holding this lease until the runner returns prevents it from restarting mid-measurement.
+            using var startupHold = await Main.QuickMonitor.SuspendStartupObservationAsync(cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (startupHold is null)
+                throw new InvalidOperationException("Не удалось приостановить фоновое наблюдение для замера.");
+            if (!Current) throw new OperationCanceledException();
             var runner = Main.Services.CreateRunner(SelectedMode.Mode);
             // Нагрузка синтетического теста подбирается один раз на сессию.
             var calibrated = runner as ILoadCalibrated;
@@ -606,18 +622,31 @@ public sealed partial class MeasureViewModel : PageViewModel
                     s.MeasureMode = SelectedMode.Mode;
                     wf.RecordAbA(s, runs);
                     Status = "Проверяю и применяю вариант B…";
+#if DEV
+                    var abScheduleCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
+#endif
                     var report = await Task.Run(() => wf.ApplyAbB(s, Main.Services.ResumeExePath));
 #if DEV
-                    DevCompletion.Action(Main.Services, report);
+                    DevCompletion.Action(Main.Services, report, resumeTasks: abScheduleCapture.Complete(ReferenceEquals(Main.Session,s) ? s : null));
 #endif
                     if (OwnsPage) Main.Navigate(new ApplyViewModel(Main, report, abMode: true));
                     break;
                 case MeasurePhase.AbB:
-                    var (ab, result, rollbackB) = wf.DecideAb(s, runs);
 #if DEV
-                    if (rollbackB is not null) DevCompletion.Rollback(Main.Services, rollbackB);
+                    var abCleanupCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
 #endif
-                    Main.ShowCompare(CompareViewModel.ForAb(Main, s, ab, result));
+                    // This terminal step may perform rollback and bounded Task Scheduler cleanup.
+                    // Do not block the dispatcher or allow a window close during that operation.
+                    using (Main.HoldForApply())
+                    {
+                        var (ab, result, rollbackB) = await Task.Run(() => wf.DecideAb(s, runs));
+#if DEV
+                        var abCleanupTasks = abCleanupCapture.Complete(ReferenceEquals(Main.Session,s) ? s : null);
+                        if (rollbackB is not null) DevCompletion.Rollback(Main.Services, rollbackB, abCleanupTasks);
+#endif
+                        if (ReferenceEquals(Main.Session,s) && ReferenceEquals(Main.CurrentPage,this))
+                            Main.ShowCompare(CompareViewModel.ForAb(Main, s, ab, result));
+                    }
                     break;
             }
             _finished = true;

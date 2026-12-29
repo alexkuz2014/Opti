@@ -44,6 +44,20 @@ public sealed class TuneSession
     public MeasureMode MeasureMode { get; set; } = MeasureMode.Synthetic;
     /// <summary>Автоматический цикл: тест → исправления → (перезагрузка) → тест → результат без лишних вопросов.</summary>
     public bool AutoMode { get; set; }
+    /// <summary>Защищённое пакетное применение начато, но терминальный результат не сохранён. Не повторять автоматически.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AutomaticApplyPending { get; set; }
+    /// <summary>Origin only: passive monitoring sessions need a fresh in-memory review receipt.
+    /// No candidate IDs or action permission survive restarting Opti. Read old/inconsistent records
+    /// for recovery; automatic entry points must refuse this origin even if legacy AutoMode is set.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MonitoringReviewOnly { get; init; }
+    /// <summary>Origin only: a Brain plan requires its live in-process review. A restored
+    /// session is history, never permission to add arbitrary manual fixes. Legacy records
+    /// omit this marker and retain their previous explicit manual behavior.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BrainReviewOnly { get; init; }
+
     /// <summary>Явный откат по журналу остановил автоматическое продолжение. Проверка и ручной замер доступны.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ResumeSuppressedByRollback { get; set; }
@@ -70,6 +84,12 @@ public sealed class TuneSession
     public List<string> FailedFixes { get; set; } = new();
     public DateTimeOffset? AppliedAt { get; set; }
     public bool RebootRequired { get; set; }
+    /// <summary>Latest fixed continuation receipts; not a setting/reboot/action proof. Old sessions lack these.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ResumeTaskReceipt? ResumeTaskScheduleReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ResumeTaskReceipt? ResumeTaskCleanupReceipt { get; set; }
+
     public string? RestorePoint { get; set; }
 
     public List<MeasurementRun> Before { get; set; } = new();
@@ -233,7 +253,7 @@ public sealed class SessionStore
     {
         // ID связывает историю с журналом отката. Копию под другим именем нельзя принять за оригинал.
         if (!IsFileId(s.Id) || !string.Equals(s.Id, expectedId, StringComparison.Ordinal) ||
-            s.CreatedAt == default || !Enum.IsDefined(s.Stage))
+            s.CreatedAt == default || !Enum.IsDefined(s.Stage) || s.BrainReviewOnly && !s.MonitoringReviewOnly)
             throw new InvalidDataException($"Некорректные данные сессии «{expectedId}».");
         // Missing keys retain the legacy empty defaults. Explicit null entries or
         // arrays are malformed evidence, not proof that there was no measurement.

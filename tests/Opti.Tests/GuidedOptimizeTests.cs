@@ -12,16 +12,34 @@ public sealed class GuidedOptimizeTests : IDisposable
     public void Dispose() => _dir.Delete(recursive: true);
 
     [Fact]
-    public void HomeHasOnePrimaryReadOnlyCheckAndASeparateOptimizationAction()
+    public void HomeHasOnePrimaryReadOnlyMonitorAndSeparateStaticAnalysisAndOptimization()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "Opti.App"))) root = root.Parent;
         Assert.NotNull(root);
         var view = XDocument.Load(Path.Combine(root.FullName, "src", "Opti.App", "Views", "HomeView.xaml"));
         var buttons = view.Descendants().Where(e => e.Name.LocalName == "Button").ToArray();
-        var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource AccentButton}");
-        Assert.Equal("Только проверить", (string?)primary.Attribute("Content"));
-        Assert.Equal("{Binding AnalyzeCommand}", (string?)primary.Attribute("Command"));
+        var primary = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomeNextObservationButton}");
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var startStyle = Assert.Single(view.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeNextObservationButton");
+        Assert.Equal("Ускорить", (string?)Assert.Single(startStyle.Elements(), e => (string?)e.Attribute("Property") == "Content").Attribute("Value"));
+        Assert.Equal("{Binding Main.QuickMonitor.StartBrainCommand}", (string?)primary.Attribute("Command"));
+        Assert.DoesNotContain(buttons,b=>(string?)b.Attribute("Command") is "{Binding Main.QuickMonitor.StartQuickCommand}" or "{Binding Main.QuickMonitor.StartBackgroundCommand}");
+        var review = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomeReviewPlanButton}");
+        var reviewStyle = Assert.Single(view.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeReviewPlanButton");
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)reviewStyle.Attribute("BasedOn"));
+        Assert.Contains(reviewStyle.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasTrialApproval}");
+        var approval = Assert.Single(buttons, b => (string?)b.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("ApproveClosedLoopTrial", (string?)approval.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{Binding Offer}", (string?)approval.Attribute("CommandParameter"));
+        Assert.Contains(approval.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasTrialApproval") == true);
+        Assert.Null(approval.Attribute("IsDefault"));
+        Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
+        Assert.Contains("HasReviewPlan", (string?)review.Attribute("Visibility"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(review, primary) < 0);
+        var staticCheck = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding AnalyzeCommand}");
+        Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
+        Assert.DoesNotContain(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander");
         Assert.DoesNotContain(buttons, b => (string?)b.Attribute("Command") == "{Binding OptimizeCommand}");
         var optimization = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding MaximumCommand}");
         Assert.Equal("Оптимизировать ПК", (string?)optimization.Attribute("Content"));

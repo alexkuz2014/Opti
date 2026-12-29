@@ -59,7 +59,7 @@ public sealed class BcdReadEvidenceTests
     [InlineData("Windows Boot Loader\n-------------------\nidentifier              {current}")]
     [InlineData(Present)]
     public void ExitZeroWithNoRecognizableSnapshotIsUnreadable(string output) =>
-        Assert.Throws<IOException>(() => Read(output));
+        Assert.Throws<BcdBackendFailureException>(() => Read(output));
 
     [Theory]
     [InlineData("title")]
@@ -85,8 +85,8 @@ public sealed class BcdReadEvidenceTests
             "second-entry" => English + "\nidentifier              {default}",
             _ => English + "\n\n" + English,
         };
-        Assert.Throws<IOException>(() => Read(output));
-        Assert.Throws<IOException>(() => Read(output + "\n" + Present));
+        Assert.Throws<BcdBackendFailureException>(() => Read(output));
+        Assert.Throws<BcdBackendFailureException>(() => Read(output + "\n" + Present));
     }
 
     [Theory]
@@ -98,17 +98,24 @@ public sealed class BcdReadEvidenceTests
     [InlineData("useplatformclock       Yes\nuseplatformclock       Yes")]
     [InlineData("useplatformclock       Yes\nIncomplete")]
     public void AmbiguousOrUnreadableRowsCannotBecomeAbsenceOrACreditedValue(string rows) =>
-        Assert.Throws<IOException>(() => Read(English + "\n" + rows));
+        Assert.Throws<BcdBackendFailureException>(() => Read(English + "\n" + rows));
 
     [Fact]
     public void ConflictingSignalsAndInvalidLookupRemainUnavailable()
     {
         var output = English + "\n" + Present;
-        Assert.Throws<IOException>(() => Read(output, exit: 1));
-        var ex = Assert.Throws<IOException>(() => Read(output, error: "unavailable"));
+        var rejected = Assert.Throws<BcdBackendFailureException>(() => Read(output, exit: 1));
+        Assert.Equal(BcdFailureReason.NonzeroExit, rejected.Reason); // not a guessed access denial
+        Assert.Equal(1, rejected.ProcessExitCode);
+        var ex = Assert.Throws<BcdBackendFailureException>(() => Read(output, error: "unavailable"));
+        Assert.Equal(BcdFailureReason.OutputUnusable, ex.Reason);
+        Assert.Equal(0, ex.ProcessExitCode);
         Assert.DoesNotContain("Windows 11", ex.Message);
         Assert.DoesNotContain("unavailable", ex.Message);
-        Assert.Throws<IOException>(() => Read(output, entry: "{default}"));
-        Assert.Throws<IOException>(() => Read(output, element: ""));
+        Assert.Equal(BcdFailureReason.InvalidRequest, Assert.Throws<BcdBackendFailureException>(() => Read(output, entry: "{default}")).Reason);
+        Assert.Equal(BcdFailureReason.InvalidRequest, Assert.Throws<BcdBackendFailureException>(() => Read(output, element: "")).Reason);
+        Assert.Equal(BcdFailureReason.SnapshotUnrecognized, Assert.Throws<BcdBackendFailureException>(() => Read(output.Replace("Windows Boot Loader", "Unrecognized header"))).Reason);
+        Assert.Null(Assert.Throws<BcdBackendFailureException>(() => Read(output, exit: int.MinValue)).ProcessExitCode);
+        Assert.Null(Assert.Throws<BcdBackendFailureException>(() => Read(output, exit: 65536)).ProcessExitCode);
     }
 }

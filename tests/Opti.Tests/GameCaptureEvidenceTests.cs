@@ -171,6 +171,15 @@ public sealed class GameCaptureEvidenceTests
 #pragma warning restore CA1416
             using var stop = new CancellationTokenSource();
             var task = runner.RunAsync(Request, ct: stop.Token);
+            if (LegacyEtwPolicy.IsBlocked)
+            {
+                Assert.Equal(LegacyEtwPolicy.PresentMonUnavailableReason,
+                    (await Assert.ThrowsAsync<InvalidOperationException>(() => task)).Message);
+                Assert.False(File.Exists(exe + ".log"));
+                Assert.False(File.Exists(exe + ".pid"));
+                Assert.False(File.Exists(exe + ".ready"));
+                return; // the guarded build never executes even the synthetic helper
+            }
             if (action == "cancel")
             {
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));

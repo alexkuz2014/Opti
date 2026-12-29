@@ -2,3 +2,14 @@
 # Do not convert these exact JSON paths on checkout or check-in.
 /preview-fdd-approval.json -text
 /preview-fdd-promotion-approval.json -text
+
+# The feedback preview receipts bind exactly the committed UTF-8 test notes.
+/preview-235-feedback-test-materials/* -text
+/preview-24-test-materials/* -text
+/preview-24-feedback-test-materials/* -text
+/preview-24-brain-test-materials/* -text
+/preview-24-diagnostics-test-materials/* -text
+
+# Historical preview stage test evidence; never executable workflow or MSBuild input.
+/archive/ci-preview-235-feedback.yml.txt -text
+/archive/Directory.Build.preview4.props.txt -text

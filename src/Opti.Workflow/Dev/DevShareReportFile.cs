@@ -8,8 +8,33 @@ public enum DevShareReportSaveStatus
     Ready, Saved, Cancelled, InvalidReport, InvalidDestination, CapacityReached, Failed, Incomplete,
 }
 
+// These are fixed local UI categories, not exception messages or shared report values.
+public enum DevShareDestinationIssue
+{
+    UnsupportedExecutablePath, ExecutableMissing, ExecutableNotAFile, AncestorMissingOrNotDirectory,
+    NonLocalOrNonFixedVolume, ReparseOrSpecialEntry, ReportFolderMissing, ReportFolderOccupied,
+    ReservedSlotUnsafe, AccessDenied, IoFailure, PublicationChanged,
+}
+
 public sealed record DevShareReportSaveResult(DevShareReportSaveStatus Status, int? SnapshotSlot = null)
 {
+    public DevShareDestinationIssue? DestinationIssue { get; init; }
+    private string? DestinationExplanation => DestinationIssue switch
+    {
+        DevShareDestinationIssue.UnsupportedExecutablePath => "Путь запуска не поддерживается (имя файла, абсолютный путь или длина). Запустите DEV-версию под её исходным именем из обычной локальной папки.",
+        DevShareDestinationIssue.ExecutableMissing => "Файл Opti.Dev.exe по пути запуска больше не найден. Запустите его из доступной локальной папки.",
+        DevShareDestinationIssue.ExecutableNotAFile => "Путь запуска Opti.Dev.exe указывает не на обычный файл.",
+        DevShareDestinationIssue.AncestorMissingOrNotDirectory => "Родительская папка Opti.Dev.exe отсутствует или больше не является папкой.",
+        DevShareDestinationIssue.NonLocalOrNonFixedVolume => "Opti.Dev.exe находится не на поддерживаемом локальном несъёмном диске.",
+        DevShareDestinationIssue.ReparseOrSpecialEntry => "В пути обнаружена ссылка, облачный или специальный объект файловой системы. Используйте обычную локальную папку без таких объектов.",
+        DevShareDestinationIssue.ReportFolderMissing => "Папка Opti.Dev-report ещё не создана или исчезла. При следующей записи Opti проверит путь и создаст её, если это обычная локальная папка.",
+        DevShareDestinationIssue.ReportFolderOccupied => "Имя Opti.Dev-report занято файлом, а не папкой. Opti не заменяет существующие файлы.",
+        DevShareDestinationIssue.ReservedSlotUnsafe => "Имя зарезервированного снимка занято папкой или специальным объектом. Opti не трогает эти объекты.",
+        DevShareDestinationIssue.AccessDenied => "Windows отказала в доступе к папке отчёта или файлу. Проверьте доступ к обычной локальной папке рядом с Opti.Dev.exe.",
+        DevShareDestinationIssue.IoFailure => "Не удалось прочитать или записать файл отчёта. Проверьте доступность локального диска и свободное место.",
+        DevShareDestinationIssue.PublicationChanged => "Файл снимка исчез, изменился или его имя стало занято во время записи. Повторной записи по этому имени нет.",
+        _ => null,
+    };
     public bool Saved => Status == DevShareReportSaveStatus.Saved;
     // Only the fixed name emitted by a successful publication is identified for manual sharing.
     public string? SnapshotFileName => Saved && SnapshotSlot is >= 1 and <= DevShareReportFile.MaximumSnapshots
@@ -23,15 +48,18 @@ public sealed record DevShareReportSaveResult(DevShareReportSaveStatus Status, i
         DevShareReportSaveStatus.Saved => "Снимок сохранён в папке Opti.Dev-report.",
         DevShareReportSaveStatus.Cancelled => "Сохранение отменено до записи снимка.",
         DevShareReportSaveStatus.InvalidReport => "Не удалось подготовить корректный снимок разрешённого размера.",
-        DevShareReportSaveStatus.InvalidDestination => "Папка рядом с DEV-программой недоступна или не является обычной локальной папкой. Другая папка не используется.",
-        DevShareReportSaveStatus.CapacityReached => "Все 16 мест для снимков заняты. Новые снимки не созданы; сохраните нужные отчёты отдельно и освободите место вручную.",
-        DevShareReportSaveStatus.Incomplete => "Сохранение не подтверждено. В папке мог остаться незавершённый снимок; ничего не удалялось автоматически.",
-        _ => "Не удалось сохранить снимок. Существующие файлы не перезаписывались.",
+        DevShareReportSaveStatus.InvalidDestination => (DestinationExplanation ?? "Папка рядом с DEV-программой недоступна или не является обычной локальной папкой.") + " Другая папка не используется.",
+        DevShareReportSaveStatus.CapacityReached => "Все 16 мест для снимков заняты файлами или незавершёнными снимками. Новые снимки не созданы; сохраните нужные отчёты отдельно и освободите место вручную.",
+        DevShareReportSaveStatus.Incomplete => (DestinationExplanation is { } why ? why + " " : "") + "Сохранение не подтверждено. В папке мог остаться незавершённый снимок; ничего не удалялось автоматически.",
+        _ => (DestinationExplanation is { } explanation ? explanation + " " : "Не удалось сохранить снимок. ") + "Существующие файлы не перезаписывались.",
     };
 }
 
 /// <summary>Local UI metadata only. Never include FolderPath in a shared report.</summary>
-public sealed record DevShareReportFolderResult(bool Available, string? FolderPath, string SafeMessage);
+public sealed record DevShareReportFolderResult(bool Available, string? FolderPath, string SafeMessage)
+{
+    public DevShareDestinationIssue? DestinationIssue { get; init; }
+}
 
 /// <summary>
 /// A frozen, bounded serialization of the typed safe projection. Creation and preview are read-only.
@@ -92,13 +120,13 @@ public sealed class DevShareReportFile
         {
             var directory = ResolveFolder(executablePath);
             if (Attributes(directory) is null)
-                return new(false, null, "Папка снимков ещё не создана.");
-            CheckDirectories(directory);
+                return FolderFailure(DevShareDestinationIssue.ReportFolderMissing);
+            CheckDirectories(directory, includesReportFolder: true);
             return new(true, directory, "Папка снимков доступна. Ранее существовавшие и добавленные вручную файлы не проверялись.");
         }
         catch (Exception ex) when (IsFileFailure(ex))
         {
-            return new(false, null, new DevShareReportSaveResult(DevShareReportSaveStatus.InvalidDestination).SafeMessage);
+            return FolderFailure(ClassifyFailure(ex));
         }
     }
 
@@ -112,76 +140,99 @@ public sealed class DevShareReportFile
         if (cancellationToken.IsCancellationRequested) return Result(DevShareReportSaveStatus.Cancelled);
         if (!IsReady) return Result(DevShareReportSaveStatus.InvalidReport);
         lock (PublicationGate)
+            return RetryMissingFolderOnce(() => SavePortableSnapshotOnce(executablePath, cancellationToken), cancellationToken);
+    }
+
+    // InvalidDestination is returned for this missing-folder reason only before attempting CreateNew.
+    // Any failure after reservationAttempted is Incomplete, so it can never enter this single retry.
+    // The delegate in the real entry point captures the unchanged executable path and this frozen byte
+    // buffer; the second attempt repeats the entire path/volume/entry validation under the same lock.
+    internal static DevShareReportSaveResult RetryMissingFolderOnce(Func<DevShareReportSaveResult> attempt, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return Result(DevShareReportSaveStatus.Cancelled);
+        var receipt = attempt();
+        if (receipt.Status == DevShareReportSaveStatus.InvalidDestination &&
+            receipt.DestinationIssue == DevShareDestinationIssue.ReportFolderMissing && !cancellationToken.IsCancellationRequested)
+            return attempt();
+        return receipt;
+    }
+
+    private DevShareReportSaveResult SavePortableSnapshotOnce(string executablePath, CancellationToken cancellationToken)
+    {
+        string directory;
+        try
         {
-            string directory;
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            directory = ResolveFolder(executablePath);
+            if (Attributes(directory) is null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                directory = ResolveFolder(executablePath);
-                if (Attributes(directory) is null)
+                Directory.CreateDirectory(directory); // all parents were verified and already exist
+            }
+            CheckDirectories(directory, includesReportFolder: true);
+        }
+        catch (OperationCanceledException) { return Result(DevShareReportSaveStatus.Cancelled); }
+        catch (Exception ex) when (IsFileFailure(ex)) { return Result(DevShareReportSaveStatus.InvalidDestination, issue: ClassifyFailure(ex)); }
+
+        bool reservationAttempted = false;
+        try
+        {
+            for (int slot = 1; slot <= MaximumSnapshots; slot++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                CheckDirectories(directory, includesReportFolder: true);
+                string number = slot.ToString("00", System.Globalization.CultureInfo.InvariantCulture);
+                string destination = Path.Combine(directory, $"report-{number}.json");
+                string stage = Path.Combine(directory, $".opti-dev-report-{number}.pending");
+                var existing = Attributes(destination);
+                var pending = Attributes(stage);
+                if (UnsafeEntry(existing) || UnsafeEntry(pending))
+                {
+                    bool special = SpecialEntry(existing) || SpecialEntry(pending);
+                    return Result(DevShareReportSaveStatus.InvalidDestination, issue: special
+                        ? DevShareDestinationIssue.ReparseOrSpecialEntry : DevShareDestinationIssue.ReservedSlotUnsafe);
+                }
+                if (existing is not null || pending is not null) continue;
+
+                cancellationToken.ThrowIfCancellationRequested();
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None };
+                if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                // Do not infer ownership of a failed CreateNew, and never retry/overwrite by name on ambiguity.
+                reservationAttempted = true;
+                using (var stream = new FileStream(stage, options))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Directory.CreateDirectory(directory); // all parents were verified and already exist
+                    stream.Write(_bytes);
+                    stream.Flush(flushToDisk: true);
+                    if (!MatchesSnapshot(stream))
+                        return Result(DevShareReportSaveStatus.Incomplete, issue: DevShareDestinationIssue.PublicationChanged);
                 }
-                CheckDirectories(directory);
+                cancellationToken.ThrowIfCancellationRequested();
+                CheckDirectories(directory, includesReportFolder: true);
+                RequireFile(stage, executable: false);
+                if (Attributes(destination) is not null)
+                    return Result(DevShareReportSaveStatus.Incomplete, issue: DevShareDestinationIssue.PublicationChanged);
+                File.Move(stage, destination, overwrite: false); // same directory, bounded names, never replaces
+                // Confirm the published snapshot, rather than assuming success from a move alone.
+                // This is a bounded equality read of the just-published file, not directory or user-data collection.
+                CheckDirectories(directory, includesReportFolder: true);
+                RequireFile(destination, executable: false);
+                using var published = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!MatchesSnapshot(published)) return Result(DevShareReportSaveStatus.Incomplete, issue: DevShareDestinationIssue.PublicationChanged);
+                // Nothing that might have been substituted for our stage or receipt is removed by path.
+                return Result(DevShareReportSaveStatus.Saved, slot);
             }
-            catch (OperationCanceledException) { return Result(DevShareReportSaveStatus.Cancelled); }
-            catch (Exception ex) when (IsFileFailure(ex)) { return Result(DevShareReportSaveStatus.InvalidDestination); }
-
-            bool reservationAttempted = false;
-            try
-            {
-                for (int slot = 1; slot <= MaximumSnapshots; slot++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    CheckDirectories(directory);
-                    string number = slot.ToString("00", System.Globalization.CultureInfo.InvariantCulture);
-                    string destination = Path.Combine(directory, $"report-{number}.json");
-                    string stage = Path.Combine(directory, $".opti-dev-report-{number}.pending");
-                    var existing = Attributes(destination);
-                    var pending = Attributes(stage);
-                    if (UnsafeEntry(existing) || UnsafeEntry(pending))
-                        return Result(DevShareReportSaveStatus.InvalidDestination);
-                    if (existing is not null || pending is not null) continue;
-
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None };
-                    if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                    // Do not infer ownership of a failed CreateNew, and never retry/overwrite by name on ambiguity.
-                    reservationAttempted = true;
-                    using (var stream = new FileStream(stage, options))
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        stream.Write(_bytes);
-                        stream.Flush(flushToDisk: true);
-                        if (!MatchesSnapshot(stream))
-                            return Result(DevShareReportSaveStatus.Incomplete);
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                    CheckDirectories(directory);
-                    RequireFile(stage);
-                    if (Attributes(destination) is not null)
-                        return Result(DevShareReportSaveStatus.Incomplete);
-                    File.Move(stage, destination, overwrite: false); // same directory, bounded names, never replaces
-                    // Confirm the published snapshot, rather than assuming success from a move alone.
-                    // This is a bounded equality read of the just-published file, not directory or user-data collection.
-                    CheckDirectories(directory);
-                    RequireFile(destination);
-                    using var published = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    if (!MatchesSnapshot(published)) return Result(DevShareReportSaveStatus.Incomplete);
-                    // Nothing that might have been substituted for our stage or receipt is removed by path.
-                    return Result(DevShareReportSaveStatus.Saved, slot);
-                }
-                return Result(DevShareReportSaveStatus.CapacityReached);
-            }
-            catch (OperationCanceledException)
-            {
-                return Result(reservationAttempted ? DevShareReportSaveStatus.Incomplete : DevShareReportSaveStatus.Cancelled);
-            }
-            catch (Exception ex) when (IsFileFailure(ex))
-            {
-                return Result(reservationAttempted ? DevShareReportSaveStatus.Incomplete : DevShareReportSaveStatus.Failed);
-            }
+            return Result(DevShareReportSaveStatus.CapacityReached);
+        }
+        catch (OperationCanceledException)
+        {
+            return Result(reservationAttempted ? DevShareReportSaveStatus.Incomplete : DevShareReportSaveStatus.Cancelled);
+        }
+        catch (Exception ex) when (IsFileFailure(ex))
+        {
+            return Result(reservationAttempted ? DevShareReportSaveStatus.Incomplete
+                : ex is DestinationException ? DevShareReportSaveStatus.InvalidDestination : DevShareReportSaveStatus.Failed,
+                issue: ClassifyFailure(ex));
         }
     }
 
@@ -194,7 +245,10 @@ public sealed class DevShareReportFile
         return readback.AsSpan().SequenceEqual(_bytes);
     }
 
-    private static DevShareReportSaveResult Result(DevShareReportSaveStatus status, int? slot = null) => new(status, slot);
+    private static DevShareReportSaveResult Result(DevShareReportSaveStatus status, int? slot = null, DevShareDestinationIssue? issue = null) =>
+        new(status, slot) { DestinationIssue = issue };
+    private static DevShareReportFolderResult FolderFailure(DevShareDestinationIssue issue) =>
+        new(false, null, Result(DevShareReportSaveStatus.InvalidDestination, issue: issue).SafeMessage) { DestinationIssue = issue };
 
     private static string ResolveFolder(string executablePath)
     {
@@ -202,7 +256,7 @@ public sealed class DevShareReportFile
         if (!Path.GetExtension(full).Equals(".exe", StringComparison.OrdinalIgnoreCase)) throw InvalidPath();
         string directory = Path.GetDirectoryName(full) ?? throw InvalidPath();
         CheckDirectories(directory); // before reading the executable path, which could otherwise traverse a link
-        RequireFile(full);
+        RequireFile(full, executable: true);
         string reportFolder = Path.Combine(directory, PortableFolderName);
         if (Path.Combine(reportFolder, ".opti-dev-report-16.pending").Length > MaximumPathLength) throw InvalidPath();
         return reportFolder;
@@ -239,33 +293,45 @@ public sealed class DevShareReportFile
             stem[3] is >= '0' and <= '9' or '¹' or '²' or '³');
     }
 
-    private static void CheckDirectories(string directory)
+    private static void CheckDirectories(string directory, bool includesReportFolder = false)
     {
         string root = Path.GetPathRoot(directory) ?? throw InvalidPath();
-        if (OperatingSystem.IsWindows() && new DriveInfo(root).DriveType != DriveType.Fixed) throw InvalidPath();
-        RequireDirectory(root);
+        if (OperatingSystem.IsWindows() && new DriveInfo(root).DriveType != DriveType.Fixed)
+            throw DestinationFailure(DevShareDestinationIssue.NonLocalOrNonFixedVolume);
+        RequireDirectory(root, reportFolder: false);
         string current = root;
-        foreach (var segment in directory[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        var segments = directory[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segments.Length; i++)
         {
-            current = Path.Combine(current, segment);
-            RequireDirectory(current); // parent first; never query a descendant of an observed reparse point
+            current = Path.Combine(current, segments[i]);
+            RequireDirectory(current, reportFolder: includesReportFolder && i == segments.Length - 1);
         }
         // Linux is the managed synthetic test platform, not the Windows portable product.
-        // Avoid knowingly accepting a non-local mount for fixtures that use this boundary.
-        if (OperatingSystem.IsLinux() && new DriveInfo(current).DriveType is not (DriveType.Fixed or DriveType.Ram)) throw InvalidPath();
+        if (OperatingSystem.IsLinux() && new DriveInfo(current).DriveType is not (DriveType.Fixed or DriveType.Ram))
+            throw DestinationFailure(DevShareDestinationIssue.NonLocalOrNonFixedVolume);
     }
 
-    private static void RequireDirectory(string path)
+    private static void RequireDirectory(string path, bool reportFolder)
     {
-        var attributes = File.GetAttributes(path);
-        if ((attributes & (DisallowedAttributes | FileAttributes.Directory)) != FileAttributes.Directory) throw InvalidPath();
+        var attributes = Attributes(path);
+        if (attributes is null) throw DestinationFailure(reportFolder
+            ? DevShareDestinationIssue.ReportFolderMissing : DevShareDestinationIssue.AncestorMissingOrNotDirectory);
+        if (SpecialEntry(attributes)) throw DestinationFailure(DevShareDestinationIssue.ReparseOrSpecialEntry);
+        if ((attributes.Value & FileAttributes.Directory) == 0) throw DestinationFailure(reportFolder
+            ? DevShareDestinationIssue.ReportFolderOccupied : DevShareDestinationIssue.AncestorMissingOrNotDirectory);
     }
 
-    private static void RequireFile(string path)
+    private static void RequireFile(string path, bool executable)
     {
-        if ((File.GetAttributes(path) & (DisallowedAttributes | FileAttributes.Directory)) != 0) throw InvalidPath();
+        var attributes = Attributes(path);
+        if (attributes is null) throw DestinationFailure(executable
+            ? DevShareDestinationIssue.ExecutableMissing : DevShareDestinationIssue.PublicationChanged);
+        if (SpecialEntry(attributes)) throw DestinationFailure(DevShareDestinationIssue.ReparseOrSpecialEntry);
+        if ((attributes.Value & FileAttributes.Directory) != 0) throw DestinationFailure(executable
+            ? DevShareDestinationIssue.ExecutableNotAFile : DevShareDestinationIssue.ReservedSlotUnsafe);
     }
 
+    private static bool SpecialEntry(FileAttributes? attributes) => attributes is { } a && (a & DisallowedAttributes) != 0;
     private static bool UnsafeEntry(FileAttributes? attributes) => attributes is { } a &&
         (a & (DisallowedAttributes | FileAttributes.Directory)) != 0;
 
@@ -276,7 +342,20 @@ public sealed class DevShareReportFile
         catch (DirectoryNotFoundException) { return null; }
     }
 
-    private static IOException InvalidPath() => new("Unsafe or unavailable local destination.");
+    private sealed class DestinationException(DevShareDestinationIssue issue) : IOException("Unsafe or unavailable local destination.")
+    {
+        public DevShareDestinationIssue Issue { get; } = issue;
+    }
+    private static DestinationException DestinationFailure(DevShareDestinationIssue issue) => new(issue);
+    private static DestinationException InvalidPath() => DestinationFailure(DevShareDestinationIssue.UnsupportedExecutablePath);
+
+    private static DevShareDestinationIssue ClassifyFailure(Exception ex) => ex switch
+    {
+        DestinationException known => known.Issue,
+        UnauthorizedAccessException or System.Security.SecurityException => DevShareDestinationIssue.AccessDenied,
+        ArgumentException or NotSupportedException or PathTooLongException => DevShareDestinationIssue.UnsupportedExecutablePath,
+        _ => DevShareDestinationIssue.IoFailure,
+    };
 
     private static bool IsFileFailure(Exception ex) => ex is IOException or UnauthorizedAccessException or ArgumentException or
         NotSupportedException or InvalidOperationException or System.Security.SecurityException;

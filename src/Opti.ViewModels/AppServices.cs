@@ -2,9 +2,13 @@ using Opti.Analysis;
 using Opti.Core.Fixes;
 using Opti.Workflow;
 using Opti.Workflow.Measuring;
+using Opti.Workflow.Reports;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
+
+/// <summary>Local report launch request only; Requested does not prove a browser window opened.</summary>
+public enum LocalReportOpenResult { Unavailable, Requested, NotAccepted, Failed }
 
 /// <summary>Всё, что ViewModel'ям нужно от платформы. В приложении — Windows-реализация, в тестах — эмуляция на профиле.</summary>
 public interface IAppServices
@@ -18,6 +22,8 @@ public interface IAppServices
     string DataDir { get; }
 
     Task<AnalysisResult> AnalyzeAsync(IProgress<string> progress, CancellationToken ct);
+    // The automatic follow-up of passive monitoring must not depend on optional active network probes.
+    Task<AnalysisResult?> AnalyzeForMonitoringAsync(IProgress<string> progress, CancellationToken ct) => Task.FromResult<AnalysisResult?>(null);
     bool IsModeAvailable(MeasureMode mode);
     string? MeasureModeUnavailableReason(MeasureMode mode) => null;
     IMeasureRunner CreateRunner(MeasureMode mode);
@@ -25,12 +31,20 @@ public interface IAppServices
     string ResumeExePath { get; }
     void RestartComputer();
     void OpenPath(string pathOrUrl);
+    // Only the explicit monitoring HTML action uses this narrow contract. Never fall back to OpenPath.
+    LocalReportOpenResult RequestOpenMonitoringReport(string path) => LocalReportOpenResult.Unavailable;
+    LocalReportOpenResult RequestOpenFullReport(string path, FullHtmlReportKind kind, string sessionId) => LocalReportOpenResult.Unavailable;
+    LocalReportOpenResult RequestOpenBrainSettings(string uri) => LocalReportOpenResult.Unavailable;
     /// <summary>Показать файл в Проводнике (выделенным).</summary>
     void RevealFile(string path) => OpenPath(Path.GetDirectoryName(path) ?? path);
     Task<bool> ConfirmAsync(string title, string message);
     /// <summary>Только выбор локального файла отчёта. Null при отмене или без интерфейса.</summary>
     string? ChooseStuttometerReport() => null;
     Task<UpdateInfo?> CheckForUpdatesAsync();
+    // Existing service compatibility: callers retain the lease until this returned task actually
+    // completes even if an older implementation cannot cooperate with cancellation.
+    Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken token) =>
+        token.IsCancellationRequested ? Task.FromResult<UpdateInfo?>(null) : CheckForUpdatesAsync();
     /// <summary>Категории бережной очистки.</summary>
     IReadOnlyList<Opti.Workflow.Cleanup.ICleanupTarget> CleanupTargets();
     /// <summary>Твики удобства (контекстное меню, Проводник, «Пуск»…).</summary>
@@ -39,6 +53,20 @@ public interface IAppServices
     int OsBuild => 0;
     /// <summary>Счётчики для проверки фризов; null — недоступно.</summary>
     Opti.Core.Stutter.IStutterSampler? StutterSampler => null;
+    /// <summary>Пассивная проверка, без ETW или изменения настроек Windows.</summary>
+    Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring => null;
+    Opti.Workflow.Monitoring.IReliabilityEvidenceService? ReliabilityEvidence => null;
+    Opti.Workflow.Monitoring.ISecurityEvidenceService? SecurityEvidence => null;
+    Opti.Workflow.Monitoring.IQuietForegroundSource? QuietForegroundSource => null;
+    Opti.Workflow.Monitoring.IHardwareBehaviorSnapshotService? HardwareBehaviorSnapshot => null;
+    Opti.Workflow.Monitoring.IIdleProcessObservationService? IdleProcessObservation => null;
+    Opti.Workflow.Monitoring.IWorkloadResourceObservationService? WorkloadResourceObservation => null;
+    Opti.Workflow.Monitoring.IGpuResourceObservationService? GpuResourceObservation => null;
+    // Deliberately unavailable in ordinary/DEV Windows services. A reviewed coordinator
+    // may only be supplied after independent native custody/quality qualification.
+    Opti.Workflow.Adaptive.ClosedLoopTrialUiSession? ClosedLoopTrialSession => null;
+    // Used only to evaluate the age/continuity of a local review, not to collect evidence.
+    TimeProvider MonitoringClock => TimeProvider.System;
     Opti.Core.Stutter.IStallProbe? StallProbe => null;
     /// <summary>Один локальный замер памяти по явной команде. Ничего не освобождает и не настраивает.</summary>
     Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => null;

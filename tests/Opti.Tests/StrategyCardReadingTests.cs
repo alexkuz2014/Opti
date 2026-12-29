@@ -38,10 +38,28 @@ public sealed class StrategyCardReadingTests
         var explanation = Find(Card, "Text", "{Binding Explanation}");
         var restart = Find(Card, "Visibility", "{Binding RequiresReboot, Converter={StaticResource BoolToVis}}");
         var facts = Find(Card, "ContentTemplate", "{StaticResource StrategyEvidence}");
-        Assert.Equal(new[] { title, explanation, restart, facts, Choice }, panel.Elements());
+        var registry = Find(Card, "AutomationProperties.AutomationId", "RegistryRuleReview");
+        Assert.Equal(new[] { title, explanation, restart, facts, Choice, registry }, panel.Elements());
         Assert.Equal("Stretch", (string?)facts.Attribute("HorizontalContentAlignment"));
         Assert.Equal("False", (string?)facts.Attribute("IsTabStop"));
         Assert.Same(Choice, Assert.Single(Card.Descendants(), e => e.Name.LocalName == "CheckBox"));
+        Assert.Equal("{Binding IsRegistryGroup, Converter={StaticResource BoolToVis}}", (string?)registry.Attribute("Visibility"));
+        var gate = Find(Card, "Binding", "{Binding IsRegistryGroup}");
+        Assert.Equal("True", (string?)gate.Attribute("Value"));
+        var hidden = Assert.Single(gate.Elements());
+        Assert.Equal("BatchChoice", (string?)hidden.Attribute("TargetName"));
+        Assert.Equal("Visibility", (string?)hidden.Attribute("Property"));
+        Assert.Equal("Collapsed", (string?)hidden.Attribute("Value"));
+        var rows = Find(registry, "ItemsSource", "{Binding RegistryChoices}");
+        Assert.Equal("{StaticResource RegistryRuleChoiceCard}", (string?)rows.Attribute("ItemTemplate"));
+        var template = Find(View, X + "Key", "RegistryRuleChoiceCard");
+        var transition = Find(template, "Text", "{Binding Transition}");
+        var rowChoice = Assert.Single(template.Descendants(), e => e.Name.LocalName == "CheckBox");
+        Assert.True(XNode.DocumentOrderComparer.Compare(transition, rowChoice) < 0);
+        Assert.Equal("{Binding IsRuleSelected}", (string?)rowChoice.Attribute("IsChecked"));
+        Assert.Equal("{Binding Transition}", (string?)rowChoice.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{Binding Title, StringFormat='Изменить: {0}'}", (string?)rowChoice.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)rowChoice.Attribute("FocusVisualStyle"));
         Assert.Equal("{Binding IsSelected}", (string?)Choice.Attribute("IsChecked"));
         Assert.Equal("{Binding Explanation}", (string?)Choice.Attribute("AutomationProperties.HelpText"));
         Assert.Contains("RiskText", Choice.Attribute("AutomationProperties.ItemStatus")!.Value);
@@ -53,7 +71,7 @@ public sealed class StrategyCardReadingTests
     public void OnlyVisibleUncertaintyAndActualWarningsAddReadingStops()
     {
         var tag = Find(Facts, "Visibility", "{Binding ShowEvidence, Converter={StaticResource BoolToVis}}");
-        var effect = Find(tag, "Text", "{Binding EvidenceText, StringFormat='Эффект: {0}'}");
+        var effect = Find(tag, "Text", "{Binding EvidenceText, StringFormat='Доказательность: {0}'}");
         var notes = Find(Facts, "ItemsSource", "{Binding Notes}");
         var note = Find(notes, "Text", "{Binding}");
         Assert.Equal("Continue", (string?)notes.Attribute("KeyboardNavigation.TabNavigation"));

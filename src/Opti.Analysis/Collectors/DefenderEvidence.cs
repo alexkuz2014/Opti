@@ -7,12 +7,14 @@ namespace Opti.Analysis.Collectors;
 /// <summary>
 /// Только агрегаты из локального провайдера Defender. ActiveTypes — разные ThreatID, а не файлы.
 /// RecentTypes — пересечение с записями за неделю, не состояние защиты в прошлом.
-/// null означает «неизвестно». Не входит в профиль ПК, отчёты или автоматические проверки.
+/// null означает «неизвестно». Brain использует только отдельный маршрут текущих агрегатов без истории.
 /// </summary>
 public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? RealTime,
     int? ActiveTypes, int? RecentTypes)
 {
     private static int _running;
+    /// <summary>Actual native-worker lifetime, including a late WMI return after caller timeout.</summary>
+    public static bool CurrentReadInFlight => Volatile.Read(ref _running) != 0;
     private const int MaxThreats = 256, MaxDetections = 1024;
 
     [SupportedOSPlatform("windows")]
@@ -27,6 +29,21 @@ public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? R
             () => Query("SELECT ThreatID, InitialDetectionTime FROM MSFT_MpThreatDetection",
                 row => (row["ThreatID"] as long?, row["InitialDetectionTime"] as string), ct)),
             limit.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>Только текущие агрегаты, без истории обнаружений; общая блокировка WMI с предыдущим маршрутом.</summary>
+    [SupportedOSPlatform("windows")]
+    public static async Task<DefenderEvidence?> ReadCurrentWindowsAsync(CancellationToken cancellationToken = default)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(4));
+        var through = DateOnly.FromDateTime(TimeProvider.System.GetLocalNow().Date);
+        return await ReadBoundedAsync(ct => Inspect(through, TimeProvider.System,
+            () => Query("SELECT AntivirusEnabled, RealTimeProtectionEnabled FROM MSFT_MpComputerStatus",
+                row => (row["AntivirusEnabled"] as bool?, row["RealTimeProtectionEnabled"] as bool?), ct),
+            () => Query("SELECT ThreatID, IsActive FROM MSFT_MpThreat",
+                row => (row["ThreatID"] as long?, row["IsActive"] as bool?), ct),
+            () => [], includeHistory: false), limit.Token).ConfigureAwait(false);
     }
 
     // Таймаут перечислителя WMI не покрывает зависание при подключении. После таймаута
@@ -70,7 +87,7 @@ public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? R
     internal static DefenderEvidence? Inspect(DateOnly through, TimeProvider clock,
         Func<IEnumerable<(bool? Antivirus, bool? RealTime)>> status,
         Func<IEnumerable<(long? Id, bool? Active)>> threats,
-        Func<IEnumerable<(long? Id, string? Time)>> detections)
+        Func<IEnumerable<(long? Id, string? Time)>> detections, bool includeHistory = true)
     {
         if (!RecentSoftwareInventory.ValidDay(through, DateOnly.FromDateTime(clock.GetLocalNow().Date))) return null;
         var result = new DefenderEvidence(through, null, null, null, null);
@@ -96,7 +113,7 @@ public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? R
             result = result with { ActiveTypes = active.Count };
         }
         catch { return result; }
-        if (active.Count == 0) return result;
+        if (active.Count == 0 || !includeHistory) return result;
 
         try
         {

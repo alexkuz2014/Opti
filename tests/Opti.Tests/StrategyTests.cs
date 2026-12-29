@@ -111,8 +111,10 @@ public class StrategyTests
     [Fact]
     public void AdviceOnlyFindings_AreSeparated()
     {
-        var plan = Plan("weak-pc", UserGoal.MaxFps);
-        Assert.Contains(plan.AdviceOnly, f => f.Id == "THERMAL_THROTTLE");
-        Assert.DoesNotContain(plan.Fixes, f => f.TriggeredBy.Contains("THERMAL_THROTTLE"));
+        var profile = TestProfiles.Load("weak-pc");
+        profile.Thermals = new Opti.Core.Profile.ThermalInfo { WarmestAcpiZoneC=97, Source=Opti.Core.Profile.ThermalInfo.AcpiSource };
+        var plan = new StrategyEngine(FixCatalog.All()).Build(profile,TestProfiles.Findings(profile),UserGoal.MaxFps);
+        Assert.Contains(plan.AdviceOnly, f => f.Id == "THERMAL_HIGH_READING");
+        Assert.DoesNotContain(plan.Fixes, f => f.TriggeredBy.Contains("THERMAL_HIGH_READING"));
     }
 }

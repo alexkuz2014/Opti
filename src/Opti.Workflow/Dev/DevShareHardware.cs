@@ -15,7 +15,8 @@ internal sealed record SafeGpu(int Ordinal, GpuVendor Vendor, ReportedGpuFamily 
     bool? ReportedIntegrated, bool SoftwareAdapter, bool BasicDriverReported, bool? ReportedDrivesDisplay, SafeDriverVersion? DriverVersion);
 internal sealed record SafeDriverVersion(int Major, int Minor, int? Build, int? Revision);
 internal sealed record SafeDisplay(int Ordinal, int? Width, int? Height, int? RefreshHz, int? MaxRefreshAtResolutionHz,
-    bool IsPrimary, bool? IsInternal, bool? HdrEnabled, bool? VrrSupported);
+    bool IsPrimary, bool? IsInternal, bool? HdrEnabled, bool? VrrSupported,
+    int? CompatibleModeBitsPerPixel, bool LocalModeEnumerationObserved);
 internal sealed record SafeMemory(long? TotalMiB, long? AvailableMiB, double? ReportedCommitUsedPercent,
     int? ModuleRows, int? ChannelsReported, int? TotalSlots, int? MinConfiguredMtS, int? MaxConfiguredMtS,
     int? MinRatedMtS, int? MaxRatedMtS, bool? PageFileDisabled);
@@ -27,7 +28,7 @@ internal sealed record SafeCapabilities(bool? OnAcPower, bool? ModernStandby, in
     bool? HagsSupported, bool? HagsEnabled, bool? GameModeEnabled, bool? GameDvrEnabled, bool? WindowedOptimizationsEnabled,
     bool? VrrOptimizationsEnabled, bool? ReportedResizableBarEnabled, int? ReportedBar1MiB, int? PcieWidthCurrent, int? PcieWidthMax,
     bool? HybridReported, bool? ReportedMuxAvailable, bool? InternalDisplayOnIntegrated, bool? PendingReboot,
-    double? CpuTempC, double? GpuTempC, bool? ThrottleObserved);
+    double? CpuTempC, double? GpuTempC, bool? ThrottleObserved, double? WarmestAcpiZoneC, bool? BatteryPresentReported, int? BatteryChargePercent);
 internal sealed record SafeHardware(ReportedFormFactor FormFactor, int? OsBuild, int? OsUpdateBuildRevision, SafeCpu? Cpu,
     IReadOnlyList<SafeGpu>? Gpus, SafeMemory? Memory, IReadOnlyList<SafeDisplay>? Displays, SafeStorage Storage,
     SafeCapabilities Capabilities, IReadOnlyList<SafeNetworkAdapter>? NetworkAdapters, bool InventoryLimitReached);
@@ -160,9 +161,10 @@ internal static class DevShareHardware
         var width = Positive(d.Width, 32_768); var height = Positive(d.Height, 32_768);
         if (width is null || height is null) { width = null; height = null; }
         var hz = d.CurrentHz >= 2 ? Positive(d.CurrentHz, 2000) : null;
-        var max = d.MaxHzAtCurrentResolution >= 2 ? Positive(d.MaxHzAtCurrentResolution, 2000) : null;
-        if (width is null || height is null || hz.HasValue && max.HasValue && max < hz) max = null;
-        return new(ordinal, width, height, hz, max, d.IsPrimary, d.IsInternal, d.HdrEnabled, d.VrrSupported);
+        var max = d.CompatibleRefreshMaximumHz;
+        if (width is null || height is null || hz is null) max = null;
+        return new(ordinal, width, height, hz, max, d.IsPrimary, d.IsInternal, d.HdrEnabled, d.VrrSupported,
+            max.HasValue ? d.CompatibleRefreshModeBitsPerPixel : null, max.HasValue && d.HasLocalCompatibleRefreshObservation);
     }
     private static SafeMemory? Memory(MemoryInfo? memory)
     {
@@ -219,6 +221,7 @@ internal static class DevShareHardware
             graphics?.WindowedOptimizationsEnabled, graphics?.VrrOptimizationsEnabled, graphics?.ResizableBarEnabled,
             Positive(graphics?.Bar1TotalMb, 4 * 1024 * 1024), widthCurrent, widthMax,
             hybrid?.IsHybrid == true ? true : null, hybrid?.HasMux, hybrid?.InternalDisplayOnIntegrated, p.Os?.PendingReboot,
-            Number(thermal?.CpuTempC, -20, 150), Number(thermal?.GpuTempC, -20, 150), thermal?.ThrottleObserved);
+            null, null, null, thermal?.ReportedAcpiZoneC(),power?.BatteryPresentReported,
+            power?.BatteryPresentReported==true?Percent(power.BatteryPercent):null);
     }
 }

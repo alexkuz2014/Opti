@@ -1,6 +1,10 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Automation.Peers;
+using System.Windows.Data;
+using System.Windows.Media;
+using Opti.App.Views;
 using System.Windows.Threading;
 using Opti.ViewModels;
 
@@ -12,6 +16,8 @@ public partial class MainWindow : Window
     private HwndSource? _source;
     private readonly DispatcherTimer _focusMonitor;
     private ResourcesViewModel? _focusOwner;
+    private MainViewModel? _navigationOwner;
+    private long _resultRevealRequest;
 
     public MainWindow()
     {
@@ -22,7 +28,8 @@ public partial class MainWindow : Window
             Interval = TimeSpan.FromSeconds(1),
         };
         _focusMonitor.Tick += ObserveFocus;
-        DataContextChanged += BindFocusOwner;
+        DataContextChanged += BindOwners;
+        BindNavigationOwner(DataContext as MainViewModel);
         AttachFocusOwner((DataContext as MainViewModel)?.Resources);
     }
 
@@ -44,8 +51,82 @@ public partial class MainWindow : Window
         return 0;
     }
 
-    private void BindFocusOwner(object sender, DependencyPropertyChangedEventArgs e) =>
-        AttachFocusOwner((e.NewValue as MainViewModel)?.Resources);
+    private void BindOwners(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        var main = e.NewValue as MainViewModel;
+        BindNavigationOwner(main);
+        AttachFocusOwner(main?.Resources);
+    }
+
+    private void BindNavigationOwner(MainViewModel? owner)
+    {
+        ++_resultRevealRequest;
+        if (_navigationOwner is { } previous)
+        {
+            previous.PropertyChanged -= OnNavigationChanged;
+            previous.QuickMonitor.ResultRequested -= OnMonitorResultRequested;
+        }
+        _navigationOwner = owner;
+        if (owner is not null)
+        {
+            owner.PropertyChanged += OnNavigationChanged;
+            owner.QuickMonitor.ResultRequested += OnMonitorResultRequested;
+        }
+        RevealActiveTool();
+    }
+
+    private void OnNavigationChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.CurrentPage))
+        {
+            ++_resultRevealRequest;
+            RevealActiveTool();
+        }
+    }
+
+    // Internal review links may open a tool directly. Reveal its selected rail item without invoking it again.
+    private void RevealActiveTool()
+    {
+        if (_navigationOwner is { } main && main.NavTools.Any(item => ReferenceEquals(item.Page(), main.CurrentPage)))
+            ToolsMenu.IsExpanded = true;
+    }
+
+    // Explicit result shortcut only. Wait for the current page template, never locate a stale or hidden view.
+    private void OnMonitorResultRequested(object? sender, EventArgs e)
+    {
+        if (_navigationOwner is not { } expected || !ReferenceEquals(sender, expected.QuickMonitor)
+            || !ReferenceEquals(expected.CurrentPage, expected.Home) || !expected.QuickMonitor.HasResult) return;
+        long request = ++_resultRevealRequest;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (request != _resultRevealRequest || !IsLoaded || !IsVisible || !PageHost.IsLoaded
+                || !ReferenceEquals(_navigationOwner, expected) || !ReferenceEquals(expected.CurrentPage, expected.Home)
+                || !ReferenceEquals(PageHost.Content, expected.Home) || !expected.QuickMonitor.HasResult) return;
+            FindCurrentLoadedHome(PageHost, expected.Home)?.RevealMonitorResult();
+        }));
+    }
+
+    private static HomeView? FindCurrentLoadedHome(DependencyObject root, HomeViewModel expected)
+    {
+        if (root is HomeView home)
+            return home.IsLoaded && home.IsVisible && ReferenceEquals(home.DataContext, expected) ? home : null;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            if (FindCurrentLoadedHome(VisualTreeHelper.GetChild(root, i), expected) is { } result) return result;
+        }
+        return null;
+    }
+
+    // Countdown and percent are intentionally NOT live-region announcements. Announce real state transitions only.
+    private void OnMonitorStatusUpdated(object sender, DataTransferEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsLoaded) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (element.IsVisible)
+                UIElementAutomationPeer.CreatePeerForElement(element)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }));
+    }
 
     private void AttachFocusOwner(ResourcesViewModel? owner)
     {
@@ -75,7 +156,8 @@ public partial class MainWindow : Window
     {
         _focusMonitor.Stop();
         _focusMonitor.Tick -= ObserveFocus;
-        DataContextChanged -= BindFocusOwner;
+        DataContextChanged -= BindOwners;
+        BindNavigationOwner(null);
         AttachFocusOwner(null);
         if (_source is { IsDisposed: false }) _source.RemoveHook(_closeHook);
         _source = null;

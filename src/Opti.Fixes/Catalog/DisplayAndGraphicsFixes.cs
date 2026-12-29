@@ -7,12 +7,12 @@ namespace Opti.Fixes.Catalog;
 public sealed class DisplayMaxHzFix : FixBase
 {
     public override string Id => FixIds.DisplayMaxHz;
-    public override string Title => "Максимальная частота обновления экрана";
-    public override string Explanation => "Повышает частоту одного экрана при текущем разрешении. Если после анализа частота уже изменилась, Opti не перезаписывает ваш выбор.";
+    public override string Title => "Повысить частоту в текущем режиме экрана";
+    public override string Explanation => "Предлагает частоту из списка режимов Windows для тех же разрешения и глубины (бит/пиксель). Это не предел монитора и не гарантия применения. Если частота после анализа уже изменилась, Opti не перезаписывает ваш выбор.";
     public override FixCategory Category => FixCategory.Display;
 
     private static bool KnownMode(SystemProfile p, DisplayInfo d) =>
-        d.Width > 0 && d.Height > 0 && d.CurrentHz > 1 && d.MaxHzAtCurrentResolution > 1
+        d.HasLocalCompatibleRefreshObservation
         && !string.IsNullOrWhiteSpace(d.DeviceName) && d.DeviceName == d.DeviceName.Trim()
         && !d.DeviceName.Any(c => c == Targets.Sep || char.IsControl(c))
         && p.Displays.Count(other => string.Equals(other.DeviceName, d.DeviceName, StringComparison.OrdinalIgnoreCase)) == 1;
@@ -39,12 +39,12 @@ public sealed class DisplayMaxHzFix : FixBase
 
         static StateValue Hz(int value) => StateValue.Str(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
         string target = Targets.DisplayRefresh(display.DeviceName);
-        int before = display.CurrentHz, max = display.MaxHzAtCurrentResolution;
+        int before = display.CurrentHz, max = display.CompatibleRefreshMaximumHz!.Value;
         var current = ctx.Read(ChangeType.Display, target);
         if (current == Hz(max) || current == Hz(max - 1)) return; // 59/60, 143/144 и т. п.
         if (current != Hz(before))
             throw new ChangeAbortedException("Частота экрана изменилась или недоступна. Повторите анализ перед изменением.");
-        ctx.Set(ChangeType.Display, target, Hz(max));
+        ctx.SetIfCurrent(ChangeType.Display, target, current, Hz(max));
     }
 }
 

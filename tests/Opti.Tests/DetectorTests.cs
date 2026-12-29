@@ -87,13 +87,15 @@ public class DetectorTests
     {
         var findings = TestProfiles.Findings(TestProfiles.Load("weak-pc"));
         var hw = findings.Where(f => f.IsHardwareLimitation).Select(f => f.Id).ToHashSet();
-        Assert.Contains("THERMAL_THROTTLE", hw);
+        // The legacy fixture has unlabeled temperature and throttle flags, not verified component evidence.
+        Assert.DoesNotContain("THERMAL_THROTTLE", hw);
+        Assert.DoesNotContain(findings, f=>f.Id=="THERMAL_THROTTLE");
         Assert.Contains("DISK_SYSTEM_HDD", hw);
         Assert.Contains("DISK_HEALTH", hw);
         Assert.Contains("HW_WEAK", hw);
         Assert.False(findings.Single(f => f.Id == "RAM_SINGLE_CHANNEL").IsHardwareLimitation);
         // аппаратные проблемы не предлагают программных «исправлений»
-        Assert.All(findings.Where(f => f.Id is "THERMAL_THROTTLE" or "DISK_SYSTEM_HDD" or "HW_WEAK"), f => Assert.Empty(f.FixIds));
+        Assert.All(findings.Where(f => f.Id is "DISK_SYSTEM_HDD" or "HW_WEAK"), f => Assert.Empty(f.FixIds));
     }
 
     [Fact]

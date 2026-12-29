@@ -150,8 +150,35 @@ public sealed class DisplayInfo
     public int Width { get; set; }
     public int Height { get; set; }
     public int CurrentHz { get; set; }
-    /// <summary>Максимальная частота, доступная при текущем разрешении.</summary>
+    /// <summary>Highest enumerated explicit frequency at the sampled resolution and bits per pixel
+    /// for new snapshots; 0 means no qualified maximum. Older files may contain an unqualified raw value.</summary>
     public int MaxHzAtCurrentResolution { get; set; }
+    /// <summary>The reported DEVMODE bits per pixel for the qualified enumeration at collection time.
+    /// Missing in older or unavailable snapshots. Not a panel/HDR color-depth measurement.</summary>
+    public int? CompatibleRefreshModeBitsPerPixel { get; set; }
+    /// <summary>Qualified historical snapshot evidence, not a guarantee of current mode or a successful setting change.</summary>
+    [JsonIgnore]
+    public int? CompatibleRefreshMaximumHz =>
+        DisplayRefreshEvidence.IsKnownDimension(Width) && DisplayRefreshEvidence.IsKnownDimension(Height) &&
+        DisplayRefreshEvidence.IsExplicitHz(CurrentHz) && DisplayRefreshEvidence.IsExplicitHz(MaxHzAtCurrentResolution) &&
+        MaxHzAtCurrentResolution >= CurrentHz && CompatibleRefreshModeBitsPerPixel is int bits &&
+        DisplayRefreshEvidence.IsKnownBitsPerPixel(bits) ? MaxHzAtCurrentResolution : null;
+
+    // This receipt remains in-process only. Persisting a profile preserves historical numbers,
+    // not authority to change a display after restart or when a --profile file is loaded.
+    private sealed record LocalRefreshMode(string Device, int Width, int Height, int CurrentHz, int MaxHz, int BitsPerPixel);
+    private LocalRefreshMode? _localRefreshMode;
+    [JsonIgnore]
+    public bool HasLocalCompatibleRefreshObservation => CompatibleRefreshMaximumHz is int max &&
+        CompatibleRefreshModeBitsPerPixel is int bits && _localRefreshMode == new LocalRefreshMode(DeviceName, Width, Height, CurrentHz, max, bits);
+
+    /// <summary>Called after a qualified local enumeration by the collector (or a deliberate test fixture).
+    /// Never call for a loaded/imported profile; JSON cannot set this private receipt. Bind the exact observed
+    /// values and logical device so changing the model later does not silently retain eligibility.</summary>
+    public void CaptureLocalCompatibleRefreshObservation() => _localRefreshMode =
+        CompatibleRefreshMaximumHz is int max && CompatibleRefreshModeBitsPerPixel is int bits && !string.IsNullOrWhiteSpace(DeviceName)
+            ? new(DeviceName, Width, Height, CurrentHz, max, bits) : null;
+
     public bool IsPrimary { get; set; }
     public bool? IsInternal { get; set; }
     public bool? VrrSupported { get; set; }
@@ -182,6 +209,9 @@ public sealed class MemoryInfo
     public int? TotalSlots { get; set; }
     /// <summary>Предполагаемое число активных каналов, если удалось определить.</summary>
     public int? ChannelsPopulated { get; set; }
+    /// <summary>Read-only private resident/commit/browser evidence. Null for older snapshots.</summary>
+    public ProcessMemorySnapshot? ProcessMemory { get; set; }
+    /// <summary>Legacy shared-inclusive working-set observations. New collection does not generate arbitrary process names.</summary>
     public List<ProcessUsage> TopConsumers { get; set; } = new();
     /// <summary>Файл подкачки отключён полностью.</summary>
     public bool? PageFileDisabled { get; set; }
@@ -301,17 +331,51 @@ public sealed class DiskActivityInfo
 
 public sealed class ThermalInfo
 {
+    public const string AcpiSource = "ACPI thermal zone (приблизительно)";
+    public const int MaximumAcpiZoneRows = 64;
+    public const double AcpiReviewC = 95; // review cue only, not a component/firmware trip threshold
+    /// <summary>Maximum reported valid ACPI thermal-zone temperature, not CPU package temperature.</summary>
+    public double? WarmestAcpiZoneC { get; set; }
+    // Legacy storage compatibility only. An unlabeled CPU value and the former first-GPU
+    // nvidia-smi reading have no verified component identity in this profile format.
     public double? CpuTempC { get; set; }
     public double? GpuTempC { get; set; }
-    /// <summary>Наблюдалось снижение частоты под нагрузкой при высокой температуре.</summary>
     public bool? ThrottleObserved { get; set; }
     public string? Source { get; set; }
+
+    public double? ReportedAcpiZoneC()
+    {
+        if (Source is not { Length: > 0 and <= 128 } || !Source.Split(',').Any(s =>
+            s.Trim() is AcpiSource or "ACPI thermal zone")) return null;
+        // An explicitly present invalid new field cannot fall back to a legacy value.
+        if (WarmestAcpiZoneC.HasValue && CpuTempC.HasValue && WarmestAcpiZoneC != CpuTempC) return null;
+        var reading = WarmestAcpiZoneC ?? CpuTempC; // only the exact old ACPI source permits this migration
+        return reading is > 0 and < 120 ? reading : null;
+    }
+
+    public static ThermalInfo FromAcpiDeciKelvin(IEnumerable<long?> values)
+    {
+        var thermal = new ThermalInfo();
+        double? maximum = null;
+        int count = 0;
+        foreach (var raw in values)
+        {
+            if (++count > MaximumAcpiZoneRows) return thermal; // incomplete inventory cannot claim a maximum
+            if (raw is not > 0) continue;
+            var celsius = raw.Value / 10.0 - 273.15;
+            if (celsius is > 0 and < 120) maximum = maximum is double m ? Math.Max(m,celsius) : celsius;
+        }
+        if (maximum is not null) { thermal.WarmestAcpiZoneC = maximum; thermal.Source = AcpiSource; }
+        return thermal;
+    }
 }
 
 public sealed class PowerInfo
 {
     public bool? OnAcPower { get; set; }
     public int? BatteryPercent { get; set; }
+    /// <summary>Наличие батареи по текущему документированному флагу Windows, null — не подтверждено.</summary>
+    public bool? BatteryPresentReported { get; set; }
     /// <summary>Износ батареи: полная ёмкость сейчас в процентах от проектной (100 — как новая).</summary>
     public int? BatteryHealthPercent { get; set; }
     public string? ActiveSchemeGuid { get; set; }
@@ -397,6 +461,8 @@ public sealed class ProcessUsage
 
 public sealed class BackgroundInfo
 {
+    /// <summary>Local monitoring follow-up only; never persisted, imported or shared in a profile.</summary>
+    [JsonIgnore] public ObservedWorkloadSnapshot? ObservedWorkload { get; set; }
     public List<StartupItem> StartupItems { get; set; } = new();
     /// <summary>Запущенные оверлеи (Discord, Steam, RTSS, Overwolf, NVIDIA App…).</summary>
     public List<string> RunningOverlays { get; set; } = new();

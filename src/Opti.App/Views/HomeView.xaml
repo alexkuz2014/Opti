@@ -2,70 +2,116 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
-        <!-- Заливка выделяет значок, а не обозначает результат проверки. -->
-        <Style x:Key="HomeIconTile" TargetType="Border">
-            <Setter Property="Background" Value="{Binding Source=accent, Converter={StaticResource ToneToSoft}}"/>
-            <Setter Property="CornerRadius" Value="{StaticResource RadiusPill}"/>
-            <Setter Property="Margin" Value="0,0,14,0"/>
-            <Setter Property="Padding" Value="8"/>
-            <Setter Property="MinWidth" Value="40"/>
-            <Setter Property="MinHeight" Value="40"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
         <Style x:Key="HomeIconLine" TargetType="Path">
-            <Setter Property="Stroke" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+            <Setter Property="Stroke" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
             <Setter Property="StrokeThickness" Value="1.6"/>
             <Setter Property="StrokeLineJoin" Value="Round"/>
-            <Setter Property="StrokeStartLineCap" Value="Round"/>
-            <Setter Property="StrokeEndLineCap" Value="Round"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
         </Style>
         <Style x:Key="HomeSectionTitle" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
-            <Setter Property="FontSize" Value="19"/>
-            <Setter Property="Margin" Value="0,22,0,8"/>
+            <Setter Property="FontSize" Value="17"/>
+            <Setter Property="Margin" Value="0,16,0,8"/>
         </Style>
         <Style x:Key="HomeTileCaption" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Margin" Value="0,3,0,0"/>
         </Style>
-        <Style x:Key="HomeActionLabel" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="TextAlignment" Value="Center"/>
-            <Setter Property="MaxWidth" Value="216"/>
-            <Setter Property="Margin" Value="0,0,0,7"/>
-        </Style>
-        <Style x:Key="HomeLaunchKicker" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Margin" Value="0,0,0,2"/>
-        </Style>
         <Style x:Key="HomeShortcutTitle" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
-            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontSize" Value="16"/>
+        </Style>
+        <!-- A single solid primary action; use the existing semantic theme and focus resources. -->
+        <Style x:Key="HomePrimaryButton" TargetType="Button" BasedOn="{StaticResource AccentButton}">
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Padding" Value="24,10"/>
+            <Setter Property="MinHeight" Value="48"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderThickness="2" BorderBrush="{TemplateBinding BorderBrush}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- One primary approval if a qualified trial is actually offered; the existing
+             manual plan remains a secondary choice and is primary again when no offer exists. -->
+        <Style x:Key="HomeReviewPlanButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Main.QuickMonitor.HasTrialApproval}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+                    <Setter Property="Padding" Value="14,8"/>
+                    <Setter Property="MinHeight" Value="36"/>
+                    <Setter Property="FontWeight" Value="Normal"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- The same command remains available after completion, but cannot compete with a real review plan. -->
+        <Style x:Key="HomeNextObservationButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
+            <Setter Property="Content" Value="Ускорить"/>
+            <Setter Property="AutomationProperties.Name" Value="Ускорить"/>
+            <Setter Property="AutomationProperties.HelpText" Value="Углубить проверку Opti Brain: сначала 5 минут, дополнительные опросы только с вашим согласием в начале, общая длительность до 60 минут, если доступны. Ручной A/B не требуется. Проверка без сетевых тестов и изменения настроек ПК."/>
+            <Setter Property="MinWidth" Value="168"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Main.QuickMonitor.HasResult}" Value="True">
+                    <Setter Property="Content" Value="Повторить проверку"/>
+                    <Setter Property="AutomationProperties.Name" Value="Повторить проверку"/>
+                    <Setter Property="AutomationProperties.HelpText" Value="Новая умная проверка заменит текущий результат на главной. Настройки ПК не меняются."/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="True"/>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasReviewPlan}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+                    <Setter Property="Padding" Value="14,8"/>
+                    <Setter Property="MinHeight" Value="36"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="FontWeight" Value="Normal"/>
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="True"/>
+                        <Condition Binding="{Binding Main.QuickMonitor.HasTrialApproval}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+                    <Setter Property="Padding" Value="14,8"/>
+                    <Setter Property="MinHeight" Value="36"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="FontWeight" Value="Normal"/>
+                </MultiDataTrigger>
+            </Style.Triggers>
         </Style>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Focusable="False" KeyboardNavigation.TabNavigation="Continue">
-        <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
-            <WrapPanel Margin="0,0,0,4">
-                <TextBlock Text="Оптимизация ПК" Style="{StaticResource WorkspacePageTitle}" VerticalAlignment="Center"
-                           Margin="0,0,18,4" AutomationProperties.HeadingLevel="Level1"/>
-                <!-- Не рисуем процент «здоровья» и скрываем индикатор, если диск прочитать не удалось. -->
-                <Border Style="{StaticResource WorkspaceSurface}" Padding="12,7" Margin="0,2,0,4" VerticalAlignment="Center"
-                        Visibility="{Binding Text, ElementName=SystemDiskLabel, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
-                    <DockPanel>
-                        <Path Style="{StaticResource HomeIconLine}" Margin="0,0,9,0"
-                              Data="M1,10 L3,3 H15 L17,10 V15 H1 Z M1,10 H17 M4,12.5 H6"/>
-                        <StackPanel>
-                            <TextBlock x:Name="SystemDiskLabel" Text="{Binding DiskText}" Style="{StaticResource Secondary}"
-                                       TextWrapping="Wrap" FontSize="13"/>
-                            <TextBlock Text="Мало места. Откройте «Очистку»." Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource SystemFillColorCautionBrush}" AutomationProperties.LiveSetting="Polite"
-                                       Visibility="{Binding DiskLow, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
-            </WrapPanel>
+        <StackPanel Margin="32,20,32,20" MaxWidth="{StaticResource ContentMaxWidth}">
+            <TextBlock Text="Opti Brain" Style="{StaticResource WorkspacePageTitle}"
+                       FontSize="28" AutomationProperties.HeadingLevel="Level1"/>
 
             <!-- История и продолжение не зависят от разрешения начать новую сессию. -->
             <Border Style="{StaticResource Callout}" Margin="0,16,0,0" IsEnabled="{Binding IsIdle}"
@@ -119,272 +165,12 @@
                 </StackPanel>
             </Border>
 
-            <!-- Исходный снимок сессии, не замер после настройки и не повод скрыть восстановление. -->
-            <StackPanel Visibility="{Binding IsIdle, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                <Border Style="{StaticResource WorkspaceSurface}" Margin="0,12,0,0"
-                        AutomationProperties.AutomationId="HomeUniversalSummary"
-                        Visibility="{Binding HasUniversalSummary, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                    <DockPanel>
-                        <Border Style="{StaticResource HomeIconTile}" VerticalAlignment="Top">
-                            <Path Style="{StaticResource HomeIconLine}" Data="M2,2 H22 V17 H2 Z M8,22 H16 M12,17 V22 M6,12 V10 M11,12 V6 M16,12 V8"/>
-                        </Border>
-                        <StackPanel>
-                            <TextBlock Text="Состояние ПК на момент проверки" Style="{StaticResource WorkspaceCardTitle}"
-                                       AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>
-                            <TextBlock Text="{Binding UniversalSummary, Mode=OneWay}" Style="{StaticResource Body}" Margin="0,6,0,0"
-                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Focusable="True"
-                                       KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
-
-                <!-- Отчёт и записи относятся к предыдущей работе, а не к выбранной ниже цели. -->
-                <UniformGrid x:Name="ResultLinks" Columns="1" SizeChanged="OnCardAreaSizeChanged" Margin="0,0,-8,0"
-                             AutomationProperties.AutomationId="HomeResultLinks">
-                    <Button Style="{StaticResource CardButton}" Margin="0,8,8,0" Command="{Binding OpenLastReportCommand}"
-                            IsEnabled="{Binding IsIdle}" AutomationProperties.Name="{Binding LastAnalysisText}" AutomationProperties.HelpText="{Binding LastAnalysisHint}"
-                            Visibility="{Binding LastAnalysisText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="11"
-                                       Margin="12,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="{Binding LastAnalysisText}" Style="{StaticResource HomeShortcutTitle}" TextWrapping="Wrap"/>
-                                <TextBlock Text="{Binding LastAnalysisHint}" Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"
-                                           Visibility="{Binding LastAnalysisHint, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
-                                <TextBlock Text="Открыть отчёт диагностики" Style="{StaticResource HomeTileCaption}"
-                                           Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                            </StackPanel>
-                        </DockPanel>
-                    </Button>
-                    <Button Style="{StaticResource CardButton}" Margin="0,8,8,0" Command="{Binding OpenHistoryCommand}"
-                            IsEnabled="{Binding IsIdle}" AutomationProperties.Name="{Binding ActiveChangesText}"
-                            AutomationProperties.HelpText="Открыть историю и посмотреть варианты отката. Ничего не отменяется автоматически."
-                            Visibility="{Binding ActiveChangesText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="11"
-                                       Margin="12,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="{Binding ActiveChangesText}" Style="{StaticResource HomeShortcutTitle}" TextWrapping="Wrap"/>
-                                <TextBlock Text="Число записей не показывает прирост скорости." Style="{StaticResource HomeTileCaption}"/>
-                                <TextBlock Text="История и варианты отката" Style="{StaticResource HomeTileCaption}"
-                                           Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                            </StackPanel>
-                        </DockPanel>
-                    </Button>
-                </UniformGrid>
-            </StackPanel>
-
-            <TextBlock Style="{StaticResource Strong}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
-                       Visibility="{Binding AnalyzeCommand.IsRunning, Converter={StaticResource BoolToVis}}"
-                       Text="Проверка без изменения настроек ПК. 3D-тест не запускается."/>
-            <TextBlock Style="{StaticResource Strong}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
-                       Visibility="{Binding MaximumCommand.IsRunning, Converter={StaticResource BoolToVis}}"
-                       Text="Проверка перед оптимизацией. Не блокируйте экран во время 3D-теста."/>
-
-            <Border Style="{StaticResource WorkspaceSurface}" Margin="0,16,0,0"
-                    AutomationProperties.AutomationId="HomeLaunch"
-                    BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}"
-                    Visibility="{Binding CanStartNewSession, Converter={StaticResource BoolToVis}}">
-                <StackPanel>
-                    <Grid Margin="-20,-16,-20,0">
-                        <Border Background="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.08" IsHitTestVisible="False"
-                                CornerRadius="15,15,0,0">
-                            <Border.OpacityMask>
-                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-                                    <GradientStop Color="Black" Offset="0"/>
-                                    <GradientStop Color="Transparent" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Border.OpacityMask>
-                        </Border>
-                        <Grid Margin="20,14,20,12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="4*"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <!-- Цель нового запуска не описывает результат сессии выше. -->
-                            <WrapPanel Orientation="Vertical" VerticalAlignment="Center">
-                                <TextBlock Text="Для нового запуска" Style="{StaticResource HomeLaunchKicker}"
-                                           Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}"/>
-                                <TextBlock Text="{Binding GoalText}" Style="{StaticResource WorkspaceCardTitle}"
-                                           FontSize="22" VerticalAlignment="Center" TextWrapping="Wrap"
-                                           AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
-                            </WrapPanel>
-                            <!-- Фирменный орнамент, не данные. На узком месте сжимается, не резервирует ширину. -->
-                            <Viewbox Grid.Column="1" MaxWidth="88" MaxHeight="42" Margin="10,0,0,0"
-                                     HorizontalAlignment="Right" Stretch="Uniform" StretchDirection="DownOnly"
-                                     IsHitTestVisible="False" Focusable="False">
-                                <Canvas Width="88" Height="42">
-                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="1.2" Opacity="0.45"
-                                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M1,22 H15 L25,12 H41 M12,32 H27 L37,22 H41 M57,12 H66 L74,4 H87 M57,22 H87 M57,32 H68 L76,39 H87"/>
-                                    <Path Fill="{DynamicResource BrandGradientBrush}" Opacity="0.13" Data="M49,5 L66,21 L49,37 L32,21 Z"/>
-                                    <Path Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" StrokeThickness="1.6"
-                                          StrokeLineJoin="Round" Data="M49,5 L66,21 L49,37 L32,21 Z M49,13 L57,21 L49,29 L41,21 Z"/>
-                                </Canvas>
-                            </Viewbox>
-                        </Grid>
-                    </Grid>
-                    <!-- Действующие проверки, не черновик из настроек и не результат сетевого запроса. -->
-                    <Expander Margin="0,6,0,6" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
-                              Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}"
-                              AutomationProperties.Name="Данные и сеть"
-                              AutomationProperties.ItemStatus="{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}"
-                              AutomationProperties.HelpText="Показать, что сохраняет анализ и когда Opti использует сеть.">
-                        <Expander.Header>
-                            <DockPanel>
-                                <TextBlock Text="Данные и сеть" Style="{StaticResource Strong}" TextWrapping="Wrap"
-                                           Margin="0,0,14,0" AutomationProperties.HeadingLevel="Level2"/>
-                                <TextBlock Text="{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}" Style="{StaticResource Body}"
-                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                            </DockPanel>
-                        </Expander.Header>
-                        <StackPanel>
-                            <StackPanel.Resources>
-                                <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
-                                    <Setter Property="Margin" Value="0,4"/>
-                                    <Setter Property="Focusable" Value="True"/>
-                                    <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
-                                    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
-                                </Style>
-                            </StackPanel.Resources>
-                            <TextBlock Text="Opti может сохранить снимок ПК в локальной истории даже при выборе «Только проверить»."/>
-                            <TextBlock Text="Если сетевые тесты включены, оба режима проверяют пинг, DNS и подключение к сервисам по TCP. Даже без этих тестов Opti читает локальные параметры сети."/>
-                            <TextBlock Text="Если включён поиск обновлений, при запуске Opti отдельно отправляет запрос на GitHub с версией программы и ничего не устанавливает."
-                                       Visibility="{Binding Main.SettingsPage.HasUpdateChannel, Converter={StaticResource BoolToVis}}"/>
-                            <TextBlock Text="Чтобы изменить сетевые проверки, откройте «Настройки» в боковом меню. После правок нажмите «Сохранить»."/>
-                        </StackPanel>
-                    </Expander>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0" TextWrapping="Wrap"
-                               Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}"
-                               AutomationProperties.AutomationId="HomeAutomaticScope"
-                               Text="В один клик Opti проверит ПК и только после успешного 3D-замера сможет применить обратимые настройки без дополнительного подтверждения."/>
-                    <DockPanel Margin="0,8,0,14" Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                        <Path Style="{StaticResource HomeIconLine}" Margin="0,0,9,0" VerticalAlignment="Top"
-                              Data="M9,1 L16,4 V9 Q16,14 9,18 Q2,14 2,9 V4 Z M6,9 L8,11 L12,7"/>
-                        <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.AutomationId="HomeDeletionConsent"
-                                   Text="Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения."/>
-                    </DockPanel>
-
-                    <!-- При переносе пояснение остаётся с кнопкой, к которой относится. -->
-                    <WrapPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Left">
-                        <StackPanel MinWidth="216" Margin="0,0,12,10">
-                            <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
-                            <Button Style="{StaticResource AccentButton}" Content="Только проверить" Command="{Binding AnalyzeCommand}" Padding="18,10" MinHeight="50" Margin="0"
-                                    FontSize="15" HorizontalContentAlignment="Center" AutomationProperties.Name="Только проверить"
-                                    FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
-                                    AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."
-                                    ToolTip="Показать отчёт, не меняя настройки ПК">
-                                <Button.ContentTemplate>
-                                    <DataTemplate>
-                                        <DockPanel>
-                                            <Path Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}"
-                                                  StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
-                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                  Data="M15,9 A6.5,6.5 0 1 1 2,9 A6.5,6.5 0 1 1 15,9 M13.5,14 L19,19" Margin="0,0,9,0"/>
-                                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
-                                        </DockPanel>
-                                    </DataTemplate>
-                                </Button.ContentTemplate>
-                            </Button>
-                        </StackPanel>
-                        <StackPanel MinWidth="216" Margin="0,0,12,10">
-                            <TextBlock Text="Проверка и применение настроек" Style="{StaticResource HomeActionLabel}" TextWrapping="Wrap"/>
-                            <Button Content="Оптимизировать ПК" Command="{Binding MaximumCommand}"
-                                    Padding="20,12" FontSize="16" MinHeight="50" Margin="0" HorizontalContentAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
-                                    AutomationProperties.Name="Оптимизировать ПК"
-                                    AutomationProperties.AutomationId="OptimizePc" AutomationProperties.ItemStatus="{Binding GoalText}"
-                                    AutomationProperties.HelpText="Только после успешного исходного 3D-замера Opti может применить подходящие обратимые настройки без дополнительного подтверждения. Если менять нечего, повторного замера не будет. Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения.">
-                                <Button.ContentTemplate>
-                                    <DataTemplate>
-                                        <DockPanel>
-                                            <Path Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}"
-                                                  StrokeThickness="1.65" StrokeLineJoin="Round" VerticalAlignment="Center"
-                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                  Data="M3,12 L12,2 V9 H18 L8,20 V13 H3 Z" Margin="0,0,9,0"/>
-                                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
-                                        </DockPanel>
-                                    </DataTemplate>
-                                </Button.ContentTemplate>
-                            </Button>
-                        </StackPanel>
-                    </WrapPanel>
-                    <DockPanel Margin="0,8,0,4" Visibility="{Binding IsAnalyzing, Converter={StaticResource BoolToVis}}">
-                        <StackPanel DockPanel.Dock="Top">
-                            <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Body}" TextWrapping="Wrap"
-                                       AutomationProperties.LiveSetting="Polite"/>
-                            <ProgressBar Value="{Binding ProgressValue, Mode=OneWay}" Maximum="{Binding ProgressMax, Mode=OneWay}"
-                                         IsIndeterminate="{Binding ProgressUnknown, Mode=OneWay}" Height="5" Margin="0,8,0,12"
-                                         AutomationProperties.Name="Ход проверки ПК"/>
-                        </StackPanel>
-                        <Button Content="Отменить проверку" Command="{Binding CancelAnalysisCommand}" HorizontalAlignment="Left" MinHeight="40"
-                                FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="CancelAnalysis"
-                                AutomationProperties.HelpText="{Binding ProgressText}"/>
-                    </DockPanel>
-                    <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                        <Border Style="{StaticResource Divider}" Margin="0,2,0,10"/>
-                        <TextBlock Style="{StaticResource Secondary}" FontSize="13" TextWrapping="Wrap"
-                                   Text="3D-тест: если исходный замер недоступен или непригоден, оптимизация в один клик не изменит настройки. Если менять нечего, повторного замера не будет. Не блокируйте экран во время теста. Результат относится к тестовой сцене, а не к FPS в игре."/>
-                        <TextBlock Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"
-                                   Text="Оценить эффект можно только по сопоставимым замерам до и после."/>
-                    </StackPanel>
-
-                    <!-- Сворачивается только список целей. Условия запуска остаются видны. -->
-                    <Expander Margin="0,12,0,0" IsExpanded="False" IsEnabled="{Binding IsIdle}"
-                              KeyboardNavigation.TabNavigation="Continue"
-                              AutomationProperties.Name="Сменить цель (необязательно)" AutomationProperties.ItemStatus="{Binding GoalText}"
-                              AutomationProperties.HelpText="Пробел раскрывает список целей. «Стрим» и «Тихо» доступны в настройках.">
-                        <Expander.Header>
-                            <WrapPanel>
-                                <TextBlock Text="Сменить цель" Style="{StaticResource Strong}" TextWrapping="Wrap"
-                                           Margin="0,0,14,0" AutomationProperties.HeadingLevel="Level2"/>
-                                <TextBlock Text="«Стрим» и «Тихо» доступны в настройках." Style="{StaticResource Caption}"
-                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
-                            </WrapPanel>
-                        </Expander.Header>
-                        <StackPanel>
-                            <TextBlock Text="Менять цель необязательно. Выбор здесь не запускает оптимизацию и не меняет цель по умолчанию."
-                                       Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                            <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Goals}" SelectedItem="{Binding SelectedGoal}" Margin="0,0,-8,0"
-                                     IsEnabled="{Binding IsIdle}" TextSearch.TextPath="Title"
-                                     KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained"
-                                     AutomationProperties.Name="Цель оптимизации"
-                                     AutomationProperties.HelpText="Стрелки меняют цель. Выбор не запускает оптимизацию.">
-                                <ListBox.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Orientation="Vertical"/>
-                                    </ItemsPanelTemplate>
-                                </ListBox.ItemsPanel>
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel>
-                                            <DockPanel>
-                                                <TextBlock x:Name="ChosenGoal" DockPanel.Dock="Right" Text="Выбрано" Style="{StaticResource Strong}"
-                                                           TextWrapping="Wrap" Margin="12,0,0,0" Visibility="Collapsed"/>
-                                                <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="16" Margin="0,0,8,0"
-                                                           Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
-                                            </DockPanel>
-                                            <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                        <DataTemplate.Triggers>
-                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                                                <Setter TargetName="ChosenGoal" Property="Visibility" Value="Visible"/>
-                                            </DataTrigger>
-                                        </DataTemplate.Triggers>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </StackPanel>
-                    </Expander>
-                </StackPanel>
-            </Border>
-
             <!-- Неизвестные состояния требуют проверки, а не повторной записи. -->
-            <Border Style="{StaticResource Callout}" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}" Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
+            <Border Style="{StaticResource Callout}" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}" Background="{Binding DriftTone, Converter={StaticResource ToneToSoft}}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding DriftText, Converter={StaticResource StrToVis}}">
                 <StackPanel>
                     <DockPanel>
-                        <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
+                        <TextBlock Text="{Binding DriftIcon}" Style="{StaticResource Icon}" Foreground="{Binding DriftTone, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
                         <TextBlock Text="{Binding DriftText}" Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
                     <Button Content="Восстановить" Command="{Binding RestoreDriftCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
@@ -394,8 +180,403 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Style="{StaticResource Strong}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                       Visibility="{Binding AnalyzeCommand.IsRunning, Converter={StaticResource BoolToVis}}"
+                       Text="Проверка без изменения настроек ПК. 3D-тест не запускается."/>
+            <TextBlock Style="{StaticResource Strong}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                       Visibility="{Binding MaximumCommand.IsRunning, Converter={StaticResource BoolToVis}}"
+                       Text="Проверка перед оптимизацией. Не блокируйте экран во время 3D-теста."/>
+
+            <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
+            <DockPanel Margin="0,8,0,4" Visibility="{Binding IsAnalyzing, Converter={StaticResource BoolToVis}}">
+                <StackPanel DockPanel.Dock="Top">
+                    <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <ProgressBar Value="{Binding ProgressValue, Mode=OneWay}" Maximum="{Binding ProgressMax, Mode=OneWay}"
+                                 IsIndeterminate="{Binding ProgressUnknown, Mode=OneWay}" Height="5" Margin="0,8,0,12"
+                                 AutomationProperties.Name="Ход проверки ПК"/>
+                </StackPanel>
+                <Button Content="Отменить проверку" Command="{Binding CancelAnalysisCommand}" HorizontalAlignment="Left" MinHeight="40"
+                        FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="CancelAnalysis"
+                        AutomationProperties.HelpText="{Binding ProgressText}"/>
+            </DockPanel>
+            </Grid>
+            <!-- Только фактически завершённый мониторинг. Не выдаём системные счётчики за FPS. -->
+            <StackPanel x:Name="MonitorResultPanel" Margin="0,8,0,12" AutomationProperties.AutomationId="MonitorResult"
+                        Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                <TextBlock Text="Результат проверки" Style="{StaticResource HomeSectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <!-- The completed Brain outcome is already in ResultText. Show it once; the full observation is on demand. -->
+                <TextBlock x:Name="MonitorResultReading" TextWrapping="Wrap"
+                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                            <Setter Property="Text" Value="{Binding Main.QuickMonitor.BrainObservationText}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Main.QuickMonitor.BrainObservationText}" Value="{x:Null}">
+                                    <Setter Property="Text" Value="{Binding Main.QuickMonitor.ResultText}"/>
+                                </DataTrigger>
+                                <!-- With no qualified practical card, preserve the actual result's next step instead of hiding it. -->
+                                <DataTrigger Binding="{Binding ElementName=BrainResolutionList, Path=HasItems}" Value="False">
+                                    <Setter Property="Text" Value="{Binding Main.QuickMonitor.ResultText}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <!-- A single immutable card with the exact displayed opaque offer.
+                     No card is rendered from read-only eligibility evidence alone. -->
+                <ContentControl Content="{Binding Main.QuickMonitor.TrialApprovalCard}" Focusable="False" Margin="0,8,0,4"
+                                AutomationProperties.AutomationId="ClosedLoopTrialApproval"
+                                Visibility="{Binding Main.QuickMonitor.HasTrialApproval, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource Callout}">
+                                <StackPanel>
+                                    <TextBlock Text="Короткая проба" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,8"
+                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                    <Button Content="Разрешить пробу" Style="{StaticResource HomePrimaryButton}" HorizontalAlignment="Left"
+                                            Command="{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                            CommandParameter="{Binding Offer}" FocusVisualStyle="{StaticResource FocusRing}"
+                                            AutomationProperties.AutomationId="ApproveClosedLoopTrial"
+                                            AutomationProperties.HelpText="{Binding Description}"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+                <TextBlock Text="{Binding Main.QuickMonitor.TrialReceiptText, NotifyOnTargetUpdated=True}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,8,0,4"
+                           AutomationProperties.AutomationId="ClosedLoopTrialReceipt" AutomationProperties.LiveSetting="Polite"
+                           TargetUpdated="OnTrialReceiptUpdated" Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                           Visibility="{Binding Main.QuickMonitor.TrialReceiptText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                <TextBlock Text="{Binding Main.QuickMonitor.PlanText}" Style="{StaticResource Strong}" TextWrapping="Wrap" Margin="0,8,0,4"
+                           AutomationProperties.AutomationId="MonitorPlanStatus"
+                           Visibility="{Binding Main.QuickMonitor.PlanText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                <!-- A non-adaptive action still shows its receipt directly. The adaptive receipt is shown once,
+                     with the complete historic Apply/rollback receipt reachable in details. -->
+                <TextBlock Text="{Binding Main.QuickMonitor.PostActionText}" TextWrapping="Wrap" Margin="0,8,0,4"
+                           AutomationProperties.AutomationId="MonitorActionResult">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Main.QuickMonitor.AdaptiveRecheckText}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="{Binding Main.QuickMonitor.PostActionText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Text="{Binding Main.QuickMonitor.AdaptiveRecheckText}" TextWrapping="Wrap" Margin="0,8,0,4"
+                           AutomationProperties.AutomationId="BrainAdaptiveRecheck">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                            <Setter Property="Visibility" Value="{Binding Main.QuickMonitor.AdaptiveRecheckText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Main.QuickMonitor.IsAdaptiveRechecking}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <!-- These are review/export actions, never automatic application or automatic sharing. -->
+                <WrapPanel AutomationProperties.AutomationId="MonitorResultActions">
+                    <Button Content="Посмотреть исправления" Style="{StaticResource HomeReviewPlanButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
+                            Visibility="{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                            HorizontalAlignment="Left" Margin="0,8,0,8" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="ReviewMonitorPlan" AutomationProperties.Name="Посмотреть исправления"
+                            AutomationProperties.HelpText="Посмотреть подготовленный план. Настройки не меняются, пока вы не подтвердите действие."/>
+                    <Button Content="Открыть отчёт (HTML)" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.OpenHtmlCommand}"
+                            Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                            MinHeight="32" VerticalAlignment="Center" Margin="12,4,0,4" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="OpenMonitorHtml"
+                            AutomationProperties.HelpText="Создать и открыть локальный HTML-отчёт из завершённой проверки. Без нового анализа; ничего не отправляется."/>
+                </WrapPanel>
+                <!-- The Brain view model supplies only the actual current owner's bounded practical cards.
+                     No example cards, new commands, or claims inferred by the view. -->
+                <StackPanel Margin="0,8,0,8" AutomationProperties.AutomationId="BrainResolvedChoices"
+                            Visibility="{Binding ElementName=BrainResolutionList, Path=HasItems, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                    <TextBlock Text="Наблюдения и шаги" Style="{StaticResource HomeSectionTitle}" Margin="0,4,0,4"
+                               AutomationProperties.HeadingLevel="Level2"/>
+                    <ItemsControl x:Name="BrainResolutionList" ItemsSource="{Binding Main.QuickMonitor.BrainResolutionCards}"
+                                  AutomationProperties.Name="Практические шаги по итогам Opti Brain">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="0,6,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                                   AutomationProperties.HeadingLevel="Level3" Margin="0,0,0,4"/>
+                                        <TextBlock Text="{Binding Observed}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                        <TextBlock Text="{Binding NextTest}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                        <Expander Header="Как проверить и ограничения" IsExpanded="False" Margin="0,4,0,0"
+                                                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Как проверить и ограничения" AutomationProperties.ItemStatus="{Binding Title}">
+                                            <StackPanel Margin="0,4,0,0">
+                                                <TextBlock Text="{Binding CheckResult}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                                <TextBlock Text="{Binding Tradeoff}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                            </StackPanel>
+                                        </Expander>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                <WrapPanel AutomationProperties.AutomationId="BrainEvidenceLinks">
+                        <Button Content="Открыть настройки Windows" Style="{StaticResource LinkButton}"
+                                Command="{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}"
+                                Visibility="{Binding Main.QuickMonitor.HasBrainHardwareSettings, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                MinHeight="32" HorizontalAlignment="Left" Margin="0,0,12,4" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="OpenBrainHardwareSettings"
+                                AutomationProperties.HelpText="Открыть предложенную страницу настроек Windows. Ничего не меняется автоматически."/>
+                        <Button Content="Официальная поддержка драйвера" Style="{StaticResource LinkButton}"
+                                Command="{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}"
+                                Visibility="{Binding Main.QuickMonitor.HasBrainDriverSupport, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                MinHeight="32" HorizontalAlignment="Left" Margin="0,0,12,4" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="OpenBrainDriverSupport"
+                                AutomationProperties.HelpText="Открыть предложенный официальный источник поддержки производителя. Opti не скачивает и не устанавливает драйвер и не меняет настройки."/>
+                </WrapPanel>
+                <Expander Header="Подробности проверки" IsExpanded="False" Margin="0,4,0,0"
+                          AutomationProperties.AutomationId="MonitorDetails" KeyboardNavigation.TabNavigation="Continue">
+                    <StackPanel>
+                        <TextBlock Text="{Binding Main.QuickMonitor.ResultText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                        <TextBlock Text="{Binding Main.QuickMonitor.PostActionText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Visibility="{Binding Main.QuickMonitor.PostActionText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                        <TextBlock Text="{Binding Main.QuickMonitor.PersonalMemoryText}" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,2,0,4"
+                                   AutomationProperties.AutomationId="BrainPersonalMemory"
+                                   Visibility="{Binding Main.QuickMonitor.PersonalMemoryText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                        <TextBlock Text="{Binding Main.QuickMonitor.DetailText}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Visibility="{Binding Main.QuickMonitor.DetailText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+
+            <Border AutomationProperties.AutomationId="HomeLaunch" Padding="0,12,0,12"
+                    Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
+                <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="5 минут. Продление — только с разрешения в начале, до 60 минут всего. Ручной A/B не требуется. Ничего не меняем без подтверждения."
+                               Margin="0,0,0,8" AutomationProperties.AutomationId="QuickMonitorScope">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Main.QuickMonitor.Available}" Value="True"/>
+                                            <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="False"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="Новая проверка заменит текущий результат." Style="{StaticResource Secondary}"
+                               Margin="0,0,0,8" AutomationProperties.AutomationId="MonitorRepeatNotice"
+                               Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                    <TextBlock Text="Наблюдение недоступно. Можно проверить настройки ПК без изменений." Style="{StaticResource Secondary}"
+                               Margin="0,0,0,8" AutomationProperties.AutomationId="QuickMonitorUnavailable"
+                               Visibility="{Binding Main.QuickMonitor.Available, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"/>
+                    <Button Style="{StaticResource HomeNextObservationButton}"
+                            Command="{Binding Main.QuickMonitor.StartBrainCommand}" IsEnabled="{Binding Main.QuickMonitor.CanStart}"
+                            Visibility="{Binding Main.QuickMonitor.Available, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                            HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="StartQuickMonitor"/>
+                </StackPanel>
+                </Grid>
+            </Border>
+
+            <Border AutomationProperties.AutomationId="HomeStaticCheck" Visibility="{Binding CanStartNewSession, Converter={StaticResource BoolToVis}}"
+                    Padding="0" Margin="0,4,0,0">
+                <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
+                <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
+                    <!-- Current goal and actual committed check policy precede both real actions. -->
+                    <WrapPanel Margin="0,0,0,2">
+                        <TextBlock Text="{Binding GoalText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                   MaxWidth="500" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock Text="Отдельные проверки:" Style="{StaticResource Secondary}" Margin="0,0,6,0"/>
+                        <TextBlock Text="{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}" Style="{StaticResource Secondary}"
+                                   MaxWidth="500" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    </WrapPanel>
+                    <WrapPanel Margin="0,0,0,4">
+                        <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,12,4" VerticalAlignment="Center"/>
+                        <Button Content="Проверить настройки" Style="{StaticResource LinkButton}" Command="{Binding AnalyzeCommand}"
+                                HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
+                                AutomationProperties.Name="Проверить настройки"
+                                AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."/>
+                    </WrapPanel>
+                    <Expander IsExpanded="False" Header="Дополнительные параметры" AutomationProperties.AutomationId="HomeOptionalParameters"
+                              KeyboardNavigation.TabNavigation="Continue">
+                        <StackPanel>
+                        <!-- Действующие проверки, не черновик из настроек и не результат сетевого запроса. -->
+                        <Expander Margin="0,6,0,6" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
+                                  Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}"
+                                  AutomationProperties.Name="Данные и сеть"
+                                  AutomationProperties.ItemStatus="{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}"
+                                  AutomationProperties.HelpText="Показать, что сохраняет анализ и когда Opti использует сеть.">
+                            <Expander.Header>
+                                <TextBlock Text="Данные и сеть" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                           AutomationProperties.HeadingLevel="Level2"/>
+                            </Expander.Header>
+                            <StackPanel>
+                                <StackPanel.Resources>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                        <Setter Property="Margin" Value="0,4"/>
+                                        <Setter Property="Focusable" Value="True"/>
+                                        <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+                                        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+                                    </Style>
+                                </StackPanel.Resources>
+                                <TextBlock Text="Opti может сохранить снимок ПК в локальной истории даже при выборе «Проверить настройки»."/>
+                                <TextBlock Text="Если сетевые тесты включены, отдельная проверка настроек и оптимизация проверяют пинг, DNS и подключение к сервисам по TCP. Наблюдение и проверка после него не запускают эти тесты. Даже без этих тестов Opti читает локальные параметры сети."/>
+                                <TextBlock Text="Если включён поиск обновлений, он выполняется отдельно от проверки ПК: при запуске Opti может отправить один запрос на GitHub с версией программы. Проверка откладывается при неизвестном контексте окна или распознанной игре. Список распознаваемых игр ограничен. Установочные файлы Opti не скачивает и ничего не устанавливает."
+                                           Visibility="{Binding Main.SettingsPage.HasUpdateChannel, Converter={StaticResource BoolToVis}}"/>
+                                <TextBlock Text="Чтобы изменить сетевые проверки, откройте «Настройки» в боковом меню. После правок нажмите «Сохранить»."/>
+                            </StackPanel>
+                        </Expander>
+                        <!-- Смена цели не запускает действие. -->
+                        <Expander Margin="0,12,0,0" IsExpanded="False" IsEnabled="{Binding IsIdle}"
+                                  KeyboardNavigation.TabNavigation="Continue"
+                                  AutomationProperties.Name="Сменить цель (необязательно)" AutomationProperties.ItemStatus="{Binding GoalText}"
+                                  AutomationProperties.HelpText="Пробел раскрывает список целей. «Стрим» и «Тихо» доступны в настройках.">
+                            <Expander.Header>
+                                <WrapPanel>
+                                    <TextBlock Text="Сменить цель" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                               Margin="0,0,14,0" AutomationProperties.HeadingLevel="Level2"/>
+                                    <TextBlock Text="«Стрим» и «Тихо» доступны в настройках." Style="{StaticResource Caption}"
+                                               TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                </WrapPanel>
+                            </Expander.Header>
+                            <StackPanel>
+                                <TextBlock Text="Менять цель необязательно. Выбор здесь не запускает оптимизацию и не меняет цель по умолчанию."
+                                           Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Goals}" SelectedItem="{Binding SelectedGoal}" Margin="0,0,-8,0"
+                                         IsEnabled="{Binding IsIdle}" TextSearch.TextPath="Title"
+                                         KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained"
+                                         AutomationProperties.Name="Цель оптимизации"
+                                         AutomationProperties.HelpText="Стрелки меняют цель. Выбор не запускает оптимизацию.">
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Vertical"/>
+                                        </ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <TextBlock x:Name="ChosenGoal" DockPanel.Dock="Right" Text="Выбрано" Style="{StaticResource Strong}"
+                                                               TextWrapping="Wrap" Margin="12,0,0,0" Visibility="Collapsed"/>
+                                                    <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}" FontSize="16" Margin="0,0,8,0"
+                                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                    <Setter TargetName="ChosenGoal" Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </StackPanel>
+                        </Expander>
+
+                            <Expander Header="Отдельный 3D-тест и автоматизация" IsExpanded="False" Margin="0,8,0,0"
+                                      AutomationProperties.AutomationId="HomeLegacyChecks" KeyboardNavigation.TabNavigation="Continue">
+                                <StackPanel>
+                                <TextBlock Text="Проверка и применение настроек" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                                <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="HomeAutomaticScope"
+                                           Text="В один клик Opti проверит ПК и только после успешного 3D-замера сможет применить обратимые настройки без дополнительного подтверждения."/>
+                                <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.AutomationId="HomeDeletionConsent"
+                                           Margin="0,4,0,0" Text="Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения."/>
+                                <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Text="3D-тест: если исходный замер недоступен или непригоден, оптимизация в один клик не изменит настройки. Если менять нечего, повторного замера не будет. Не блокируйте экран во время теста. Результат относится к тестовой сцене, а не к FPS в игре."/>
+                                <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,8"
+                                           Text="Оценить эффект можно только по сопоставимым замерам до и после."/>
+                                <Button Content="Оптимизировать ПК" Command="{Binding MaximumCommand}" HorizontalAlignment="Left"
+                                        MinHeight="36" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="Оптимизировать ПК"
+                                        AutomationProperties.AutomationId="OptimizePc" AutomationProperties.ItemStatus="{Binding GoalText}"
+                                        AutomationProperties.HelpText="Только после успешного исходного 3D-замера Opti может применить подходящие обратимые настройки без дополнительного подтверждения. Если менять нечего, повторного замера не будет. Без удаления файлов, установки драйверов и автоматической перезагрузки. Даже очистка кэша требует отдельного подтверждения."/>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+                </Grid>
+            </Border>
+
+            <StackPanel Visibility="{Binding IsIdle, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                <UniformGrid x:Name="ResultLinks" Columns="1" SizeChanged="OnCardAreaSizeChanged" Margin="0,0,-8,0"
+                             AutomationProperties.AutomationId="HomeResultLinks">
+                    <Border Style="{StaticResource Card}" Padding="12,8" Margin="0,0,8,8" CornerRadius="8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="Последняя проверка" Style="{StaticResource HomeShortcutTitle}"/>
+                            <StackPanel Grid.Row="1">
+                                <TextBlock Text="{Binding LastAnalysisText, TargetNullValue='Нет отчёта этой сессии'}" Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding LastAnalysisHint}" Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"
+                                           Visibility="{Binding LastAnalysisHint, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                            </StackPanel>
+                            <Button Grid.Row="2" Content="Открыть отчёт" Style="{StaticResource LinkButton}" Command="{Binding OpenLastReportCommand}"
+                                    HorizontalAlignment="Left" Margin="0,4,0,0" IsEnabled="{Binding IsIdle}"
+                                    AutomationProperties.HelpText="{Binding LastAnalysisHint}" FocusVisualStyle="{StaticResource FocusRing}"
+                                    Visibility="{Binding LastAnalysisText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}" Padding="12,8" Margin="0,0,8,8" CornerRadius="8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="История изменений" Style="{StaticResource HomeShortcutTitle}"/>
+                            <TextBlock Grid.Row="1" Text="{Binding ActiveChangesText, TargetNullValue='Нет сведений об активных изменениях'}" Style="{StaticResource HomeTileCaption}" TextWrapping="Wrap"/>
+                            <Button Grid.Row="2" Content="Открыть историю" Style="{StaticResource LinkButton}" Command="{Binding OpenHistoryCommand}"
+                                    HorizontalAlignment="Left" Margin="0,4,0,0" IsEnabled="{Binding IsIdle}" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.HelpText="Открыть историю и посмотреть варианты отката. Ничего не отменяется автоматически. Число записей не показывает прирост скорости."/>
+                        </Grid>
+                    </Border>
+                </UniformGrid>
+                <Border Padding="0,4" Visibility="{Binding Text, ElementName=SystemDiskLabel, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                    <StackPanel>
+                        <TextBlock x:Name="SystemDiskLabel" Text="{Binding DiskText}" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                        <TextBlock Text="Мало места. Откройте «Очистку»." Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}" AutomationProperties.LiveSetting="Polite"
+                                   Visibility="{Binding DiskLow, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                    </StackPanel>
+                </Border>
+                <Expander Header="Снимок последней проверки" IsExpanded="False" Margin="0,4,0,0"
+                          AutomationProperties.AutomationId="HomeUniversalSummary"
+                          Visibility="{Binding HasUniversalSummary, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                    <TextBlock Text="{Binding UniversalSummary, Mode=OneWay}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                               AutomationProperties.LiveSetting="Polite"/>
+                </Expander>
+            </StackPanel>
+
+            <StackPanel AutomationProperties.AutomationId="HomeSecondaryRoutes"
+                        Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
             <!-- Выбор ситуации показывает подсказку. Не меняет цель и не запускает проверку. -->
-            <StackPanel Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+            <Expander Header="Помощь по ситуации" IsExpanded="False" Margin="0,8,0,0"
+                      AutomationProperties.AutomationId="HomeRepairDisclosure" KeyboardNavigation.TabNavigation="Continue" IsEnabled="{Binding IsIdle}"
+                      Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel AutomationProperties.AutomationId="RepairRoutes" KeyboardNavigation.TabNavigation="Continue"
                             Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                     <StackPanel.Resources>
@@ -427,9 +608,9 @@
                             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
                         </Style>
                     </StackPanel.Resources>
-                    <TextBlock Text="Что проверить отдельно?" Style="{StaticResource HomeSectionTitle}" Margin="0,22,0,4"
+                    <TextBlock Text="Что вас беспокоит?" Style="{StaticResource HomeSectionTitle}" Margin="0,16,0,4"
                                AutomationProperties.HeadingLevel="Level2" TextWrapping="Wrap"/>
-                    <TextBlock Text="Выбирать ситуацию необязательно. Карточка открывает подсказку, не меняет цель и не запускает проверку."
+                    <TextBlock Text="Выбирать необязательно. Подсказка не запускает проверку."
                                AutomationProperties.AutomationId="HomeRouteHint" Style="{StaticResource Secondary}" Margin="0,0,0,10" TextWrapping="Wrap"/>
                     <ListBox Style="{StaticResource ChoiceList}" Margin="0,0,-8,0" SelectionMode="Single"
                              IsSynchronizedWithCurrentItem="False" KeyboardNavigation.TabNavigation="Once"
@@ -437,15 +618,12 @@
                              AutomationProperties.HelpText="Стрелки выбирают ситуацию, Tab переходит к подсказке. Выбор не запускает проверку.">
                         <ListBox.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <UniformGrid Columns="1" SizeChanged="OnCardAreaSizeChanged"/>
+                                <UniformGrid x:Name="ScenarioGrid" Columns="1" SizeChanged="OnCardAreaSizeChanged"/>
                             </ItemsPanelTemplate>
                         </ListBox.ItemsPanel>
                         <ListBoxItem x:Name="FreshWindows" AutomationProperties.Name="После установки Windows"
                                      AutomationProperties.HelpText="Драйверы и настройки ПК">
                             <DockPanel>
-                                <Border Style="{StaticResource HomeIconTile}">
-                                    <Path Style="{StaticResource RouteGlyph}" Data="M2,2 H10 V10 H2 Z M14,2 H22 V10 H14 Z M2,14 H10 V22 H2 Z M14,14 H22 V22 H14 Z"/>
-                                </Border>
                                 <Path Style="{StaticResource RouteCheck}"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="После установки Windows" Style="{StaticResource Strong}" FontSize="15" TextWrapping="Wrap"/>
@@ -456,9 +634,6 @@
                         <ListBoxItem x:Name="RecentSlowdown" AutomationProperties.Name="ПК недавно стал медленнее"
                                      AutomationProperties.HelpText="Что изменилось перед замедлением">
                             <DockPanel>
-                                <Border Style="{StaticResource HomeIconTile}">
-                                    <Path Style="{StaticResource RouteGlyph}" Data="M2,3 V9 H8 M2,9 A10,10 0 1 1 3,17 M12,6 V12 L16,15"/>
-                                </Border>
                                 <Path Style="{StaticResource RouteCheck}"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="ПК недавно стал медленнее" Style="{StaticResource Strong}" FontSize="15" TextWrapping="Wrap"/>
@@ -469,9 +644,6 @@
                         <ListBoxItem x:Name="Maintenance" AutomationProperties.Name="Давно не обслуживали ПК"
                                      AutomationProperties.HelpText="Место на диске и автозагрузка">
                             <DockPanel>
-                                <Border Style="{StaticResource HomeIconTile}">
-                                    <Path Style="{StaticResource RouteGlyph}" Data="M2,14 L5,4 H19 L22,14 V20 H2 Z M2,14 H22 M6,17 H8 M17,17 H18"/>
-                                </Border>
                                 <Path Style="{StaticResource RouteCheck}"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Давно не обслуживали ПК" Style="{StaticResource Strong}" FontSize="15" TextWrapping="Wrap"/>
@@ -482,9 +654,6 @@
                         <ListBoxItem x:Name="GameLag" AutomationProperties.Name="Низкий FPS или фризы"
                                      AutomationProperties.HelpText="Паузы и фоновые программы">
                             <DockPanel>
-                                <Border Style="{StaticResource HomeIconTile}">
-                                    <Path Style="{StaticResource RouteGlyph}" Data="M7,6 H17 Q20,6 21,10 L23,17 Q23,22 19,19 L15,15 H9 L5,19 Q1,22 1,17 L3,10 Q4,6 7,6 Z M6,11 H10 M8,9 V13 M16,12 H16.4 M18,10 H18.4"/>
-                                </Border>
                                 <Path Style="{StaticResource RouteCheck}"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Низкий FPS или фризы" Style="{StaticResource Strong}" FontSize="15" TextWrapping="Wrap"/>
@@ -529,7 +698,7 @@
                         <StackPanel>
                             <TextBlock Text="Давно не обслуживали ПК" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
                             <TextBlock Style="{StaticResource RouteNote}"
-                                       Text="В «Очистке» можно оценить размер файлов. Изменение свободного места может отличаться. Удаление даже кэша требует подтверждения. Отменить его через Opti нельзя. Для проверки диска и автозагрузки нажмите «Только проверить» выше."/>
+                                       Text="В «Очистке» можно оценить размер файлов. Изменение свободного места может отличаться. Удаление даже кэша требует подтверждения. Отменить его через Opti нельзя. Для проверки диска и автозагрузки нажмите «Проверить настройки» на главной."/>
                             <WrapPanel>
                                 <Button Content="Открыть «Очистку»" Command="{Binding OpenCleanupCommand}" Style="{StaticResource RouteAction}"
                                         AutomationProperties.HelpText="При первом открытии Opti оценит размеры доступных категорий. Файлы не удаляются."/>
@@ -551,48 +720,47 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
-            </StackPanel>
+            </Expander>
 
-            <TextBlock Text="Инструменты" Style="{StaticResource HomeSectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
-            <UniformGrid Columns="1" SizeChanged="OnCardAreaSizeChanged" Margin="0,0,-8,0" IsEnabled="{Binding IsIdle}"
-                         AutomationProperties.AutomationId="HomeTools">
-                <Button Style="{StaticResource CardButton}" Command="{Binding OpenCleanupCommand}" AutomationProperties.Name="Очистка">
-                    <DockPanel>
-                        <TextBlock Text="&#xEA99;" Style="{StaticResource Icon}" FontSize="20" Margin="0,0,14,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                        <StackPanel>
-                            <TextBlock Text="Очистка" Style="{StaticResource Strong}"/>
-                            <TextBlock Text="Сначала оценка места. Удаление только с подтверждением." Style="{StaticResource HomeTileCaption}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Button>
-                <Button Style="{StaticResource CardButton}" Command="{Binding OpenDriversCommand}" AutomationProperties.Name="Драйверы">
-                    <DockPanel>
-                        <TextBlock Text="&#xE950;" Style="{StaticResource Icon}" FontSize="20" Margin="0,0,14,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                        <StackPanel>
-                            <TextBlock Text="Драйверы" Style="{StaticResource Strong}"/>
-                            <TextBlock Text="Официальные источники для видео, сети, звука и чипсета." Style="{StaticResource HomeTileCaption}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Button>
-                <Button Style="{StaticResource CardButton}" Command="{Binding OpenTweaksCommand}" AutomationProperties.Name="Твики">
-                    <DockPanel>
-                        <TextBlock Text="&#xE7FC;" Style="{StaticResource Icon}" FontSize="20" Margin="0,0,14,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                        <StackPanel>
-                            <TextBlock Text="Твики" Style="{StaticResource Strong}"/>
-                            <TextBlock Text="Настройки игр и фоновых программ по отдельности." Style="{StaticResource HomeTileCaption}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Button>
-                <Button Style="{StaticResource CardButton}" Command="{Binding OpenSoftwareCommand}" AutomationProperties.Name="Полезные программы">
-                    <DockPanel>
-                        <TextBlock Text="&#xE71D;" Style="{StaticResource Icon}" FontSize="20" Margin="0,0,14,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                        <StackPanel>
-                            <TextBlock Text="Полезные программы" Style="{StaticResource Strong}"/>
-                            <TextBlock Text="Ссылки на официальные сайты программ." Style="{StaticResource HomeTileCaption}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Button>
-            </UniformGrid>
+            <Expander Header="Дополнительные инструменты" IsExpanded="False" Margin="0,8,0,0"
+                      AutomationProperties.AutomationId="HomeToolsDisclosure" KeyboardNavigation.TabNavigation="Continue">
+                <UniformGrid Columns="1" SizeChanged="OnCardAreaSizeChanged" Margin="0,0,-8,0" IsEnabled="{Binding IsIdle}"
+                             AutomationProperties.AutomationId="HomeTools">
+                    <Button Style="{StaticResource CardButton}" Command="{Binding OpenCleanupCommand}" AutomationProperties.Name="Очистка">
+                        <DockPanel>
+                            <StackPanel>
+                                <TextBlock Text="Очистка" Style="{StaticResource Strong}"/>
+                                <TextBlock Text="Сначала оценка места. Удаление только с подтверждением." Style="{StaticResource HomeTileCaption}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+                    <Button Style="{StaticResource CardButton}" Command="{Binding OpenDriversCommand}" AutomationProperties.Name="Драйверы">
+                        <DockPanel>
+                            <StackPanel>
+                                <TextBlock Text="Драйверы" Style="{StaticResource Strong}"/>
+                                <TextBlock Text="Официальные источники для видео, сети, звука и чипсета." Style="{StaticResource HomeTileCaption}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+                    <Button Style="{StaticResource CardButton}" Command="{Binding OpenTweaksCommand}" AutomationProperties.Name="Твики">
+                        <DockPanel>
+                            <StackPanel>
+                                <TextBlock Text="Твики" Style="{StaticResource Strong}"/>
+                                <TextBlock Text="Настройки игр и фоновых программ по отдельности." Style="{StaticResource HomeTileCaption}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+                    <Button Style="{StaticResource CardButton}" Command="{Binding OpenSoftwareCommand}" AutomationProperties.Name="Полезные программы">
+                        <DockPanel>
+                            <StackPanel>
+                                <TextBlock Text="Полезные программы" Style="{StaticResource Strong}"/>
+                                <TextBlock Text="Ссылки на официальные сайты программ." Style="{StaticResource HomeTileCaption}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+                </UniformGrid>
+            </Expander>
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

@@ -52,6 +52,25 @@ public sealed class SessionStoreIntegrityTests : IDisposable
         Assert.Equal(snapshot, File.ReadAllText(copy));
     }
 
+    [Fact]
+    public void BrainOriginRoundTripsAndOldMonitoringOriginRemainsCompatible()
+    {
+        var store = Store;
+        var brain = new TuneSession { Id = "brain", MonitoringReviewOnly = true, BrainReviewOnly = true };
+        store.Save(brain);
+        var loaded = store.Load(brain.Id)!;
+        Assert.True(loaded.MonitoringReviewOnly);
+        Assert.True(loaded.BrainReviewOnly);
+        Assert.NotSame(brain, loaded);
+        File.WriteAllText(store.PathOf("legacy"),
+            """{"id":"legacy","createdAt":"2024-01-01T10:00:00Z","stage":"Analyzed","monitoringReviewOnly":true}""");
+        var legacy = store.Load("legacy")!;
+        Assert.True(legacy.MonitoringReviewOnly);
+        Assert.False(legacy.BrainReviewOnly);
+        Assert.Throws<InvalidDataException>(() => store.Save(new TuneSession { Id = "invalid", BrainReviewOnly = true }));
+        Assert.False(File.Exists(store.PathOf("invalid")));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

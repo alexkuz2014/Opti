@@ -56,8 +56,12 @@ public class ReportTests
         Assert.Contains("<rect", html);
         Assert.Contains("Режим вывода кадров", html);
         Assert.Contains("A/B-проверка", html);
-        Assert.Contains("Что изменено", html);
-        Assert.Contains("Найденные проблемы", html);
+        Assert.Contains("Записи об изменениях Opti", html);
+        Assert.Contains("Прежнее значение", html);
+        Assert.Contains("Записанное намерение", html);
+        Assert.Contains("а не взяты из стандартных настроек Windows", html);
+        Assert.Contains("Наблюдения и рекомендации", html);
+        Assert.Contains("кем или зачем были выбраны прежние настройки", html);
         Assert.Contains("prefers-color-scheme:dark", html);
         Assert.DoesNotContain("<script", html);
         Assert.DoesNotContain("http://", html);
@@ -77,9 +81,11 @@ public class ReportTests
     public void Report_WorksWithAnalysisOnly()
     {
         var profile = TestProfiles.Load("weak-pc");
+        profile.Thermals = new Opti.Core.Profile.ThermalInfo { WarmestAcpiZoneC=97, Source=Opti.Core.Profile.ThermalInfo.AcpiSource };
         var s = new TuneSession { Profile = profile, Findings = TestProfiles.Findings(profile) };
         var html = HtmlReport.Build(new ReportData { Session = s });
-        Assert.Contains("Нагрев ограничивает частоту", html);
+        Assert.Contains("Зона ACPI показала высокую температуру", html);
+        Assert.DoesNotContain("Нагрев ограничивает частоту", html);
         Assert.DoesNotContain("<polyline", html);
     }
 

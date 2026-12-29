@@ -100,7 +100,13 @@ public sealed class HomeHeroReadingTests
         var hint = Bound("Text", "LastAnalysisHint");
         var drift = Bound("Text", "DriftText");
         var restore = Action("RestoreDrift");
-        Assert.Contains(Action("OpenLastReport"), hint.Ancestors());
+        var report = Action("OpenLastReport");
+        var card = hint.Ancestors().First(e => e.Name.LocalName == "Border");
+        Assert.Contains(card, report.Ancestors());
+        Assert.Equal("1", (string?)hint.Parent!.Attribute("Grid.Row"));
+        Assert.Equal("2", (string?)report.Attribute("Grid.Row"));
+        Assert.Equal("{Binding LastAnalysisHint}", (string?)report.Attribute("AutomationProperties.HelpText"));
+        Before(hint, report);
         Assert.DoesNotContain(Action("ContinueSession"), hint.Ancestors());
         Assert.Contains("не откат", (string?)restore.Attribute("AutomationProperties.HelpText"));
         Assert.Equal("Polite", (string?)drift.Attribute("AutomationProperties.LiveSetting"));

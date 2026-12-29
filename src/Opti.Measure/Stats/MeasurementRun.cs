@@ -42,6 +42,7 @@ public sealed class MeasurementRun
     public PresentMonDisplayTimingColumns? PresentMonDisplayColumns { get; set; }
     /// <summary>Только совместимость со старым JSON. Точка отсчёта неизвестна; новым замером не записывается.</summary>
     public double? AvgDisplayLatencyMs { get; set; }
+    /// <summary>Retained positive thermal observation. False does not establish thermal telemetry coverage or absence of throttling.</summary>
     public bool ThermalThrottled { get; set; }
     public List<string> Warnings { get; init; } = new();
 

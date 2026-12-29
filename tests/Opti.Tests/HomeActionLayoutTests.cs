@@ -32,8 +32,9 @@ public sealed class HomeActionLayoutTests
         var choices = Bound("ItemsSource", "Goals");
         Assert.True(XNode.DocumentOrderComparer.Compare(goal, check) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(check, start) < 0);
-        Assert.True(XNode.DocumentOrderComparer.Compare(start, choices) < 0);
-        Assert.Same(check.Parent!.Parent, start.Parent!.Parent);
+        Assert.True(XNode.DocumentOrderComparer.Compare(check, choices) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(choices, start) < 0);
+        Assert.DoesNotContain(check.Ancestors(), e => e.Name.LocalName == "Expander");
         Assert.DoesNotContain(new[] { check, start }.SelectMany(e => e.AncestorsAndSelf()),
             e => e.Attribute("TabIndex") is not null || e.Attribute("KeyboardNavigation.TabIndex") is not null);
         Assert.Equal("{Binding GoalText}", start.Attribute("AutomationProperties.ItemStatus")?.Value);
@@ -50,16 +51,14 @@ public sealed class HomeActionLayoutTests
     {
         var start = Bound("Command", "MaximumCommand");
         var check = Bound("Command", "AnalyzeCommand");
-        var wrap = start.Ancestors().Single(e => e.Name.LocalName == "WrapPanel");
-        Assert.True(VisibleFor(wrap, "IsIdle"));
-        Assert.NotSame(start.Parent, check.Parent);
+        var disclosure = start.Ancestors().Single(e => (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeLegacyChecks");
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        Assert.Contains(disclosure.Ancestors(), e => VisibleFor(e, "IsIdle"));
+        Assert.DoesNotContain(disclosure, check.Ancestors());
         foreach (var (button, text) in new[] { (start, "применение настроек"), (check, "без изменения настроек") })
         {
-            var group = button.Parent!;
-            Assert.Same(wrap, group.Parent);
-            Assert.Null(group.Attribute("Width"));
-            Assert.Contains(group.Elements(), e => e.Attribute("Text")?.Value.Contains(text) == true
-                && e.Attribute("Visibility") is null);
+            var note = Assert.Single(button.ElementsBeforeSelf(), e => ((string?)e.Attribute("Text"))?.Contains(text) == true);
+            Assert.Equal("Wrap", (string?)note.Attribute("TextWrapping"));
             Assert.Contains(button.Ancestors(), e => VisibleFor(e, "CanStartNewSession"));
             Assert.NotNull(button.Attribute("AutomationProperties.HelpText"));
         }
@@ -84,6 +83,18 @@ public sealed class HomeActionLayoutTests
         Assert.True(XNode.DocumentOrderComparer.Compare(cancel, Bound("ItemsSource", "Goals")) < 0);
         Assert.NotNull(cancel.Attribute("FocusVisualStyle"));
         Assert.Equal("Polite", Bound("Text", "ProgressText").Attribute("AutomationProperties.LiveSetting")?.Value);
+    }
+
+    [Fact]
+    public void OptionalStartupUpdateDisclosureIsConditionalAndDoesNotPromiseInstallOrAllGameDetection()
+    {
+        var notice=Assert.Single(View.Descendants(), e=>e.Attribute("Text")?.Value.StartsWith("Если включён поиск обновлений",StringComparison.Ordinal)==true);
+        var text=notice.Attribute("Text")!.Value;
+        Assert.Contains("может отправить один запрос на GitHub",text);
+        Assert.Contains("откладывается при неизвестном контексте окна или распознанной игре",text);
+        Assert.Contains("Список распознаваемых игр ограничен",text);
+        Assert.Contains("не скачивает и ничего не устанавливает",text);
+        Assert.True(VisibleFor(notice,"Main.SettingsPage.HasUpdateChannel"));
     }
 
     [Fact]

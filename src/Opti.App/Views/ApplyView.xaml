@@ -2,25 +2,27 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
-        <Style x:Key="ApplyReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
-            <Setter Property="Focusable" Value="True"/>
-            <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-        </Style>
-        <!-- Один и тот же порядок чтения для журнала и проверки после входа в Windows.
-             Статус не отнимает ширину у длинного названия и не прячется в подробностях. -->
-        <DataTemplate x:Key="ApplyStatusRow">
-            <DockPanel>
-                <Ellipse Style="{StaticResource Dot}" Fill="{Binding Color, Converter={StaticResource ToneToBrush}}"
-                         VerticalAlignment="Top" Margin="0,6,10,0"/>
-                <StackPanel>
-                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{Binding Status}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,0"
-                               Background="{Binding Color, Converter={StaticResource ToneToSoft}}" HorizontalAlignment="Left" Padding="6,2"/>
-                </StackPanel>
-            </DockPanel>
-        </DataTemplate>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="FlowActionStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="ApplyReading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="Focusable" Value="True"/>
+                <Setter Property="KeyboardNavigation.IsTabStop" Value="True"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
+            <!-- Один и тот же порядок чтения для журнала и проверки после входа в Windows.
+                 Статус не отнимает ширину у длинного названия и не прячется в подробностях. -->
+            <DataTemplate x:Key="ApplyStatusRow">
+                <DockPanel>
+                    <StackPanel>
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Status}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,2,0,0" HorizontalAlignment="Left"/>
+                    </StackPanel>
+                </DockPanel>
+            </DataTemplate>
+        </ResourceDictionary>
     </UserControl.Resources>
     <Grid>
         <Grid.RowDefinitions>
@@ -31,17 +33,20 @@
                       KeyboardNavigation.TabNavigation="Continue" Focusable="True" IsTabStop="True"
                       FocusVisualStyle="{StaticResource NavFocusRing}" AutomationProperties.Name="Результаты применения и проверки"
                       AutomationProperties.ItemStatus="{Binding Headline}">
-            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
+            <StackPanel Margin="32,24,32,24" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}"/>
-                <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="16,12"
-                        Visibility="{Binding Headline, Converter={StaticResource StrToVis}}">
-                    <TextBlock Text="{Binding Headline}" Style="{StaticResource Strong}" FontSize="16"
-                               TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"/>
-                </Border>
+                <TextBlock Text="{Binding Headline}" Style="{StaticResource Strong}" FontSize="18" Margin="0,8,0,0"
+                           TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" AutomationProperties.LiveSetting="Polite"
+                           Visibility="{Binding Headline, Converter={StaticResource StrToVis}}"/>
+                <TextBlock Text="Эффект скорости не определяется по записи настроек. Нужен сопоставимый замер до и после."
+                           Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <TextBlock Text="{Binding RestorePoint}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
                            Visibility="{Binding RestorePoint, Converter={StaticResource StrToVis}}"/>
                 <TextBlock Text="{Binding ReadbackEvidenceNotice}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
                            Visibility="{Binding ReadbackEvidenceNotice, Converter={StaticResource StrToVis}}"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="{Binding ResumeScheduleNotice}" Style="{StaticResource ApplyReading}" Margin="0,8,0,0"
+                           TextWrapping="Wrap" Visibility="{Binding ResumeScheduleNotice, Converter={StaticResource StrToVis}}"
                            AutomationProperties.LiveSetting="Polite"/>
 
                 <TextBlock Text="Самопроверка касается записанных настроек, а не скорости ПК. Если проверка недоступна, результат неизвестен."
@@ -51,7 +56,7 @@
                               KeyboardNavigation.TabNavigation="Continue">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border Style="{StaticResource Card}" Margin="0,8,0,0">
+                            <Border Background="Transparent" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="0,8" Margin="0,2,0,0">
                                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ApplyStatusRow}"
                                                 HorizontalContentAlignment="Stretch" Focusable="True" IsTabStop="True"
                                                 FocusVisualStyle="{StaticResource FocusRing}"
@@ -62,8 +67,8 @@
                 </ItemsControl>
 
                 <!-- Сводка не подменяет проверку записей: оставляем подписи и порядок из модели. -->
-                <Border Style="{StaticResource Card}" Margin="0,8,0,0" Padding="14,4"
-                        Visibility="{Binding Overview.Count, Converter={StaticResource CountToVis}}">
+                <Border Background="Transparent" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+                        Margin="0,8,0,0" Padding="0,4" Visibility="{Binding Overview.Count, Converter={StaticResource CountToVis}}">
                     <ItemsControl ItemsSource="{Binding Overview}" AutomationProperties.Name="Сводка по этапам"
                                   KeyboardNavigation.TabNavigation="Continue">
                         <ItemsControl.ItemTemplate>
@@ -86,22 +91,20 @@
                     </ItemsControl>
                 </Border>
 
-                <TextBlock Text="Подробности применения" Style="{StaticResource SectionTitle}" Visibility="{Binding Log.Count, Converter={StaticResource CountToVis}}"/>
+                <TextBlock Text="Что записано и что требует внимания" Style="{StaticResource SectionTitle}" Margin="0,16,0,6" Visibility="{Binding Log.Count, Converter={StaticResource CountToVis}}"/>
                 <TextBlock Style="{StaticResource ApplyReading}" TextWrapping="Wrap" Margin="0,0,0,10"
                            Visibility="{Binding Log.Count, Converter={StaticResource CountToVis}}">
-                    <Run Text="Строка в журнале не всегда означает изменение." FontWeight="SemiBold"/>
-                    <LineBreak/>
+                    <Run Text="Строка в журнале не всегда означает изменение. "/>
                     <Run Text="«Применено» подтверждает запись настройки, а не прирост скорости."/>
                     <LineBreak/>
-                    <Run Text="«Пропущено»: шаг не применён. «Ожидает проверки»: результат пока неизвестен."/>
-                    <LineBreak/>
-                    <Run Text="Откройте шаг, чтобы узнать причину пропуска или сверить значения, если они записаны."/>
+                    <Run Text="«Пропущено»: шаг не применён. "/>
+                    <Run Text="«Ожидает проверки»: результат пока неизвестен. Откройте шаг для подробностей."/>
                 </TextBlock>
                 <ItemsControl ItemsSource="{Binding Log}" AutomationProperties.Name="Подробности применения"
                               KeyboardNavigation.TabNavigation="Continue">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Expander Margin="0,0,0,8" HorizontalAlignment="Stretch"
+                            <Expander Style="{StaticResource FlowRowDisclosure}" Margin="0,0,0,4" HorizontalAlignment="Stretch"
                                       AutomationProperties.HelpText="Разверните строку, чтобы прочитать доступные причины и значения."
                                       AutomationProperties.Name="{Binding Title}" AutomationProperties.ItemStatus="{Binding Status}">
                                 <Expander.Header>
@@ -162,11 +165,11 @@
                 <TextBlock Grid.Row="3" Grid.ColumnSpan="2" Text="Запрос ещё не завершён. Дождитесь результата." Style="{StaticResource Secondary}" Margin="0,4,0,0"
                            Visibility="{Binding IsIdle, Converter={StaticResource InvBoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
                 <WrapPanel Grid.Row="4" Grid.ColumnSpan="2" IsEnabled="{Binding IsIdle}">
-                    <Button Style="{StaticResource AccentButton}" Content="Позже · на главную" Command="{Binding RebootLaterCommand}"
+                    <Button Style="{StaticResource FlowPrimaryButton}" Content="Позже · на главную" Command="{Binding RebootLaterCommand}" FocusVisualStyle="{StaticResource FocusRing}"
                             Margin="0,10,12,0" MinHeight="40" AutomationProperties.Name="Позже: на главную без перезагрузки"
                             ToolTip="Вернуться на главную без перезагрузки"
                             Visibility="{Binding RebootRequired, Converter={StaticResource BoolToVis}}"/>
-                    <Button Style="{StaticResource AccentButton}" Content="{Binding ContinueText}" Command="{Binding ContinueCommand}"
+                    <Button Style="{StaticResource FlowPrimaryButton}" Content="{Binding ContinueText}" Command="{Binding ContinueCommand}" FocusVisualStyle="{StaticResource FocusRing}"
                             Margin="0,10,12,0" MinHeight="40" AutomationProperties.HelpText="Перейти к замеру или завершить сессию без сравнения и открыть историю. Эта кнопка не перезагружает ПК."
                             Visibility="{Binding RebootRequired, Converter={StaticResource InvBoolToVis}}"/>
                     <Button Content="Перезагрузить сейчас…" Command="{Binding RebootNowCommand}" Margin="0,10,12,0"

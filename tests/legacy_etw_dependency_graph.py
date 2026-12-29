@@ -58,8 +58,8 @@ def check_guarded(path, root, output):
 
 def check_stable(path, root):
     packages, assets = load_manifest(path, root)
-    require(PACKAGES <= packages, "Unguarded stable manifest lost existing TraceEvent package")
-    require(MANAGED <= assets, "Unguarded stable manifest lost existing managed TraceEvent payload")
+    require(not (packages & PACKAGES), "Stable manifest still includes legacy TraceEvent package edge")
+    require(not (assets & (MANAGED | NATIVE)), "Stable manifest includes legacy TraceEvent payload")
 
 
 def main():
@@ -77,7 +77,7 @@ def main():
             check_stable(args.stable_app, "Opti")
             check_stable(args.stable_cli, "opti-cli")
         print("Guarded App/CLI legacy TraceEvent dependency/payload absence PASS" +
-              ("; unguarded stable graph retained PASS" if args.stable_app else ""))
+              ("; stable graph also permanently blocked PASS" if args.stable_app else ""))
         return 0
     except (ValueError, KeyError, TypeError, OSError) as exc:
         print("Legacy ETW graph check failed: " + str(exc), file=sys.stderr)

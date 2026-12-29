@@ -1,5 +1,6 @@
 using System.Globalization;
 using Opti.Core.Fixes;
+using Opti.Core.Registry;
 using Opti.Fixes.Backends;
 using Opti.Fixes.Catalog;
 
@@ -36,6 +37,8 @@ public sealed class DriftService
     public int BcdReviewCount { get; private set; }
     /// <summary>Явные значения MPO там, где журнал ожидает отсутствие настройки. Только для ручной проверки.</summary>
     public int MpoReviewCount { get; private set; }
+    /// <summary>Подтверждённое отличие настроек реестра или файла подкачки. Только ручная проверка.</summary>
+    public int BaselineReviewCount { get; private set; }
     /// <summary>Выбор GPU для приложения отличается от записанного. Не доказывает, на какой карте работает приложение.</summary>
     public int AppGpuReviewCount { get; private set; }
     /// <summary>Задержка подменю больше 100 мс или значение удалено. Только для ручной проверки.</summary>
@@ -106,6 +109,55 @@ public sealed class DriftService
     private static string? MpoTarget(ChangeRecord r) => r.Type == ChangeType.Registry &&
         (string.Equals(r.Target, MpoOverride, StringComparison.OrdinalIgnoreCase) ||
          string.Equals(r.Target, FullMpoOverride, StringComparison.OrdinalIgnoreCase)) ? MpoOverride : null;
+
+    // A prior Opti record cannot authorize a fresh default normalization. Match both known
+    // catalog owner IDs and exact backend-supported HKLM/HKCU aliases, even for an old journal.
+    private static readonly string PagefileTarget = Targets.Reg(PageFileAutoFix.Key, "PagingFiles");
+    private static readonly StateValue PagefileDisabled = new(true, "MultiString", "");
+    private static readonly StateValue PagefileAutomatic = new(true, "MultiString", @"?:\pagefile.sys");
+    private static readonly IReadOnlyDictionary<string, RegistryRule> BaselineRules = RegistryAuditCatalog.All
+        .ToDictionary(r => Targets.Reg(r.Key, r.ValueName), StringComparer.OrdinalIgnoreCase);
+
+    private static bool BaselineOwner(ChangeRecord r) =>
+        string.Equals(r.FixId, FixIds.RegistryPerfDefaults, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(r.FixId, FixIds.RegistrySecurityDefaults, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(r.FixId, FixIds.PageFileAuto, StringComparison.OrdinalIgnoreCase);
+
+    private static string? BaselineTarget(ChangeRecord r)
+    {
+        if (r.Type != ChangeType.Registry || string.IsNullOrEmpty(r.Target)) return null;
+        var canonical = r.Target.StartsWith(@"HKEY_LOCAL_MACHINE\", StringComparison.OrdinalIgnoreCase)
+            ? @"HKLM\" + r.Target[@"HKEY_LOCAL_MACHINE\".Length..]
+            : r.Target.StartsWith(@"HKEY_CURRENT_USER\", StringComparison.OrdinalIgnoreCase)
+                ? @"HKCU\" + r.Target[@"HKEY_CURRENT_USER\".Length..] : r.Target;
+        return string.Equals(canonical, PagefileTarget, StringComparison.OrdinalIgnoreCase) ? PagefileTarget
+            : BaselineRules.ContainsKey(canonical) ? canonical : null;
+    }
+
+    private static bool BaselineDword(StateValue? v) => v is { Exists: true, Kind: "DWord", Value: { } text } &&
+        uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && v == StateValue.DWord(n);
+
+    private void CheckBaseline(ChangeRecord r, string? target)
+    {
+        // Unknown/forged metadata is not authority even to classify the reading. No arbitrary target read.
+        var prior = r.Previous ?? (r.ParentId is null ? r.Before : null);
+        bool pagefile = string.Equals(target, PagefileTarget, StringComparison.OrdinalIgnoreCase);
+        if (pagefile)
+        {
+            if (!string.Equals(r.FixId, FixIds.PageFileAuto, StringComparison.OrdinalIgnoreCase) ||
+                prior != PagefileDisabled || r.After != PagefileAutomatic) { UnreadableCount++; return; }
+        }
+        else if (target is null || !BaselineRules.TryGetValue(target, out var rule) ||
+                 !string.Equals(r.FixId, rule.Group == RegistryRuleGroup.Performance ? FixIds.RegistryPerfDefaults : FixIds.RegistrySecurityDefaults,
+                     StringComparison.OrdinalIgnoreCase) || !BaselineDword(prior) || !rule.IsBad(prior!.Value) ||
+                 r.After != (rule.DefaultDword is uint n ? StateValue.DWord(n) : StateValue.Missing))
+        { UnreadableCount++; return; }
+        var live = _backends.Get(ChangeType.Registry).Read(r.Target);
+        if (live == r.After) return; // observation, not an Opti restoration receipt
+        if (live == StateValue.Missing || (pagefile ? live is { Exists: true, Kind: "MultiString", Value: not null } : BaselineDword(live)))
+            BaselineReviewCount++;
+        else UnreadableCount++;
+    }
 
     private void CheckMpo(ChangeRecord r)
     {
@@ -340,7 +392,7 @@ public sealed class DriftService
         .Where(r => !r.RolledBack && r.Type != ChangeType.File)
         .GroupBy(r => r.Type)
         .SelectMany(g => g.GroupBy(r => IsPowerPolicy(r) ? PowerThrottlingOffFix.PolicyTarget
-            : MpoTarget(r) ?? AppGpuTarget(r) ?? MenuTarget(r) ?? MinimizeTarget(r) ?? TaskViewTarget(r)
+            : MpoTarget(r) ?? BaselineTarget(r) ?? AppGpuTarget(r) ?? MenuTarget(r) ?? MinimizeTarget(r) ?? TaskViewTarget(r)
                 ?? QuickAccessTarget(r) ?? ExplorerTitleTarget(r) ?? ShortcutTarget(r) ?? ObsTarget(r) ?? r.Target,
             StringComparer.OrdinalIgnoreCase))
         .Select(g => g.MaxBy(r => r.Id)!);
@@ -358,6 +410,7 @@ public sealed class DriftService
         ObsCompatibilityReviewCount = 0;
         BcdReviewCount = 0;
         MpoReviewCount = 0;
+        BaselineReviewCount = 0;
         AppGpuReviewCount = 0;
         MenuDelayReviewCount = 0;
         MinimizeReviewCount = 0;
@@ -384,6 +437,12 @@ public sealed class DriftService
                 if (MpoTarget(r) is not null)
                 {
                     CheckMpo(r);
+                    continue;
+                }
+                var baseline = BaselineTarget(r);
+                if (baseline is not null || BaselineOwner(r))
+                {
+                    CheckBaseline(r, baseline);
                     continue;
                 }
                 var app = AppGpuTarget(r);
@@ -486,7 +545,7 @@ public sealed class DriftService
         {
             selected++;
             var r = item.Record;
-            if (r.Type == ChangeType.Bcd || IsPowerPolicy(r) || MpoTarget(r) is not null || MenuTarget(r) is not null ||
+            if (r.Type == ChangeType.Bcd || IsPowerPolicy(r) || MpoTarget(r) is not null || BaselineOwner(r) || BaselineTarget(r) is not null || MenuTarget(r) is not null ||
                 MinimizeTarget(r) is not null || TaskViewTarget(r) is not null || QuickAccessTarget(r) is not null ||
                 ExplorerTitleTarget(r) is not null || AppGpuFix(r) || AppGpuTarget(r) is not null ||
                 ShortcutOwner(r) || ShortcutTarget(r) is not null || ObsFix(r) || ObsTarget(r) is not null ||

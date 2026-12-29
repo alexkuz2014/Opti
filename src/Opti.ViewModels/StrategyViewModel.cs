@@ -1,13 +1,17 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Fixes;
 using Opti.Core.Json;
+using Opti.Core.Profile;
+using Opti.Core.Registry;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Sessions;
+using Opti.Workflow.Adaptive;
 
 namespace Opti.ViewModels;
 
@@ -20,6 +24,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     public ObservableCollection<FixItem> Fixes { get; } = new();
     public ObservableCollection<FixItem> AutomaticFixes { get; } = new();
     public ObservableCollection<FixItem> OptionalFixes { get; } = new();
+    public int SelectedOptionalCount => OptionalFixes.Count(item => item.HasSelectedAction);
     public ObservableCollection<FixItem> AbFixes { get; } = new();
     public ObservableCollection<string> Excluded { get; } = new();
     public ObservableCollection<FindingItem> Advice { get; } = new();
@@ -42,6 +47,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     private HashSet<string> _exclusions = new(StringComparer.OrdinalIgnoreCase);
     private bool _confirming;
     private string? _manualPlanInput;
+    private IReadOnlySet<string>? _reviewDefaults;
 
     // Переход из бокового меню не проходит через «Анализ». Не теряем выбор, пока план тот же.
     public override void OnShown()
@@ -52,7 +58,23 @@ public sealed partial class StrategyViewModel : PageViewModel
 
     private bool Matches(TuneSession? s) => s?.Profile is not null && ReferenceEquals(s, _session)
         && s.Stage == _stage && s.Outcome == _outcome && s.Goal == Plan?.Goal
-        && _exclusions.SetEquals(Main.Services.Settings.ExcludedFixIds);
+        && _exclusions.SetEquals(Main.Services.Settings.ExcludedFixIds)
+        && MatchesReviewDefaults(s);
+
+    // A monitor's review may expire while this page is open. Do not silently overwrite
+    // selections; disable the stale plan and let reopening it rebuild explicit manual choices.
+    internal void RefreshMonitoringReviewState()
+    {
+        if (_session is { MonitoringReviewOnly: true } s && ReferenceEquals(Main.Session, s) &&
+            ReferenceEquals(Main.CurrentPage, this) && !MatchesReviewDefaults(s))
+            UpdateExtras();
+    }
+
+    private bool MatchesReviewDefaults(TuneSession s)
+    {
+        var current = Main.QuickMonitor.ReviewedDefaultFixIdsFor(s);
+        return _reviewDefaults is null ? current is null : current is not null && _reviewDefaults.SetEquals(current);
+    }
 
     public void Load(TuneSession? s)
     {
@@ -65,19 +87,24 @@ public sealed partial class StrategyViewModel : PageViewModel
         Excluded.Clear(); Advice.Clear(); StartupChoices.Clear();
         Plan = null;
         _manualPlanInput = null;
+        _reviewDefaults = null;
         Header = MeasurementText = null;
         if (s?.Profile is not { } profile) { UpdateExtras(); return; }
 
         _manualPlanInput = ManualPlanInput(s);
         Plan = Main.Services.Workflow.BuildPlan(s);
+        _reviewDefaults = Main.QuickMonitor.ReviewedDefaultFixIdsFor(s);
+        bool brainBatch = Main.QuickMonitor.IsBrainReviewOwner(s);
         Header = $"Цель: {Plan.Goal.Ru()} · {Plan.Device.Describe()}";
-        MeasurementText = s.SkipMeasure || s.Before.Count == 0
+        MeasurementText = brainBatch
+            ? "FPS игры не измерен. Отдельная A/B-проверка необязательна."
+            : s.SkipMeasure || s.Before.Count == 0
             ? "Нет сравнения «до / после». Чтобы оценить эффект, начните с замера в разделе «Анализ»."
             : "Замер «до» сохранён. После применения можно повторить тот же тест.";
 
         // Бэкенд автозагрузки принимает имена через перевод строки, без учёта регистра.
         // Не предлагаем запись, если по имени нельзя отключить только один выбранный пункт.
-        bool hasStartup = Plan.Fixes.Any(p => p.Fix.Id == FixIds.StartupDisable);
+        bool hasStartup = !brainBatch && Plan.Fixes.Any(p => p.Fix.Id == FixIds.StartupDisable);
         var startupItems = profile.Background.StartupItems;
         var selectableStartup = hasStartup ? StartupDisableFix.SelectableStartupItems(startupItems).ToArray() : [];
         if (hasStartup && startupItems.Count(i => i.Enabled && i.ApprovedKey is not null) > selectableStartup.Length)
@@ -90,10 +117,29 @@ public sealed partial class StrategyViewModel : PageViewModel
         }
         foreach (var p in Plan.Fixes)
         {
+            // The one-button Brain review is a coherent, explicitly confirmed group.
+            // Separate manual settings are reached from a new ordinary analysis, not
+            // appended to this evidence-bound batch via optional checkboxes.
+            if (brainBatch && _reviewDefaults?.Contains(p.Fix.Id) != true) continue;
             if (p.ApplySeparately) { AbFixes.Add(new FixItem(p)); continue; }
             if (p.Fix.Id == FixIds.StartupDisable && StartupChoices.Count == 0) continue;
-            bool automatic = AutoFixPolicy.IsUnattended(p);
-            var item = new FixItem(p) { IsSelected = automatic };
+            bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
+            var rules = registryGroup ? ReviewRegistryRules(profile, p.Fix.Id) : [];
+            if (registryGroup && rules.Count == 0)
+            {
+                Excluded.Add($"{p.Fix.Title}: нет подтверждённых в снимке числовых значений. Повторите анализ, настройки не изменены.");
+                continue;
+            }
+            bool automatic = !registryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
+            var item = new FixItem(p, rules) { IsSelected = automatic };
+            foreach (var choice in rules)
+                choice.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName != nameof(RegistryRuleChoice.IsRuleSelected)) return;
+                    // Групповая отметка только отражает фактически выбранные правила.
+                    item.IsSelected = item.HasSelectedRules;
+                    UpdateExtras();
+                };
             item.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName != nameof(FixItem.IsSelected)) return;
@@ -114,16 +160,42 @@ public sealed partial class StrategyViewModel : PageViewModel
         UpdateExtras();
     }
 
+    private static IReadOnlyList<RegistryRuleChoice> ReviewRegistryRules(SystemProfile profile, string fixId)
+    {
+        var group = fixId == FixIds.RegistryPerfDefaults ? RegistryRuleGroup.Performance : RegistryRuleGroup.UpdatesAndSecurity;
+        if (profile.RegistryAudit is not { } audit) return [];
+        var choices = new List<RegistryRuleChoice>();
+        foreach (var rule in RegistryAuditCatalog.Violations(audit, group))
+        {
+            // Снимок хранит только текст. Не даём согласие на неизвестный тип/неоднозначное число;
+            // строгая проверка живого DWORD остаётся обязанностью исполнителя.
+            if (audit.TryGetValue(rule.Id, out var value) &&
+                uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var observed) &&
+                value == observed.ToString(CultureInfo.InvariantCulture))
+                choices.Add(new RegistryRuleChoice(rule, observed));
+        }
+        return choices.AsReadOnly();
+    }
+
     private string? BlockReason()
     {
         if (!Matches(Main.Session)) return "План устарел. Откройте раздел заново после анализа.";
-        if (_session!.Stage == SessionStage.Closed || _session.Outcome == SessionOutcome.RolledBack)
+        if (Main.QuickMonitor.IsBrainReviewOwner(_session!) && _reviewDefaults is not { Count: > 0 })
+            return "Нет свежего подтверждённого пакета Brain. Для отдельных настроек выполните новый ручной анализ.";
+        if (_session!.AutomaticApplyPending)
+            return "Предыдущее автоприменение не завершилось. Проверьте записи в «Истории» и выполните новый анализ.";
+        if (_session.Stage == SessionStage.Closed || _session.Outcome == SessionOutcome.RolledBack)
             return "Сессия завершена. Для нового плана проверьте ПК на главной.";
         if (_session.Stage == SessionStage.AwaitingReboot || _session.AbTests.Any(a => a.Phase == AbPhase.AwaitRebootB))
             return "Сначала перезагрузите ПК или откатите предыдущие изменения в «Истории».";
         if (_session.AbTests.Any(a => a.Phase == AbPhase.MeasureB))
             return "Сначала завершите A/B-проверку или откатите её изменения в «Истории».";
         return null;
+    }
+
+    internal void RefreshAdaptiveRecheckStatus()
+    {
+        if (IsApplying) UpdateExtras();
     }
 
     private void UpdateExtras()
@@ -134,21 +206,24 @@ public sealed partial class StrategyViewModel : PageViewModel
         Notice = BlockReason() ?? (Fixes.Count + AbFixes.Count == 0 ? "Подходящих исправлений нет." : null);
         CanEdit = !_confirming && !IsApplying && Notice is null;
         ShowBatch = Fixes.Count > 0 && Notice is null;
-        SelectionText = IsApplying ? "Применяю выбранные исправления…"
+        SelectionText = IsApplying ? Main.QuickMonitor.IsAdaptiveRechecking ? "Проверяю значения после записи…" : "Применяю выбранные исправления…"
             : _confirming ? "Ожидаю подтверждения…"
             : ShowStartupChoices && !StartupChoices.Any(c => c.IsChecked) ? "Отметьте программы или снимите выбор с автозагрузки."
             : NeedsBitLockerAck && !BitLockerAcknowledged ? "Подтвердите, что ключ восстановления BitLocker под рукой."
             : $"Выбрано: {selected.Count} из {Fixes.Count}" + (selected.Any(f => f.RequiresReboot) ? " · Потребуется перезагрузка" : "");
+        OnPropertyChanged(nameof(SelectedOptionalCount));
         ApplyCommand.NotifyCanExecuteChanged();
         StartAbCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnBitLockerAcknowledgedChanged(bool value) => UpdateExtras();
-    public IReadOnlyList<IFix> SelectedFixes() => Fixes.Where(f => f.IsSelected).Select(f => f.Fix).ToList();
+    public IReadOnlyList<IFix> SelectedFixes() => Fixes.Where(f => f.HasSelectedAction).Select(f => f.Fix).ToList();
 
     private bool CanAct() => !_confirming && !IsApplying && ReferenceEquals(Main.CurrentPage, this)
-        && !Main.History.IsBusy && BlockReason() is null;
-    private bool CanApply() => CanAct() && Fixes.Any(f => f.IsSelected)
+        && !Main.QuickMonitor.IsTrialActive && !Main.History.IsBusy && BlockReason() is null;
+    private bool CanApply() => CanAct() && Fixes.Any(f => f.HasSelectedAction)
+        && (!Main.QuickMonitor.IsBrainReviewOwner(_session!) ||
+            SelectedFixes().All(f => _reviewDefaults?.Contains(f.Id) == true))
         && (!ShowStartupChoices || StartupChoices.Any(c => c.IsChecked)) && (!NeedsBitLockerAck || BitLockerAcknowledged);
     private bool CanStartAb(FixItem? item) => item is { IsAb: true } && AbFixes.Contains(item) && CanAct();
 
@@ -159,7 +234,8 @@ public sealed partial class StrategyViewModel : PageViewModel
             Key == other.Key && Comparer.Equals(other.Comparer) && Values.SequenceEqual(other.Values);
     }
 
-    private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd, ManualOptions? Options);
+    private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd,
+        ManualOptions? Options, ImmutableArray<string> RegistryReview, BrainBatchRow? BrainRow);
     private sealed record ManualApproval(TuneSession Session, StrategyPlan Plan, string Input,
         (bool Automatic, bool Maximum, bool SkipMeasure) Mode, bool BitLockerConfirmed,
         ImmutableArray<string> Startup, ImmutableArray<ManualFix> Fixes)
@@ -171,6 +247,8 @@ public sealed partial class StrategyViewModel : PageViewModel
                 ReferenceEquals(pair.First.Fix, pair.Second.Fix) && pair.First.Id == pair.Second.Id &&
                 pair.First.Title == pair.Second.Title && pair.First.RequiresReboot == pair.Second.RequiresReboot &&
                 pair.First.TouchesBcd == pair.Second.TouchesBcd &&
+                pair.First.RegistryReview.SequenceEqual(pair.Second.RegistryReview) &&
+                pair.First.BrainRow == pair.Second.BrainRow &&
                 (pair.First.Options is { } before
                     ? pair.Second.Options is { } after && before.SameAs(after)
                     : pair.Second.Options is null));
@@ -179,6 +257,19 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             var lines = Fixes.Select(f =>
             {
+                if (f.BrainRow is { } reviewed)
+                    return reviewed.Mechanism switch
+                    {
+                        AdaptiveMechanism.DisplayRefresh => $"{f.Title}: {reviewed.ObservedHz} → {reviewed.ProposedHz} Гц. Более высокая частота может увеличить расход энергии; это не прирост FPS.",
+                        AdaptiveMechanism.WindowsGameMode => f.Title + ": выключен → включён. Влияние зависит от игры и фоновой нагрузки.",
+                        _ => throw new InvalidOperationException("Неизвестная настройка пакета Brain."),
+                    };
+                if (!f.RegistryReview.IsEmpty)
+                    return f.Title + ":\n  • " + string.Join("\n  • ", f.RegistryReview);
+                if (f.Id == FixIds.PageFileAuto)
+                    return f.Title + " — файл подкачки отсутствовал в снимке. Предлагается управление размером Windows; потребуется место на диске и перезагрузка.";
+                if (f.Id == FixIds.MpoReset)
+                    return f.Title + " — удалить только найденное переопределение OverlayTestMode = 5. Если оно устраняет мерцание, сохраните его.";
                 if (f.Options is not { Values.Length: > 0 } options || f.Id == FixIds.StartupDisable ||
                     BitLockerConfirmed && f.TouchesBcd) return f.Title;
                 // Сохранённые параметры показываем как значения, а не как дополнительные строки диалога.
@@ -189,7 +280,8 @@ public sealed partial class StrategyViewModel : PageViewModel
             return $"Исправления ({Fixes.Length}):\n• " + string.Join("\n• ", lines) +
                    (Startup.Length > 0 ? "\n\nОтключить в автозагрузке:\n• " + string.Join("\n• ", Startup) : "") +
                    (BitLockerConfirmed ? "\n\nКлюч восстановления BitLocker под рукой: подтверждено." : "") +
-                   "\n\nOpti попытается создать точку восстановления. Изменения записываются в журнал для отката." +
+                   "\n\nТолько выбранные действия; причину ваших прежних настроек Opti не предполагает." +
+                   "\nOpti попытается создать точку восстановления. Перед записью сохранит прежние значения в журнал. Откат не перезаписывает обнаруженные внешние изменения." +
                    (Fixes.Any(f => f.RequiresReboot) ? "\n\nПонадобится перезагрузка. Когда перезагрузить ПК, решаете вы." : "");
         }
 
@@ -204,7 +296,7 @@ public sealed partial class StrategyViewModel : PageViewModel
 
     private static string? ManualPlanInput(TuneSession s)
     {
-        try { return OptiJson.Serialize(new { s.Id, s.CreatedAt, s.Profile, s.Findings }); }
+        try { return OptiJson.Serialize(new { s.Id, s.CreatedAt, s.MonitoringReviewOnly, s.BrainReviewOnly, s.Profile, s.Findings }); }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException) { return null; }
     }
 
@@ -213,6 +305,10 @@ public sealed partial class StrategyViewModel : PageViewModel
         if (Plan is not { } plan || ManualPlanInput(s) is not { } input || input != _manualPlanInput ||
             s.Profile is not { } profile || s.FixOptions is null) return null;
         var selected = SelectedFixes();
+        bool brainBatch = Main.QuickMonitor.IsBrainReviewOwner(s);
+        var brainRows = brainBatch ? Main.QuickMonitor.BrainBatchRowsFor(s) : [];
+        if (brainBatch && (selected.Count == 0 || selected.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != selected.Count ||
+            selected.Any(f => brainRows.Count(r => r.FixId == f.Id) != 1))) return null;
         var selectStartup = selected.Any(f => f.Id == FixIds.StartupDisable);
         var startup = selectStartup ? StartupChoices.Where(c => c.IsChecked).Select(c => c.Name).ToImmutableArray() : [];
         var needsBitLocker = profile.Security.BitLockerOnSystemDrive == true && selected.Any(f => f.TouchesBcd);
@@ -228,21 +324,36 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             var found = existing.TryGetValue(fix.Id, out var saved);
             var values = found ? saved.Values : null;
-            if (fix.Id == FixIds.StartupDisable)
+            ImmutableArray<string> registryReview = [];
+            if (fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults)
+            {
+                var item = Fixes.SingleOrDefault(f => ReferenceEquals(f.Fix, fix));
+                var rules = item?.RegistryChoices.Where(c => c.IsRuleSelected).ToArray();
+                if (rules is not { Length: > 0 }) return null;
+                // Никогда не наследуем старую опцию выбора группы. Выбранные сейчас строки —
+                // единственный набор, показываемый в подтверждении и передаваемый исполнителю.
+                values = new() { [RegistryDefaultsFixBase.RulesOption] = string.Join(',', rules.Select(c => c.Id)) };
+                registryReview = rules.Select(c => c.Title + ". " + c.Transition).ToImmutableArray();
+            }
+            else if (fix.Id == FixIds.StartupDisable)
                 values = new() { ["items"] = string.Join('\n', startup) };
             else if (needsBitLocker && fix.TouchesBcd)
                 values = new() { ["bitlockerAcknowledged"] = "1" };
             if (values?.Values.Any(v => v is null) == true) return null;
             ManualOptions? options = values is null ? null : new(found ? saved.Key : fix.Id, values.Comparer,
                 values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToImmutableArray());
-            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options));
+            var brainRow = brainBatch ? brainRows.Single(r => r.FixId == fix.Id) : null;
+            if (brainRow is not null && (options is { Values.Length: > 0 } ||
+                fix.GetType() != (brainRow.Mechanism == AdaptiveMechanism.DisplayRefresh ? typeof(DisplayMaxHzFix) : typeof(GameModeOnFix))))
+                return null;
+            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow));
         }
         return new(s, plan, input, (s.AutoMode, s.Maximum, s.SkipMeasure), needsBitLocker, startup, fixes.MoveToImmutable());
     }
 
     private bool StillOwnsManualApproval(ManualApproval approval) =>
         ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(_session, approval.Session) &&
-        !Main.History.IsBusy && BlockReason() is null &&
+        !Main.QuickMonitor.IsTrialActive && !Main.History.IsBusy && BlockReason() is null &&
         CaptureManualApproval(approval.Session) is { } current && approval.SameAs(current);
 
     private string ManualApprovalChangeNotice(TuneSession s)
@@ -288,12 +399,28 @@ public sealed partial class StrategyViewModel : PageViewModel
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
+            var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
+            var adaptiveApproval = Main.QuickMonitor.CaptureAdaptiveApproval(s, fixes);
+            if (Main.QuickMonitor.IsBrainReviewOwner(s) && adaptiveApproval is null)
+            {
+                Main.ShowMessage("Пакет Brain уже не подтверждён. Повторите анализ, настройки не изменены.");
+                return;
+            }
             approval.InstallOptions();
             s.AutoMode = false;
-            var fixes = approval.Fixes.Select(f => f.Fix).ToArray();
-            var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath));
 #if DEV
-            DevCompletion.Action(Main.Services, report);
+            var resumeCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
+#endif
+            var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath, brainApproval: adaptiveApproval));
+#if DEV
+            var resumeTasks = resumeCapture.Complete(ReferenceEquals(Main.Session, s) ? s : null);
+#endif
+            Main.QuickMonitor.CaptureReviewedApply(s, report);
+            await Main.QuickMonitor.CompleteAdaptiveRecheckAsync(s, adaptiveApproval, report);
+#if DEV
+            DevCompletion.Action(Main.Services, report,
+                Opti.Workflow.Reports.AdaptiveFeedbackReport.Capture(Main.QuickMonitor.AdaptiveRecheckForCurrentOwner()),
+                ReferenceEquals(Main.Session,s) ? resumeTasks : null);
 #endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);
@@ -312,8 +439,9 @@ public sealed partial class StrategyViewModel : PageViewModel
         var s = _session!;
         try
         {
-            var message = $"«{item.Title}»\n\nСначала Opti измерит текущий вариант A. Переход к B изменит только эту настройку." +
-                          (item.RequiresReboot ? " Для варианта B понадобится перезагрузка." : "") +
+            var message = $"«{item.Title}»\n\nЭто отдельный тест, не основная проверка Opti. Сначала измерим вариант A. Только после команды «Применить вариант B» изменится эта настройка." +
+                          (item.RequiresReboot ? " До перезагрузки результат B не подтверждён. Второй замер выполняется после неё." : "") +
+                          "\n\nВстроенная 3D-сцена не измеряет FPS вашей игры. Если преимущество B не подтверждено, Opti попытается вернуть A." +
                           "\n\nОтмеченные в основном списке исправления сейчас не применяются.";
             if (!await ConfirmAsync("Начать отдельную A/B-проверку?", message) || !ReferenceEquals(s, _session) || !CanStartAb(item)) return;
             Main.Services.Workflow.StartAb(s, item.Id);

@@ -33,9 +33,11 @@ class LegacyEtwGate(unittest.TestCase):
 
             for command in (("latency",), ("measure", "--mode", "game", "--out", work / "capture.json"),
                             ("measure", "--out", work / "capture.json"), ("run", "--mode", "game"),
-                            ("ab", "--mode", "game")):
+                            ("ab", "--mode", "game"),
+                            ("measure", "--mode", "presentmon", "--out", work / "capture.json"),
+                            ("run", "--mode", "pm"), ("ab", "--mode", "presentmon")):
                 output = run(*command)
-                self.assertIn("проверочной сборке", output)
+                self.assertIn("В Opti", output)
                 self.assertIn("владения сессией Windows", output)
                 self.assertFalse(data.exists())
                 self.assertEqual([], list(work.iterdir()))
@@ -49,7 +51,8 @@ class LegacyEtwGate(unittest.TestCase):
             result = json.loads(report.read_bytes())
             self.assertIsNone(result["profile"].get("dpc"))
             self.assertEqual(60, result["profile"]["displays"][0]["currentHz"])
-            self.assertIn("DISP_LOW_HZ", [row["id"] for row in result["findings"]])
+            self.assertEqual(144, result["profile"]["displays"][0]["maxHzAtCurrentResolution"])
+            self.assertNotIn("DISP_LOW_HZ", [row["id"] for row in result["findings"]])
             self.assertTrue(any("DPC/ISR" in e and "отключена" in e for e in result["profile"]["collectorErrors"]))
             self.assertEqual(original, profile.read_bytes())
             self.assertEqual({profile, report}, set(work.iterdir()))

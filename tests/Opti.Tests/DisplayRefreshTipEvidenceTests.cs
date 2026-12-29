@@ -11,7 +11,7 @@ public sealed class DisplayRefreshTipEvidenceTests
     private static DisplayInfo Screen(string id = "DISPLAY1", int current = 60, int max = 60) => new()
     {
         DeviceName = id, FriendlyName = "Office", Width = 1920, Height = 1080,
-        CurrentHz = current, MaxHzAtCurrentResolution = max,
+        CurrentHz = current, MaxHzAtCurrentResolution = max, CompatibleRefreshModeBitsPerPixel = 32,
     };
 
     private static Finding? Check(params DisplayInfo[] screens)

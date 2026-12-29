@@ -6,6 +6,7 @@ using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Workflow.Reports;
+using Opti.Workflow.Dev;
 using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
@@ -13,10 +14,10 @@ namespace Opti.ViewModels;
 public sealed record NetworkProbeRow(string Title, string? Address, string Ping, string Jitter, string Loss, bool Compared);
 
 /// <summary>Вывод детектора не означает разрешение применить предложенное исправление.</summary>
-public sealed record AnalysisFix(PlannedFix Plan)
+public sealed record AnalysisFix(PlannedFix Plan, bool ReviewOnly = false)
 {
     public FixInfoItem Info { get; } = new(Plan.Fix);
-    public bool InAutoPlan => AutoFixPolicy.IsUnattended(Plan);
+    public bool InAutoPlan => !ReviewOnly && AutoFixPolicy.IsUnattended(Plan);
     public string Heading => (InAutoPlan ? "В автоплане" : Plan.ApplySeparately ? "Отдельный A/B-тест"
         : "Только по вашему выбору") + ": " + Info.Title;
     public string EvidenceHint => Plan.Fix.Evidence switch
@@ -29,11 +30,11 @@ public sealed record AnalysisFix(PlannedFix Plan)
 
 public sealed class AnalysisFinding
 {
-    public AnalysisFinding(Finding finding, StrategyPlan plan, IReadOnlyDictionary<string, string> titles)
+    public AnalysisFinding(Finding finding, StrategyPlan plan, IReadOnlyDictionary<string, string> titles, bool reviewOnly = false)
     {
         Detail = new FindingItem(finding);
         var ids = finding.FixIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Fixes = plan.Fixes.Where(p => ids.Contains(p.Fix.Id)).Select(p => new AnalysisFix(p)).ToArray();
+        Fixes = plan.Fixes.Where(p => ids.Contains(p.Fix.Id)).Select(p => new AnalysisFix(p, reviewOnly)).ToArray();
         Excluded = plan.Excluded.Where(e => ids.Contains(e.FixId))
             .Select(e => $"Не в плане: {titles.GetValueOrDefault(e.FixId, e.FixId)} — {e.Reason}.").ToArray();
     }
@@ -120,7 +121,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
     [ObservableProperty] private string? _autoFixText;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowPlanActions))] private string? _planNotice;
     public bool ShowPlanActions => PlanNotice is null;
-    public bool CanAutoFix => RecommendedCount > 0 && CanStartPlan();
+    public bool CanAutoFix => _session is { MonitoringReviewOnly: false } && RecommendedCount > 0 && CanStartPlan();
 
     [ObservableProperty] private string? _networkSummary;
     [ObservableProperty] private string? _networkConnection;
@@ -240,8 +241,9 @@ public sealed partial class AnalysisViewModel : PageViewModel
                 ? "Это снимок до применения настроек. Результат смотрите на главной. Для нового плана повторите анализ."
                 : null);
         AutoFixText = PlanNotice is not null ? "Сохранённый отчёт"
+            : s.MonitoringReviewOnly ? "После наблюдения — только просмотр и явное подтверждение исправлений."
             : RecommendedCount == 0 ? "Нет исправлений для автоплана."
-            : $"{RecommendedCount} {Plural(RecommendedCount, "исправление", "исправления", "исправлений")} по умолчанию · выбор перед запуском";
+            : $"{RecommendedCount} {Plural(RecommendedCount, "исправление", "исправления", "исправлений")} отмечено в плане Opti · выбор перед запуском";
         OnPropertyChanged(nameof(CanAutoFix));
         AutoFixCommand.NotifyCanExecuteChanged();
         MeasureBeforeCommand.NotifyCanExecuteChanged();
@@ -260,13 +262,13 @@ public sealed partial class AnalysisViewModel : PageViewModel
         _excluded = Main.Services.Settings.ExcludedFixIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plan = Main.Services.Workflow.BuildPlan(s);
         var titles = Main.Services.Workflow.Catalog.ToDictionary(f => f.Id, f => f.Title, StringComparer.OrdinalIgnoreCase);
-        _all = s.Findings.Select(f => new AnalysisFinding(f, plan, titles)).ToList();
+        _all = s.Findings.Select(f => new AnalysisFinding(f, plan, titles, s.MonitoringReviewOnly)).ToList();
         CriticalCount = _all.Count(f => f.Finding.Severity == Severity.Critical);
         ImportantCount = _all.Count(f => f.Finding.Severity == Severity.Important);
         AdviceCount = _all.Count(f => f.Finding.Severity == Severity.Advice);
         FixableCount = _all.Count(f => f.InAutoPlan);
         ManualCount = _all.Count(f => f.HasManualSteps);
-        RecommendedCount = plan.Fixes.Count(AutoFixPolicy.IsUnattended);
+        RecommendedCount = s.MonitoringReviewOnly ? 0 : plan.Fixes.Count(AutoFixPolicy.IsUnattended);
         var p = s.Profile!;
         // Класс плана не описывает корпус: ноутбук с одной дискретной картой получает
         // настольную стратегию. А в старых снимках false не подтверждает настольный ПК.
@@ -281,16 +283,18 @@ public sealed partial class AnalysisViewModel : PageViewModel
         ProfileLines.Add($"{p.Os.ProductName} {p.Os.DisplayVersion} (сборка {p.Os.Build}.{p.Os.Ubr})" + (p.Os.ModifiedBuild is { } m ? $", {m}" : ""));
         if (p.Cpu.Name is not null) ProfileLines.Add($"Процессор: {p.Cpu.Name}, {p.Cpu.TopologyText}");
         foreach (var g in p.Gpus) ProfileLines.Add($"{(g.IsIntegrated ? "Встроенная графика" : "Видеокарта")}: {g.Name} (драйвер {g.DriverDate:dd.MM.yyyy})");
-        static string Hz(int hz) => hz > 1 ? $"{hz} Гц" : "нет данных";
         foreach (var d in p.Displays)
         {
             var resolution = d is { Width: > 0, Height: > 0 } ? $" {d.Width}×{d.Height}" : "";
-            ProfileLines.Add($"Экран: {d.FriendlyName ?? d.DeviceName}{resolution} · сейчас: {Hz(d.CurrentHz)} · макс.: {Hz(d.MaxHzAtCurrentResolution)}");
+            ProfileLines.Add($"Экран: {d.FriendlyName ?? d.DeviceName}{resolution} · частота в снимке: {DisplayRefreshEvidence.HzText(d.CurrentHz)} · макс. в списке режимов с той же глубиной: {DisplayRefreshEvidence.CompatibleMaximumText(d)}");
         }
         var memory = MemoryPressureDisplay.ForProfile(p.Memory, p.CollectedAt);
         ProfileLines.Add("Память: " + memory.Physical);
         ProfileLines.Add("Выделено (commit, не объём занятой ОЗУ): " + memory.Commit);
         ProfileLines.Add(memory.Standby);
+        foreach (var line in Opti.Analysis.Detectors.ProcessMemoryEvidence.Describe(p.Memory.ProcessMemory)) ProfileLines.Add(line);
+        if (Opti.Analysis.Detectors.ProcessMemoryEvidence.HasMeasuredChrome(p.Memory.ProcessMemory))
+            ProfileLines.Add(Opti.Analysis.Detectors.ProcessMemoryEvidence.ChromeReviewHint);
         if (p.SystemDisk is { } sd) ProfileLines.Add($"Системный диск: {sd.Model} ({sd.MediaType}), {VolumeSpace.SystemText(p)}");
         ProfileLines.Add($"Питание: {(p.Power.OnAcPower == true ? "от сети" : p.Power.OnAcPower == false ? "от батареи" : "?")}; игр найдено: {p.Games.Count}");
         LoadNetwork(s);
@@ -312,8 +316,10 @@ public sealed partial class AnalysisViewModel : PageViewModel
 
     private static IEnumerable<string> MissingInputs(SystemProfile p)
     {
-        if (p.Displays.Count == 0 || p.Displays.Any(d => d.CurrentHz <= 1 || d.MaxHzAtCurrentResolution <= 1 || d.Width <= 0 || d.Height <= 0))
-            yield return "Экран: не хватает данных для сравнения частот. Проверьте режимы дисплеев в параметрах Windows.";
+        if (p.Displays.Count == 0 || p.Displays.Any(d => !d.CompatibleRefreshMaximumHz.HasValue))
+            yield return "Экран: не подтверждён список частот для текущего разрешения и глубины. Проверьте режимы дисплеев в параметрах Windows.";
+        else if (p.Displays.Any(d => !d.HasLocalCompatibleRefreshObservation))
+            yield return "Экран: есть сведения снимка. Перед сменой частоты заново проверьте экран в Opti.";
         if (p.Gpus.Count == 0)
             yield return "Графика: нет сведений о видеокартах. Нельзя проверить выбор GPU для игр.";
         if (p.Memory.TotalMb <= 0 && p.Memory.Pressure?.PhysicalTotalBytes is not > 0)
@@ -351,8 +357,22 @@ public sealed partial class AnalysisViewModel : PageViewModel
     private async Task ReanalyzeAsync()
     {
         if (!CanReanalyze()) return;
+        // Passive monitoring deliberately permits visiting this report, but another
+        // analysis is refused while the observation runs. Do not lose the old view
+        // by navigating first and discovering the refusal afterwards.
+        if (!Main.Home.AnalyzeCommand.CanExecute(null))
+        {
+            Main.RecordUiIssue(DevUiIssueCode.ActionUnavailable);
+            Main.ShowMessage("Сначала завершите текущую проверку. Этот отчёт остаётся доступен.");
+            return;
+        }
         Main.Navigate(Main.Home);
-        if (!Main.Home.AnalyzeCommand.CanExecute(null)) return;
+        if (!Main.Home.AnalyzeCommand.CanExecute(null))
+        {
+            Main.RecordUiIssue(DevUiIssueCode.ContextChanged);
+            Main.ShowMessage("Повторный анализ не начат. Проверьте текущий шаг на главной.");
+            return;
+        }
         _repeatFrom = _network;
         try { await Main.Home.AnalyzeCommand.ExecuteAsync(null); }
         finally { _repeatFrom = null; }
@@ -379,17 +399,19 @@ public sealed partial class AnalysisViewModel : PageViewModel
     private void ExportReport()
     {
         if (!CanExportReport() || _session is not { } session) return;
-        try
+        string path;
+        try { path = FullHtmlReportFile.Save(Main.Services.ReportsDir, FullHtmlReportKind.Analysis, session.Id, BuildHtml(session, redactPersonalData: false)); }
+        catch (Exception)
         {
-            var path = Path.Combine(Main.Services.ReportsDir, $"analysis-{session.Id}.html");
-            Directory.CreateDirectory(Main.Services.ReportsDir);
-            File.WriteAllText(path, BuildHtml(session, redactPersonalData: false));
-            Main.Services.OpenPath(path);
+            Main.ShowMessage("Не удалось записать отчёт. Проверьте доступ к папке отчётов и свободное место.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
+            return;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Main.ShowMessage("Не удалось записать отчёт. Проверьте доступ к папке отчётов и свободное место.", error: true);
-        }
+        LocalReportOpenResult opened;
+        try { opened = Main.Services.RequestOpenFullReport(path, FullHtmlReportKind.Analysis, session.Id); }
+        catch (Exception) { opened = LocalReportOpenResult.Failed; }
+        if (opened != LocalReportOpenResult.Requested)
+            Main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов.", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
+        else Main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
     }
 
     private string BuildHtml(TuneSession session, bool redactPersonalData) => HtmlReport.Build(new ReportData
