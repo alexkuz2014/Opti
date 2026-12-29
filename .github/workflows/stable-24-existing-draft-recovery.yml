@@ -1,0 +1,528 @@
+# INERT SOURCE-ONLY TEMPLATE. NEVER PLACE IN .github/workflows BEFORE EXACT REVIEW/BIND.
+# Exact existing-draft recovery after qualified automatic upload. Old routes stay unchanged.
+# Sole reviewed workflow addition on main authorizes verification and publication of this existing draft only.
+name: Opti 2.4.0 existing exact draft recovery
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/stable-24-existing-draft-recovery.yml'
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: opti-v2-4-0-exact-one-shot-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    # Binding changes literal false only after independent exact review and explicit root authorization.
+    if: >-
+      true &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository_id == '1449877776' &&
+      github.run_attempt == 1 &&
+      github.actor_id == '75032967' &&
+      github.actor == 'alexkuz2014' &&
+      github.triggering_actor == 'alexkuz2014'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    env:
+      TESTED: '62f8dcfa644b9ff4553246d4d7a001e9e883c33e'
+      TESTED_TREE: 'ed0456176d2667c519f58ecbe3f007ae6591b340'
+      ORIGINAL_BASE: '7bc4f599cdab38dab5dd2df6f6bdb511ee52ee7e'
+      CANDIDATE_WORKFLOW_BLOB: 'd85fe05886d0bb3dc02fbd9f5bd8bcf7411793c1'
+      STAGE_RUN: '52494070614'
+      GENERIC_RUN: '52494070470'
+      STAGE_RUN_HEAD: '62f8dcfa644b9ff4553246d4d7a001e9e883c33e'
+      GENERIC_RUN_HEAD: '62f8dcfa644b9ff4553246d4d7a001e9e883c33e'
+      MERGE_COMMIT: 'b1b1c462b07279097e34864b344be8f3c2b0fa16'
+      PREVIOUS_PROMOTER: '9b59e98b13625271fb07800c8b4f286517ad780a'
+      PREVIOUS_PROMOTER_BLOB: '7e28d1c731233a207a822109855e5748ad5a2d3d'
+      CANDIDATE_BRANCH: 'dots/opti-2.4.0-release-candidate2-20261229'
+      STAGE_WORKFLOW_ID: '472775051'
+      GENERIC_WORKFLOW_ID: '410856637'
+      ARTIFACT_ID: '18134585175'
+      ARTIFACT_DIGEST: '1bfbaca3d66097cb77d88d08a7c30dbb90abb47f24fa1acab88dd44320fcaee0'
+      INNER_SHA: '82e667037822711ed57ed63631e1133230cdc219cd432b8b708678e77cf93923'
+      RECEIPT_SHA: '843c8e2c91c2e8c99ace77c22804ad80c5fca70e19d9d7602282a5c0f9399a65'
+      NOTICE_SHA: '250d481cc891170159cb6d4611aef0fd96c5cad788b547587f3139cd591f579b'
+      RIGHTS_SHA: '07516ab5bb1e3ab9f7d6c60cbca8dfdb96a8f2ea9a2ba6867ec205b449cf172c'
+      RIGHTS_B64: 'eyJzY2hlbWEiOiJvcHRpLnN0YWJsZS5wdWJsaWMtcmlnaHRzLXJldmlldy52MSIsIm93bmVySWQiOiI3NTAzMjk2NyIsImF1ZGllbmNlIjoicHVibGljLWdpdGh1Yi1yZWxlYXNlIiwiZGlzcG9zaXRpb24iOiJhcHByb3ZlZC1mb3ItZXhhY3QtcGFja2FnZSIsInNvdXJjZUNvbW1pdCI6IjYyZjhkY2ZhNjQ0YjlmZjQ1NTMyNDZkNGQ3YTAwMWU5ZTg4M2MzM2UiLCJzb3VyY2VUcmVlIjoiZWQwNDU2MTc2ZDI2NjdjNTE5ZjU4ZWNiZTNmMDA3YWU2NTkxYjM0MCIsInBhY2thZ2VTaGEyNTYiOiI4MmU2NjcwMzc4MjI3MTFlZDU3ZWQ2MzYzMWUxMTMzMjMwY2RjMjE5Y2Q0MzJiOGI3MDg2NzhlNzdjZjkzOTIzIiwicmVjZWlwdFNoYTI1NiI6Ijg0M2M4ZTJjOTFjMmU4Yzk5YWNlNzdjMjI4MDRhZDgwYzVmY2E3MGUxOWQ5ZDc2MDIyODJhNWMwZjkzOTlhNjUiLCJub3RpY2VNYW5pZmVzdFNoYTI1NiI6IjI1MGQ0ODFjYzg5MTE3MDE1OWNiNmQ0NjExYWVmMGZkOTZjNWNhZDc4OGI1NDc1ODdmMzEzOWNkNTkxZjU3OWIiLCJpbmRlcGVuZGVudFJldmlld1NoYTI1NiI6ImEyNDAxMmRhMmI0OTQ0NjFkYzRhOTY1ZWQzYWQ2MWZlY2I4ODg1ZmMyOTcxYTQxN2VhYzhhMTJlYWNiNjg4ZGMifQo='
+      OWNER_CONFIRMATION: 'RELEASE v2.4.0 18134585175 82e667037822711ed57ed63631e1133230cdc219cd432b8b708678e77cf93923 07516ab5bb1e3ab9f7d6c60cbca8dfdb96a8f2ea9a2ba6867ec205b449cf172c'
+      TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+      WORKFLOW_PATH: '.github/workflows/stable-24-existing-draft-recovery.yml'
+      RETRY_WORKFLOW: '04901c74302c61a20b9feb4720f9333666526b86'
+      RETRY_WORKFLOW_PATH: '.github/workflows/stable-24-authenticated-manifest-promotion.yml'
+      RETRY_WORKFLOW_BLOB: 'd7eb5fd6e4ae57c5d6b4353862528e7e28dd5bea'
+      RETRY_MANIFEST: 'f3c5d9b5da39adbc8d534ae5cd479ef1a44fe6e1'
+      RETRY_RUN: '52509143564'
+      RETRY_JOB: '162450155765'
+      RELEASE_ID: '502275590'
+      MANUAL_WORKFLOW_PATH: '.github/workflows/stable-24-release-promotion.yml'
+      CORRECTED_PROMOTER: 'a00abfac9482a2c02905e3cbe31787fbc16ab84c'
+      CORRECTED_PROMOTER_BLOB: 'a708e7616d16f88b30bed3359cf5ed4f3140cde9'
+      MANIFEST_PATH: '.github/release-manifests/v2.4.0-auth-read-retry.json'
+      MANIFEST_BLOB: '5aaf23f59d1bb9fa6f6204ba29ff511fd455614f'
+      OLD_AUTO_WORKFLOW: 'de79b5f269bc8c43137a5096a37c407a3314b6e0'
+      OLD_AUTO_WORKFLOW_BLOB: '3ac7d78cb0a89d455b16b4a03fc18c2d66da5d5e'
+      OLD_AUTO_PATH: '.github/workflows/stable-24-manifest-promotion.yml'
+      OLD_AUTO_MANIFEST: '809db4848adf5408f55f9fb15c812f4f4749f624'
+      OLD_AUTO_MANIFEST_BLOB: 'e06b6911f04b8c8789d486a83e775346f48eefa8'
+      OLD_AUTO_MANIFEST_PATH: '.github/release-manifests/v2.4.0.json'
+      OLD_AUTO_RUN: '52507255578'
+      OLD_AUTO_JOB: '162443802316'
+      WITNESS_RUN: '52508307102'
+      WITNESS_JOB: '162447316478'
+      WITNESS_HEAD: '01a27364243acbff4dc1f6d7143e2de05a97cdab'
+      WITNESS_TREE: 'd6c543ec9770a6ae1cd7cfad04852e7142139bfa'
+      WITNESS_BLOB: '76935fc36c4722718378ffc0387f4610485630fe'
+      WITNESS_PATH: '.github/workflows/stable-24-auth-log-read-witness.yml'
+      WITNESS_BRANCH: 'dots/opti-2.4.0-auth-log-witness-20261229'
+      PRIOR_DISPATCH: '52504907522'
+      PRIOR_JOB: '162435928051'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact owner review, immutable candidate, and draft-first stable release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or
+              $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+              $env:GITHUB_ACTOR_ID -cne '75032967' -or $env:GITHUB_ACTOR -cne 'alexkuz2014' -or
+              $env:TRIGGERING_ACTOR -cne 'alexkuz2014' -or -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP) {
+              throw 'Wrong isolated owner/main/first-attempt promotion context.'
+          }
+          foreach($v in @($env:TESTED,$env:TESTED_TREE,$env:ORIGINAL_BASE,$env:CANDIDATE_WORKFLOW_BLOB,$env:STAGE_RUN_HEAD,$env:GENERIC_RUN_HEAD,$env:MERGE_COMMIT,$env:PREVIOUS_PROMOTER,$env:PREVIOUS_PROMOTER_BLOB,$env:CORRECTED_PROMOTER,$env:CORRECTED_PROMOTER_BLOB,$env:MANIFEST_BLOB,$env:OLD_AUTO_WORKFLOW,$env:OLD_AUTO_WORKFLOW_BLOB,$env:OLD_AUTO_MANIFEST,$env:OLD_AUTO_MANIFEST_BLOB,$env:WITNESS_HEAD,$env:WITNESS_TREE,$env:WITNESS_BLOB,$env:RETRY_WORKFLOW,$env:RETRY_WORKFLOW_BLOB,$env:RETRY_MANIFEST,$env:GITHUB_SHA)) {
+              if ($v -cnotmatch '\A[0-9a-f]{40}\z' -or $v -cmatch '\A0{40}\z') { throw 'Unbound or invalid exact identity.' }
+          }
+          foreach($v in @($env:ARTIFACT_DIGEST,$env:INNER_SHA,$env:RECEIPT_SHA,$env:NOTICE_SHA,$env:RIGHTS_SHA)) {
+              if ($v -cnotmatch '\A[0-9a-f]{64}\z' -or $v -cmatch '\A0{64}\z') { throw 'Unbound or invalid exact digest.' }
+          }
+          foreach($v in @($env:STAGE_RUN,$env:GENERIC_RUN,$env:ARTIFACT_ID,$env:STAGE_WORKFLOW_ID,$env:GENERIC_WORKFLOW_ID,$env:PRIOR_DISPATCH,$env:PRIOR_JOB,$env:OLD_AUTO_RUN,$env:OLD_AUTO_JOB,$env:WITNESS_RUN,$env:WITNESS_JOB,$env:RETRY_RUN,$env:RETRY_JOB,$env:RELEASE_ID)) {
+              if ($v -cnotmatch '\A[1-9][0-9]{0,18}\z') { throw 'Unbound or invalid exact run/artifact ID.' }
+          }
+          $expectedConfirmation="RELEASE v2.4.0 $($env:ARTIFACT_ID) $($env:INNER_SHA) $($env:RIGHTS_SHA)"
+          if ($env:OWNER_CONFIRMATION -cne $expectedConfirmation) { throw 'Confirmation must bind this exact artifact, ZIP and rights record.' }
+          $api="https://api.github.com/repos/alexkuz2014/Opti"
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          function ReadApi([string]$Uri) { Invoke-RestMethod -Uri $Uri -Headers $headers -Method Get -ErrorAction Stop }
+          function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+          function GitValue([string[]]$Arguments) {
+              $v=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Exact Git identity check failed.' }
+              return ($v | Out-String).Trim()
+          }
+          function RequireCurrentMain {
+              $ref=ReadApi "$api/git/ref/heads/main"
+              if ($ref.object.sha -cne $env:GITHUB_SHA) { throw 'Main moved; independent review required.' }
+          }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ([string]$event.repository.id -cne '1449877776' -or
+              [string]$event.sender.id -cne '75032967' -or $event.sender.type -cne 'User' -or
+              $event.sender.login -cne 'alexkuz2014' -or $event.ref -cne 'refs/heads/main' -or
+              $event.before -cne $env:RETRY_MANIFEST -or $event.after -cne $env:GITHUB_SHA -or
+              $event.head_commit.id -cne $env:GITHUB_SHA -or
+              $event.created -isnot [bool] -or $event.created -or $event.deleted -isnot [bool] -or $event.deleted -or
+              $event.forced -isnot [bool] -or $event.forced) { throw 'Unexpected exact authorized manifest push event.' }
+          $install=$event.before
+          # Original actual owner dispatch had the exact token in a job-level gate and reached its
+          # pre-mutation linkage failure. No owner impersonation or retry of that failed run.
+          $prior=ReadApi "$api/actions/runs/$($env:PRIOR_DISPATCH)"
+          if ([string]$prior.id -cne $env:PRIOR_DISPATCH -or $prior.event -cne 'workflow_dispatch' -or
+              [string]$prior.repository.id -cne '1449877776' -or [string]$prior.head_repository.id -cne '1449877776' -or
+              [string]$prior.workflow_id -cne '472790194' -or [string]$prior.run_attempt -cne '1' -or
+              $prior.status -cne 'completed' -or $prior.conclusion -cne 'failure' -or
+              $prior.head_branch -cne 'main' -or $prior.head_sha -cne $env:PREVIOUS_PROMOTER -or
+              $prior.path -cnotmatch ('\A'+[regex]::Escape($env:MANUAL_WORKFLOW_PATH)+'(?:@.*)?\z') -or
+              [string]$prior.actor.id -cne '75032967' -or $prior.actor.login -cne 'alexkuz2014' -or
+              [string]$prior.triggering_actor.id -cne '75032967' -or $prior.triggering_actor.login -cne 'alexkuz2014') {
+              throw 'Original exact authenticated owner approval run differs.'
+          }
+          $priorJobs=ReadApi "$api/actions/runs/$($env:PRIOR_DISPATCH)/attempts/1/jobs?per_page=100"
+          if ([int]$priorJobs.total_count -ne 1 -or @($priorJobs.jobs).Count -ne 1) { throw 'Original approval job count differs.' }
+          $priorJob=$priorJobs.jobs[0]
+          $priorSteps=@($priorJob.steps | Where-Object { $_.name -ceq 'Exact owner review, immutable candidate, and draft-first stable release' })
+          if ([string]$priorJob.id -cne $env:PRIOR_JOB -or $priorJob.name -cne 'promote' -or
+              $priorJob.status -cne 'completed' -or $priorJob.conclusion -cne 'failure' -or
+              $priorSteps.Count -ne 1 -or $priorSteps[0].status -cne 'completed' -or $priorSteps[0].conclusion -cne 'failure') {
+              throw 'Original approval job did not execute the exact owner-gated promotion step.'
+          }
+          # Verify the original automatic push failed and the exact separate read-only qualification passed.
+          $oldAuto=ReadApi "$api/actions/runs/$($env:OLD_AUTO_RUN)"
+          $oldJobs=ReadApi "$api/actions/runs/$($env:OLD_AUTO_RUN)/attempts/1/jobs?per_page=100"
+          if ([string]$oldAuto.id -cne $env:OLD_AUTO_RUN -or $oldAuto.event -cne 'push' -or
+              [string]$oldAuto.repository.id -cne '1449877776' -or [string]$oldAuto.head_repository.id -cne '1449877776' -or
+              [string]$oldAuto.workflow_id -cne '472853386' -or [string]$oldAuto.run_attempt -cne '1' -or
+              $oldAuto.status -cne 'completed' -or $oldAuto.conclusion -cne 'failure' -or $oldAuto.head_branch -cne 'main' -or
+              $oldAuto.head_sha -cne $env:OLD_AUTO_MANIFEST -or
+              $oldAuto.path -cnotmatch ('\A'+[regex]::Escape($env:OLD_AUTO_PATH)+'(?:@.*)?\z') -or
+              [string]$oldAuto.actor.id -cne '75032967' -or $oldAuto.actor.login -cne 'alexkuz2014' -or
+              [string]$oldAuto.triggering_actor.id -cne '75032967' -or $oldAuto.triggering_actor.login -cne 'alexkuz2014' -or
+              [int]$oldJobs.total_count -ne 1 -or @($oldJobs.jobs).Count -ne 1) { throw 'Prior automatic failed run differs.' }
+          $oldJob=$oldJobs.jobs[0]
+          $oldSteps=@($oldJob.steps | Where-Object { $_.name -ceq 'Exact owner review, immutable candidate, and draft-first stable release' })
+          if ([string]$oldJob.id -cne $env:OLD_AUTO_JOB -or $oldJob.name -cne 'promote' -or
+              $oldJob.status -cne 'completed' -or $oldJob.conclusion -cne 'failure' -or
+              $oldSteps.Count -ne 1 -or $oldSteps[0].status -cne 'completed' -or $oldSteps[0].conclusion -cne 'failure') {
+              throw 'Prior automatic failed step differs.'
+          }
+          $witness=ReadApi "$api/actions/runs/$($env:WITNESS_RUN)"
+          $witnessJobs=ReadApi "$api/actions/runs/$($env:WITNESS_RUN)/attempts/1/jobs?per_page=100"
+          $witnessCommit=ReadApi "$api/commits/$($env:WITNESS_HEAD)"
+          if ([string]$witness.id -cne $env:WITNESS_RUN -or $witness.event -cne 'push' -or
+              [string]$witness.repository.id -cne '1449877776' -or [string]$witness.head_repository.id -cne '1449877776' -or
+              [string]$witness.workflow_id -cne '472861049' -or [string]$witness.run_attempt -cne '1' -or
+              $witness.status -cne 'completed' -or $witness.conclusion -cne 'success' -or $witness.head_branch -cne $env:WITNESS_BRANCH -or
+              $witness.head_sha -cne $env:WITNESS_HEAD -or
+              $witness.path -cnotmatch ('\A'+[regex]::Escape($env:WITNESS_PATH)+'(?:@.*)?\z') -or
+              [string]$witness.actor.id -cne '75032967' -or $witness.actor.login -cne 'alexkuz2014' -or
+              [string]$witness.triggering_actor.id -cne '75032967' -or $witness.triggering_actor.login -cne 'alexkuz2014' -or
+              [DateTimeOffset]$witness.created_at -lt [DateTimeOffset]$oldAuto.updated_at -or
+              $witnessCommit.sha -cne $env:WITNESS_HEAD -or $witnessCommit.commit.tree.sha -cne $env:WITNESS_TREE -or
+              @($witnessCommit.parents).Count -ne 1 -or $witnessCommit.parents[0].sha -cne $env:OLD_AUTO_MANIFEST -or
+              @($witnessCommit.files).Count -ne 1 -or $witnessCommit.files[0].filename -cne $env:WITNESS_PATH -or
+              $witnessCommit.files[0].status -cne 'added' -or $witnessCommit.files[0].sha -cne $env:WITNESS_BLOB -or
+              [int]$witnessJobs.total_count -ne 1 -or @($witnessJobs.jobs).Count -ne 1) { throw 'Exact authenticated read-only witness differs.' }
+          $witnessJob=$witnessJobs.jobs[0]
+          $witnessSteps=@($witnessJob.steps | Where-Object { $_.name -ceq 'Read exact prior authenticated owner approval log' })
+          if ([string]$witnessJob.id -cne $env:WITNESS_JOB -or $witnessJob.name -cne 'qualify' -or
+              $witnessJob.status -cne 'completed' -or $witnessJob.conclusion -cne 'success' -or
+              $witnessSteps.Count -ne 1 -or $witnessSteps[0].status -cne 'completed' -or $witnessSteps[0].conclusion -cne 'success') {
+              throw 'Exact read-only witness step did not pass.'
+          }
+          # Existing partial publication from the exact qualified attempt must be the one recovering.
+          $retry=ReadApi "$api/actions/runs/$($env:RETRY_RUN)"
+          $retryJobs=ReadApi "$api/actions/runs/$($env:RETRY_RUN)/attempts/1/jobs?per_page=100"
+          if ([string]$retry.id -cne $env:RETRY_RUN -or $retry.event -cne 'push' -or
+              [string]$retry.repository.id -cne '1449877776' -or [string]$retry.head_repository.id -cne '1449877776' -or
+              [string]$retry.workflow_id -cne '472864210' -or [string]$retry.run_attempt -cne '1' -or
+              $retry.status -cne 'completed' -or $retry.conclusion -cne 'failure' -or $retry.head_branch -cne 'main' -or
+              $retry.head_sha -cne $env:RETRY_MANIFEST -or
+              $retry.path -cnotmatch ('\A'+[regex]::Escape($env:RETRY_WORKFLOW_PATH)+'(?:@.*)?\z') -or
+              [string]$retry.actor.id -cne '75032967' -or $retry.actor.login -cne 'alexkuz2014' -or
+              [string]$retry.triggering_actor.id -cne '75032967' -or $retry.triggering_actor.login -cne 'alexkuz2014' -or
+              [DateTimeOffset]$retry.created_at -lt [DateTimeOffset]$witness.updated_at -or
+              [int]$retryJobs.total_count -ne 1 -or @($retryJobs.jobs).Count -ne 1) { throw 'Exact qualified partial publication run differs.' }
+          $retryJob=$retryJobs.jobs[0]
+          $retrySteps=@($retryJob.steps | Where-Object { $_.name -ceq 'Exact owner review, immutable candidate, and draft-first stable release' })
+          if ([string]$retryJob.id -cne $env:RETRY_JOB -or $retryJob.name -cne 'promote' -or
+              $retryJob.status -cne 'completed' -or $retryJob.conclusion -cne 'failure' -or
+              $retrySteps.Count -ne 1 -or $retrySteps[0].status -cne 'completed' -or $retrySteps[0].conclusion -cne 'failure') {
+              throw 'Exact qualified partial publication step differs.'
+          }
+          # Same Actions:read authenticated GET proven by the exact read-only witness.
+          # PowerShell strips Authorization by default on redirects; no credential forwarding,
+          # insecure redirect, response/log output, or fallback on any failure.
+          try {
+              $logResponse=Invoke-WebRequest -Uri "$api/actions/jobs/$($env:PRIOR_JOB)/logs" -Headers $headers -MaximumRedirection 5 -ErrorAction Stop
+          } catch {
+              $status='unknown'
+              if ($_.Exception.Response) { $status=[string][int]$_.Exception.Response.StatusCode }
+              "OPTI_AUTH_LOG_READ_V1=status:$status;markers:0" | Write-Output
+              throw 'Authenticated historical log read failed; stop, no fallback.'
+          }
+          if ($logResponse.StatusCode -ne 200 -or $logResponse.RawContentLength -le 0 -or $logResponse.RawContentLength -gt 2MB) { throw 'Prior approval log response invalid or excessive.' }
+          $logText=if ($logResponse.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($logResponse.Content) } else { [string]$logResponse.Content }
+          $logText=$logText -replace ([string][char]27+'\[[0-9;]*m'),''
+          if ($logText -cnotmatch '(?m)^2026-12-29T10:52:12\.6926362Z\s+96 \|.*Run does not bind exact #34 tested head/base\.' -or
+              $logText -cnotmatch '(?m)^2026-12-29T10:52:12\.6927527Z\s+\| Run does not bind exact #34 tested head/base\.' -or
+              $logText -cnotmatch '(?m)^2026-12-29T10:52:12\.7489756Z ##\[error\]Process completed with exit code 1\.') {
+              throw 'Original exact pre-mutation error evidence differs.'
+          }
+          $logText=$null; $logResponse=$null
+          try {
+              $partialLog=Invoke-WebRequest -Uri "$api/actions/jobs/$($env:RETRY_JOB)/logs" -Headers $headers -MaximumRedirection 5 -ErrorAction Stop
+          } catch { throw 'Exact partial-publication historical log read failed; stop.' }
+          if ($partialLog.StatusCode -ne 200 -or $partialLog.RawContentLength -le 0 -or $partialLog.RawContentLength -gt 2MB) {
+              throw 'Exact partial-publication log response invalid or excessive.'
+          }
+          $partialText=if ($partialLog.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($partialLog.Content) } else { [string]$partialLog.Content }
+          $partialText=$partialText -replace ([string][char]27+'\[[0-9;]*m'),''
+          if ($partialText -cnotmatch '(?m)^2026-12-29T11:18:12\.8934381Z\s+390 \|\s+throw ''Exact asset names/count differ\.''' -or
+              $partialText -cnotmatch '(?m)^2026-12-29T11:18:12\.8935820Z\s+\| Exact asset names/count differ\.' -or
+              $partialText -cnotmatch '(?m)^2026-12-29T11:18:12\.9153980Z ##\[error\]Process completed with exit code 1\.') {
+              throw 'Exact draft-readback failure evidence differs.'
+          }
+          $partialText=$null; $partialLog=$null
+          # The manifest is a new committed authorization bound to these exact bytes, not a workflow_dispatch token replay.
+          $manifest=Get-Content -LiteralPath $env:MANIFEST_PATH -Raw | ConvertFrom-Json
+          if ($manifest.schema -cne 'opti.stable.release-manifest.v1' -or $manifest.authorization -cne 'exact-owner-approved-package-authenticated-read-qualified' -or
+              $manifest.repositoryId -cne '1449877776' -or $manifest.ownerId -cne '75032967' -or $manifest.version -cne '2.4.0' -or
+              $manifest.sourceCommit -cne $env:TESTED -or $manifest.sourceTree -cne $env:TESTED_TREE -or
+              $manifest.stageRun -cne $env:STAGE_RUN -or $manifest.genericRun -cne $env:GENERIC_RUN -or
+              $manifest.artifactId -cne $env:ARTIFACT_ID -or $manifest.artifactSha256 -cne $env:ARTIFACT_DIGEST -or
+              $manifest.packageSha256 -cne $env:INNER_SHA -or $manifest.receiptSha256 -cne $env:RECEIPT_SHA -or
+              $manifest.noticeManifestSha256 -cne $env:NOTICE_SHA -or $manifest.rightsSha256 -cne $env:RIGHTS_SHA -or
+              $manifest.priorOwnerDispatchId -cne $env:PRIOR_DISPATCH -or $manifest.priorOwnerDispatchJob -cne $env:PRIOR_JOB -or
+              $manifest.priorOwnerDispatchHead -cne $env:PREVIOUS_PROMOTER -or $manifest.manualPromoterCorrection -cne $env:CORRECTED_PROMOTER -or
+              $manifest.priorAutomaticRun -cne $env:OLD_AUTO_RUN -or $manifest.priorAutomaticJob -cne $env:OLD_AUTO_JOB -or
+              $manifest.priorAutomaticHead -cne $env:OLD_AUTO_MANIFEST -or $manifest.priorAutomaticWorkflow -cne $env:OLD_AUTO_WORKFLOW -or
+              $manifest.authReadWitnessRun -cne $env:WITNESS_RUN -or $manifest.authReadWitnessJob -cne $env:WITNESS_JOB -or
+              $manifest.authReadWitnessHead -cne $env:WITNESS_HEAD -or $manifest.authReadWitnessTree -cne $env:WITNESS_TREE -or
+              $manifest.authReadWitnessBlob -cne $env:WITNESS_BLOB) {
+              throw 'Exact release manifest fields differ.'
+          }
+          function VerifyDispatch {
+              $dispatch=ReadApi "$api/actions/runs/$($env:GITHUB_RUN_ID)"
+              if ([string]$dispatch.id -cne $env:GITHUB_RUN_ID -or $dispatch.event -cne 'push' -or
+                  [string]$dispatch.repository.id -cne '1449877776' -or [string]$dispatch.head_repository.id -cne '1449877776' -or [string]$dispatch.run_attempt -cne '1' -or
+                  $dispatch.head_branch -cne 'main' -or $dispatch.head_sha -cne $env:GITHUB_SHA -or
+                  $dispatch.path -cnotmatch ('\A'+[regex]::Escape($env:WORKFLOW_PATH)+'(?:@.*)?\z') -or
+                  [string]$dispatch.actor.id -cne '75032967' -or $dispatch.actor.login -cne 'alexkuz2014' -or
+                  [string]$dispatch.triggering_actor.id -cne '75032967' -or $dispatch.triggering_actor.login -cne 'alexkuz2014') {
+                  throw 'Actual immutable owner dispatch identity differs.'
+              }
+              return $dispatch
+          }
+          $dispatch=VerifyDispatch
+          $repo=ReadApi $api
+          if ([string]$repo.id -cne '1449877776' -or [string]$repo.owner.id -cne '75032967' -or $repo.owner.login -cne 'alexkuz2014' -or
+              $repo.private -isnot [bool] -or $repo.private -or $repo.visibility -cne 'public' -or $repo.default_branch -cne 'main') {
+              throw 'Rights scope requires the same public repository and owner.'
+          }
+          $pr=ReadApi "$api/pulls/34"
+          if ([string]$pr.id -cne '6117353708' -or [string]$pr.number -cne '34' -or $pr.merged -isnot [bool] -or -not $pr.merged -or $pr.state -cne 'closed' -or
+              $pr.head.sha -cne $env:TESTED -or $pr.head.ref -cne $env:CANDIDATE_BRANCH -or $pr.base.sha -cne $env:ORIGINAL_BASE -or [string]$pr.head.repo.id -cne '1449877776' -or
+              [string]$pr.base.repo.id -cne '1449877776' -or $pr.base.ref -cne 'main' -or
+              $pr.merge_commit_sha -cne $env:MERGE_COMMIT -or
+              [DateTimeOffset]$pr.merged_at -gt [DateTimeOffset]$prior.created_at -or
+              [DateTimeOffset]$prior.updated_at -gt [DateTimeOffset]$oldAuto.created_at -or
+              [DateTimeOffset]$retry.updated_at -gt [DateTimeOffset]$dispatch.created_at) {
+              throw 'Exact #34 merged event/owner dispatch chronology differs.'
+          }
+          $associated=@(ReadApi "$api/commits/$($env:TESTED)/pulls?per_page=100")
+          if ($associated.Count -ne 1 -or [string]$associated[0].id -cne '6117353708' -or
+              [string]$associated[0].number -cne '34' -or $associated[0].head.sha -cne $env:TESTED -or
+              $associated[0].base.sha -cne $env:ORIGINAL_BASE -or $associated[0].head.ref -cne $env:CANDIDATE_BRANCH -or
+              [string]$associated[0].head.repo.id -cne '1449877776' -or [string]$associated[0].base.repo.id -cne '1449877776' -or
+              $associated[0].base.ref -cne 'main' -or $associated[0].merge_commit_sha -cne $env:MERGE_COMMIT) {
+              throw 'Independent commit association does not bind exactly #34.'
+          }
+          if ((GitValue @('rev-parse','HEAD')) -cne $env:GITHUB_SHA -or
+              $install -cne $env:RETRY_MANIFEST -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:RETRY_MANIFEST -or
+              (GitValue @('show','-s','--format=%P',$env:RETRY_MANIFEST)) -cne $env:RETRY_WORKFLOW -or
+              (GitValue @('show','-s','--format=%P',$env:RETRY_WORKFLOW)) -cne $env:OLD_AUTO_MANIFEST -or
+              (GitValue @('rev-parse',"$($env:RETRY_WORKFLOW):$($env:RETRY_WORKFLOW_PATH)")) -cne $env:RETRY_WORKFLOW_BLOB -or
+              (GitValue @('rev-parse',"$($env:GITHUB_SHA):$($env:RETRY_WORKFLOW_PATH)")) -cne $env:RETRY_WORKFLOW_BLOB -or
+              (GitValue @('rev-parse',"$($env:RETRY_MANIFEST):$($env:MANIFEST_PATH)")) -cne $env:MANIFEST_BLOB -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:OLD_AUTO_MANIFEST,$env:RETRY_WORKFLOW)) -cne "A`t$($env:RETRY_WORKFLOW_PATH)" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:RETRY_WORKFLOW,$env:RETRY_MANIFEST)) -cne "A`t$($env:MANIFEST_PATH)" -or
+              (GitValue @('show','-s','--format=%P',$env:OLD_AUTO_MANIFEST)) -cne $env:OLD_AUTO_WORKFLOW -or
+              (GitValue @('show','-s','--format=%P',$env:OLD_AUTO_WORKFLOW)) -cne $env:CORRECTED_PROMOTER -or
+              (GitValue @('rev-parse',"$($env:OLD_AUTO_WORKFLOW):$($env:OLD_AUTO_PATH)")) -cne $env:OLD_AUTO_WORKFLOW_BLOB -or
+              (GitValue @('rev-parse',"$($env:GITHUB_SHA):$($env:OLD_AUTO_PATH)")) -cne $env:OLD_AUTO_WORKFLOW_BLOB -or
+              (GitValue @('rev-parse',"$($env:OLD_AUTO_MANIFEST):$($env:OLD_AUTO_MANIFEST_PATH)")) -cne $env:OLD_AUTO_MANIFEST_BLOB -or
+              (GitValue @('rev-parse',"$($env:GITHUB_SHA):$($env:OLD_AUTO_MANIFEST_PATH)")) -cne $env:OLD_AUTO_MANIFEST_BLOB -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:CORRECTED_PROMOTER,$env:OLD_AUTO_WORKFLOW)) -cne "A`t$($env:OLD_AUTO_PATH)" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:OLD_AUTO_WORKFLOW,$env:OLD_AUTO_MANIFEST)) -cne "A`t$($env:OLD_AUTO_MANIFEST_PATH)" -or
+              (GitValue @('show','-s','--format=%P',$env:CORRECTED_PROMOTER)) -cne $env:PREVIOUS_PROMOTER -or
+              (GitValue @('show','-s','--format=%P',$env:PREVIOUS_PROMOTER)) -cne $env:MERGE_COMMIT -or
+              (GitValue @('rev-parse',"$($env:CORRECTED_PROMOTER):$($env:MANUAL_WORKFLOW_PATH)")) -cne $env:CORRECTED_PROMOTER_BLOB -or
+              (GitValue @('rev-parse',"$($env:GITHUB_SHA):$($env:MANUAL_WORKFLOW_PATH)")) -cne $env:CORRECTED_PROMOTER_BLOB -or
+              (GitValue @('rev-parse',"$($env:GITHUB_SHA):$($env:MANIFEST_PATH)")) -cne $env:MANIFEST_BLOB -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:RETRY_MANIFEST,$env:GITHUB_SHA)) -cne "A`t$($env:WORKFLOW_PATH)" -or
+              (GitValue @('show','-s','--format=%P',$env:MERGE_COMMIT)) -cne "$($env:ORIGINAL_BASE) $($env:TESTED)" -or
+              (GitValue @('rev-parse',"$($env:PREVIOUS_PROMOTER):$($env:MANUAL_WORKFLOW_PATH)")) -cne $env:PREVIOUS_PROMOTER_BLOB -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:MERGE_COMMIT,$env:PREVIOUS_PROMOTER)) -cne "A`t$($env:MANUAL_WORKFLOW_PATH)" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:PREVIOUS_PROMOTER,$env:CORRECTED_PROMOTER)) -cne "M`t$($env:MANUAL_WORKFLOW_PATH)" -or
+              (GitValue @('rev-parse',"$($env:TESTED)^{tree}")) -cne $env:TESTED_TREE -or
+              (GitValue @('rev-parse',"$($env:MERGE_COMMIT)^{tree}")) -cne $env:TESTED_TREE -or
+              (GitValue @('rev-parse',"$($env:TESTED):.github/workflows/stable-24-candidate2-verification.yml")) -cne $env:CANDIDATE_WORKFLOW_BLOB -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:MERGE_COMMIT,$env:CORRECTED_PROMOTER)) -cne "A`t$($env:MANUAL_WORKFLOW_PATH)" -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Exact tested tree/sole promoter addition differs.' }
+          git merge-base --is-ancestor $env:TESTED $env:MERGE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Tested commit is not reachable on merged main.' }
+          git merge-base --is-ancestor $env:ORIGINAL_BASE $env:TESTED
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed original base is not an ancestor.' }
+          RequireCurrentMain
+          $tag='v2.4.0'
+          function VerifyRun([string]$Id,[string]$ObservedHead,[string]$Path,[string]$WorkflowId) {
+              $r=ReadApi "$api/actions/runs/$Id"
+              if ([string]$r.id -cne $Id -or [string]$r.repository.id -cne '1449877776' -or
+                  [string]$r.head_repository.id -cne '1449877776' -or [string]$r.workflow_id -cne $WorkflowId -or
+                  $r.head_branch -cne $env:CANDIDATE_BRANCH -or
+                  [DateTimeOffset]$r.created_at -lt [DateTimeOffset]$pr.created_at -or
+                  [DateTimeOffset]$r.updated_at -gt [DateTimeOffset]$pr.merged_at -or
+                  $r.event -cne 'pull_request' -or $r.status -cne 'completed' -or $r.conclusion -cne 'success' -or
+                  [string]$r.run_attempt -cne '1' -or $r.head_sha -cne $ObservedHead -or
+                  $r.path -cnotmatch ('\A'+[regex]::Escape($Path)+'(?:@.*)?\z')) {
+                  throw 'Actual immutable candidate CI run differs or was not green.'
+              }
+              # GitHub returned [] for both exact historical runs after #34 merge. A missing/null,
+              # non-array or any inconsistent nonempty association remains a hard failure.
+              if ($r.pull_requests -isnot [array]) { throw 'Run association must be an actual array.' }
+              if ($r.pull_requests.Count -ne 0) {
+                  $matches=@($r.pull_requests | Where-Object { [string]$_.number -ceq '34' -and $_.head.sha -ceq $env:TESTED -and $_.base.sha -ceq $env:ORIGINAL_BASE })
+                  if ($r.pull_requests.Count -ne 1 -or $matches.Count -ne 1) { throw 'Run does not bind exact #34 tested head/base.' }
+              }
+          }
+          VerifyRun $env:STAGE_RUN $env:STAGE_RUN_HEAD '.github/workflows/stable-24-candidate2-verification.yml' $env:STAGE_WORKFLOW_ID
+          VerifyRun $env:GENERIC_RUN $env:GENERIC_RUN_HEAD '.github/workflows/ci.yml' $env:GENERIC_WORKFLOW_ID
+          $jobs=ReadApi "$api/actions/runs/$($env:STAGE_RUN)/attempts/1/jobs?per_page=100"
+          $wanted=@('product-tests','passive-brain','hardware-readonly','stable-candidate-retention')
+          if ([int]$jobs.total_count -ne 4 -or @($jobs.jobs).Count -ne 4 -or
+              @(Compare-Object @($jobs.jobs|ForEach-Object {$_.name}) $wanted -CaseSensitive).Count -ne 0 -or
+              @($jobs.jobs | Where-Object { $_.status -cne 'completed' -or $_.conclusion -cne 'success' }).Count -ne 0) {
+              throw 'All four exact candidate jobs must actually pass.'
+          }
+          $artifact=ReadApi "$api/actions/artifacts/$($env:ARTIFACT_ID)"
+          if ([string]$artifact.id -cne $env:ARTIFACT_ID -or $artifact.expired -isnot [bool] -or $artifact.expired -or
+              $artifact.name -cne "opti-24-stable-candidate-$($env:TESTED)" -or
+              [string]$artifact.workflow_run.id -cne $env:STAGE_RUN -or
+              $artifact.workflow_run.head_sha -cne $env:STAGE_RUN_HEAD -or
+              $artifact.digest -cne "sha256:$($env:ARTIFACT_DIGEST)" -or
+              [int64]$artifact.size_in_bytes -le 0 -or [int64]$artifact.size_in_bytes -gt 100MB) {
+              throw 'Exact immutable artifact identity differs or expired.'
+          }
+          $work=Join-Path $env:RUNNER_TEMP 'opti-v240-existing-draft-recovery'
+          if (Test-Path -LiteralPath $work) { throw 'Require fresh recovery directory.' }
+          [IO.Directory]::CreateDirectory($work)|Out-Null
+          # Rights record is separately reviewed and exact-bound; the workflow cannot determine legal rights.
+          if ($env:RIGHTS_B64.Length -gt 8192) { throw 'Rights record too large.' }
+          $rightsPath=Join-Path $work 'rights.json'
+          [IO.File]::WriteAllBytes($rightsPath,[Convert]::FromBase64String($env:RIGHTS_B64))
+          if ((Hash $rightsPath) -cne $env:RIGHTS_SHA) { throw 'Bound rights record differs.' }
+          $rights=Get-Content -LiteralPath $rightsPath -Raw | ConvertFrom-Json
+          if ($rights.schema -cne 'opti.stable.public-rights-review.v1' -or $rights.ownerId -cne '75032967' -or
+              $rights.audience -cne 'public-github-release' -or $rights.disposition -cne 'approved-for-exact-package' -or
+              $rights.sourceCommit -cne $env:TESTED -or $rights.sourceTree -cne $env:TESTED_TREE -or
+              $rights.packageSha256 -cne $env:INNER_SHA -or $rights.receiptSha256 -cne $env:RECEIPT_SHA -or
+              $rights.noticeManifestSha256 -cne $env:NOTICE_SHA -or $rights.independentReviewSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+              throw 'Separate reviewed rights/audience binding missing.'
+          }
+          $expected=[ordered]@{
+              'Opti-2.4.0-candidate-win-x64-fdd.zip'=@{id='964640144';size=8875772;sha=$env:INNER_SHA}
+              'RELEASE-RECEIPT.json'=@{id='964640322';size=844;sha='9a0d8b2d1c44c99f0e5b66a1ec79d8e523a38803003781cf7a30fa01c4b1fa9d'}
+              'SHA256SUMS.txt'=@{id='964640407';size=190;sha='a3f7bce8efcbf39631c1726b2fdc9ce1abe3f0a736c6e10b026ba0a7e144ad4c'}
+          }
+          $notes="Opti 2.4.0 — Windows x64, unsigned. Requires official .NET Desktop Runtime 10 x64: https://dotnet.microsoft.com/en-us/download/dotnet/10.0. Extract complete ZIP. Diagnostics, explicit supported fixes, local DEV report, notices and checksums; native frame capture and public auto-update disabled. No guaranteed FPS improvement."
+          function VerifyAssetList([object]$List,[bool]$Draft) {
+              if ($List -isnot [array] -or $List.Count -ne 3) { throw 'Exact asset metadata array required.' }
+              $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach($asset in $List) {
+                  $name=[string]$asset.name
+                  if (@($expected.Keys) -cnotcontains $name -or -not $seen.Add($name)) { throw 'Unexpected or duplicate exact asset name.' }
+                  $pin=$expected[$name]
+                  if ([string]$asset.id -cne $pin.id -or $asset.state -cne 'uploaded' -or
+                      [int64]$asset.size -ne $pin.size -or $asset.digest -cne "sha256:$($pin.sha)" -or
+                      [string]$asset.uploader.id -cne '41898282' -or $asset.uploader.login -cne 'github-actions[bot]' -or
+                      [DateTimeOffset]$asset.created_at -lt [DateTimeOffset]$retry.created_at -or
+                      [DateTimeOffset]$asset.created_at -gt [DateTimeOffset]$retry.updated_at -or
+                      [DateTimeOffset]$asset.updated_at -lt [DateTimeOffset]$asset.created_at -or
+                      ($Draft -and [DateTimeOffset]$asset.updated_at -gt [DateTimeOffset]$retry.updated_at)) {
+                      throw 'Existing asset identity, bytes metadata, uploader or chronology differs.'
+                  }
+                  $expectedUrl=if($Draft) { "https://github.com/alexkuz2014/Opti/releases/download/untagged-b6f5d877899e6a1eaec4/$name" } else { "https://github.com/alexkuz2014/Opti/releases/download/v2.4.0/$name" }
+                  if ($asset.browser_download_url -cne $expectedUrl) { throw 'Asset download identity differs.' }
+              }
+              if ($seen.Count -ne 3) { throw 'Incomplete existing asset set.' }
+          }
+          function VerifyExistingRelease([bool]$Draft) {
+              $currentTag=ReadApi "$api/git/ref/tags/$tag"
+              $currentRelease=ReadApi "$api/releases/$($env:RELEASE_ID)"
+              if ($currentTag.ref -cne "refs/tags/$tag" -or $currentTag.object.type -cne 'commit' -or
+                  $currentTag.object.sha -cne $env:TESTED -or [string]$currentRelease.id -cne $env:RELEASE_ID -or
+                  $currentRelease.tag_name -cne $tag -or $currentRelease.target_commitish -cne $env:TESTED -or
+                  $currentRelease.name -cne 'Opti 2.4.0' -or $currentRelease.body -cne $notes -or
+                  [string]$currentRelease.author.id -cne '41898282' -or $currentRelease.author.login -cne 'github-actions[bot]' -or
+                  $currentRelease.draft -isnot [bool] -or $currentRelease.draft -ne $Draft -or
+                  $currentRelease.prerelease -isnot [bool] -or $currentRelease.prerelease) { throw 'Exact existing release/tag differs.' }
+              if ($Draft) {
+                  if ($null -ne $currentRelease.published_at -or [DateTimeOffset]$currentRelease.updated_at -ne [DateTimeOffset]'2026-12-29T11:18:11Z') {
+                      throw 'Draft chronology or publication state differs.'
+                  }
+              } else {
+                  if (-not $currentRelease.published_at -or [DateTimeOffset]$currentRelease.published_at -lt [DateTimeOffset]$dispatch.created_at) {
+                      throw 'Published release chronology differs.'
+                  }
+              }
+              VerifyAssetList -List $currentRelease.assets -Draft $Draft
+              # Never use the PowerShell function-pipeline array wrapper that was ambiguous in the failed
+              # promotion. Obtain raw JSON and explicitly retain its root array without enumeration.
+              try {
+                  $response=Invoke-WebRequest -Uri "$api/releases/$($env:RELEASE_ID)/assets?per_page=100" -Headers $headers -MaximumRedirection 0 -ErrorAction Stop
+              } catch { throw 'Exact existing asset list read failed.' }
+              if ($response.StatusCode -ne 200 -or $response.RawContentLength -le 0 -or $response.RawContentLength -gt 128KB) {
+                  throw 'Exact existing asset list response invalid.'
+              }
+              $json=if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
+              $list=ConvertFrom-Json -InputObject $json -NoEnumerate
+              VerifyAssetList -List $list -Draft $Draft
+          }
+          function VerifyActualAssetBytes([bool]$Public,[string]$Directory) {
+              if (Test-Path -LiteralPath $Directory) { throw 'Require fresh asset readback directory.' }
+              [IO.Directory]::CreateDirectory($Directory)|Out-Null
+              $binaryHeaders=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/octet-stream';'X-GitHub-Api-Version'='2022-11-28'}
+              foreach($name in $expected.Keys) {
+                  $pin=$expected[$name]; $destination=Join-Path $Directory $name
+                  if (Test-Path -LiteralPath $destination) { throw 'Readback target already exists.' }
+                  try {
+                      if ($Public) {
+                          # Public direct download: no bearer or other credentials are supplied.
+                          Invoke-WebRequest -Uri "https://github.com/alexkuz2014/Opti/releases/download/v2.4.0/$name" -OutFile $destination -MaximumRedirection 5 -ErrorAction Stop
+                      } else {
+                          # Default PowerShell strips the Authorization header on redirects.
+                          Invoke-WebRequest -Uri "$api/releases/assets/$($pin.id)" -Headers $binaryHeaders -OutFile $destination -MaximumRedirection 5 -ErrorAction Stop
+                      }
+                  } catch { throw 'Exact asset binary readback failed; stop without upload/retry.' }
+                  if ((Get-Item -LiteralPath $destination).Length -ne $pin.size -or (Hash $destination) -cne $pin.sha) {
+                      throw 'Actual asset bytes differ; stop without mutation.'
+                  }
+              }
+              if (@(Get-ChildItem -LiteralPath $Directory -Force).Count -ne 3) { throw 'Unexpected downloaded file.' }
+              $receipt=Get-Content -LiteralPath (Join-Path $Directory 'RELEASE-RECEIPT.json') -Raw | ConvertFrom-Json
+              if ($receipt.schema -cne 'opti.stable.release-provenance.v1' -or $receipt.version -cne '2.4.0' -or
+                  $receipt.sourceCommit -cne $env:TESTED -or $receipt.sourceTree -cne $env:TESTED_TREE -or
+                  $receipt.packageSha256 -cne $env:INNER_SHA -or $receipt.testedReceiptSha256 -cne $env:RECEIPT_SHA -or
+                  $receipt.stageRun -cne $env:STAGE_RUN -or $receipt.stageAttempt -cne '1' -or
+                  $receipt.artifactId -cne $env:ARTIFACT_ID -or $receipt.artifactSha256 -cne $env:ARTIFACT_DIGEST -or
+                  $receipt.noticeManifestSha256 -cne $env:NOTICE_SHA -or $receipt.signature -cne 'unsigned' -or
+                  $receipt.runtime -cne 'requires .NET Desktop Runtime 10 x64' -or
+                  $receipt.nativeCaptureAvailable -isnot [bool] -or $receipt.nativeCaptureAvailable -or
+                  $receipt.publicUpdateChannel -isnot [bool] -or $receipt.publicUpdateChannel -or $receipt.gameFrameBenefit -cne 'not-verified') {
+                  throw 'Exact existing public receipt fields differ.'
+              }
+              $sums=Get-Content -LiteralPath (Join-Path $Directory 'SHA256SUMS.txt') -Raw
+              $expectedSums="$($env:INNER_SHA)  Opti-2.4.0-candidate-win-x64-fdd.zip`n$($expected['RELEASE-RECEIPT.json'].sha)  RELEASE-RECEIPT.json`n"
+              if ($sums -cne $expectedSums) { throw 'Exact existing checksum contents differ.' }
+          }
+          VerifyExistingRelease $true
+          VerifyActualAssetBytes $false (Join-Path $work 'draft-readback')
+          $null=VerifyDispatch
+          $repoAgain=ReadApi $api
+          if ([string]$repoAgain.id -cne '1449877776' -or [string]$repoAgain.owner.id -cne '75032967' -or
+              $repoAgain.owner.login -cne 'alexkuz2014' -or $repoAgain.private -isnot [bool] -or $repoAgain.private -or
+              $repoAgain.visibility -cne 'public' -or $repoAgain.default_branch -cne 'main') { throw 'Public release audience changed.' }
+          RequireCurrentMain
+          VerifyExistingRelease $true
+          # Sole allowed external mutation: publish this exact existing verified draft. No other write.
+          $published=Invoke-RestMethod -Uri "$api/releases/$($env:RELEASE_ID)" -Method Patch -Headers $headers -ContentType 'application/json' -Body (@{draft=$false;prerelease=$false;make_latest='true'}|ConvertTo-Json -Compress)
+          if ([string]$published.id -cne $env:RELEASE_ID -or $published.tag_name -cne $tag -or
+              $published.draft -isnot [bool] -or $published.draft -or $published.prerelease -isnot [bool] -or $published.prerelease) {
+              throw 'Publication state uncertain; inspect, do not retry.'
+          }
+          VerifyExistingRelease $false
+          VerifyActualAssetBytes $true (Join-Path $work 'published-readback')
+          $latest=ReadApi "$api/releases/latest"
+          $byTag=ReadApi "$api/releases/tags/$tag"
+          if ([string]$latest.id -cne $env:RELEASE_ID -or $latest.tag_name -cne $tag -or
+              [string]$byTag.id -cne $env:RELEASE_ID -or $byTag.draft -or $byTag.prerelease) {
+              throw 'Published latest/tag readback differs; inspect, do not retry.'
+          }
+          "OPTI_STABLE_RELEASE_VERIFIED_V1=$tag;commit=$($env:TESTED);zip=$($env:INNER_SHA);releaseId=$($env:RELEASE_ID)" | Write-Output
