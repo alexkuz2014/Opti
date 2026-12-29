@@ -79,6 +79,8 @@ public sealed class AutoSetupConsentTests : IDisposable
         string review = Assert.Single(reviews);
         Assert.Contains("не перезагрузится сам", review);
         Assert.Contains("После замера «до»", review);
+        Assert.Contains("удалить только найденное переопределение OverlayTestMode = 5", review);
+        Assert.Contains("Если оно устраняет мерцание, сохраните его", review);
         Assert.All(setup.Fixes.Where(f => f.IsSelected), f => Assert.Contains(f.Title, review));
         Assert.Same(setup, main.CurrentPage);
         Assert.True(setup.CanEdit);

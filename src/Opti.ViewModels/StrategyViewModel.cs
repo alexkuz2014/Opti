@@ -1,10 +1,13 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Fixes;
 using Opti.Core.Json;
+using Opti.Core.Profile;
+using Opti.Core.Registry;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Sessions;
@@ -20,7 +23,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     public ObservableCollection<FixItem> Fixes { get; } = new();
     public ObservableCollection<FixItem> AutomaticFixes { get; } = new();
     public ObservableCollection<FixItem> OptionalFixes { get; } = new();
-    public int SelectedOptionalCount => OptionalFixes.Count(item => item.IsSelected);
+    public int SelectedOptionalCount => OptionalFixes.Count(item => item.HasSelectedAction);
     public ObservableCollection<FixItem> AbFixes { get; } = new();
     public ObservableCollection<string> Excluded { get; } = new();
     public ObservableCollection<FindingItem> Advice { get; } = new();
@@ -112,8 +115,23 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             if (p.ApplySeparately) { AbFixes.Add(new FixItem(p)); continue; }
             if (p.Fix.Id == FixIds.StartupDisable && StartupChoices.Count == 0) continue;
-            bool automatic = AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
-            var item = new FixItem(p) { IsSelected = automatic };
+            bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
+            var rules = registryGroup ? ReviewRegistryRules(profile, p.Fix.Id) : [];
+            if (registryGroup && rules.Count == 0)
+            {
+                Excluded.Add($"{p.Fix.Title}: нет подтверждённых в снимке числовых значений. Повторите анализ, настройки не изменены.");
+                continue;
+            }
+            bool automatic = !registryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
+            var item = new FixItem(p, rules) { IsSelected = automatic };
+            foreach (var choice in rules)
+                choice.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName != nameof(RegistryRuleChoice.IsRuleSelected)) return;
+                    // Групповая отметка только отражает фактически выбранные правила.
+                    item.IsSelected = item.HasSelectedRules;
+                    UpdateExtras();
+                };
             item.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName != nameof(FixItem.IsSelected)) return;
@@ -132,6 +150,23 @@ public sealed partial class StrategyViewModel : PageViewModel
         }
         foreach (var a in Plan.AdviceOnly) Advice.Add(new FindingItem(a));
         UpdateExtras();
+    }
+
+    private static IReadOnlyList<RegistryRuleChoice> ReviewRegistryRules(SystemProfile profile, string fixId)
+    {
+        var group = fixId == FixIds.RegistryPerfDefaults ? RegistryRuleGroup.Performance : RegistryRuleGroup.UpdatesAndSecurity;
+        if (profile.RegistryAudit is not { } audit) return [];
+        var choices = new List<RegistryRuleChoice>();
+        foreach (var rule in RegistryAuditCatalog.Violations(audit, group))
+        {
+            // Снимок хранит только текст. Не даём согласие на неизвестный тип/неоднозначное число;
+            // строгая проверка живого DWORD остаётся обязанностью исполнителя.
+            if (audit.TryGetValue(rule.Id, out var value) &&
+                uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var observed) &&
+                value == observed.ToString(CultureInfo.InvariantCulture))
+                choices.Add(new RegistryRuleChoice(rule, observed));
+        }
+        return choices.AsReadOnly();
     }
 
     private string? BlockReason()
@@ -172,11 +207,11 @@ public sealed partial class StrategyViewModel : PageViewModel
     }
 
     partial void OnBitLockerAcknowledgedChanged(bool value) => UpdateExtras();
-    public IReadOnlyList<IFix> SelectedFixes() => Fixes.Where(f => f.IsSelected).Select(f => f.Fix).ToList();
+    public IReadOnlyList<IFix> SelectedFixes() => Fixes.Where(f => f.HasSelectedAction).Select(f => f.Fix).ToList();
 
     private bool CanAct() => !_confirming && !IsApplying && ReferenceEquals(Main.CurrentPage, this)
         && !Main.QuickMonitor.IsTrialActive && !Main.History.IsBusy && BlockReason() is null;
-    private bool CanApply() => CanAct() && Fixes.Any(f => f.IsSelected)
+    private bool CanApply() => CanAct() && Fixes.Any(f => f.HasSelectedAction)
         && (!ShowStartupChoices || StartupChoices.Any(c => c.IsChecked)) && (!NeedsBitLockerAck || BitLockerAcknowledged);
     private bool CanStartAb(FixItem? item) => item is { IsAb: true } && AbFixes.Contains(item) && CanAct();
 
@@ -187,7 +222,8 @@ public sealed partial class StrategyViewModel : PageViewModel
             Key == other.Key && Comparer.Equals(other.Comparer) && Values.SequenceEqual(other.Values);
     }
 
-    private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd, ManualOptions? Options);
+    private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd,
+        ManualOptions? Options, ImmutableArray<string> RegistryReview);
     private sealed record ManualApproval(TuneSession Session, StrategyPlan Plan, string Input,
         (bool Automatic, bool Maximum, bool SkipMeasure) Mode, bool BitLockerConfirmed,
         ImmutableArray<string> Startup, ImmutableArray<ManualFix> Fixes)
@@ -199,6 +235,7 @@ public sealed partial class StrategyViewModel : PageViewModel
                 ReferenceEquals(pair.First.Fix, pair.Second.Fix) && pair.First.Id == pair.Second.Id &&
                 pair.First.Title == pair.Second.Title && pair.First.RequiresReboot == pair.Second.RequiresReboot &&
                 pair.First.TouchesBcd == pair.Second.TouchesBcd &&
+                pair.First.RegistryReview.SequenceEqual(pair.Second.RegistryReview) &&
                 (pair.First.Options is { } before
                     ? pair.Second.Options is { } after && before.SameAs(after)
                     : pair.Second.Options is null));
@@ -207,6 +244,12 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             var lines = Fixes.Select(f =>
             {
+                if (!f.RegistryReview.IsEmpty)
+                    return f.Title + ":\n  • " + string.Join("\n  • ", f.RegistryReview);
+                if (f.Id == FixIds.PageFileAuto)
+                    return f.Title + " — файл подкачки отсутствовал в снимке. Предлагается управление размером Windows; потребуется место на диске и перезагрузка.";
+                if (f.Id == FixIds.MpoReset)
+                    return f.Title + " — удалить только найденное переопределение OverlayTestMode = 5. Если оно устраняет мерцание, сохраните его.";
                 if (f.Options is not { Values.Length: > 0 } options || f.Id == FixIds.StartupDisable ||
                     BitLockerConfirmed && f.TouchesBcd) return f.Title;
                 // Сохранённые параметры показываем как значения, а не как дополнительные строки диалога.
@@ -217,7 +260,8 @@ public sealed partial class StrategyViewModel : PageViewModel
             return $"Исправления ({Fixes.Length}):\n• " + string.Join("\n• ", lines) +
                    (Startup.Length > 0 ? "\n\nОтключить в автозагрузке:\n• " + string.Join("\n• ", Startup) : "") +
                    (BitLockerConfirmed ? "\n\nКлюч восстановления BitLocker под рукой: подтверждено." : "") +
-                   "\n\nOpti попытается создать точку восстановления. Изменения записываются в журнал для отката." +
+                   "\n\nТолько выбранные действия; причину ваших прежних настроек Opti не предполагает." +
+                   "\nOpti попытается создать точку восстановления. Перед записью сохранит прежние значения в журнал. Откат не перезаписывает обнаруженные внешние изменения." +
                    (Fixes.Any(f => f.RequiresReboot) ? "\n\nПонадобится перезагрузка. Когда перезагрузить ПК, решаете вы." : "");
         }
 
@@ -256,14 +300,25 @@ public sealed partial class StrategyViewModel : PageViewModel
         {
             var found = existing.TryGetValue(fix.Id, out var saved);
             var values = found ? saved.Values : null;
-            if (fix.Id == FixIds.StartupDisable)
+            ImmutableArray<string> registryReview = [];
+            if (fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults)
+            {
+                var item = Fixes.SingleOrDefault(f => ReferenceEquals(f.Fix, fix));
+                var rules = item?.RegistryChoices.Where(c => c.IsRuleSelected).ToArray();
+                if (rules is not { Length: > 0 }) return null;
+                // Никогда не наследуем старую опцию выбора группы. Выбранные сейчас строки —
+                // единственный набор, показываемый в подтверждении и передаваемый исполнителю.
+                values = new() { [RegistryDefaultsFixBase.RulesOption] = string.Join(',', rules.Select(c => c.Id)) };
+                registryReview = rules.Select(c => c.Title + ". " + c.Transition).ToImmutableArray();
+            }
+            else if (fix.Id == FixIds.StartupDisable)
                 values = new() { ["items"] = string.Join('\n', startup) };
             else if (needsBitLocker && fix.TouchesBcd)
                 values = new() { ["bitlockerAcknowledged"] = "1" };
             if (values?.Values.Any(v => v is null) == true) return null;
             ManualOptions? options = values is null ? null : new(found ? saved.Key : fix.Id, values.Comparer,
                 values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToImmutableArray());
-            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options));
+            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview));
         }
         return new(s, plan, input, (s.AutoMode, s.Maximum, s.SkipMeasure), needsBitLocker, startup, fixes.MoveToImmutable());
     }

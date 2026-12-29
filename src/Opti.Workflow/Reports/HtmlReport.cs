@@ -120,10 +120,11 @@ public static class HtmlReport
         // ---------- Изменения ----------
         if (d.Changes.Count > 0)
         {
-            sb.Append("<section><h2>Что изменено</h2><table><thead><tr><th>Исправление</th><th>Настройка</th><th>Было</th><th>Стало</th><th>Статус</th></tr></thead><tbody>");
+            sb.Append("<section><h2>Записи об изменениях Opti</h2><table><thead><tr><th>Исправление</th><th>Настройка</th><th>Прежнее значение</th><th>Записанное намерение</th><th>Статус</th></tr></thead><tbody>");
             foreach (var c in d.Changes)
                 sb.Append($"<tr><td>{E(Title(d, c.FixId))}</td><td class=\"mono\">{E(c.Type.ToString())} {E(c.Target)}</td><td class=\"mono\">{E((c.Previous ?? c.Before).ToString())}</td><td class=\"mono\">{E(c.After.ToString())}</td><td>{(c.RolledBack ? "снято с учёта" : "ещё в журнале")}</td></tr>");
             sb.Append("</tbody></table>");
+            sb.Append("<p class=\"muted small\">Прежние значения сохранены в журнале Opti, а не взяты из стандартных настроек Windows. Запись сама по себе не подтверждает текущее значение. При откате обнаруженные внешние изменения пропускаются.</p>");
             sb.Append($"<p class=\"muted small\">Откат всей сессии: <code>opti-cli rollback --session {E(s.Id)}</code>, одного исправления: <code>opti-cli rollback --fix ID --session {E(s.Id)}</code>, или кнопка «Откатить» в программе.</p></section>");
         }
 
@@ -147,7 +148,7 @@ public static class HtmlReport
         // ---------- Найденные проблемы ----------
         if (s.Findings.Count > 0)
         {
-            sb.Append($"<section><h2>Найденные проблемы ({s.Findings.Count})</h2>");
+            sb.Append($"<section><h2>Наблюдения и рекомендации ({s.Findings.Count})</h2><p class=\"muted small\">Снимок не устанавливает, кем или зачем были выбраны прежние настройки. Рекомендации сами ничего не меняют.</p>");
             foreach (var f in s.Findings)
             {
                 var cls = f.Severity switch { Severity.Critical => "crit", Severity.Important => "imp", _ => "adv" };

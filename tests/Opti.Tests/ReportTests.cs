@@ -56,8 +56,12 @@ public class ReportTests
         Assert.Contains("<rect", html);
         Assert.Contains("Режим вывода кадров", html);
         Assert.Contains("A/B-проверка", html);
-        Assert.Contains("Что изменено", html);
-        Assert.Contains("Найденные проблемы", html);
+        Assert.Contains("Записи об изменениях Opti", html);
+        Assert.Contains("Прежнее значение", html);
+        Assert.Contains("Записанное намерение", html);
+        Assert.Contains("а не взяты из стандартных настроек Windows", html);
+        Assert.Contains("Наблюдения и рекомендации", html);
+        Assert.Contains("кем или зачем были выбраны прежние настройки", html);
         Assert.Contains("prefers-color-scheme:dark", html);
         Assert.DoesNotContain("<script", html);
         Assert.DoesNotContain("http://", html);

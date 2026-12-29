@@ -7,13 +7,13 @@ using System.Text.RegularExpressions;
 // Three arguments retain the old 2.2 checker contract. The distinct nonpublishing
 // private FDD stages may supply only their exact fourth version literal, for the two GUI editions.
 if (args.Length is not (3 or 4) || !Regex.IsMatch(args[1], "^[0-9a-f]{40}$") || args[2] is not ("ordinary" or "dev" or "cli") ||
-    (args.Length == 4 && (args[3] is not ("2.3.0-preview" or "2.3.5-preview" or "2.3.5-preview.2" or "2.4.0-preview") || args[2] == "cli"))) return 2;
+    (args.Length == 4 && (args[3] is not ("2.3.0-preview" or "2.3.5-preview" or "2.3.5-preview.2" or "2.4.0-preview" or "2.4.0-preview.2") || args[2] == "cli"))) return 2;
 try
 {
     string version = args.Length == 4 ? args[3] : "2.2.0-preview";
     var assemblyVersion = version switch
     {
-        "2.4.0-preview" => new Version(2, 4, 0, 0),
+        "2.4.0-preview" or "2.4.0-preview.2" => new Version(2, 4, 0, 0),
         "2.3.5-preview" or "2.3.5-preview.2" => new Version(2, 3, 5, 0),
         "2.3.0-preview" => new Version(2, 3, 0, 0),
         _ => new Version(2, 2, 0, 0),

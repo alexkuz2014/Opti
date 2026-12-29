@@ -274,7 +274,7 @@ public sealed partial class HistoryViewModel : PageViewModel
             if (affected.Any(s => s.AutoMode))
                 scope += "\nЗапланированный автозамер затронутых сессий остановится даже при неполном откате.";
             if (!await Main.Services.ConfirmAsync(item is null ? "Откат всего журнала" : "Откат сессии",
-                    $"{scope}\nЗаписей для проверки: {selected.Count}. Если текущее значение отличается от записанного Opti, программа его пропустит.")) return;
+                    $"{scope}\nЗаписей Opti для проверки: {selected.Count}. Откат пытается вернуть прежние значения из журнала, а не стандартные настройки Windows. Если текущее значение отличается от записанного Opti, программа его пропустит.")) return;
 
             // Не останавливаем автоцикл из-за уже снятых записей и не расширяем подтверждённый набор.
             if (item is not null) session = Current(item);

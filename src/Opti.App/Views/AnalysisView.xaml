@@ -153,7 +153,7 @@
                         <ToggleButton Style="{StaticResource FindingFilter}" Content="В автоплане" Tag="{Binding FixableCount}" IsChecked="{Binding FilterFixable}"
                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                       AutomationProperties.Name="{Binding FixableCount, StringFormat='В автоплане: {0}'}"
-                                      ToolTip="Находки с безопасным исправлением, выбранным по умолчанию"/>
+                                      ToolTip="Находки с настройкой, предложенной в плане Opti"/>
                         <ToggleButton Style="{StaticResource FindingFilter}" Content="Ручные шаги" Tag="{Binding ManualCount}" IsChecked="{Binding FilterManual}"
                                       AutomationProperties.Name="{Binding ManualCount, StringFormat='Ручные шаги: {0}'}"
                                       ToolTip="Показать ручные шаги, выбор настроек и отдельные A/B-тесты"/>

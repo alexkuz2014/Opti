@@ -97,7 +97,7 @@ public sealed class RegistryRemovalCustodyTests : IDisposable
     [InlineData("unreadable")]
     public void StaleOrOpaqueSelectedRemovalStopsTheGroupBeforeEarlierWrites(string change)
     {
-        var s = Archive(selection: null);
+        var s = Archive(selection: Cache + "," + Level + "," + Delay);
         var state = change switch
         {
             "shorter" => StateValue.DWord(15),

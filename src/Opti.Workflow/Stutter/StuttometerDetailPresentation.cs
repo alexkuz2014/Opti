@@ -63,7 +63,7 @@ public static class StuttometerDetailPresentation
     public static string LocalOverview(StuttometerLocalDetailBreakdown d)
     {
         if (d.Rows.Count == 0) return "Именованных кадровых групп нет. Аудио и записи без имени не относятся автоматически к игре.";
-        var lines = new List<string> { "Группировка по имени в файле, не по подтверждённому экземпляру процесса. Остальные строки нельзя приписывать игре.", };
+        var lines = new List<string> { "Группировка по имени среди сохранённых подробных записей, не по подтверждённому экземпляру процесса. Это не распределение всей сводки по приложениям. Остальные строки нельзя приписывать игре.", };
         foreach (var row in d.Rows)
             lines.Add($"• {row.SafeName}: {row.FrameLikeCount}; {Gap(row)}.");
         if (d.SuggestedFocus == StuttometerSuggestedFocus.UniqueKnownName && d.Rows.FirstOrDefault(r => r.Ordinal == d.SuggestedOrdinal) is { } suggested)
@@ -79,13 +79,25 @@ public static class StuttometerDetailPresentation
         + "Метки классификатора среди этих записей (ранг 1, не доказанные причины): " + Labels(row)
         + "\nСравнивайте эпизоды только в этом явно выбранном контексте; FPS и причина не установлены.";
 
-    public static string NextChecks(StuttometerLocalDetailBreakdown d)
+    public static IReadOnlyList<string> SummaryEventCounts(StuttometerReportedBenchmark? benchmark)
+    {
+        var lines = new List<string>();
+        if (benchmark?.AudioGlitchCount is long audio) lines.Add($"Аудиособытия по сводке: {audio} (отдельный счётчик).");
+        if (benchmark?.JudderEpisodeCount is long judder) lines.Add($"Эпизоды неровного ритма по сводке: {judder} (отдельный счётчик).");
+        return lines;
+    }
+
+    public static string NextChecks(StuttometerLocalDetailBreakdown d, long? summaryAudioCount = null)
     {
         var lines = new List<string>();
         if (d.FrameLikeReports > 0)
             lines.Add("Кадровые срабатывания: в Opti откройте «Ускорить» для проверки системных ресурсов без автоматических изменений. Встроенный замер кадров выбранной игры пока недоступен; это не замер FPS. Если Stuttometer уже установлен, можно повторить одинаковую сцену с явно выбранной целью. Устанавливать его для проверки Opti не нужно.");
-        if (d.AudioReports > 0)
+        if (d.AudioReports > 0 || summaryAudioCount is > 0)
+        {
+            if (d.AudioReports == 0)
+                lines.Add("В сводке есть аудиособытия, но подробных аудиозаписей в этом файле нет. По ним нельзя определить приложение или момент сбоя.");
             lines.Add("Аудио: сравните один и тот же звук на ПК, в записи OBS и в потоке RustDesk, если они используются. Если треск только локально — проверьте устройство вывода и микшер Windows; если только в записи — микшер OBS; если только удалённо — монитор качества RustDesk. Отчёт не устанавливает источник.");
+        }
         if (lines.Count == 0) lines.Add("Для повторного замера выберите конкретную цель. По имеющимся записям вывод о кадрах или звуке невозможен.");
         return string.Join("\n", lines);
     }
@@ -114,7 +126,10 @@ public static class StuttometerDetailPresentation
         Line(summary.ReportedBenchmark?.TargetScope == StuttometerReportScope.NoFixedTarget
             ? "Цель в сводке не закреплена (Monitor-All); это не замер одной игры."
             : "Идентичность цели в отчёте не подтверждена.");
-        Line(summary.SummaryCount is long count ? $"Срабатывания по сводке Stuttometer: {count}. Сводка и подробные записи могут охватывать разные события. FPS неизвестен." : "Число срабатываний по сводке неизвестно. FPS неизвестен.");
+        Line(summary.SummaryCount is long count ? $"Срабатывания по сводке Stuttometer: {count}." : "Число срабатываний по сводке неизвестно.");
+        Line($"Подробных записей в файле: {summary.DetailCount}. Сводка и подробные записи могут охватывать разные события. Полноту подробных записей проверить нельзя. FPS неизвестен.");
+        foreach (var counter in SummaryEventCounts(summary.ReportedBenchmark)) Line(counter);
+        Line("Группировка ниже относится только к сохранённым подробным записям. Это не распределение всей сводки по приложениям.");
         Line(Coverage(d));
         h.Append("<h2>Подробные кадровые срабатывания по обезличенным группам</h2><table><caption>Группы по имени, без имён в HTML</caption><thead><tr><th scope=\"col\">Группа</th><th scope=\"col\">Срабатывания</th><th scope=\"col\">Длительность срабатывания</th><th scope=\"col\">Метки ранга 1 (не причины)</th></tr></thead><tbody>");
         foreach (var row in d.Rows)
@@ -125,7 +140,7 @@ public static class StuttometerDetailPresentation
         }
         if (d.Rows.Count == 0) h.Append("<tr><td colspan=\"4\">Именованные группы отсутствуют.</td></tr>");
         h.Append("</tbody></table><h2>Что можно проверить дальше</h2>");
-        Line(NextChecks(d));
+        Line(NextChecks(d, summary.ReportedBenchmark?.AudioGlitchCount));
         h.Append("</main></body></html>");
         if (h.Length > 128 * 1024) throw new InvalidDataException("Imported report too large.");
         return h.ToString();

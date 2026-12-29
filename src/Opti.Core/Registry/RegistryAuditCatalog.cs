@@ -4,17 +4,15 @@ namespace Opti.Core.Registry;
 
 public enum RegistryRuleGroup
 {
-    /// <summary>Остатки «твиков» производительности, которые вредят или не дают эффекта.</summary>
+    /// <summary>Наблюдаемые параметры производительности.</summary>
     Performance,
     /// <summary>Отключённые обновления, защита и службы — риск для безопасности и драйверов.</summary>
     UpdatesAndSecurity,
 }
 
 /// <summary>
-/// Правило аудита реестра: значение, которое «оптимизаторы» и твик-паки часто оставляют в нестандартном
-/// состоянии, и стандартное значение Windows, к которому его можно вернуть (с откатом).
-/// Opti не «чистит» реестр и не добавляет недокументированных твиков: только находит отклонения от
-/// стандарта, которые известны как вредные, и предлагает вернуть стандарт.
+/// Правило аудита реестра: наблюдаемое значение и вариант для отдельного ручного изменения.
+/// Нестандартное значение само по себе не доказывает неисправность или намерение пользователя.
 /// </summary>
 public sealed class RegistryRule
 {
@@ -26,9 +24,9 @@ public sealed class RegistryRule
     public required string Title { get; init; }
     public required string Explanation { get; init; }
     public Severity Severity { get; init; } = Severity.Advice;
-    /// <summary>Значение отклоняется от стандарта и стоит его вернуть. Аргумент — значение строкой (DWORD — десятичным), null — значения нет.</summary>
+    /// <summary>Значение соответствует условию для наблюдения. Аргумент — строка (DWORD — десятичный), null — значения нет.</summary>
     public required Func<string?, bool> IsBad { get; init; }
-    /// <summary>Стандартное значение DWORD; null — стандарт = отсутствие значения (удаляем).</summary>
+    /// <summary>Предлагаемое значение DWORD; null — отсутствие значения (удаление по явному выбору).</summary>
     public uint? DefaultDword { get; init; }
     public bool RequiresReboot { get; init; } = true;
     public string? Link { get; init; }
@@ -59,70 +57,63 @@ public static class RegistryAuditCatalog
         {
             Id = "LARGE_SYSTEM_CACHE", Group = RegistryRuleGroup.Performance, Key = Mm, ValueName = "LargeSystemCache",
             Title = "Включён режим «большого системного кеша» (LargeSystemCache)",
-            Explanation = "Режим для файловых серверов: Windows отдаёт память под кеш файлов в ущерб программам и играм. На игровом и домашнем ПК это " +
-                          "приводит к нехватке памяти и подтормаживаниям. Популярный «твик», который вредит.",
+            Explanation = "Режим большого системного кеша может перераспределять доступную память. Наблюдение не доказывает её нехватку; сравните нагрузку.",
             Severity = Severity.Important, IsBad = v => Is(v, "1"), DefaultDword = 0,
         },
         new()
         {
             Id = "DISABLE_PAGING_EXECUTIVE", Group = RegistryRuleGroup.Performance, Key = Mm, ValueName = "DisablePagingExecutive",
             Title = "Запрещена выгрузка ядра из памяти (DisablePagingExecutive)",
-            Explanation = "Старый «твик» времён Windows XP. На современных системах прироста не даёт, но держит в памяти лишнее при нехватке ОЗУ.",
+            Explanation = "Может удерживать больше системной памяти при её нехватке. Эффект на этом ПК не измерен.",
             IsBad = v => Is(v, "1"), DefaultDword = 0,
         },
         new()
         {
             Id = "CLEAR_PAGEFILE_AT_SHUTDOWN", Group = RegistryRuleGroup.Performance, Key = Mm, ValueName = "ClearPageFileAtShutdown",
             Title = "Файл подкачки очищается при каждом выключении",
-            Explanation = "Windows перезаписывает весь файл подкачки нулями при выключении — выключение и перезагрузка идут на минуты дольше. " +
-                          "Нужно только на компьютерах с особыми требованиями безопасности; если это не ваш случай — верните стандарт.",
+            Explanation = "Очистка файла подкачки может замедлять выключение. Это может быть сознательное требование безопасности; не меняйте его без проверки.",
             IsBad = v => Is(v, "1"), DefaultDword = 0,
         },
         new()
         {
             Id = "WIN32_PRIORITY_SEPARATION", Group = RegistryRuleGroup.Performance, Key = @"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl", ValueName = "Win32PrioritySeparation",
             Title = "Изменено распределение процессорного времени (Win32PrioritySeparation)",
-            Explanation = "Значение изменено «оптимизатором». Независимых замеров с выигрышем нет, а неудачные значения делают фоновые программы " +
-                          "(Discord, OBS, браузер со стримом) рывковыми. Стандарт Windows для ПК — 2. Opti проверяет результат замером.",
+            Explanation = "Значение задаёт политику распределения процессорного времени и может влиять на фоновые приложения. Причина конфигурации и эффект на этом ПК неизвестны.",
             IsBad = v => v is not null && !Is(v, "2", "38"), DefaultDword = 2, RequiresReboot = false,
         },
         new()
         {
             Id = "TDR_DISABLED", Group = RegistryRuleGroup.Performance, Key = Gd, ValueName = "TdrLevel",
             Title = "Отключено восстановление видеодрайвера (TDR)",
-            Explanation = "Если видеодрайвер зависнет, Windows больше не сможет его перезапустить: вместо короткого чёрного экрана будет полное зависание " +
-                          "компьютера. Этот «твик» иногда советуют против вылетов, но он лишь прячет проблему.",
+            Explanation = "Отключение TDR может помешать восстановлению зависшего видеодрайвера. Причина настройки и связь с наблюдаемыми задержками не установлены.",
             Severity = Severity.Important, IsBad = v => Is(v, "0"), DefaultDword = null, Link = TdrDocs,
         },
         new()
         {
             Id = "TDR_DELAY_HUGE", Group = RegistryRuleGroup.Performance, Key = Gd, ValueName = "TdrDelay",
-            Title = "Слишком большой тайм-аут видеодрайвера (TdrDelay)",
-            Explanation = "При зависании видеокарты Windows ждёт больше минуты, прежде чем восстановить драйвер, — всё это время компьютер не отвечает. " +
-                          "Небольшое увеличение (до 10–60 с) иногда нужно для рендера; большие значения — нет.",
+            Title = "Задан увеличенный тайм-аут видеодрайвера (TdrDelay)",
+            Explanation = "Увеличенный тайм-аут может отсрочить восстановление видеодрайвера. Он может быть задан для отдельной рабочей нагрузки; оцените причину до изменения.",
             IsBad = v => Above(v, 60), DefaultDword = null, Link = TdrDocs,
         },
         new()
         {
             Id = "SYSMAIN_DISABLED", Group = RegistryRuleGroup.Performance, Key = Svc + "SysMain", ValueName = "Start",
             Title = "Отключена служба SysMain (SuperFetch)",
-            Explanation = "SysMain заранее подгружает часто используемые программы в память. «Оптимизаторы» часто её отключают; на HDD и при 8–16 ГБ " +
-                          "памяти без неё заметно дольше запускаются программы и игры.",
+            Explanation = "SysMain заранее подгружает часто используемые программы в память. Время их запуска может измениться; эффект на этом ПК не измерен.",
             IsBad = v => Is(v, "4"), DefaultDword = 2,
         },
         new()
         {
             Id = "PREFETCH_DISABLED", Group = RegistryRuleGroup.Performance, Key = Mm + @"\PrefetchParameters", ValueName = "EnablePrefetcher",
             Title = "Отключена предзагрузка (Prefetch)",
-            Explanation = "Prefetch ускоряет загрузку Windows и запуск программ. Отключать его на SSD не нужно — это миф времён первых SSD.",
+            Explanation = "Prefetch ускоряет загрузку Windows и запуск программ. Эффект отключения на этой системе не измерен.",
             IsBad = v => Is(v, "0"), DefaultDword = 3,
         },
         new()
         {
             Id = "SPECTRE_MITIGATIONS_OFF", Group = RegistryRuleGroup.UpdatesAndSecurity, Key = Mm, ValueName = "FeatureSettingsOverride",
             Title = "Отключены защиты процессора от Spectre/Meltdown",
-            Explanation = "Защиты отключены ради нескольких процентов производительности. Компьютер становится уязвим для атак через браузер и программы. " +
-                          "Если вы не отключали их осознанно — верните стандарт.",
+            Explanation = "Значение может ограничивать защиты от атак через браузер и программы. Причина настройки и реальное состояние защит не подтверждены.",
             IsBad = v => Is(v, "3"), DefaultDword = null, Link = SpectreDocs,
         },
 
@@ -131,8 +122,7 @@ public static class RegistryAuditCatalog
         {
             Id = "WU_DISABLED_POLICY", Group = RegistryRuleGroup.UpdatesAndSecurity, Key = WuPolicy + @"\AU", ValueName = "NoAutoUpdate",
             Title = "Обновления Windows отключены политикой",
-            Explanation = "Компьютер не получает исправления безопасности и обновления драйверов. Часто остаётся после «оптимизаторов» и сборок. " +
-                          "Если обновления мешают, их лучше приостановить в параметрах — это обратимо и безопасно.",
+            Explanation = "Политика может ограничивать автоматические обновления и исправления безопасности. Это не доказанная причина фризов; учитывайте свои настройки и политику организации.",
             Severity = Severity.Important, IsBad = v => Is(v, "1"), DefaultDword = null, RequiresReboot = false, Link = WuPolicyDocs,
         },
         new()
@@ -168,22 +158,21 @@ public static class RegistryAuditCatalog
         {
             Id = "DEFENDER_DISABLED_POLICY", Group = RegistryRuleGroup.UpdatesAndSecurity, Key = DefPolicy, ValueName = "DisableAntiSpyware",
             Title = "Microsoft Defender отключён политикой",
-            Explanation = "Встроенный антивирус выключен через реестр. Если у вас нет другого антивируса, компьютер не защищён. Влияние Defender на FPS " +
-                          "в играх минимально; при необходимости добавьте папку с играми в исключения вместо полного отключения.",
+            Explanation = "Политика может ограничивать работу антивируса; при отсутствии другой защиты растёт риск безопасности. Фактическое состояние и влияние на FPS не подтверждены.",
             IsBad = v => Is(v, "1"), DefaultDword = null, RequiresReboot = true, Link = DefenderDocs,
         },
         new()
         {
             Id = "DEFENDER_REALTIME_OFF_POLICY", Group = RegistryRuleGroup.UpdatesAndSecurity, Key = DefPolicy + @"\Real-Time Protection", ValueName = "DisableRealtimeMonitoring",
             Title = "Защита Defender в реальном времени отключена политикой",
-            Explanation = "Файлы не проверяются при открытии и скачивании. Обычно остаётся после «оптимизаторов» и модифицированных сборок.",
+            Explanation = "Политика может ограничивать проверку файлов при открытии и скачивании. Причина настройки и фактическое состояние не подтверждены.",
             IsBad = v => Is(v, "1"), DefaultDword = null, RequiresReboot = true, Link = DefenderDocs,
         },
     };
 
     public static RegistryRule? Find(string id) => All.FirstOrDefault(r => r.Id == id);
 
-    /// <summary>Правила, нарушенные в профиле.</summary>
+    /// <summary>Наблюдения, соответствующие условию правил в профиле.</summary>
     public static IEnumerable<RegistryRule> Violations(IReadOnlyDictionary<string, string?> audit, RegistryRuleGroup? group = null) =>
         All.Where(r => (group is null || r.Group == group) && audit.TryGetValue(r.Id, out var v) && r.IsBad(v));
 }

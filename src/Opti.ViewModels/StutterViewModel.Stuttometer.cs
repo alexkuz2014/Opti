@@ -22,7 +22,7 @@ public sealed partial class StutterViewModel
     public bool HasStuttometerProcessRows => StuttometerProcessOptions.Count > 0;
     public string? StuttometerProcessOverview => _localStuttometerSummary?.LocalDetails is { } details
         ? StuttometerDetailPresentation.LocalOverview(details) : null;
-    public string? StuttometerNextChecks => _localStuttometerSummary?.LocalDetails is { } details ? StuttometerDetailPresentation.NextChecks(details) : null;
+    public string? StuttometerNextChecks => _localStuttometerSummary?.LocalDetails is { } details ? StuttometerDetailPresentation.NextChecks(details, _localStuttometerSummary?.ReportedBenchmark?.AudioGlitchCount) : null;
     partial void OnIsSavingStuttometerHtmlChanged(bool value) => OfflineLab.NotifyOwnerAvailability();
     private StuttometerLocalProcessRow? CurrentFocus => StuttometerProcessOptions.FirstOrDefault(row => ReferenceEquals(row, SelectedStuttometerProcess));
     public string? StuttometerFocusText => CurrentFocus is { } row
@@ -315,8 +315,7 @@ public sealed partial class StutterViewModel
         };
         if (benchmark.FrameSeriesDurationMs is double duration)
             lines.Add($"Длительность кадровой серии по сводке: {duration / 1000:0.###} с.");
-        if (benchmark.AudioGlitchCount is long audio) lines.Add($"Аудиособытия по сводке: {audio} (отдельный счётчик).");
-        if (benchmark.JudderEpisodeCount is long judder) lines.Add($"Эпизоды неровного ритма по сводке: {judder} (отдельный счётчик).");
+        lines.AddRange(StuttometerDetailPresentation.SummaryEventCounts(benchmark));
         void AddCounts(StuttometerReportedCounts? counts, string title)
         {
             if (counts is null) return;
@@ -332,6 +331,8 @@ public sealed partial class StutterViewModel
         }
         AddCounts(benchmark.Hypotheses, "Классификация Stuttometer (не доказанная причина):");
         AddCounts(benchmark.Attributions, "Группы атрибуции Stuttometer (не доказанная причина):");
+        if (benchmark.Attributions?.Rows?.Any(row => row.Category == StuttometerReportedCategory.GameEngine) == true)
+            lines.Add("«Игровой движок» (GAME_ENGINE) — метка классификатора, а не подтверждение того, что приложение является игрой.");
         return "\n\n" + string.Join("\n", lines);
     }
 

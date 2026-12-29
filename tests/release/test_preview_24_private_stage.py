@@ -87,7 +87,7 @@ class Private24StageTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_exact_version_docs_and_graph_no_old_stage_relabel(self):
-        for materials in (feedback.MATERIALS,prior.MATERIALS,prior.prior.MATERIALS):
+        for materials in (feedback.MATERIALS,prior.MATERIALS,prior.prior.MATERIALS, prior.ROOT/'build/preview-24-feedback-test-materials'):
             with self.assertRaises(ValueError): P.P.test_docs(materials,expected_version=F.version)
         with self.assertRaises(ValueError): P.P.test_docs(MATERIALS,expected_version=P.FEEDBACK.version)
         with self.assertRaises(ValueError): self.pack(feedback.MATERIALS)
@@ -97,7 +97,7 @@ class Private24StageTests(unittest.TestCase):
         libs={key.replace('/2.2.0-preview','/'+F.version):value for key,value in declared['libraries'].items()}
         declared['libraries']=libs;declared['targets'][P.C.TARGET]={key:{} for key in libs}
         self.assertEqual(P.I.framework_contract(files,declared,config,expected_version=F.version),expected)
-        for v in (P.FEEDBACK.version,P.VERSION,'2.4.0','2.4.0-preview.1'):
+        for v in (P.FEEDBACK.version,P.VERSION,P.OPTI24_FEEDBACK.version,'2.4.0','2.4.0-preview.1'):
             with self.assertRaises(ValueError): P.I.framework_contract(files,declared,config,expected_version=v)
 
     def test_startup_exact_new_version_and_only_bounded_fields(self):
@@ -152,7 +152,7 @@ class Private24ContextTests(unittest.TestCase):
             self.assertIn(value,script)
         for token in ('git push','git tag','gh release','upload-artifact','OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE','OPTI_NATIVE_ETW_SMOKE_AUTHORIZED','OPTI_RESUME_TASK_WINDOWS_SMOKE'):
             self.assertNotIn(token,script)
-        self.assertIn('<Version>'+F.version+'</Version>',(root/'Directory.Build.props').read_text())
+        self.assertIn('<Version>'+P.OPTI24_FEEDBACK.version+'</Version>',(root/'Directory.Build.props').read_text())
         self.assertIn('/preview-24-test-materials/* -text',(root/'build/.gitattributes').read_text())
         for doc in MATERIALS.iterdir():
             raw=doc.read_bytes();self.assertNotIn(b'\r',raw);self.assertFalse(raw.startswith(b'\xef\xbb\xbf'))

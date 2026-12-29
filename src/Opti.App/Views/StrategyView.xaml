@@ -36,6 +36,19 @@
                 </StackPanel>
             </DataTemplate>
 
+            <DataTemplate x:Key="RegistryRuleChoiceCard">
+                <StackPanel Margin="0,8,0,4" KeyboardNavigation.TabNavigation="Continue">
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Transition}" Style="{StaticResource Body}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Secondary}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    <CheckBox IsChecked="{Binding IsRuleSelected}" HorizontalAlignment="Left" Margin="0,6,0,0"
+                              FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="{Binding Title, StringFormat='Изменить: {0}'}"
+                              AutomationProperties.HelpText="{Binding Transition}">
+                        <TextBlock Text="Изменить только эту настройку" TextWrapping="Wrap"/>
+                    </CheckBox>
+                </StackPanel>
+            </DataTemplate>
+
             <DataTemplate x:Key="FixCard">
                 <Border x:Name="ChoiceCard" Background="Transparent" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                             BorderThickness="0,0,0,1" Padding="0,8" Margin="0,0,0,4">
@@ -53,9 +66,20 @@
                                   AutomationProperties.ItemStatus="{Binding RiskText, StringFormat='Риск: {0}'}">
                             <TextBlock x:Name="ChoiceState" Text="Не выбрано" Style="{StaticResource Body}" TextWrapping="Wrap"/>
                         </CheckBox>
+                        <StackPanel Visibility="{Binding IsRegistryGroup, Converter={StaticResource BoolToVis}}"
+                                    AutomationProperties.AutomationId="RegistryRuleReview" Margin="0,4,0,0">
+                            <TextBlock Text="Отклонение от обычного значения не означает ошибку. Отметьте только конкретные изменения, которые хотите сделать."
+                                       Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                            <ItemsControl ItemsSource="{Binding RegistryChoices}" ItemTemplate="{StaticResource RegistryRuleChoiceCard}"
+                                          AutomationProperties.Name="Отдельные настройки реестра" KeyboardNavigation.TabNavigation="Continue"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
                 <DataTemplate.Triggers>
+                    <!-- У группы нет кнопки общего сброса: только отдельные правила ниже. -->
+                    <DataTrigger Binding="{Binding IsRegistryGroup}" Value="True">
+                        <Setter TargetName="BatchChoice" Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
                     <!-- Для недоступного выбора остаётся только название, без призыва к действию. -->
                     <MultiTrigger>
                         <MultiTrigger.Conditions>
@@ -103,7 +127,7 @@
 
                 <StackPanel Visibility="{Binding AutomaticFixes.Count, Converter={StaticResource CountToVis}}" AutomationProperties.AutomationId="RecommendedPlan">
                     <TextBlock Text="Рекомендуемые настройки" Style="{StaticResource SectionTitle}" Margin="0,18,0,6" AutomationProperties.HeadingLevel="Level2"/>
-                    <TextBlock Text="Отмечены по умолчанию. Проверьте список и снимите ненужные отметки. Этим выбором ничего не изменено."
+                    <TextBlock Text="Это предложения Opti, а не стандартные значения Windows. Снимите ненужные отметки. Пока ничего не изменено."
                                Style="{StaticResource Secondary}" Margin="0,0,0,8" TextWrapping="Wrap"/>
                     <ItemsControl ItemsSource="{Binding AutomaticFixes}" AutomationProperties.Name="Рекомендуемые настройки" ItemTemplate="{StaticResource FixCard}" IsEnabled="{Binding CanEdit}"/>
                 </StackPanel>
@@ -144,7 +168,7 @@
                         </StackPanel>
                     </Expander.Header>
                     <StackPanel>
-                        <TextBlock Text="Не входят в рекомендуемый набор. Отмечайте только те настройки, которые хотите применить."
+                        <TextBlock Text="Прежние настройки можно оставить. Отмечайте только конкретные изменения, которые хотите применить."
                                    Style="{StaticResource Secondary}" Margin="0,0,0,8"/>
                         <ItemsControl ItemsSource="{Binding OptionalFixes}" AutomationProperties.Name="Только по вашему выбору" ItemTemplate="{StaticResource FixCard}" IsEnabled="{Binding CanEdit}"/>
                     </StackPanel>

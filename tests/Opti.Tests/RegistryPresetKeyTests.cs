@@ -75,14 +75,23 @@ public sealed class RegistryPresetKeyTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void EmptyMapRetainsDefaultsButOneKnownKeyRetainsOnlyTheReviewedChoice(bool selectOne)
+    public void EmptyMapRefusesAndOneKnownKeyRetainsOnlyTheReviewedChoice(bool selectOne)
     {
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (selectOne) options.Add("RuLeS", Paging.ToLowerInvariant());
         var s = Archive(options);
         var report = _workflow.Apply(s, [_fix]);
+        if (!selectOne)
+        {
+            Assert.Equal(FixOutcome.Failed, Assert.Single(report.Results).Outcome);
+            Assert.Empty(_registry.Writes);
+            Assert.Empty(_journal.GetAll());
+            Assert.Equal(StateValue.DWord(1), _registry.Read(Target(Cache)));
+            Assert.Equal(StateValue.DWord(1), _registry.Read(Target(Paging)));
+            return;
+        }
         Assert.Equal(FixOutcome.Applied, Assert.Single(report.Results).Outcome);
-        string[] expected = selectOne ? [Target(Paging)] : [Target(Cache), Target(Paging)];
+        string[] expected = [Target(Paging)];
         Assert.Equal(expected, _registry.Writes.Select(w => w.Target));
         Assert.Equal(expected, _journal.GetAll().Select(r => r.Target));
         Assert.Equal(StateValue.DWord(selectOne ? 1u : 0u), _registry.Read(Target(Cache)));

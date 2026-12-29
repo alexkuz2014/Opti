@@ -98,12 +98,13 @@ public sealed class MpoKeyDetector : DetectorBase
         yield return new Finding
         {
             Id = Id,
-            Title = "Задан ключ отключения MPO (OverlayTestMode)",
-            Severity = Severity.Important,
-            Explanation = "Старый «фикс мерцания» через OverlayTestMode на Windows 11 24H2 и новее не работает как раньше и может мешать " +
-                          "режиму Independent Flip — а это лишняя задержка в оконных играх. Рекомендуется вернуть стандарт.",
+            Title = "Задана настройка MPO (OverlayTestMode)",
+            Severity = Severity.Advice,
+            Explanation = "Эта настройка может быть задана намеренно, например при диагностике мерцания. Само значение не доказывает задержку, " +
+                          "сбой вывода или выигрыш FPS. Сохраняем конфигурацию. Если возникла проблема, сравните её поведение в одинаковых условиях; " +
+                          "для известного значения 5 доступен отдельный ручной выбор сброса с перезагрузкой.",
             Evidence = { $@"HKLM\SOFTWARE\Microsoft\Windows\Dwm\OverlayTestMode = {v}", $"Сборка Windows: {p.Os.Build}" },
-            FixIds = { FixIds.MpoReset },
+            FixIds = v == 5 ? [FixIds.MpoReset] : [],
         };
     }
 }

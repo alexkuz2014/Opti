@@ -147,11 +147,11 @@
             </Border>
 
             <!-- Неизвестные состояния требуют проверки, а не повторной записи. -->
-            <Border Style="{StaticResource Callout}" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}" Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
+            <Border Style="{StaticResource Callout}" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}" Background="{Binding DriftTone, Converter={StaticResource ToneToSoft}}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding DriftText, Converter={StaticResource StrToVis}}">
                 <StackPanel>
                     <DockPanel>
-                        <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
+                        <TextBlock Text="{Binding DriftIcon}" Style="{StaticResource Icon}" Foreground="{Binding DriftTone, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
                         <TextBlock Text="{Binding DriftText}" Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
                     <Button Content="Восстановить" Command="{Binding RestoreDriftCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"

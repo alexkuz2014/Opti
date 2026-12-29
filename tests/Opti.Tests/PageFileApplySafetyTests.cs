@@ -64,7 +64,9 @@ public sealed class PageFileApplySafetyTests
         var p = new Fixture().Profile;
         var plan = new StrategyEngine(FixCatalog.All()).Build(p, TestProfiles.Findings(p), UserGoal.Smoothness);
         var item = Assert.Single(plan.Fixes, f => f.Fix.Id == FixIds.PageFileAuto);
-        Assert.True(AutoFixPolicy.IsCandidate(item));
+        Assert.False(item.Selected);
+        Assert.False(AutoFixPolicy.IsCandidate(item));
+        Assert.True(item.Fix.NeedsUserChoice);
         Assert.True(item.Fix.RequiresReboot);
         item.Selected = true;
         Assert.False(AutoFixPolicy.IsUnattended(item));

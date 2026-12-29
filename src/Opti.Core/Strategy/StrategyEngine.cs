@@ -98,7 +98,7 @@ public sealed class StrategyEngine
             if (already)
             {
                 plan.Excluded.Add(new ExcludedFix(fixId,
-                    device.IsModifiedOs ? "уже применено (вероятно, сборкой Windows)" : "уже применено", sourceIds));
+                    "по снимку изменение не требуется; авторство настройки неизвестно", sourceIds));
                 continue;
             }
 
@@ -122,7 +122,7 @@ public sealed class StrategyEngine
                 || device.IsModifiedOs && fix.Id == FixIds.MpoReset)
             {
                 planned.Selected = false;
-                planned.Notes.Add($"Значение, вероятно, задано сборкой {profile.Os.ModifiedBuild} намеренно — не отмечено по умолчанию.");
+                planned.Notes.Add($"Обнаружена сборка {profile.Os.ModifiedBuild}; происхождение настройки неизвестно — не отмечено по умолчанию.");
             }
             ApplyGoalPreferences(planned, goal, profile);
             plan.Fixes.Add(planned);
@@ -144,6 +144,12 @@ public sealed class StrategyEngine
     {
         switch (p.Fix.Id)
         {
+            // An existing MPO value is baseline evidence, not a measured display defect.
+            // The one specific reversible reset stays available only when explicitly selected.
+            case FixIds.MpoReset:
+                p.Selected = false;
+                p.Notes.Add("Сохраняем текущую настройку MPO. Сброс доступен только по вашему выбору.");
+                break;
             // Привязка игры сохраняется в Windows и не ограничена режимом «от сети».
             // Оставляем её доступной для явного выбора, но не включаем автоматически.
             case FixIds.GpuPrefDgpu when goal == UserGoal.QuietCool:

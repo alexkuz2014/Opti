@@ -59,8 +59,16 @@ OPTI24 = StageConfig(I.PRIVATE_TEST_VERSION_24,
     "PRIVATE_2_4_TEST_ARTIFACT_ONLY_NOT_RELEASE_APPROVAL",
     "opti.fdd.private-test.2.4.v1",
     "private-test-receipt-24.json", "TEST-24-SHA256SUMS.txt")
-CONFIGS = (ORIGINAL, FEEDBACK, OPTI24)
-READONLY_PROOF_CONFIGS = (FEEDBACK, OPTI24)
+OPTI24_FEEDBACK = StageConfig(I.PRIVATE_TEST_VERSION_24_FEEDBACK,
+    "dots/opti-2.4.0-feedback-preview-20261229", OPTI24.head_ref,
+    "e62c151bdca901c5df95445b47bffa5e91e12ad4",
+    "Opti-2.4.0-preview.2-private-test-win-x64-fdd.zip",
+    "PRIVATE_2_4_PREVIEW_2_TEST_ARTIFACT_ONLY_NOT_RELEASE_APPROVAL",
+    "opti.fdd.private-test.2.4-preview.2.v1",
+    "private-test-receipt-24-preview2.json", "TEST-24-PREVIEW2-SHA256SUMS.txt")
+CONFIGS = (ORIGINAL, FEEDBACK, OPTI24, OPTI24_FEEDBACK)
+READONLY_PROOF_CONFIGS = (FEEDBACK, OPTI24, OPTI24_FEEDBACK)
+STRICT_24_CONFIGS = (OPTI24, OPTI24_FEEDBACK)
 
 
 def feedback_proof(evidence, expected_source, expected_ci):
@@ -90,7 +98,7 @@ def ci_identity(run, attempt, expected_pr_number, expected_head_ref, expected_ba
             and expected_head_ref == config.head_ref
             and P.COMMIT.fullmatch(expected_base_commit) and int(expected_base_commit,16)!=0
             and config in CONFIGS and (config.base_commit is None or expected_base_commit == config.base_commit)
-            and (config != OPTI24 or attempt == "1"),
+            and (config not in STRICT_24_CONFIGS or attempt == "1"),
             "The exact approved Brain preview branch and positive PR/run/attempt and exact stacked base SHA are required")
     return {"runId":run, "runAttempt":attempt, "repositoryId":REPOSITORY_ID,
             "prNumber":int(expected_pr_number), "headRef":config.head_ref, "baseRef":config.base_ref, "baseSha":expected_base_commit}
@@ -116,7 +124,7 @@ def validate_ci_context(event, env, commit, tree, run, attempt, expected_pr_numb
             and pr["head"]["sha"]==commit and pr["head"]["ref"]==config.head_ref
             and pr["base"]["ref"]==config.base_ref and pr["base"]["sha"]==expected_base_commit,
             "Not the approved exact same-repository preview CI event")
-    if config == OPTI24:
+    if config in STRICT_24_CONFIGS:
         require(env.get("RUNNER_ENVIRONMENT")=="github-hosted" and env.get("RUNNER_ARCH")=="X64"
                 and attempt == "1" and event["action"] == "opened", "2.4 private stage requires a fresh hosted x64 opened PR attempt")
 
@@ -135,7 +143,7 @@ def receipt(candidate,evidence,package,payload,run,attempt,expected_pr_number,ex
             "packageSha256":P.sha(package),"artifacts":candidate["artifacts"],"payloadSha256":payload}
     if config in READONLY_PROOF_CONFIGS:
         value["windowsReadOnlyProof"] = feedback_proof(evidence, candidate["source"], value["ci"])
-    if config == OPTI24:
+    if config in STRICT_24_CONFIGS:
         # Preview retention is independent of the separately authorized exact own-child
         # experiment. Do not label its unreported outcome as an actual native success.
         value["closedLoopTrial"] = {"productionAvailable":False,
@@ -206,8 +214,9 @@ def main():
         variants=command.add_mutually_exclusive_group()
         variants.add_argument("--feedback-preview", action="store_true", help="Explicit separate preview.2 test-only configuration")
         variants.add_argument("--opti24-preview", action="store_true", help="Explicit separate 2.4 test-only configuration")
+        variants.add_argument("--opti24-feedback-preview", action="store_true", help="Explicit separate 2.4 preview.2 test-only configuration")
     args=parser.parse_args()
-    config = OPTI24 if args.opti24_preview else FEEDBACK if args.feedback_preview else ORIGINAL
+    config = OPTI24_FEEDBACK if args.opti24_feedback_preview else OPTI24 if args.opti24_preview else FEEDBACK if args.feedback_preview else ORIGINAL
     try:
         if args.command=="verify-dev-report":
             verify_dev_report(args.report,args.commit,config)

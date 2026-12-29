@@ -106,9 +106,10 @@ public sealed class RegistryRuleSelectionCustodyTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AbsentOptionAndExplicitCompleteSelectionRetainTheirExistingScope(bool filtered)
+    public void AbsentOptionRefusesAndExplicitCompleteSelectionRetainsReviewedScope(bool filtered)
     {
         var s = Archive(filtered ? string.Join(", ", Cache, Paging) : null);
+        if (!filtered) { RequireNewReview(s); return; }
         var result = Assert.Single(_workflow.Apply(s, [_fix]).Results);
         Assert.Equal(FixOutcome.Applied, result.Outcome);
         Assert.Equal(new[] { Target(Cache), Target(Paging) }, _registry.Writes.Select(w => w.Target));

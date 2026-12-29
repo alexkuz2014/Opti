@@ -57,7 +57,7 @@ public sealed class FixInfoItem
         Evidence = EvidenceTexts.For(fix.Evidence);
         EvidenceColor = EvidenceTexts.Color(fix.Evidence);
         Reboot = fix.RequiresReboot ? "нужна перезагрузка" : "без перезагрузки";
-        Rollback = "откат из журнала: вернём исходное значение";
+        Rollback = "Условный откат только записей Opti: проверим текущее значение и вернём предыдущее, если это возможно.";
     }
     public string Title { get; }
     public string What { get; }
@@ -95,21 +95,22 @@ public sealed class FindingItem
     public bool HasFixInfo => Fixes.Count > 0;
     public bool HasDetails => Evidence.Count + ManualSteps.Count + Links.Count > 0;
     public bool HasFix => Finding.FixIds.Count > 0;
-    public string FixHint => HasFix ? "Можно исправить автоматически" : IsHardware ? "Аппаратное ограничение — программно не исправить" : "Совет: действие за вами";
+    public string FixHint => HasFix ? "Есть варианты изменения настроек" : IsHardware ? "Аппаратное ограничение — программно не исправить" : "Совет: действие за вами";
 }
 
 public static class EvidenceTexts
 {
-    public static string For(EvidenceLevel e) => e switch { EvidenceLevel.Varies => "зависит от ПК", EvidenceLevel.Hypothesis => "гипотеза", _ => "проверено" };
+    public static string For(EvidenceLevel e) => e switch { EvidenceLevel.Varies => "зависит от ПК", EvidenceLevel.Hypothesis => "гипотеза", _ => "действие известно" };
     public static string Color(EvidenceLevel e) => e == EvidenceLevel.Hypothesis ? Palette.Warn : Palette.Neutral;
 }
 
 public sealed partial class FixItem : ObservableObject
 {
-    public FixItem(PlannedFix p)
+    public FixItem(PlannedFix p, IReadOnlyList<RegistryRuleChoice>? registryChoices = null)
     {
         Planned = p;
-        _isSelected = p.Selected && !p.ApplySeparately;
+        RegistryChoices = registryChoices ?? Array.Empty<RegistryRuleChoice>();
+        _isSelected = p.Selected && !p.ApplySeparately && !IsRegistryGroup;
     }
     public PlannedFix Planned { get; }
     public IFix Fix => Planned.Fix;
@@ -126,8 +127,35 @@ public sealed partial class FixItem : ObservableObject
     public string Reason => "Причина: " + string.Join(", ", Planned.TriggeredBy);
     public IReadOnlyList<string> Notes => Planned.Notes;
     public bool NeedsChoice => Fix.NeedsUserChoice;
+    public bool IsRegistryGroup => Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
+    public IReadOnlyList<RegistryRuleChoice> RegistryChoices { get; }
+    public bool HasSelectedRules => RegistryChoices.Any(c => c.IsRuleSelected);
+    public bool HasSelectedAction => IsSelected && (!IsRegistryGroup || HasSelectedRules);
 
     [ObservableProperty] private bool _isSelected;
+}
+
+/// <summary>Одна видимая пара наблюдения и предложения. Не выдаём снимок за живое чтение
+/// DWORD: перед записью бэкенд обязан проверить точное значение и тип.</summary>
+public sealed partial class RegistryRuleChoice : ObservableObject
+{
+    internal RegistryRuleChoice(Opti.Core.Registry.RegistryRule rule, uint observed)
+    {
+        Id = rule.Id;
+        Title = rule.Title;
+        var current = observed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var target = rule.DefaultDword is { } d
+            ? "записать " + d.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : "убрать только это переопределение";
+        Transition = $"В снимке: {current}. Предлагается: {target}.";
+        Detail = rule.Explanation;
+    }
+
+    internal string Id { get; }
+    public string Title { get; }
+    public string Transition { get; }
+    public string Detail { get; }
+    [ObservableProperty] private bool _isRuleSelected;
 }
 
 public sealed partial class ChoiceItem : ObservableObject

@@ -45,6 +45,8 @@ public sealed partial class HomeViewModel : PageViewModel
     [ObservableProperty] private string? _activeChangesText;
     /// <summary>«2 из 8 настроек Opti изменились после применения» — или null.</summary>
     [ObservableProperty] private string? _driftText;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(DriftIcon))] private string _driftTone = Palette.Warn;
+    public string DriftIcon => DriftTone == Palette.Neutral ? "\uE946" : "\uE7BA";
     private IReadOnlyList<Opti.Fixes.Services.DriftItem> _drift = Array.Empty<Opti.Fixes.Services.DriftItem>();
     public bool HasDriftChanges => _drift.Count != 0;
     /// <summary>«Анализ этой сессии: 1 критичная, 2 важные, 3 совета» — реальные находки вместо абстрактной оценки; null, если анализа ещё не было.</summary>
@@ -395,11 +397,17 @@ public sealed partial class HomeViewModel : PageViewModel
                 notes.Add($"Требуется ручная проверка горячих клавиш специальных возможностей: {svc.AccessibilityHotkeysReviewCount}. Общая команда их не меняет.");
             if (svc.UnreadableCount > 0)
                 notes.Add($"Не удалось проверить настроек: {svc.UnreadableCount}. Это не подтверждённые отклонения.");
+            // Отличие от записи Opti не является приглашением вернуть стандартные значения.
+            // При исключительно таком наблюдении показываем спокойную информационную карточку.
+            DriftTone = notes.Count == 0 && svc.BaselineReviewCount > 0 ? Palette.Neutral : Palette.Warn;
+            if (svc.BaselineReviewCount > 0)
+                notes.Add($"Настройки реестра или файла подкачки отличаются от записанных Opti: {svc.BaselineReviewCount}. Текущие значения оставлены без изменений. Общая команда их не восстанавливает.");
             DriftText = notes.Count > 0 ? string.Join(" ", notes) : null;
         }
         catch
         {
             _drift = Array.Empty<Opti.Fixes.Services.DriftItem>();
+            DriftTone = Palette.Warn;
             DriftText = "Не удалось прочитать журнал для проверки настроек.";
         }
         OnPropertyChanged(nameof(HasDriftChanges));

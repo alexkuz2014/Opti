@@ -265,6 +265,66 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
     }
 
     [Fact]
+    public async Task LargeSummaryAndRetainedOnlyFrameRowsKeepAudioJudderAndGameLabelSeparate()
+    {
+        var main = Main(); var page = main.Stutter;
+        var svc = (ViewModelTests.FakeServices)main.Services;
+        // Synthetic count disparity and a classification tag that must not identify an actual game.
+        const string frameA = """
+            {"trigger":{"source":"DXGI_PRESENT_STUTTER","target_process":"ExampleRemote.exe","duration_ms":123},
+             "attribution":{"tag":"GAME_ENGINE"},"raw_coverage":"none","timestamp_utc":"2026-01-02T03:04:05Z"}
+            """;
+        const string frameB = """
+            {"trigger":{"source":"DXGI_PRESENT_STUTTER","target_process":"ExampleTool.exe","duration_ms":80},
+             "timestamp_utc":"2026-01-02T03:04:55Z"}
+            """;
+        string rows = string.Join(",", Enumerable.Repeat(frameA, 350).Concat(Enumerable.Repeat(frameB, 150)));
+        var summary = await StuttometerLocalDetailsTests.Read(rows, """
+            "tool_version":"0.16.2","benchmark_summary":{"schema_version":"1.5","target_pid":0,"total_frames":0,"duration_ms":0,
+            "total_triggers":40000,"audio_glitches_detected":7,"judder_episodes":3,"net_stall_ms":9000000,
+            "tag_stats":[{"tag":"GAME_ENGINE","count":39000}]},
+            """);
+        var details = Assert.IsType<StuttometerLocalDetailBreakdown>(summary.LocalDetails);
+        Assert.Equal(40000L, summary.SummaryCount);
+        Assert.Equal(500, details.DetailCount);
+        Assert.Equal(500, details.FrameLikeReports);
+        Assert.Equal(0, details.AudioReports);
+        Assert.Equal(50d, details.ObservedDetailSpanSeconds);
+        Assert.Null(summary.IsPartial);
+        Assert.Null(summary.FramesPerSecond);
+        Assert.Equal(StuttometerReportScope.NoFixedTarget, summary.ReportedBenchmark!.TargetScope);
+        Assert.Null(summary.ReportedBenchmark.FrameSeriesDurationMs);
+        Assert.Equal(StuttometerSuggestedFocus.None, details.SuggestedFocus);
+        Assert.Equal(new[] { 350, 150 }, details.Rows.Select(row => row.FrameLikeCount));
+        await page.ImportStuttometerReportAsync(() => "synthetic.txt", (_, _) => Task.FromResult<StuttometerImportResult?>(new(StuttometerImportStatus.Success, summary)));
+        Assert.Null(page.SelectedStuttometerProcess);
+        Assert.Contains("Подробных записей в файле: 500", page.StuttometerReportText);
+        Assert.Contains("Аудиособытия по сводке: 7", page.StuttometerReportText);
+        Assert.Contains("Эпизоды неровного ритма по сводке: 3", page.StuttometerReportText);
+        Assert.Contains("не подтверждение того, что приложение является игрой", page.StuttometerReportText);
+        Assert.Contains("не распределение всей сводки", page.StuttometerProcessOverview);
+        Assert.Contains("подробных аудиозаписей в этом файле нет", page.StuttometerNextChecks);
+        Assert.Contains("микшер OBS", page.StuttometerNextChecks);
+        Assert.True(page.OpenStuttometerHtmlCommand.CanExecute(null));
+        await page.OpenStuttometerHtmlCommand.ExecuteAsync(null);
+        string html = System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(svc.Opened)));
+        Assert.Contains("Срабатывания по сводке Stuttometer: 40000", html);
+        Assert.Contains("Подробных записей в файле: 500", html);
+        Assert.Contains("Полноту подробных записей проверить нельзя", html);
+        Assert.Contains("Аудиособытия по сводке: 7", html);
+        Assert.Contains("Эпизоды неровного ритма по сводке: 3", html);
+        Assert.Contains("подробных аудиозаписей в этом файле нет", html);
+        Assert.Contains("не распределение всей сводки", html);
+        Assert.Contains("Это не длительность сеанса", html);
+        Assert.Contains("FPS неизвестен", html);
+        Assert.DoesNotContain("ExampleRemote.exe", html);
+        Assert.DoesNotContain("ExampleTool.exe", html);
+        Assert.DoesNotContain("9000000", html);
+        Assert.Null(main.Session);
+        Assert.False(page.HasResult);
+    }
+
+    [Fact]
     public async Task ProcessFocusIsManualAndHtmlIsAnExplicitRedactedLocalAction()
     {
         var main = Main(); var page = main.Stutter;

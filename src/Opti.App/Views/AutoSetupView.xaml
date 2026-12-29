@@ -118,7 +118,7 @@
 
                 <TextBlock Text="Что изменить" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
                 <WrapPanel>
-                    <Button Style="{StaticResource LinkButton}" Content="Вернуть выбор по умолчанию" Command="{Binding SelectRecommendedCommand}" Margin="0,0,16,8"/>
+                    <Button Style="{StaticResource LinkButton}" Content="Отметить предложения Opti" ToolTip="Меняет только отметки, а не настройки Windows" Command="{Binding SelectRecommendedCommand}" Margin="0,0,16,8"/>
                     <Button Style="{StaticResource LinkButton}" Content="Снять все отметки" Command="{Binding ClearAllCommand}" Margin="0,0,0,8"/>
                 </WrapPanel>
                 <StackPanel Visibility="{Binding ImmediateFixes.Count, Converter={StaticResource CountToVis}}">

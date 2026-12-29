@@ -83,7 +83,9 @@ public sealed class WorkflowTests : IDisposable
         var (wf, map, sched, _, s) = Create("desktop-rtx", UserGoal.LowLatency);
         wf.RecordBefore(s, Runs(8.5, 25, 1));
         var plan = wf.BuildPlan(s);
-        var fixes = plan.Fixes.Where(f => f.Selected && !f.ApplySeparately).Select(f => f.Fix).ToList();
+        // The user explicitly opts into MPO after reviewing the observed value.
+        Assert.False(plan.Fixes.Single(f => f.Fix.Id == FixIds.MpoReset).Selected);
+        var fixes = plan.Fixes.Where(f => (f.Selected || f.Fix.Id == FixIds.MpoReset) && !f.ApplySeparately).Select(f => f.Fix).ToList();
         var report = wf.Apply(s, fixes, resumeExe: @"C:\Program Files\Opti\Opti.exe");
 
         Assert.True(report.RebootRequired);                    // MPO / BCD требуют перезагрузки

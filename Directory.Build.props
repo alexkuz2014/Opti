@@ -8,7 +8,7 @@
     <Deterministic>true</Deterministic>
     <Company>Opti</Company>
     <Product>Opti</Product>
-    <Version>2.4.0-preview</Version>
+    <Version>2.4.0-preview.2</Version>
     <OptiPublicUpdateChannel Condition="'$(OptiPublicUpdateChannel)' == ''">false</OptiPublicUpdateChannel>
     <!-- This preview deliberately refuses legacy ETW; neither an explicit false gate nor an
          optional engineering link may make the older global/by-name acquisition available. -->

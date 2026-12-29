@@ -17,11 +17,11 @@ public class DriverAndRegistryTests
     // ---------- Реестр ----------
 
     [Fact]
-    public void RegistryAudit_FindsHarmfulTweaks_IgnoresDefaults()
+    public void RegistryAudit_ObservesConfiguredValues_IgnoresDefaults()
     {
         var findings = TestProfiles.Findings(TestProfiles.Load("weak-pc"));
         var f = Assert.Single(findings, x => x.Id == "REGISTRY_TWEAKS");
-        Assert.Equal(Severity.Important, f.Severity);
+        Assert.Equal(Severity.Advice, f.Severity);
         Assert.Contains(FixIds.RegistryPerfDefaults, f.FixIds);
         Assert.Contains(f.Evidence, e => e.Contains("LargeSystemCache"));
         Assert.Contains(f.Evidence, e => e.Contains("TdrLevel"));
@@ -64,7 +64,12 @@ public class DriverAndRegistryTests
         var fix = new RegistryPerfDefaultsFix();
         Assert.True(fix.IsApplicable(p));
 
-        var report = new ApplyService(reg, journal, null).Apply(p, new IFix[] { fix }, UserGoal.MaxFps);
+        var options = new Dictionary<string, IReadOnlyDictionary<string, string>>
+        {
+            [fix.Id] = new Dictionary<string, string> { [RegistryDefaultsFixBase.RulesOption] =
+                string.Join(',', RegistryAuditCatalog.Violations(p.RegistryAudit, RegistryRuleGroup.Performance).Select(r => r.Id)) },
+        };
+        var report = new ApplyService(reg, journal, null).Apply(p, new IFix[] { fix }, UserGoal.MaxFps, options);
         Assert.Equal(FixOutcome.Applied, Assert.Single(report.Results).Outcome);
         var mm = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
         Assert.Equal(StateValue.DWord(0), r.Read(Targets.Reg(mm, "LargeSystemCache")));
@@ -103,7 +108,7 @@ public class DriverAndRegistryTests
         var plan = new StrategyEngine(FixCatalog.All()).Build(p, findings, UserGoal.MaxFps);
         var sec = Assert.Single(plan.Fixes, f => f.Fix.Id == FixIds.RegistrySecurityDefaults);
         Assert.False(sec.Selected);
-        Assert.Contains(sec.Notes, n => n.Contains("сборкой"));
+        Assert.Contains(sec.Notes, n => n.Contains("ReviOS") && n.Contains("происхождение настройки неизвестно"));
     }
 
     // ---------- Драйверы ----------

@@ -488,9 +488,9 @@ public static class MonitoringHtmlReport
             Field(html, "Рассмотрено", Int(reviewedActions.Reviewed)); Field(html, "Подтверждённые записи изменений", Int(reviewedActions.Applied));
             Field(html, "Пропущено", Int(reviewedActions.Skipped)); Field(html, "Не удалось", Int(reviewedActions.Failed));
             Field(html, "Из применённых отменено", Int(reviewedActions.RolledBack));
-            html.Append("</dl><p>Запись об изменении не является подтверждением улучшения производительности.</p>");
+            html.Append("</dl><p>Запись об изменении не является подтверждением улучшения производительности. Откат использует прежние значения из журнала Opti, а не стандартные настройки Windows.</p>");
         }
-        else html.Append("<p class=\"note\">Подтверждённые пользовательские действия не предоставлены. Наблюдение само настройки не изменяет.</p>");
+        else html.Append("<p class=\"note\">Подтверждённые пользовательские действия не предоставлены. Наблюдение само настройки не изменяет и не устанавливает их происхождение.</p>");
         html.Append("</section>");
     }
 

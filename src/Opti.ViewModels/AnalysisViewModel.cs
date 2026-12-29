@@ -243,7 +243,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
         AutoFixText = PlanNotice is not null ? "Сохранённый отчёт"
             : s.MonitoringReviewOnly ? "После наблюдения — только просмотр и явное подтверждение исправлений."
             : RecommendedCount == 0 ? "Нет исправлений для автоплана."
-            : $"{RecommendedCount} {Plural(RecommendedCount, "исправление", "исправления", "исправлений")} по умолчанию · выбор перед запуском";
+            : $"{RecommendedCount} {Plural(RecommendedCount, "исправление", "исправления", "исправлений")} отмечено в плане Opti · выбор перед запуском";
         OnPropertyChanged(nameof(CanAutoFix));
         AutoFixCommand.NotifyCanExecuteChanged();
         MeasureBeforeCommand.NotifyCanExecuteChanged();

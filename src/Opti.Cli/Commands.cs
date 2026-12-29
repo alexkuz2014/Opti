@@ -747,6 +747,15 @@ internal static class Commands
             Console.WriteLine("Отключить выбранные пункты автозагрузки:");
             foreach (var name in names) Console.WriteLine("  • " + name);
         }
+        // A saved session may contain an older group selection. Do not treat it as a new CLI review.
+        foreach (var choice in chosen)
+        {
+            if (choice.Fix is not RegistryDefaultsFixBase registry) continue;
+            if (!options.TryGetValue(registry.Id, out var freshRules) || s.Profile is not { } reviewProfile)
+                throw new ArgumentException("Укажите новые конкретные правила: --option FIX_ID:rules=RULE_ID,RULE_ID");
+            foreach (var rule in registry.ReviewSelection(reviewProfile, freshRules))
+                Console.WriteLine($"  • {rule.Id}: {reviewProfile.RegistryAudit[rule.Id]} → {rule.DefaultText}");
+        }
         foreach (var (fix, opts) in options) s.FixOptions[fix] = opts;
         Console.WriteLine("\nБудут применены: " + string.Join(", ", chosen.Select(c => c.Fix.Id)));
         if (!a.Enabled("yes") && !Output.Confirm("Продолжить? Перед изменениями Opti попытается создать точку восстановления.")) return 1;
@@ -772,6 +781,10 @@ internal static class Commands
             if (fix.Equals(FixIds.StartupDisable, StringComparison.OrdinalIgnoreCase)
                 && key.Equals("items", StringComparison.OrdinalIgnoreCase) && d.ContainsKey(key))
                 throw new ArgumentException("Укажите один список пунктов автозагрузки через точку с запятой.");
+            if ((fix.Equals(FixIds.RegistryPerfDefaults, StringComparison.OrdinalIgnoreCase) ||
+                 fix.Equals(FixIds.RegistrySecurityDefaults, StringComparison.OrdinalIgnoreCase)) &&
+                key.Equals(RegistryDefaultsFixBase.RulesOption, StringComparison.OrdinalIgnoreCase) && d.ContainsKey(key))
+                throw new ArgumentException("Укажите один новый список конкретных правил реестра.");
             d[key] = o[(e + 1)..].Replace(';', '\n');
         }
         return map;
@@ -908,6 +921,7 @@ internal static class Commands
         var obsReview = svc.ObsCompatibilityReviewCount;
         var bcdReview = svc.BcdReviewCount;
         var mpoReview = svc.MpoReviewCount;
+        var baselineReview = svc.BaselineReviewCount;
         var appGpuReview = svc.AppGpuReviewCount;
         var menuDelayReview = svc.MenuDelayReviewCount;
         var minimizeReview = svc.MinimizeReviewCount;
@@ -915,7 +929,7 @@ internal static class Commands
         var quickAccessReview = svc.QuickAccessReviewCount;
         var fullPathReview = svc.ExplorerFullPathReviewCount;
         var shortcutReview = svc.AccessibilityHotkeysReviewCount;
-        var manual = powerReview + obsReview + bcdReview + mpoReview + appGpuReview + menuDelayReview + minimizeReview + taskViewReview + quickAccessReview + fullPathReview + shortcutReview;
+        var manual = powerReview + obsReview + bcdReview + mpoReview + baselineReview + appGpuReview + menuDelayReview + minimizeReview + taskViewReview + quickAccessReview + fullPathReview + shortcutReview;
         if (powerReview > 0) Output.Color(ConsoleColor.Yellow,
             $"Ручная проверка политики питания: {powerReview}. Общая команда её не восстановит.\n");
         if (obsReview > 0) Output.Color(ConsoleColor.Yellow,
@@ -924,6 +938,8 @@ internal static class Commands
             $"Ручная проверка параметров загрузки (BCD): {bcdReview}. Общая команда их не меняет.\n");
         if (mpoReview > 0) Output.Color(ConsoleColor.Yellow,
             $"Ручная проверка графического параметра MPO: {mpoReview}. Общая команда его не меняет.\n");
+        if (baselineReview > 0) Output.Color(ConsoleColor.Yellow,
+            $"Отличаются настройки реестра или файла подкачки: {baselineReview}. Общая команда сохраняет текущие значения.\n");
         if (appGpuReview > 0) Output.Color(ConsoleColor.Yellow,
             $"Ручная проверка выбора GPU для приложений: {appGpuReview}. Общая команда не переписывает настройки приложений.\n");
         if (menuDelayReview > 0) Output.Color(ConsoleColor.Yellow,
