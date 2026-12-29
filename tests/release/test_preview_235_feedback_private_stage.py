@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+import subprocess
 import unittest
 import zipfile
 
@@ -152,9 +153,14 @@ class FeedbackTrustedContextTests(unittest.TestCase):
         with self.assertRaises(ValueError): P.validate_ci_context(event,dict(env,GITHUB_EVENT_NAME='workflow_dispatch'),COMMIT,TREE,RUN,ATTEMPT,PR,F.head_ref,F.base_commit,F)
 
     def test_active_ci_restored_exactly_without_broad_native_authorization(self):
+        # Git blob bytes are the immutable source authority. Windows checkout may apply
+        # uniform CRLF conversion; reject every other worktree alteration, including mixed endings.
+        canonical = subprocess.check_output(['git', 'cat-file', 'blob', 'HEAD:.github/workflows/ci.yml'], cwd=prior.ROOT)
+        self.assertEqual(sha256(canonical).hexdigest(), ACTIVE_CI_SHA256)
+        self.assertNotIn(b'\r', canonical)
         raw = (prior.ROOT/'.github/workflows/ci.yml').read_bytes()
-        self.assertEqual(sha256(raw).hexdigest(), ACTIVE_CI_SHA256)
-        ci = raw.decode('utf-8')
+        self.assertIn(raw, (canonical, canonical.replace(b'\n', b'\r\n')))
+        ci = canonical.decode('utf-8')
         for token in ('diagnostics-native-smoke:', 'diagnostics-owned-etw-fixture:',
                       'diagnostics-warp-sdk-metadata:', 'OPTI_NATIVE_ETW_SMOKE_AUTHORIZED',
                       'OPTI_RESUME_TASK_WINDOWS_SMOKE', 'workflow_dispatch:'):
