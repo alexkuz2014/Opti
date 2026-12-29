@@ -21,7 +21,7 @@ internal enum OwnedEcoQosDiagCheck
     ParentPid, ParentBirth, ParentSession, ParentAccount, JobCreate, JobLimits, AttributeSize, AttributeInit,
     AttributeUpdate, StartupAbi, ProcessCreate, ChildHandle, ChildPid, ChildBirth, ChildLifetime, ChildJob,
     ChildWait, ChildSession, ChildToken, ChildAccount, ChildImage, ChildContext, PowerRead, PowerTuple,
-    TransitionState, PowerWrite, Terminate, ExitWait, ExitCode, Managed
+    TransitionState, PowerWrite, Terminate, ExitWait, ExitCode, Managed, FileMetadataWitnessComparison
 }
 internal enum OwnedEcoQosDiagKind { Check, Win32, NtStatus, Win32Status, Wait, Value, Managed }
 internal enum OwnedEcoQosDiagCounter
@@ -76,7 +76,10 @@ internal sealed class OwnedEcoQosFixtureDiagnostics
         // supply IO output only if status is success; failure may leave that buffer undefined.
         if (!Enum.IsDefined(stage) || !Enum.IsDefined(check) || !Enum.IsDefined(kind) ||
             (kind is OwnedEcoQosDiagKind.Check or OwnedEcoQosDiagKind.Managed) != (code is null) ||
-            (ioStatus is not null || ioInformation is not null) && (kind != OwnedEcoQosDiagKind.NtStatus || code != 0))
+            (ioStatus is not null || ioInformation is not null) && (kind != OwnedEcoQosDiagKind.NtStatus || code != 0) ||
+            check == OwnedEcoQosDiagCheck.FileMetadataWitnessComparison &&
+                (stage != OwnedEcoQosDiagStage.Journal || kind != OwnedEcoQosDiagKind.Value ||
+                    code is not { } mask || !OwnedEcoQosJournalWitnessComparison.IsFailureMask(mask)))
             throw new ArgumentException("Invalid fixture diagnostic shape.");
         lock (_sync)
         {

@@ -21,7 +21,7 @@ namespace Opti.Tests;
 /// namespace crash durability. Memory custody stays explicitly synthetic. No auto-delete/reuse,
 /// no user-selected paths, no production adapter, no overwrite or alternate storage fallback.</summary>
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalDirectory, IDisposable
+internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalDirectory, IDisposable
 {
     private readonly object _sync = new();
     private readonly OwnedEcoQosFixtureDiagnostics _diag;
@@ -190,11 +190,10 @@ internal sealed class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalDirectory
                 !before.TryGetValue(key, out var entry)) return _diag.Fail(Stage.Directory, Check.DirectoryMatch);
             string path = Path.Combine(RootPath, EcoQosLeaseJournal.Leaf(row.Slot, row.Phase));
             var meta = WindowsEcoQosHeldPathFixture.Inspect(held.Stream.SafeFileHandle, path, _diag, Stage.Journal);
-            if (!ValidRecord(meta, row.Bytes.Length) || meta.Identity != held.Identity ||
-                entry.FileId != new WindowsJournalFileId(meta.Identity.Low, meta.Identity.High) ||
-                entry.Attributes != meta.Attributes || entry.Length != meta.Length ||
-                entry.CreationTime != meta.Created || entry.LastWriteTime != meta.Written || entry.ChangeTime != meta.Changed)
-                return _diag.Fail(Stage.Journal, Check.FileMetadata);
+            var mismatch = OwnedEcoQosJournalWitnessComparison.Compare(meta, row.Bytes.Length, _rootId,
+                _anchor.DirectoryIdentity, held.Identity, entry);
+            if (mismatch != OwnedEcoQosJournalWitnessMismatch.None)
+                return _diag.Fail(Stage.Journal, Check.FileMetadataWitnessComparison, Kind.Value, (uint)mismatch);
             if (!PrivateSecurity(held.Stream.SafeFileHandle, _owner, false, _diag)) return false;
             byte[] bytes = new byte[row.Bytes.Length];
             WindowsEcoQosHeldPathFixture.ReadExact(held.Stream.SafeFileHandle, bytes, _diag, Stage.Journal, Check.FileRead);

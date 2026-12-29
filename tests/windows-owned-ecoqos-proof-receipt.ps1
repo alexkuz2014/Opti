@@ -17,13 +17,22 @@ function Test-OwnedEcoQosFaultToken([string]$Value) {
         'RelativeName','AclConvert','RelativeCreate','RelativeCreateIo','RelativeCreateInformation',
         'AclQuery','AclSize','AclDecode','AclOwner','AclPresent','AclProtected','AclCount','AclAce','AclPrincipals',
         'DirectoryQuery','DirectoryExtent','DirectoryIo','DirectoryEnd','DirectoryAbi','DirectoryDots','DirectoryMatch',
-        'FileMetadata','FileWrite','FileFlush','FileRead','FileReadback','FileRename','FileRenameIo','JournalWitness','JournalMemory',
+        'FileMetadata','FileMetadataWitnessComparison','FileWrite','FileFlush','FileRead','FileReadback','FileRename','FileRenameIo','JournalWitness','JournalMemory',
         'ParentPid','ParentBirth','ParentSession','ParentAccount','JobCreate','JobLimits','AttributeSize','AttributeInit',
         'AttributeUpdate','StartupAbi','ProcessCreate','ChildHandle','ChildPid','ChildBirth','ChildLifetime','ChildJob',
         'ChildWait','ChildSession','ChildToken','ChildAccount','ChildImage','ChildContext','PowerRead','PowerTuple',
         'TransitionState','PowerWrite','Terminate','ExitWait','ExitCode','Managed')
     $kinds=@('Check','Win32','NtStatus','Win32Status','Wait','Value','Managed')
     if ($parts[0] -cnotin $stages -or $parts[1] -cnotin $checks -or $parts[2] -cnotin $kinds) { return $false }
+    # New fixed journal metadata-witness mismatch mask. It is not a raw native code:
+    # exactly thirteen known predicates, at least one set, no returned IO fields.
+    # Reject every other stage/kind or unknown bit before the generic Value-code path.
+    if ($parts[1] -ceq 'FileMetadataWitnessComparison') {
+        if ($parts[0] -cne 'Journal' -or $parts[2] -cne 'Value' -or $parts[3] -cnotmatch '\A[0-9a-f]{8}\z' -or
+            $parts[4] -cne 'u' -or $parts[5] -cne 'u') { return $false }
+        $mask=[Convert]::ToUInt32($parts[3],16)
+        return $mask -ge 1 -and $mask -le 0x1fff
+    }
     if ($parts[2] -cin @('Check','Managed')) { if ($parts[3] -cne 'u') { return $false } }
     elseif ($parts[3] -cnotmatch '\A[0-9a-f]{8}\z') { return $false }
     if ($parts[4] -cnotmatch '\A(?:u|[0-9a-f]{8})\z' -or

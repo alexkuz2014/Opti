@@ -81,9 +81,23 @@ internal sealed class WindowsEcoQosHeldPathFixture : IDisposable
         return OpenDirectory(path, diag, allowNewPrivateChild: true);
     }
 
-    private static WindowsEcoQosHeldPathFixture OpenDirectory(string untrusted, OwnedEcoQosFixtureDiagnostics diag, bool allowNewPrivateChild = false)
+    // Distinct fixed journal-only admission; never used by OpenImage or the prior child proof.
+    // No caller-supplied path. The private common path walker retains all original checks.
+    internal static WindowsEcoQosHeldPathFixture OpenJournalWitnessRunnerTemp(OwnedEcoQosFixtureDiagnostics diag)
     {
-        if (!WindowsOwnedEcoQosFixtureGate.Authorized) throw diag.CheckError(Stage.Gate, Check.Gate);
+        if (!WindowsOwnedEcoQosJournalWitnessGate.Authorized) throw diag.CheckError(Stage.Gate, Check.Gate);
+        if (Environment.GetEnvironmentVariable("RUNNER_TEMP") is not { Length: > 3 and <= 1024 } path)
+            throw diag.CheckError(Stage.Path, Check.PathShape);
+        if (Path.TrimEndingDirectorySeparator(path).Length <= 3) throw diag.CheckError(Stage.Path, Check.PathShape);
+        return OpenDirectory(path, diag, allowNewPrivateChild: true, journalWitnessOnly: true);
+    }
+
+    private static WindowsEcoQosHeldPathFixture OpenDirectory(string untrusted, OwnedEcoQosFixtureDiagnostics diag,
+        bool allowNewPrivateChild = false, bool journalWitnessOnly = false)
+    {
+        if (journalWitnessOnly
+            ? !allowNewPrivateChild || !WindowsOwnedEcoQosJournalWitnessGate.Authorized
+            : !WindowsOwnedEcoQosFixtureGate.Authorized) throw diag.CheckError(Stage.Gate, Check.Gate);
         if (untrusted.Length is < 3 or > 1024 ||
             !char.IsAsciiLetter(untrusted[0]) || untrusted[1] != ':' || untrusted[2] != '\\' ||
             untrusted.Contains('/') || untrusted.Contains('\0')) throw diag.CheckError(Stage.Path, Check.PathShape);
