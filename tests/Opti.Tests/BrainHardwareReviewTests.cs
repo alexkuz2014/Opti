@@ -40,6 +40,80 @@ public sealed class BrainHardwareReviewTests
         Assert.False(r.CanAuthorizeAction||r.CanClaimPerformanceEffect||r.HasNativeTargetFrameEvidence||r.HasVerifiedRenderAdapter||r.HasVerifiedObsActivity);
         Assert.Null(r.TargetVramBudgetMiB);Assert.Null(r.TargetVramUsedMiB);
     }
+    private static DiagnosticDecisionInput DisplayCue(bool laptop=false, string? manufacturer=null, bool partial=false)
+    {
+        var input=Input();
+        var profile=input.CurrentProfile!;
+        profile.Device.IsLaptop=laptop;
+        profile.Device.Manufacturer=manufacturer;
+        const string hardware=@"PCI\VEN_10DE&DEV_2206&SUBSYS_123410DE&REV_A1";
+        profile.Gpus=[new(){Name="PRIVATE-DEVICE",Vendor=GpuVendor.Nvidia,DriverVersion="31.0.15.1234",
+            PnpDeviceId=hardware+@"\PRIVATE-INSTANCE",Luid="0000000000000001"}];
+        profile.Drivers=[new(){DeviceName="NVIDIA synthetic",Manufacturer="NVIDIA",Category=DriverCategory.Display,
+            HardwareId=hardware,Version="31.0.15.1234",Provider="NVIDIA"}];
+        input.Configuration!.ActualAnalysis.Timings.Add(new("Драйверы и реестр",TimeSpan.FromSeconds(1),null));
+        var events=input.Reliability!;
+        return input with {Reliability=events with {Sources=events.Sources.Select(r=>r.Source==ReliabilitySource.Display ?
+            new ReliabilitySourceSummary(r.Source,partial?ReliabilityQueryState.PartialLimit:r.State,
+                [new(4101,2,2,1,End.AddSeconds(-1))]):r).ToArray()}};
+    }
+
+    [Fact]
+    public void DisplayCueMatchesOnlySingleFullHardwareIdentityAndInstalledVersion()
+    {
+        var driver=Assert.IsType<BrainDriverSupportReview>(Review(DisplayCue()).DriverSupport);
+        Assert.Equal(GpuVendor.Nvidia,driver.Vendor);Assert.Equal("31.0.15.1234",driver.InstalledVersion);
+        Assert.Equal(Opti.Core.Findings.Sources.NvidiaDrivers,driver.OfficialUrl);
+        Assert.Equal(1,driver.RetainedRecords);Assert.False(driver.CauseEstablished||driver.CanAuthorizeAction);
+        Assert.Contains("не привязка",driver.Instruction);
+        var json=JsonSerializer.Serialize(driver);Assert.DoesNotContain("PRIVATE-",json);Assert.DoesNotContain("VEN_",json);
+        Assert.Null(Review(Input()).DriverSupport);
+    }
+
+    [Theory]
+    [InlineData("multiple-gpus")]
+    [InlineData("wrong-device")]
+    [InlineData("wrong-vendor")]
+    [InlineData("wrong-version")]
+    [InlineData("generic-provider")]
+    [InlineData("driver-error")]
+    [InlineData("ambiguous-driver")]
+    [InlineData("basic-driver")]
+    [InlineData("short-hardware-id")]
+    [InlineData("unverified-luid")]
+    [InlineData("unverified-inventory")]
+    public void DriverMatchFailsClosedToMicrosoftSupport(string conflict)
+    {
+        var input=DisplayCue();var p=input.CurrentProfile!;
+        switch(conflict)
+        {
+            case "multiple-gpus":p.Gpus.Add(new(){Vendor=GpuVendor.Intel});break;
+            case "wrong-device":p.Drivers[0].HardwareId=p.Drivers[0].HardwareId!.Replace("2206","2207");break;
+            case "wrong-vendor":p.Gpus[0].Vendor=GpuVendor.Intel;break;
+            case "wrong-version":p.Drivers[0].Version="31.0.15.9999";break;
+            case "generic-provider":p.Drivers[0].Provider="Microsoft";break;
+            case "driver-error":p.CollectorErrors.Add("Драйверы: PRIVATE-ERROR");break;
+            case "ambiguous-driver":p.Drivers.Add(p.Drivers[0]);break;
+            case "basic-driver":p.Gpus[0].UsingBasicDriver=true;break;
+            case "unverified-luid":p.Gpus[0].Luid="0000000000000000";break;
+            case "short-hardware-id":p.Drivers[0].HardwareId=@"PCI\VEN_10DE&DEV_2206";break;
+            case "unverified-inventory":input.Configuration!.ActualAnalysis.Timings.RemoveAll(t=>t.Name=="Драйверы и реестр");break;
+        }
+        var driver=Assert.IsType<BrainDriverSupportReview>(Review(input).DriverSupport);
+        Assert.Equal(GpuVendor.Unknown,driver.Vendor);Assert.Null(driver.InstalledVersion);
+        Assert.Equal(BrainDriverSupport.MicrosoftSupport,driver.OfficialUrl);
+    }
+
+    [Fact]
+    public void LaptopUsesExactOemAndPartialCoverageRemainsVisible()
+    {
+        var driver=Assert.IsType<BrainDriverSupportReview>(Review(DisplayCue(true,"LENOVO",true)).DriverSupport);
+        Assert.Equal("https://pcsupport.lenovo.com/",driver.OfficialUrl);
+        Assert.Contains("неполное",driver.Observation);
+        driver=Assert.IsType<BrainDriverSupportReview>(Review(DisplayCue(true,"Unverified LENOVO brand")).DriverSupport);
+        Assert.Equal(BrainDriverSupport.MicrosoftSupport,driver.OfficialUrl);
+    }
+
     [Fact]
     public void HybridInventoryAndExactStoredPreferencesLeadToInspectionNotWrongGpuClaim()
     {

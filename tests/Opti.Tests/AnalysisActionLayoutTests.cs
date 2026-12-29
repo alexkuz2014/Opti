@@ -102,6 +102,8 @@ public sealed class AnalysisActionLayoutTests
         Before(skip, summary);
         Before(summary, review);
         Assert.Same(manual.Parent, skip.Parent);
+        Assert.Contains("необязательно", (string?)manual.Attribute("Content"));
+        Assert.Contains("Дополнительный", (string?)review.Attribute("Content"));
         Assert.NotSame(manual.Parent, review.Parent);
         Assert.Contains(skip.ElementsAfterSelf(), e => e.Attribute("Text")?.Value.Contains("не будет сравнения") == true);
         Assert.Equal("Top", (string?)summary.Attribute("DockPanel.Dock"));

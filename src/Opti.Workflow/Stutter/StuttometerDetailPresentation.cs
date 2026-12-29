@@ -54,6 +54,13 @@ public static class StuttometerDetailPresentation
         if (d.AudioReports > 0) lines.Add(d.SumReportedGlitchCount is long audio
             ? $"Аудио: {d.AudioReports} отдельных записей; сумма указанных счётчиков underrun/glitch: {audio} (данные {d.AudioRowsWithKnownGlitchCount}/{d.AudioReports}). Не прибавляется к кадровым событиям; источник аудио и причина неизвестны."
             : $"Аудио: {d.AudioReports} отдельных записей, число underrun/glitch неизвестно. Не прибавляется к кадровым событиям; источник и причина неизвестны.");
+        if (d.AudioEvidence is { } audioEvidence)
+        {
+            lines.Add($"В сохранённых аудиозаписях: метка нехватки аудиоданных в буфере (AUDIO_BUFFER_UNDERRUN) {audioEvidence.BufferUnderrunRows}; другие/неизвестные причины срабатывания {audioEvidence.OtherOrUnknownReasonRows}.");
+            var labels = audioEvidence.RankOneHypotheses.Select(x => $"{CategoryText(x.Category)}: {x.Count}").ToList();
+            if (audioEvidence.UnknownHypothesisRows > 0) labels.Add($"неопределённая метка: {audioEvidence.UnknownHypothesisRows}");
+            lines.Add("Гипотезы Stuttometer (ранг 1) только в этих аудиозаписях: " + string.Join("; ", labels) + ". Это метки классификатора, а не измеренный виновный драйвер или связь с кадрами игры.");
+        }
         if (d.ObservedDetailSpanSeconds is double span && double.IsFinite(span) && span >= 0)
             lines.Add($"Между крайними известными отметками подробных записей: {Number(span)} с ({d.DetailTimestampsKnown}/{d.DetailCount} записей). Это не длительность сеанса и не кадровая серия.");
         else lines.Add("Интервал между отметками подробных записей неизвестен.");
@@ -97,6 +104,9 @@ public static class StuttometerDetailPresentation
             if (d.AudioReports == 0)
                 lines.Add("В сводке есть аудиособытия, но подробных аудиозаписей в этом файле нет. По ним нельзя определить приложение или момент сбоя.");
             lines.Add("Аудио: сравните один и тот же звук на ПК, в записи OBS и в потоке RustDesk, если они используются. Если треск только локально — проверьте устройство вывода и микшер Windows; если только в записи — микшер OBS; если только удалённо — монитор качества RustDesk. Отчёт не устанавливает источник.");
+            lines.Add("После локального анализа в Opti откройте «Драйверы → Звук»: там сведения об обнаруженных установленных пакетах и официальные страницы поддержки при доступности. В параметрах звука Windows проверьте фактическое устройство вывода. Пакеты не подтверждают выбранный выход, маршрут приложения или виновный драйвер. Не отключайте звуковую службу, драйверы, музыку, запись или удалённую работу для этой проверки.");
+            if (d.AudioEvidence?.RankOneHypotheses.Any(x => x.Category == StuttometerReportedCategory.DpcIsrSpike && x.Count > 0) == true)
+                lines.Add("В части сохранённых аудиозаписей Stuttometer пометил гипотезу DPC/ISR. Сопоставьте время звукового сбоя с отдельным измерением длительностей DPC/ISR; доля CPU в системных опросах сама по себе этого не устанавливает.");
         }
         if (lines.Count == 0) lines.Add("Для повторного замера выберите конкретную цель. По имеющимся записям вывод о кадрах или звуке невозможен.");
         return string.Join("\n", lines);
@@ -110,6 +120,13 @@ public static class StuttometerDetailPresentation
             (long)d.FrameLikeReports + d.AudioReports + d.OtherOrUnrecognizedReports != d.DetailCount ||
             d.UnattributedFrameReports < 0 || d.OmittedFrameReports < 0 || d.Rows.Sum(row => (long)row.FrameLikeCount) + d.UnattributedFrameReports + d.OmittedFrameReports != d.FrameLikeReports)
             throw new InvalidDataException("Invalid imported detail projection.");
+        if (d.AudioEvidence is { } a && (d.AudioReports <= 0 || a.BufferUnderrunRows < 0 || a.OtherOrUnknownReasonRows < 0 ||
+            (long)a.BufferUnderrunRows + a.OtherOrUnknownReasonRows != d.AudioReports || a.UnknownHypothesisRows < 0 ||
+            a.RankOneHypotheses is not { Count: <= StuttometerSessionImport.MaximumClassificationRows } ||
+            a.RankOneHypotheses.Any(row => row is null || !Enum.IsDefined(row.Category) || row.Count <= 0 || row.Count > d.AudioReports) ||
+            a.RankOneHypotheses.Select(row => row.Category).Distinct().Count() != a.RankOneHypotheses.Count ||
+            a.RankOneHypotheses.Sum(row => row.Count) + a.UnknownHypothesisRows != d.AudioReports))
+            throw new InvalidDataException("Invalid imported audio projection.");
         int expectedOrdinal = 0;
         foreach (var row in d.Rows)
         {

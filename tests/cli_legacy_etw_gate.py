@@ -33,7 +33,9 @@ class LegacyEtwGate(unittest.TestCase):
 
             for command in (("latency",), ("measure", "--mode", "game", "--out", work / "capture.json"),
                             ("measure", "--out", work / "capture.json"), ("run", "--mode", "game"),
-                            ("ab", "--mode", "game")):
+                            ("ab", "--mode", "game"),
+                            ("measure", "--mode", "presentmon", "--out", work / "capture.json"),
+                            ("run", "--mode", "pm"), ("ab", "--mode", "presentmon")):
                 output = run(*command)
                 self.assertIn("проверочной сборке", output)
                 self.assertIn("владения сессией Windows", output)

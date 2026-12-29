@@ -18,6 +18,7 @@ public sealed class ShellWorkspaceLayoutTests
             (string?)e.Attribute("Style") == "{StaticResource StepCaption}");
         Assert.Equal(new[]
         {
+            "{Binding QuickMonitor.PauseStartupObservationCommand}", "{Binding QuickMonitor.ResumeStartupObservationCommand}",
             "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}", "{Binding QuickMonitor.StopClosedLoopTrialCommand}",
         }, header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
 
@@ -56,6 +57,37 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Equal("Once", (string?)page.Attribute("KeyboardNavigation.ControlTabNavigation"));
         Assert.Equal("{Binding CurrentPage.Title}", (string?)page.Attribute("AutomationProperties.Name"));
         Assert.True(XNode.DocumentOrderComparer.Compare(header, page) < 0);
+    }
+
+    [Fact]
+    public void ContinuousObservationHasOneReadOnlyStatusAndExplicitPauseOrResumeWithoutFakeProgress()
+    {
+        XElement ById(string id) => Assert.Single(Window.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == id);
+        var card = ById("StartupObservationStatusCard");
+        var status = ById("StartupObservationStatus");
+        var pause = ById("PauseStartupObservation");
+        var resume = ById("ResumeStartupObservation");
+        Assert.Equal("{Binding QuickMonitor.StartupObservationStatus, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)card.Attribute("Visibility"));
+        Assert.Contains(ById("WorkspaceHeader"), card.Ancestors());
+        Assert.DoesNotContain(ById("CurrentPage"), card.Ancestors());
+        Assert.Equal("{Binding QuickMonitor.StartupObservationStatus}", (string?)status.Attribute("Text"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Null(status.Attribute("TargetUpdated")); // passive status must not take keyboard focus
+        Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
+        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", (string?)resume.Attribute("Visibility"));
+        Assert.Equal(new[] { pause, resume }, card.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.Same(pause.Parent, resume.Parent);
+        Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Parent?.Attribute("Visibility"));
+        foreach (var button in new[] { pause, resume })
+        {
+            Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
+            Assert.Null(button.Attribute("IsDefault"));
+            Assert.Null(button.Attribute("Click"));
+        }
+        Assert.Contains("Закрытие Opti завершает наблюдение", (string?)pause.Attribute("AutomationProperties.HelpText"));
+        Assert.DoesNotContain(card.Descendants(), e => e.Name.LocalName == "ProgressBar");
     }
 
     [Theory]

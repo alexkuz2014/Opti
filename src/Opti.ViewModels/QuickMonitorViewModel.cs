@@ -169,6 +169,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public void Shutdown()
     {
         _shutdown = true;
+        StopStartupObservationForShutdown();
         ShutdownClosedLoopTrial();
         ResetAdaptiveRecheck();
         ClearReviewReceipt();
@@ -230,6 +231,13 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         });
         try
         {
+            using var startupHold = await SuspendStartupObservationAsync(cts.Token);
+            if (startupHold is null)
+            {
+                if (!_shutdown && !cts.IsCancellationRequested)
+                    StatusText = "Предыдущее наблюдение ещё освобождает источник. Повторите проверку позже.";
+                return;
+            }
             // A provider can invoke native, blocking counter APIs before yielding. Keep them off the dispatcher.
             MonitoringResult result;
             if (brain is not null)
@@ -468,7 +476,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             RemainingText = "";
             IsStopping = false;
             IsRunning = false;
-            if (!_shutdown) { StartReviewExpiry(); StartBrainAdviceExpiry(); }
+            if (!_shutdown) { StartReviewExpiry(); StartBrainAdviceExpiry(); EnsureStartupObservation(); }
         }
     }
 

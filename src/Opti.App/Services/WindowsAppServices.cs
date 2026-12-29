@@ -117,7 +117,12 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     };
 
     public string? MeasureModeUnavailableReason(MeasureMode mode) =>
-        mode == MeasureMode.Game ? LegacyEtwPolicy.PresentUnavailableReason : null;
+        mode switch
+        {
+            MeasureMode.Game => LegacyEtwPolicy.PresentUnavailableReason,
+            MeasureMode.PresentMon => LegacyEtwPolicy.PresentMonUnavailableReason,
+            _ => null,
+        };
 
     public IMeasureRunner CreateRunner(MeasureMode mode) => MeasureRunnerFactory.Create(mode, Settings);
 

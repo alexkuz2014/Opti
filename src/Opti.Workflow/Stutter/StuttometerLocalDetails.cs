@@ -14,6 +14,10 @@ public sealed record StuttometerLocalProcessRow(int Ordinal, [property: JsonIgno
     public override string ToString() => $"Процесс {Ordinal}"; // local UI explicitly binds SafeName; default logs don't reveal it
 }
 
+/// <summary>Fixed reason and first-ranked classifier counts in retained audio-only detail rows; no endpoint or driver identity.</summary>
+public sealed record StuttometerAudioDetailEvidence(int BufferUnderrunRows, int OtherOrUnknownReasonRows,
+    IReadOnlyList<StuttometerReportedCategoryCount> RankOneHypotheses, int UnknownHypothesisRows);
+
 /// <summary>Bounded detail-row projection. Counts are populations in the exported array, not all game events.
 /// No frame rate, causal inference, PID, path or individual timestamps. Never used for actions.</summary>
 public sealed record StuttometerLocalDetailBreakdown(int DetailCount, int FrameLikeReports, int AudioReports,
@@ -24,6 +28,8 @@ public sealed record StuttometerLocalDetailBreakdown(int DetailCount, int FrameL
 {
     public int NamedFrameReports => FrameLikeReports - UnattributedFrameReports - OmittedFrameReports;
     public bool IsVerifiedTarget => false;
+    // Only fixed counts projected from retained AUDIO_GLITCH rows, never raw modules or endpoint/process attribution.
+    public StuttometerAudioDetailEvidence? AudioEvidence { get; init; }
 }
 
 public static partial class StuttometerSessionImport
@@ -36,7 +42,7 @@ public static partial class StuttometerSessionImport
     private sealed class DetailProjectionBuilder
     {
         private enum Root { None, Trigger, Diagnoses, Timestamp }
-        private enum Trigger { None, Source, Name, Duration, GlitchCount }
+        private enum Trigger { None, Source, Name, Duration, GlitchCount, Reason }
         private enum Diagnosis { None, Rank, Hypothesis }
         private enum EventKind { Other, FrameLike, Audio }
         private sealed class Row(string name)
@@ -48,11 +54,14 @@ public static partial class StuttometerSessionImport
         }
         private readonly Dictionary<string, Row> _rows = new(StringComparer.OrdinalIgnoreCase);
         private int _frames, _audio, _other, _unattributed, _omitted, _audioKnown, _timestamps;
+        private int _audioUnderrun, _audioUnknownHypothesis;
+        private readonly Dictionary<StuttometerReportedCategory,long> _audioHypotheses = [];
         private long _glitchSum;
         private DateTimeOffset? _oldest, _newest;
         private bool _inReport, _inTrigger, _inDiagnoses, _inDiagnosis, _triggerSeen, _diagnosesSeen, _timestampSeen;
         private bool _badSource, _badName, _badDuration, _badGlitch, _badDiagnosis, _badTimestamp;
         private bool _sourceSeen, _nameSeen, _durationSeen, _glitchSeen, _rankSeen, _hypothesisSeen;
+        private bool _reasonSeen, _badReason, _underrunReason;
         private Root _rootNext;
         private Trigger _triggerNext;
         private Diagnosis _diagnosisNext;
@@ -67,6 +76,7 @@ public static partial class StuttometerSessionImport
         private void Begin()
         {
             _inReport = true; _inTrigger = _inDiagnoses = _inDiagnosis = false;
+            _reasonSeen = _badReason = _underrunReason = false;
             _triggerSeen = _diagnosesSeen = _timestampSeen = false;
             _badSource = _badName = _badDuration = _badGlitch = _badDiagnosis = _badTimestamp = false;
             _sourceSeen = _nameSeen = _durationSeen = _glitchSeen = false;
@@ -115,11 +125,13 @@ public static partial class StuttometerSessionImport
                     _triggerNext = TextEquals(ref r, "source"u8) ? Trigger.Source :
                         TextEquals(ref r, "target_process"u8) ? Trigger.Name :
                         TextEquals(ref r, "duration_ms"u8) ? Trigger.Duration :
-                        TextEquals(ref r, "glitch_count"u8) ? Trigger.GlitchCount : Trigger.None;
+                        TextEquals(ref r, "glitch_count"u8) ? Trigger.GlitchCount :
+                        TextEquals(ref r, "reason"u8) ? Trigger.Reason : Trigger.None;
                     if (_triggerNext == Trigger.Source) { _badSource |= _sourceSeen; _sourceSeen = true; }
                     else if (_triggerNext == Trigger.Name) { _badName |= _nameSeen; _nameSeen = true; }
                     else if (_triggerNext == Trigger.Duration) { _badDuration |= _durationSeen; _durationSeen = true; }
                     else if (_triggerNext == Trigger.GlitchCount) { _badGlitch |= _glitchSeen; _glitchSeen = true; }
+                    else if (_triggerNext == Trigger.Reason) { _badReason |= _reasonSeen; _reasonSeen = true; }
                 }
                 else if (_triggerNext != Trigger.None)
                 {
@@ -134,6 +146,9 @@ public static partial class StuttometerSessionImport
                         case Trigger.Duration:
                             if (TryDuration(ref r, out double ms) && ms <= MaximumReportedGapMs) _duration = ms;
                             else _badDuration = true;
+                            break;
+                        case Trigger.Reason:
+                            _underrunReason = token == JsonTokenType.String && TextEquals(ref r, "AUDIO_BUFFER_UNDERRUN"u8);
                             break;
                         case Trigger.GlitchCount:
                             if (TryCount(ref r, MaximumEvidenceCount, out long n)) _glitch = n;
@@ -207,6 +222,10 @@ public static partial class StuttometerSessionImport
             {
                 _audio++;
                 if (!_badGlitch && _glitch is long count) { _audioKnown++; _glitchSum += count; }
+                if (_reasonSeen && !_badReason && _underrunReason) _audioUnderrun++;
+                if (!_badDiagnosis && _rankOne == 1 && _top is { } audioCategory)
+                    _audioHypotheses[audioCategory] = _audioHypotheses.GetValueOrDefault(audioCategory) + 1;
+                else _audioUnknownHypothesis++;
                 return; // independent audio rows, never joined to a process name or frame denominator
             }
             _frames++;
@@ -236,7 +255,12 @@ public static partial class StuttometerSessionImport
             if (span is > MaximumDurationMs / 1000) span = null;
             return new(details, _frames, _audio, _other, _unattributed, _omitted, _audioKnown,
                 _audioKnown > 0 ? _glitchSum : null, _timestamps, span, Array.AsReadOnly(rows), suggestion,
-                suggestion == StuttometerSuggestedFocus.UniqueKnownName ? matches[0].Ordinal : null);
+                suggestion == StuttometerSuggestedFocus.UniqueKnownName ? matches[0].Ordinal : null)
+            {
+                AudioEvidence = _audio == 0 ? null : new(_audioUnderrun, _audio - _audioUnderrun,
+                    Array.AsReadOnly(_audioHypotheses.OrderByDescending(x => x.Value).ThenBy(x => x.Key)
+                        .Select(x => new StuttometerReportedCategoryCount(x.Key, x.Value)).ToArray()), _audioUnknownHypothesis)
+            };
         }
     }
 }

@@ -152,6 +152,34 @@
                 </Grid.RowDefinitions>
                 <!-- Only real operation status; no duplicate page title or idle badge. -->
                 <StackPanel AutomationProperties.AutomationId="WorkspaceHeader">
+                    <!-- Continuous observation is a separate read-only lane, not another optimisation run.
+                         No progress percentage for a loop; status updates do not steal page focus. -->
+                    <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1" Padding="24,6" AutomationProperties.AutomationId="StartupObservationStatusCard"
+                            Visibility="{Binding QuickMonitor.StartupObservationStatus, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,12,0">
+                                <TextBlock Text="{Binding QuickMonitor.StartupObservationStatus}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="StartupObservationStatus" AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                           Visibility="{Binding QuickMonitor.StartupObservationSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                            </StackPanel>
+                            <Grid Grid.Column="1" Visibility="{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                                <Button Content="Пауза фона" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.PauseStartupObservationCommand}"
+                                        Visibility="{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                        MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="PauseStartupObservation"
+                                        AutomationProperties.HelpText="Приостановить пассивное наблюдение Brain. Его можно возобновить вручную. Закрытие Opti завершает наблюдение."/>
+                                <Button Content="Возобновить фон" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.ResumeStartupObservationCommand}"
+                                        Visibility="{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"
+                                        MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResumeStartupObservation"
+                                        AutomationProperties.HelpText="Продолжить пассивное наблюдение без изменения настроек ПК."/>
+                            </Grid>
+                        </Grid>
+                    </Border>
                     <Border Background="{DynamicResource OptiShellHeaderBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                             BorderThickness="0,0,0,1" Padding="24,8"
                             KeyboardNavigation.ControlTabNavigation="None" AutomationProperties.AutomationId="GlobalMonitorStatus">

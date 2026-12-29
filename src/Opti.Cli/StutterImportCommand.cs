@@ -48,6 +48,10 @@ internal static class StutterImportCommand
                 details.FrameLikeReports, details.AudioReports, details.OtherOrUnrecognizedReports,
                 details.NamedFrameReports, details.UnattributedFrameReports, details.OmittedFrameReports,
                 details.AudioRowsWithKnownGlitchCount, details.SumReportedGlitchCount,
+                audioEvidence = details.AudioEvidence is { } audio ? new
+                {
+                    audio.BufferUnderrunRows, audio.OtherOrUnknownReasonRows, audio.RankOneHypotheses, audio.UnknownHypothesisRows,
+                } : null,
                 details.DetailTimestampsKnown, details.ObservedDetailSpanSeconds,
                 details.SuggestedFocus, details.SuggestedOrdinal, details.IsVerifiedTarget,
                 processRows = details.Rows.Select(row => new { row.Ordinal, row.FrameLikeCount, row.KnownGapCount,

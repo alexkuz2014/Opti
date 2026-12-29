@@ -5,8 +5,8 @@ using Opti.Workflow.Game;
 
 namespace Opti.Workflow.Monitoring;
 
-/// <summary>One explicitly started, passive x64 Windows monitoring session at a time.</summary>
-public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, IBrainForegroundEligibilityMonitoringService
+/// <summary>One passive x64 Windows monitoring session at a time.</summary>
+public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, IBrainForegroundEligibilityMonitoringService, IMonitoringLeaseObserver
 {
     private static int _active;
     public bool CanObserveForegroundEligibility => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
@@ -90,6 +90,15 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         return capture is null ? run : run.WithPressureCapture(capture.Complete(run));
     }
 
+    public async Task WaitUntilIdleAsync(CancellationToken cancellationToken)
+    {
+        // Observe the existing process-wide lease, including a late native read's cleanup.
+        // The caller supplies its own bounded cancellation token; this does not acquire a lease.
+        while (Volatile.Read(ref _active) != 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
     private static async Task<T> WithWorker<T>(Func<MonitoringWorker, Task<T>> run)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
@@ -97,7 +106,9 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         if (Interlocked.CompareExchange(ref _active, 1, 0) != 0)
             throw new InvalidOperationException("A monitoring session or its previous native read is still active.");
         // One process-wide lease through the real provider's completion, even if an observer times out.
-        var worker = new MonitoringWorker(new WindowsMonitoringProbe(), () => Volatile.Write(ref _active, 0));
+        MonitoringWorker worker;
+        try { worker = new MonitoringWorker(new WindowsMonitoringProbe(), () => Volatile.Write(ref _active, 0)); }
+        catch { Volatile.Write(ref _active, 0); throw; }
         try { return await run(worker).ConfigureAwait(false); }
         finally { worker.Finish(); }
     }

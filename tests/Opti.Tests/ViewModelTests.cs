@@ -119,7 +119,8 @@ public sealed class ViewModelTests : IDisposable
         }
         public Func<string, string, Task<bool>>? Confirm { get; set; }
         public Task<bool> ConfirmAsync(string title, string message) => Confirm?.Invoke(title, message) ?? Task.FromResult(ConfirmAnswer);
-        public Task<UpdateInfo?> CheckForUpdatesAsync() => Task.FromResult<UpdateInfo?>(new UpdateInfo("9.9.9", "https://example.org", true));
+        public Func<Task<UpdateInfo?>>? UpdateCheckFixture { get; set; }
+        public Task<UpdateInfo?> CheckForUpdatesAsync() => UpdateCheckFixture?.Invoke() ?? Task.FromResult<UpdateInfo?>(new UpdateInfo("9.9.9", "https://example.org", true));
         public List<Opti.Workflow.Cleanup.ICleanupTarget> Cleanup { get; } = new();
         public IReadOnlyList<Opti.Workflow.Cleanup.ICleanupTarget> CleanupTargets() => Cleanup;
         public string? StartupNotice => null;

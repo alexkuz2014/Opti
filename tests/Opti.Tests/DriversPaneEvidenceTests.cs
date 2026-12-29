@@ -29,6 +29,24 @@ public sealed class DriversPaneEvidenceTests : IDisposable
     public void Dispose() => _dir.Delete(recursive: true);
 
     [Fact]
+    public void SelectedAudioPackageHasReadOnlyOfficialSupportAndNoEndpointClaim()
+    {
+        var p=new SystemProfile {Device=new(){IsLaptop=true,Manufacturer="LENOVO"},Drivers={
+            new(){DeviceName="Realtek Audio",Category=DriverCategory.Audio,Provider="Realtek",Version="6.0.1.1234",
+                HardwareId=@"HDAUDIO\FUNC_01&VEN_10EC&DEV_0256&SUBSYS_123410EC&REV_1001"}}};
+        var page=Show(p);var row=Assert.Single(Rows(page));
+        Assert.Contains("6.0.1.1234",row.Details);Assert.Contains("активный выход",row.Details);
+        Assert.Contains("неизвестны",row.Details);Assert.DoesNotContain("VEN_",row.Details);
+        Assert.Equal("https://pcsupport.lenovo.com/",row.Url);Assert.Empty(_svc.Opened);
+        page.OpenLinkCommand.Execute(row.Url);
+        Assert.Equal(row.Url,Assert.Single(_svc.Opened));Assert.Empty(_svc.Journal.GetAll());
+        p.CollectorErrors.Add("Драйверы: private");
+        page.Load(p,TestProfiles.Now);
+        Assert.Equal(Opti.Core.Drivers.AudioDriverSupport.MicrosoftSupport,Assert.Single(Rows(page)).Url);
+        Assert.False(page.OpenLinkCommand.CanExecute(row.Url));
+    }
+
+    [Fact]
     public void BasicDisplayAndWindowsErrorsAreNotAllMissingDriverReports()
     {
         var p = new SystemProfile

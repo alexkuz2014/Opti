@@ -241,7 +241,31 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     /// <summary>Запуск окна: проверка обновлений и продолжение сессии после перезагрузки.</summary>
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => InitializeAsync(null);
+
+    public async Task InitializeAsync(Action? localInitializationComplete)
+    {
+        try { await InitializeLocalAsync(); }
+        catch
+        {
+            QuickMonitor.ReportStartupObservationInitializationFailed();
+            throw;
+        }
+        // The visible host may begin passive local observation only after successful local
+        // history/recovery initialization. Optional network update latency must not delay it.
+        localInitializationComplete?.Invoke();
+        if (Services.HasUpdateChannel && Services.Settings.CheckForUpdates)
+        {
+            var u = await Services.CheckForUpdatesAsync();
+            if (u is { IsNewer: true })
+            {
+                UpdateMessage = $"Доступна новая версия {u.LatestVersion}";
+                UpdateUrl = u.Url;
+            }
+        }
+    }
+
+    private async Task InitializeLocalAsync()
     {
         var wf = Services.Workflow;
         TuneSession? open;
@@ -332,16 +356,6 @@ public sealed partial class MainViewModel : ObservableObject
 
         if (resumeWarning is not null) ShowMessage(resumeWarning, error: true);
         else if (Services.StartupNotice is { } notice) ShowMessage(notice);
-
-        if (Services.HasUpdateChannel && Services.Settings.CheckForUpdates)
-        {
-            var u = await Services.CheckForUpdatesAsync();
-            if (u is { IsNewer: true })
-            {
-                UpdateMessage = $"Доступна новая версия {u.LatestVersion}";
-                UpdateUrl = u.Url;
-            }
-        }
     }
 
     public UserGoal SelectedGoal => Home.SelectedGoal?.Goal ?? Services.Settings.DefaultGoal;

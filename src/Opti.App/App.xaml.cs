@@ -90,7 +90,15 @@ public partial class App : Application
         window.EnableDevReport(_devShare);
 #endif
         window.Show();
-        try { await vm.InitializeAsync(); }
+        try
+        {
+            await vm.InitializeAsync(() =>
+            {
+                // No boot registration, hidden process, package smoke, or active capture. The
+                // visible window may observe after local recovery, before optional update checking.
+                if (!Dispatcher.HasShutdownStarted && window.IsLoaded) vm.QuickMonitor.StartStartupObservation();
+            });
+        }
         catch (Exception ex)
         {
 #if DEV

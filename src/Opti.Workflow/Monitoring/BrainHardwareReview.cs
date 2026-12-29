@@ -39,8 +39,9 @@ public sealed record BrainHardwareContext(
 public sealed class BrainHardwareReviewResult
 {
     internal BrainHardwareReviewResult(bool accepted, BrainHardwareNextStep step, BrainHardwareContext context,
-        BrainHardwareSettingsPage page = BrainHardwareSettingsPage.None)
-        => (AcceptedCurrentContext, NextStep, Context, SettingsPage) = (accepted, step, context, page);
+        BrainHardwareSettingsPage page = BrainHardwareSettingsPage.None, BrainDriverSupportReview? driverSupport = null)
+        => (AcceptedCurrentContext, NextStep, Context, SettingsPage, DriverSupport) = (accepted, step, context, page, driverSupport);
+    public BrainDriverSupportReview? DriverSupport { get; }
     public bool AcceptedCurrentContext { get; }
     public BrainHardwareNextStep NextStep { get; }
     public BrainHardwareContext Context { get; }
@@ -189,7 +190,10 @@ public static class BrainHardwareReview
                 CommitHeadroomMiB=memory.CommitLimitBytes is >0 and <=MaxBytes&&memory.CommitUsedPercent is not null?(memory.CommitLimitBytes-memory.CommitTotalBytes)/1048576d:null,
                 SnapshotCommitUsedPercent=memory.CommitLimitBytes is >0 and <=MaxBytes?memory.CommitUsedPercent:null};
         }
-        BrainHardwareReviewResult Next(BrainHardwareNextStep step,BrainHardwareSettingsPage page=BrainHardwareSettingsPage.None)=>new(true,step,context,page);
+        var driverSupport = BrainDriverSupport.Evaluate(p, details.Sources, CollectorOk("Видеокарты и экраны"),
+            CollectorOk("Драйверы и реестр") && !errors.Any(e=>e is null || e.StartsWith("Драйверы:",StringComparison.Ordinal)),
+            CollectorOk("Устройство"));
+        BrainHardwareReviewResult Next(BrainHardwareNextStep step,BrainHardwareSettingsPage page=BrainHardwareSettingsPage.None)=>new(true,step,context,page,driverSupport);
         if(acceptedDecision.StabilityStop||steps.Any(s=>s.Priority==DiagnosticStepPriority.StabilityFirst)||
             details.Sources.Any(r=>Stability.Contains(r.Source)&&r.Events.Any(e=>e.Count24h>0))||
             (CollectorOk("Windows")&&p.Os?.PendingReboot==true))

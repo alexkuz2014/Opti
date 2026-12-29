@@ -70,7 +70,7 @@
         <Style x:Key="HomeNextObservationButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
             <Setter Property="Content" Value="Ускорить"/>
             <Setter Property="AutomationProperties.Name" Value="Ускорить"/>
-            <Setter Property="AutomationProperties.HelpText" Value="Начать Opti Brain: сначала 5 минут, дополнительные опросы только с вашим согласием в начале, общая длительность до 60 минут, если доступны. Проверка без сетевых тестов и изменения настроек ПК."/>
+            <Setter Property="AutomationProperties.HelpText" Value="Углубить проверку Opti Brain: сначала 5 минут, дополнительные опросы только с вашим согласием в начале, общая длительность до 60 минут, если доступны. Ручной A/B не требуется. Проверка без сетевых тестов и изменения настроек ПК."/>
             <Setter Property="MinWidth" Value="168"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Main.QuickMonitor.HasResult}" Value="True">
@@ -320,6 +320,12 @@
                                 MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
                                 AutomationProperties.AutomationId="OpenBrainHardwareSettings"
                                 AutomationProperties.HelpText="Открыть предложенную страницу настроек Windows. Ничего не меняется автоматически."/>
+                        <Button Content="Официальная поддержка драйвера" Style="{StaticResource LinkButton}"
+                                Command="{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}"
+                                Visibility="{Binding Main.QuickMonitor.HasBrainDriverSupport, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="OpenBrainDriverSupport"
+                                AutomationProperties.HelpText="Открыть предложенный официальный источник поддержки производителя. Opti не скачивает и не устанавливает драйвер и не меняет настройки."/>
                         <Button Content="Подробный HTML" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.OpenHtmlCommand}"
                                 Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                 MinHeight="32" HorizontalAlignment="Left" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
@@ -333,7 +339,7 @@
                     Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
                 <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="Сначала 5 минут наблюдения. Дополнительные опросы — только с разрешения в начале и при необходимости; общая длительность до 60 минут, если доступны. Ничего не меняем без подтверждения."
+                    <TextBlock Text="Углублённая проверка: сначала 5 минут наблюдения. Дополнительные опросы — только с разрешения в начале и при необходимости; общая длительность до 60 минут, если доступны. Ручной A/B не требуется. Ничего не меняем без подтверждения."
                                Margin="0,0,0,8" AutomationProperties.AutomationId="QuickMonitorScope">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">

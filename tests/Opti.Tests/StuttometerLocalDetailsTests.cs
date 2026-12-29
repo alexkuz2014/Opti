@@ -74,6 +74,50 @@ public sealed class StuttometerLocalDetailsTests
     }
 
     [Fact]
+    public async Task AudioRetainedReasonAndHypothesesRemainSeparateFromFrameRowsAndDriverIdentity()
+    {
+        const string rows = """
+            {"trigger":{"source":"AUDIO_GLITCH","reason":"AUDIO_BUFFER_UNDERRUN","glitch_count":2,"target_process":"PrivateAudio.exe","audio_origin_pid":42},
+             "diagnoses":[{"rank":1,"hypothesis":"dpc_isr_spike","evidence":[{"driver_module":"PRIVATE_DRIVER.sys","duration_us":1000}]}]},
+            {"trigger":{"source":"AUDIO_GLITCH","reason":"AUDIO_BUFFER_UNDERRUN","glitch_count":1},
+             "diagnoses":[{"rank":1,"hypothesis":"dpc_isr_spike"}]},
+            {"trigger":{"source":"AUDIO_GLITCH","reason":"AUDIO_BUFFER_UNDERRUN","glitch_count":3},
+             "diagnoses":[{"rank":1,"hypothesis":"insufficient_evidence"}]},
+            {"trigger":{"source":"AUDIO_GLITCH","reason":"AUDIO_BUFFER_UNDERRUN","reason":"PRIVATE_REASON"},
+             "diagnoses":[{"rank":1,"hypothesis":"dpc_isr_spike"},{"rank":1,"hypothesis":"gpu_pipeline_stall"}]},
+            {"trigger":{"source":"DXGI_PRESENT_STUTTER","reason":"AUDIO_BUFFER_UNDERRUN","target_process":"ExampleTool.exe","duration_ms":22},
+             "diagnoses":[{"rank":1,"hypothesis":"dpc_isr_spike"}]}
+            """;
+        var summary = await Read(rows);
+        var d = Assert.IsType<StuttometerLocalDetailBreakdown>(summary.LocalDetails);
+        Assert.Equal(4, d.AudioReports);
+        Assert.Equal(1, d.FrameLikeReports);
+        Assert.Equal(6L, d.SumReportedGlitchCount);
+        var audio = Assert.IsType<StuttometerAudioDetailEvidence>(d.AudioEvidence);
+        Assert.Equal(3, audio.BufferUnderrunRows);
+        Assert.Equal(1, audio.OtherOrUnknownReasonRows);
+        Assert.Equal(1, audio.UnknownHypothesisRows);
+        Assert.Equal(2L, audio.RankOneHypotheses.Single(row => row.Category == StuttometerReportedCategory.DpcIsrSpike).Count);
+        Assert.Equal(1L, audio.RankOneHypotheses.Single(row => row.Category == StuttometerReportedCategory.InsufficientEvidence).Count);
+        Assert.Single(d.Rows);
+        Assert.False(d.IsVerifiedTarget);
+        Assert.Null(summary.FramesPerSecond);
+        var html = WebUtility.HtmlDecode(StuttometerDetailPresentation.BuildRedactedHtml(summary, null));
+        Assert.Contains("(AUDIO_BUFFER_UNDERRUN) 3", html);
+        Assert.Contains("DPC/ISR: 2", html);
+        Assert.Contains("не измеренный виновный драйвер", html);
+        Assert.Contains("параметрах звука Windows", html);
+        Assert.Contains("Драйверы → Звук", html);
+        Assert.Contains("длительностей DPC/ISR", html);
+        Assert.DoesNotContain("PRIVATE_DRIVER.sys", html);
+        Assert.DoesNotContain("PRIVATE_REASON", html);
+        Assert.DoesNotContain("PrivateAudio.exe", html);
+        Assert.DoesNotContain("PRIVATE_DRIVER", JsonSerializer.Serialize(d));
+        var forged = d with { AudioEvidence = audio with { BufferUnderrunRows = 5 } };
+        Assert.Throws<InvalidDataException>(() => StuttometerDetailPresentation.BuildRedactedHtml(summary with { LocalDetails = forged }, null));
+    }
+
+    [Fact]
     public async Task BadPartialFieldsAndDuplicateTopLabelsDoNotCreateKnownEvidence()
     {
         const string rows = """

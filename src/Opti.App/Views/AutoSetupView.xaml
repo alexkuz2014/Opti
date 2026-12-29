@@ -67,7 +67,8 @@
                            Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
                            Text="Opti применяет только отмеченные исправления. Даже если Windows не подтвердит создание точки восстановления, Opti может продолжить. Журнал изменений помогает при откате, но не заменяет резервную копию. Перезагрузку запускаете вы."/>
 
-                <TextBlock Text="Как проверить эффект" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="Сравнение эффекта (необязательно)" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="Дополнительный ручной сценарий, не обязательный этап Brain. Без теста прирост не подтверждается." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"/>
                 <ListBox Style="{StaticResource ChoiceList}" ItemsSource="{Binding Levels}" SelectedItem="{Binding SelectedLevel}"
                          AutomationProperties.Name="Как проверить эффект" TextSearch.TextPath="Title" Margin="0,0,-8,0"
                          AutomationProperties.ItemStatus="{Binding Notice}"

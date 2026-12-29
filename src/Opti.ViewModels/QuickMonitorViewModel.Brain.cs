@@ -47,6 +47,10 @@ public sealed partial class QuickMonitorViewModel
                 BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
             if (strongHardware) cards.Add(HardwareCard(hardware!));
             if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
+            if (hardware?.DriverSupport is { } driver && cards.Count < 4)
+                cards.Add(new("Проверить графический драйвер", driver.Observation, driver.Instruction,
+                    "После проверки повторите ту же сцену. Сравните записи Display отдельно от FPS.",
+                    "Пакет не выбран и не устанавливается автоматически. Причина рывка ещё не установлена."));
             if (workloadCard is not null && cards.Count < 4) cards.Add(workloadCard);
             if (_lastBrainReport?.GpuResources is { } gpu && cards.Count < 4) cards.Add(gpu.CompactCard());
             // App-specific guidance is conditional on a recognized name *and* current covered system evidence,
@@ -75,7 +79,7 @@ public sealed partial class QuickMonitorViewModel
             foreach (var card in basic)
             {
                 if (cards.Count >= 4) break;
-                if (cards.Any(c => c.Title == card.Title)) continue;
+                if (cards.Any(c => c.Title == card.Title) || hardware?.DriverSupport is not null && card.Title == "Сбой отображения и запись") continue;
                 cards.Add(card);
             }
             if (cards.Count == 0 && hardware is { AcceptedCurrentContext: true }) cards.Add(HardwareCard(hardware));
@@ -113,6 +117,12 @@ public sealed partial class QuickMonitorViewModel
 
     private string? BrainHardwareSettingsUri()
     {
+        var uri = CurrentBrainHardwareAdvice()?.SettingsUri;
+        return uri is "ms-settings:display" or "ms-settings:powersleep" ? uri : null;
+    }
+
+    private BrainHardwareReviewResult? CurrentBrainHardwareAdvice()
+    {
         if (!_brainMode || _shutdown || IsRunning || !HasResult || _brainAdviceReceipt is not { } r ||
             _brainHardwareReview is not { AcceptedCurrentContext: true } review ||
             !ReferenceEquals(main.Session, r.Owner) || !ReferenceEquals(_planSession, r.Owner) ||
@@ -126,9 +136,24 @@ public sealed partial class QuickMonitorViewModel
             var monotonicAge = r.Clock.GetElapsedTime(r.Timestamp, r.Clock.GetTimestamp());
             if (utcAge < TimeSpan.Zero || utcAge > ReviewAge || monotonicAge < TimeSpan.Zero || monotonicAge > ReviewAge ||
                 (utcAge - monotonicAge).Duration() > ClockTolerance) return null;
-            return review.SettingsUri is "ms-settings:display" or "ms-settings:powersleep" ? review.SettingsUri : null;
+            return review;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException) { return null; }
+    }
+
+    private bool CanOpenBrainDriverSupport() => CurrentBrainHardwareAdvice() is { DriverSupport: not null,
+        NextStep: not (BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) } &&
+        _lastDecision?.StabilityStop != true && _brainOverallReliability?.HasEarlierStabilityCue != true &&
+        _brainOverallReliability?.Coverage != BrainReliabilityCoverage.Invalid;
+    public bool HasBrainDriverSupport => CanOpenBrainDriverSupport();
+
+    [RelayCommand(CanExecute = nameof(CanOpenBrainDriverSupport))]
+    private void OpenBrainDriverSupport()
+    {
+        if (!CanOpenBrainDriverSupport() || CurrentBrainHardwareAdvice()?.DriverSupport is not { } driver)
+        { NotifyBrainOutcome(); return; }
+        try { main.Services.OpenPath(driver.OfficialUrl); }
+        catch (Exception) { main.ShowMessage("Не удалось открыть официальный источник драйвера.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed); }
     }
 
     [RelayCommand(CanExecute = nameof(CanOpenBrainHardwareSettings))]
@@ -152,7 +177,7 @@ public sealed partial class QuickMonitorViewModel
 
     private void StartBrainAdviceExpiry()
     {
-        if (!HasBrainHardwareSettings || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
+        if ((!HasBrainHardwareSettings && !HasBrainDriverSupport) || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
         var cts = new CancellationTokenSource();
         _brainAdviceExpiry = cts;
         _ = ExpireBrainAdviceAsync(receipt, cts);
@@ -166,7 +191,7 @@ public sealed partial class QuickMonitorViewModel
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
                 if (_shutdown || !ReferenceEquals(_brainAdviceExpiry, cts)) return;
-                if (!HasBrainHardwareSettings) { NotifyBrainOutcome(); return; }
+                if (!HasBrainHardwareSettings && !HasBrainDriverSupport) { NotifyBrainOutcome(); return; }
             }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
@@ -261,6 +286,8 @@ public sealed partial class QuickMonitorViewModel
         OnPropertyChanged(nameof(BrainResolutionCards));
         OnPropertyChanged(nameof(HasBrainHardwareSettings));
         OpenBrainHardwareSettingsCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(HasBrainDriverSupport));
+        OpenBrainDriverSupportCommand.NotifyCanExecuteChanged();
     }
 
     private DiagnosticDecisionResult BrainRestrictedDecision(AdaptiveCandidateEvaluation evaluation)
@@ -309,6 +336,11 @@ public sealed partial class QuickMonitorViewModel
             (hardware.NextStep is not (BrainHardwareNextStep.CompareWithKnownPowerSource or BrainHardwareNextStep.ReviewAcPowerConfiguration) ||
              (_brainOverallReliability?.HasEarlierStabilityCue != true && _brainOverallReliability?.Coverage != BrainReliabilityCoverage.Invalid)))
             yield return hardware.Title + ". " + hardware.Instruction;
+        if (_brainHardwareReview?.DriverSupport is { } driver)
+        {
+            yield return driver.Observation;
+            yield return driver.Instruction;
+        }
         if (_brainEvaluation is not { } review) yield break;
         yield return review.ConfigurationState switch
         {

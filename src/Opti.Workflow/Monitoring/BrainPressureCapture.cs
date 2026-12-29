@@ -19,8 +19,8 @@ public enum BrainPressureCaptureState { NotTriggered, Accepted, Unavailable, Lat
 /// three-slot ledger; the subsequent process observation is not the same poll or a peak attribution.</summary>
 public sealed record BrainPressureTrigger(DateTimeOffset WindowStartedUtc, DateTimeOffset? WindowEndedUtc,
     DateTimeOffset TriggeredAtUtc, int FirstSlot, int TriggerSlot, int CoveredPolls, int CpuPressurePolls,
-    int MemoryPressurePolls, int PressureAndPageInputPolls, double CpuPercent, double RamUsedPercent,
-    double CommitUsedPercent, double PagesInputPerSecond, double? AvailableMemoryMiB);
+    int MemoryPressurePolls, int PageInputCoveredPolls, int PressureAndPageInputPolls, double CpuPercent, double RamUsedPercent,
+    double CommitUsedPercent, double? PagesInputPerSecond, double? AvailableMemoryMiB);
 
 /// <summary>One attempt disposition, sealed by the actual accepted Brain window; no raw process identity.
 /// Uncompleted reads have no retained values and never authorize a second post-run read.</summary>
@@ -51,7 +51,7 @@ internal sealed class BrainPressureCaptureCoordinator(TimeProvider clock, BrainP
     private const double CpuReviewPercent = 85; // consistent with DEC/Congestion Radar review threshold
     private static readonly TimeSpan SeparationBudget = TimeSpan.FromSeconds(9), ClockTolerance = TimeSpan.FromSeconds(1);
     internal sealed record Window(DateTimeOffset StartedUtc, long StartedAt);
-    private sealed record Poll(int Index, DateTimeOffset At, double Cpu, double Ram, double Commit, double Pages, double? AvailableMiB);
+    private sealed record Poll(int Index, DateTimeOffset At, double Cpu, double Ram, double Commit, double? Pages, double? AvailableMiB);
     private sealed record Acquisition(WorkloadResourceEvidence? Evidence, DateTimeOffset RequestedUtc, DateTimeOffset CompletedUtc, bool TimingValid);
     private readonly Queue<Poll> _recent = new(CoveredPolls);
     private Window? _activeWindow, _triggerWindow;
@@ -90,7 +90,7 @@ internal sealed class BrainPressureCaptureCoordinator(TimeProvider clock, BrainP
             slot is < 0 or >= 60 || elapsed < due || elapsed > due + MonitoringRunner.Interval ||
             (completedUtc - window.StartedUtc - elapsed).Duration() > ClockTolerance ||
             !Read(MonitoringMetric.CpuPercent, out var cpu) || !Read(MonitoringMetric.MemoryUsedPercent, out var ram) ||
-            !Read(MonitoringMetric.CommitUsedPercent, out var commit) || !Read(MonitoringMetric.MemoryPagesInputPerSecond, out var pages))
+            !Read(MonitoringMetric.CommitUsedPercent, out var commit))
         {
             _recent.Clear();
             return;
@@ -98,14 +98,18 @@ internal sealed class BrainPressureCaptureCoordinator(TimeProvider clock, BrainP
         if (_recent.Count > 0 && (slot != _recent.Last().Index + 1 || completedUtc <= _recent.Last().At)) _recent.Clear();
         if (_recent.Count == CoveredPolls) _recent.Dequeue();
         double? available = Read(MonitoringMetric.MemoryAvailableMiB, out var mib) && mib <= 1_000_000_000 ? mib : null;
+        // Missing optional page-input evidence does not erase the covered CPU/RAM/commit sequence.
+        // Count only actual valid page-input readings, and never replace absent pages with zero.
+        double? pages = Read(MonitoringMetric.MemoryPagesInputPerSecond, out var pageInput) ? pageInput : null;
         _recent.Enqueue(new(slot, completedUtc, cpu, ram, commit, pages, available));
         if (_recent.Count != CoveredPolls || TimeSpan.FromMinutes(5) - elapsed < SeparationBudget) return;
         int cpuHigh = _recent.Count(p => p.Cpu >= CpuReviewPercent);
         int memoryHigh = _recent.Count(p => MemoryReadEvidence.Pressure(p.Ram, p.Commit));
         if (!(cpu >= CpuReviewPercent && cpuHigh >= 2) && !(MemoryReadEvidence.Pressure(ram, commit) && memoryHigh >= 2)) return;
-        int joint = _recent.Count(p => MemoryReadEvidence.Pressure(p.Ram, p.Commit) && p.Pages > 0);
+        int pageCovered = _recent.Count(p => p.Pages.HasValue);
+        int joint = _recent.Count(p => MemoryReadEvidence.Pressure(p.Ram, p.Commit) && p.Pages is > 0);
         _trigger = new(window.StartedUtc, null, completedUtc, _recent.Peek().Index, slot,
-            CoveredPolls, cpuHigh, memoryHigh, joint, cpu, ram, commit, pages, available);
+            CoveredPolls, cpuHigh, memoryHigh, pageCovered, joint, cpu, ram, commit, pages, available);
         _triggerWindow = window;
         _triggerTimestamp = completedAt;
         _recent.Clear();

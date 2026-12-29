@@ -306,8 +306,8 @@
                     <TextBlock Text="Проверьте HTML перед отправкой." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
                 </WrapPanel>
                 <WrapPanel Margin="0,6,0,0" Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="Выбрать вручную:" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <Button Style="{StaticResource LinkButton}" Content="С замером" Command="{Binding MeasureBeforeCommand}"
+                    <TextBlock Text="Дополнительно — ручной выбор:" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <Button Style="{StaticResource LinkButton}" Content="С замером (необязательно)" Command="{Binding MeasureBeforeCommand}"
                             Margin="0,4,16,4" VerticalAlignment="Center" AutomationProperties.Name="Выбрать вручную с замером"
                             AutomationProperties.HelpText="Сначала исходный замер, затем выбор исправлений."
                             ToolTip="Замер «до», затем список исправлений с галочками"/>
@@ -315,12 +315,12 @@
                             Margin="0,4,12,4" VerticalAlignment="Center" AutomationProperties.Name="Выбрать вручную без замера"
                             AutomationProperties.HelpText="Сразу к выбору. Без исходного замера нельзя оценить разницу."
                             ToolTip="Сразу к списку исправлений. Без исходного замера нельзя оценить разницу."/>
-                    <TextBlock Text="Без замера «до» не будет сравнения." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                    <TextBlock Text="Ручной замер необязателен. Без замера «до» не будет сравнения." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
                 </WrapPanel>
                 <DockPanel Margin="0,6,0,0" Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
                     <TextBlock DockPanel.Dock="Top" Text="{Binding AutoFixText}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"/>
                     <WrapPanel Margin="0,4,0,0">
-                        <Button Style="{StaticResource AccentButton}" Content="Настроить автоплан" Margin="0,0,14,0" MinHeight="38"
+                        <Button Style="{StaticResource AccentButton}" Content="Дополнительный автоплан" Margin="0,0,14,0" MinHeight="38"
                                 Command="{Binding AutoFixCommand}" VerticalAlignment="Center" AutomationProperties.AutomationId="ReviewAutoPlan"
                                 AutomationProperties.HelpText="Проверить выбор настроек и теста. Изменения начнутся только после отдельного запуска."/>
                         <TextBlock Text="Сначала проверка плана. Запуск отдельно." Style="{StaticResource Secondary}" VerticalAlignment="Center"/>

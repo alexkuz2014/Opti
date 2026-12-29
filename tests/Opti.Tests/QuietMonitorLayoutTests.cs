@@ -33,6 +33,7 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains("только с разрешения в начале",scope);
         Assert.Contains("до 60 минут",scope);
         Assert.Contains("Ничего не меняем без подтверждения",scope);
+        Assert.Contains("Ручной A/B не требуется", scope);
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var next = Assert.Single(home.Descendants(), e => (string?)e.Attribute(x + "Key") == "HomeNextObservationButton");
         Assert.Contains("без сетевых тестов", (string?)Assert.Single(next.Elements(), e => (string?)e.Attribute("Property") == "AutomationProperties.HelpText").Attribute("Value"));
@@ -129,10 +130,19 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains("Ничего не меняется автоматически",(string?)hardware.Attribute("AutomationProperties.HelpText"));
         Assert.Null(hardware.Attribute("CommandParameter"));
         Assert.Null(hardware.Attribute("IsDefault"));
+        var driver = Id(result, "OpenBrainDriverSupport");
+        Assert.Contains(detail, driver.Ancestors());
+        Assert.Equal("{StaticResource LinkButton}", (string?)driver.Attribute("Style"));
+        Assert.Equal("{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}", (string?)driver.Attribute("Command"));
+        Assert.Contains("HasBrainDriverSupport", (string?)driver.Attribute("Visibility"));
+        Assert.Contains("не скачивает и не устанавливает", (string?)driver.Attribute("AutomationProperties.HelpText"));
+        Assert.Null(driver.Attribute("CommandParameter"));
+        Assert.Null(driver.Attribute("IsDefault"));
         Assert.Equal(new[]
         {
             "{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",
-            "{Binding Main.QuickMonitor.ReviewPlanCommand}", "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}", "{Binding Main.QuickMonitor.OpenHtmlCommand}",
+            "{Binding Main.QuickMonitor.ReviewPlanCommand}", "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}",
+            "{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}", "{Binding Main.QuickMonitor.OpenHtmlCommand}",
         }, result.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
         Assert.DoesNotContain(result.Descendants(), e => e.Name.LocalName is "Canvas" or "Polyline" || e.Attribute("IsDefault") is not null);
     }

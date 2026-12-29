@@ -197,7 +197,7 @@
                     </CheckBox>
                 </Border>
 
-                <Expander Header="Отдельные проверки A/B" IsExpanded="False" Margin="0,12,0,0"
+                <Expander Header="Дополнительные проверки A/B (необязательно)" IsExpanded="False" Margin="0,12,0,0"
                           AutomationProperties.AutomationId="AbPlan" Visibility="{Binding AbFixes.Count, Converter={StaticResource CountToVis}}">
                     <StackPanel>
                     <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,10"

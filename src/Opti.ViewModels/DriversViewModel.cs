@@ -124,11 +124,17 @@ public sealed partial class DriversViewModel : PageViewModel
             {
                 var evidence = cat == DriverCategory.Display && basic.Any(g => SameName(g.Name, d.DeviceName))
                     ? DriverEvidence.BasicDisplay : Assess(d, at);
-                var link = SupportFor(d, p.Device);
+                bool audio = cat == DriverCategory.Audio;
+                // MEDIA inventory can describe the installed package, not the current MMDevice
+                // endpoint, stream or audio glitch. Partial inventory cannot select vendor support.
+                var link = audio ? AudioDriverSupport.LinkFor(d,p.Device,!p.CollectorErrors.Any(e=>e is null||
+                    e.StartsWith("Драйверы:",StringComparison.OrdinalIgnoreCase)||
+                    e.StartsWith("Драйверы и реестр:",StringComparison.OrdinalIgnoreCase)))
+                    : SupportFor(d, p.Device);
                 return new DriverRow
                 {
                     Name = d.DeviceName, Evidence = evidence,
-                    Details = Join(d.Provider, VersionText(d.Version), DateText(d.Date, at)),
+                    Details = Join(d.Provider, VersionText(d.Version), DateText(d.Date, at), audio ? AudioDriverSupport.InventoryNote : null),
                     LinkTitle = link.Title, Url = link.Url,
                 };
             }).ToList();

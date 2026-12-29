@@ -71,19 +71,27 @@ public sealed partial class BrainWorkloadResourceReport
             w.StartedUtc < start || w.EndedUtc > end || w.EndedUtc > now ||
             t.FirstSlot is < 0 or > 57 || t.TriggerSlot != t.FirstSlot + 2 || t.CoveredPolls != 3 ||
             t.CpuPressurePolls is < 0 or > 3 || t.MemoryPressurePolls is < 0 or > 3 ||
-            t.PressureAndPageInputPolls < 0 || t.PressureAndPageInputPolls > t.MemoryPressurePolls ||
+            t.PageInputCoveredPolls is < 0 or > 3 || t.PressureAndPageInputPolls < 0 ||
+            t.PressureAndPageInputPolls > t.MemoryPressurePolls || t.PressureAndPageInputPolls > t.PageInputCoveredPolls ||
+            (t.PagesInputPerSecond.HasValue ? t.PageInputCoveredPolls == 0 : t.PageInputCoveredPolls == 3) ||
+            (t.PagesInputPerSecond is > 0 && MemoryReadEvidence.Pressure(t.RamUsedPercent, t.CommitUsedPercent) && t.PressureAndPageInputPolls == 0) ||
+            (t.PressureAndPageInputPolls == 3 && !(t.PagesInputPerSecond is > 0 && MemoryReadEvidence.Pressure(t.RamUsedPercent, t.CommitUsedPercent))) ||
             t.TriggeredAtUtc < w.StartedUtc + TimeSpan.FromSeconds(t.TriggerSlot * 5 - 1) ||
             t.TriggeredAtUtc > w.StartedUtc + TimeSpan.FromSeconds((t.TriggerSlot + 1) * 5 + 1) ||
             !Finite(t.CpuPercent, 0, 100) || !Finite(t.RamUsedPercent, 0, 100) || !Finite(t.CommitUsedPercent, 0, 100) ||
-            !Finite(t.PagesInputPerSecond, 0, 1e15) || t.AvailableMemoryMiB is double mib && !Finite(mib, 0, 1_000_000_000) ||
+            (t.PagesInputPerSecond is double pages && !Finite(pages, 0, 1e15)) || t.AvailableMemoryMiB is double mib && !Finite(mib, 0, 1_000_000_000) ||
             !(t.CpuPressurePolls >= 2 && t.CpuPercent >= 85 || t.MemoryPressurePolls >= 2 &&
                 MemoryReadEvidence.Pressure(t.RamUsedPercent, t.CommitUsedPercent))) return false;
         var d = DiagnosticDecisionEngine.ValidatedDetails(w, null, now);
         if (!d.LedgerValid || !d.ClockAligned) return false;
         bool Backed(MonitoringMetric m, double value) => d.Metrics.SingleOrDefault(r => r.Metric == m) is { } row &&
             row.ValidSamples >= 3 && row.Minimum is double minimum && row.Maximum is double maximum && value >= minimum && value <= maximum;
+        var pageRow = d.Metrics.SingleOrDefault(r => r.Metric == MonitoringMetric.MemoryPagesInputPerSecond);
+        if (t.PageInputCoveredPolls > 0 && (pageRow is null || pageRow.ValidSamples < t.PageInputCoveredPolls ||
+            (t.PressureAndPageInputPolls > 0 && pageRow.Maximum is not > 0) ||
+            (t.PagesInputPerSecond is double observed && (pageRow.Minimum is not double min || pageRow.Maximum is not double max || observed < min || observed > max)))) return false;
         return Backed(MonitoringMetric.CpuPercent, t.CpuPercent) && Backed(MonitoringMetric.MemoryUsedPercent, t.RamUsedPercent) &&
-            Backed(MonitoringMetric.CommitUsedPercent, t.CommitUsedPercent) && Backed(MonitoringMetric.MemoryPagesInputPerSecond, t.PagesInputPerSecond) &&
+            Backed(MonitoringMetric.CommitUsedPercent, t.CommitUsedPercent) &&
             (t.AvailableMemoryMiB is not double available || d.Metrics.Any(r => r.Metric == MonitoringMetric.MemoryAvailableMiB &&
                 r.ValidSamples > 0 && r.Minimum <= available && r.Maximum >= available));
     }
@@ -224,8 +232,9 @@ public sealed partial class BrainWorkloadResourceReport
         {
             if (PressureTrigger is { } t)
             {
-                yield return $"Отдельный замер после повторных покрытых системных опросов в ходе окна: {t.TriggeredAtUtc:dd.MM.yyyy HH:mm:ss.fff} UTC; опросы {t.FirstSlot + 1}–{t.TriggerSlot + 1}, CPU выше порога {t.CpuPressurePolls}/{t.CoveredPolls}, RAM/commit выше порога {t.MemoryPressurePolls}/{t.CoveredPolls}, давление и ввод страниц {t.PressureAndPageInputPolls}/{t.CoveredPolls}.";
-                yield return $"Последний системный опрос: CPU {t.CpuPercent:0.#} %, RAM {t.RamUsedPercent:0.#} %, commit {t.CommitUsedPercent:0.#} %, ввод страниц {t.PagesInputPerSecond:0.##}/с." +
+                yield return $"Отдельный замер после повторных покрытых системных опросов в ходе окна: {t.TriggeredAtUtc:dd.MM.yyyy HH:mm:ss.fff} UTC; опросы {t.FirstSlot + 1}–{t.TriggerSlot + 1}, CPU выше порога {t.CpuPressurePolls}/{t.CoveredPolls}, RAM/commit выше порога {t.MemoryPressurePolls}/{t.CoveredPolls}, ввод страниц измерен в {t.PageInputCoveredPolls}/{t.CoveredPolls} опросах; совпадений давления с положительным вводом страниц {t.PressureAndPageInputPolls}.";
+                yield return $"Последний системный опрос: CPU {t.CpuPercent:0.#} %, RAM {t.RamUsedPercent:0.#} %, commit {t.CommitUsedPercent:0.#} %, " +
+                    (t.PagesInputPerSecond is double pages ? $"ввод страниц {pages:0.##}/с." : "ввод страниц не измерен.") +
                     (t.AvailableMemoryMiB is double free ? $" Доступно {free:0.#} МиБ." : "");
                 yield return "Показания приложений получены отдельно после этой точки, не в самом системном опросе и не обязательно в момент максимума нагрузки. Причина рывка не установлена.";
             }

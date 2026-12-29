@@ -22,8 +22,8 @@ internal static class DevShareBrain
         IReadOnlyList<WorkloadOutcome> Outcomes, double? MinimumPairedMilliseconds, double? MaximumPairedMilliseconds, WorkloadCpu Cpu,
         WorkloadIo ReadIo, WorkloadIo WriteIo, WorkloadIo OtherIo, WorkloadMemory PrivateResident, WorkloadMemory PrivateCommit);
     internal sealed record PressureTriggerSummary(DateTimeOffset WindowStartedUtc, DateTimeOffset? WindowEndedUtc, DateTimeOffset TriggeredAtUtc,
-        int FirstSlot, int TriggerSlot, int CoveredPolls, int CpuPressurePolls, int MemoryPressurePolls, int PressureAndPageInputPolls,
-        double CpuPercent, double RamUsedPercent, double CommitUsedPercent, double PagesInputPerSecond, double? AvailableMemoryMiB);
+        int FirstSlot, int TriggerSlot, int CoveredPolls, int CpuPressurePolls, int MemoryPressurePolls, int PageInputCoveredPolls, int PressureAndPageInputPolls,
+        double CpuPercent, double RamUsedPercent, double CommitUsedPercent, double? PagesInputPerSecond, double? AvailableMemoryMiB);
     internal sealed record WorkloadSummary(BrainWorkloadResourceReport.Quality State, BrainWorkloadResourceReport.ObservationScope Scope,
         PressureTriggerSummary? PressureTrigger, DateTimeOffset? StartedUtc, DateTimeOffset? EndedUtc,
         double? ElapsedMilliseconds, bool? EnumerationComplete, bool? LimitReached, int? LogicalProcessorCount,
@@ -97,7 +97,7 @@ internal static class DevShareBrain
         static WorkloadIo Io(BrainWorkloadResourceReport.IoMetric m) => new(m.Covered, m.TransferBytes);
         static WorkloadMemory Memory(BrainWorkloadResourceReport.MemoryMetric m) => new(m.Covered, m.FirstBytes, m.LastBytes);
         var trigger = w.PressureTrigger is { } t ? new PressureTriggerSummary(t.WindowStartedUtc, t.WindowEndedUtc, t.TriggeredAtUtc,
-            t.FirstSlot, t.TriggerSlot, t.CoveredPolls, t.CpuPressurePolls, t.MemoryPressurePolls, t.PressureAndPageInputPolls,
+            t.FirstSlot, t.TriggerSlot, t.CoveredPolls, t.CpuPressurePolls, t.MemoryPressurePolls, t.PageInputCoveredPolls, t.PressureAndPageInputPolls,
             t.CpuPercent, t.RamUsedPercent, t.CommitUsedPercent, t.PagesInputPerSecond, t.AvailableMemoryMiB) : null;
         return new(w.State, w.Scope, trigger, w.StartedUtc, w.EndedUtc, w.ElapsedMilliseconds, w.EnumerationComplete, w.LimitReached, w.LogicalProcessorCount,
             w.Groups?.Select(g => new WorkloadGroup(g.Class, g.InitialCandidates, g.PairedProcesses,

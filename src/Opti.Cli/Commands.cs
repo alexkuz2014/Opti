@@ -102,6 +102,7 @@ internal static class Commands
     private static void RequireLegacyMeasureAllowed(MeasureMode mode)
     {
         if (mode == MeasureMode.Game) LegacyEtwPolicy.RequirePresentAllowed();
+        if (mode == MeasureMode.PresentMon) LegacyEtwPolicy.RequirePresentMonAllowed();
     }
 
     private static void RequireWindows(string what)
@@ -128,7 +129,8 @@ internal static class Commands
         bool bench = OperatingSystem.IsWindows() && SyntheticRunner.Locate() is not null;
         Console.WriteLine("\nКак замерять:\n  1 — в реальной игре (вы запускаете игру, программа пишет кадры)" +
                           (bench ? "\n  2 — синтетический тест Opti (полностью воспроизводимо, без игры)" : "") +
-                          "\n  3 — через PresentMon (если установлен: + режим вывода и задержка)");
+                          (LegacyEtwPolicy.PresentMonUnavailableReason is null ? "\n  3 — через PresentMon (если установлен: + режим вывода и задержка)" : ""));
+        if (LegacyEtwPolicy.PresentMonUnavailableReason is { } pmReason) Console.WriteLine(pmReason);
         if (LegacyEtwPolicy.PresentUnavailableReason is { } reason) Console.WriteLine(reason + " Автоматической замены теста не будет.");
         Console.Write(LegacyEtwPolicy.IsBlocked ? "Выберите доступный источник: " : "Выберите [1–3, Enter — 1]: ");
         var selected = Console.ReadLine()?.Trim() switch { "2" when bench => MeasureMode.Synthetic, "3" => MeasureMode.PresentMon, _ => MeasureMode.Game };

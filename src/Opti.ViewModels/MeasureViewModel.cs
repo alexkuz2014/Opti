@@ -405,6 +405,13 @@ public sealed partial class MeasureViewModel : PageViewModel
         ShowFrames([]);
         try
         {
+            // Every real runner (manual, A/B or auto) waits for the shared passive lane to drain.
+            // Holding this lease until the runner returns prevents it from restarting mid-measurement.
+            using var startupHold = await Main.QuickMonitor.SuspendStartupObservationAsync(cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (startupHold is null)
+                throw new InvalidOperationException("Не удалось приостановить фоновое наблюдение для замера.");
+            if (!Current) throw new OperationCanceledException();
             var runner = Main.Services.CreateRunner(SelectedMode.Mode);
             // Нагрузка синтетического теста подбирается один раз на сессию.
             var calibrated = runner as ILoadCalibrated;

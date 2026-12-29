@@ -40,6 +40,12 @@ public interface IMonitoringService
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>Optional shared-provider custody barrier after a cancelled window. No capture is started.</summary>
+public interface IMonitoringLeaseObserver
+{
+    Task WaitUntilIdleAsync(CancellationToken cancellationToken);
+}
+
 internal readonly record struct MetricReading(MonitoringAvailability Availability, double? Value)
 {
     public static MetricReading Valid(double value) => new(MonitoringAvailability.Available, value);

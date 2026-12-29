@@ -16,6 +16,7 @@ public sealed class LegacyEtwPolicyTests
         Assert.True(LegacyEtwPolicy.IsBlocked);
         Assert.Contains("проверочной сборке", LegacyEtwPolicy.DpcUnavailableReason);
         Assert.Contains("владения сессией", LegacyEtwPolicy.PresentUnavailableReason);
+        Assert.Contains("готовый CSV", LegacyEtwPolicy.PresentMonUnavailableReason);
         var row = StutterSource.DriverTrace(null, 60, LegacyEtwPolicy.DpcUnavailableReason);
         Assert.True(row.Incomplete);
         Assert.Contains("отключена", row.Detail);
@@ -24,6 +25,8 @@ public sealed class LegacyEtwPolicyTests
         Assert.False(LegacyEtwPolicy.IsBlocked);
         Assert.Null(LegacyEtwPolicy.DpcUnavailableReason);
         Assert.Null(LegacyEtwPolicy.PresentUnavailableReason);
+        Assert.Null(LegacyEtwPolicy.PresentMonUnavailableReason);
+        LegacyEtwPolicy.RequirePresentMonAllowed();
         LegacyEtwPolicy.RequireDpcAllowed(); // no native code in either policy method
         LegacyEtwPolicy.RequirePresentAllowed();
         var row = StutterSource.DriverTrace(null, 60);
@@ -60,6 +63,12 @@ public sealed class LegacyEtwPolicyTests
         var runner = new EtwGameRunner();
         Assert.Equal(LegacyEtwPolicy.PresentUnavailableReason,
             (await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(new("synthetic refusal fixture", 10, 0)))).Message);
+        var pm = new PresentMonRunner("unreachable-helper-fixture.exe");
+        Assert.Equal(LegacyEtwPolicy.PresentMonUnavailableReason,
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => pm.RunAsync(new("refusal", 10, 0), ct: cancelled.Token))).Message);
+        Assert.Equal(LegacyEtwPolicy.PresentMonUnavailableReason,
+            Assert.Throws<InvalidOperationException>(() => MeasureRunnerFactory.Create(Opti.Workflow.Sessions.MeasureMode.PresentMon,
+                new Opti.Workflow.OptiSettings { PresentMonPath = "invalid\0path" })).Message);
 #pragma warning restore CA1416
     }
 #endif
@@ -98,6 +107,14 @@ public sealed class LegacyEtwPolicyTests
             kernel.IndexOf("TraceEventSession.IsElevated()", StringComparison.Ordinal));
         Assert.True(frames.IndexOf("LegacyEtwPolicy.RequirePresentAllowed();", StringComparison.Ordinal) <
             frames.IndexOf("TraceEventSession.IsElevated()", StringComparison.Ordinal));
+        var pm = Read("src/Opti.Workflow/Measuring/PresentMonRunner.cs");
+        Assert.True(pm.IndexOf("LegacyEtwPolicy.RequirePresentMonAllowed();", StringComparison.Ordinal) <
+            pm.IndexOf("Path.GetTempPath()", StringComparison.Ordinal));
+        Assert.True(pm.IndexOf("LegacyEtwPolicy.RequirePresentMonAllowed();", StringComparison.Ordinal) <
+            pm.IndexOf("Process.Start", StringComparison.Ordinal));
+        var factory = Read("src/Opti.Workflow/Measuring/SyntheticRunner.cs");
+        Assert.True(factory.IndexOf("LegacyEtwPolicy.RequirePresentMonAllowed();", StringComparison.Ordinal) <
+            factory.IndexOf("PresentMonRunner.Locate", StringComparison.Ordinal));
         var service = Read("src/Opti.App/Services/WindowsAppServices.cs");
         Assert.Contains("MeasureMode.Game => !LegacyEtwPolicy.IsBlocked", service);
         Assert.Contains("LegacyEtwPolicy.IsBlocked ? Task.FromResult<Opti.Core.Profile.DpcLatencyInfo?>(null)", service);

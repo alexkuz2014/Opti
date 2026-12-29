@@ -289,6 +289,7 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Equal(500, details.DetailCount);
         Assert.Equal(500, details.FrameLikeReports);
         Assert.Equal(0, details.AudioReports);
+        Assert.Null(details.AudioEvidence);
         Assert.Equal(50d, details.ObservedDetailSpanSeconds);
         Assert.Null(summary.IsPartial);
         Assert.Null(summary.FramesPerSecond);
@@ -305,6 +306,8 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Contains("не распределение всей сводки", page.StuttometerProcessOverview);
         Assert.Contains("подробных аудиозаписей в этом файле нет", page.StuttometerNextChecks);
         Assert.Contains("микшер OBS", page.StuttometerNextChecks);
+        Assert.Contains("Драйверы → Звук", page.StuttometerNextChecks);
+        Assert.Contains("выбранный выход", page.StuttometerNextChecks);
         Assert.True(page.OpenStuttometerHtmlCommand.CanExecute(null));
         await page.OpenStuttometerHtmlCommand.ExecuteAsync(null);
         string html = System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(svc.Opened)));

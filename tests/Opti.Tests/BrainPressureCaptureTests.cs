@@ -30,11 +30,11 @@ public sealed class BrainPressureCaptureTests
     internal static MonitoringSample Poll(bool high, bool invalid = false)
     {
         var sample = MonitoringSample.Unknown();
-        sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(high ? 96 : 30);
+        sample[MonitoringMetric.CpuPercent] = invalid ? MetricReading.Unknown : MetricReading.Valid(high ? 96 : 30);
         sample[MonitoringMetric.MemoryUsedPercent] = MetricReading.Valid(high ? 97.4 : 45);
         sample[MonitoringMetric.CommitUsedPercent] = MetricReading.Valid(high ? 92 : 50);
         sample[MonitoringMetric.MemoryAvailableMiB] = MetricReading.Valid(high ? 736 : 13 * 1024);
-        sample[MonitoringMetric.MemoryPagesInputPerSecond] = invalid ? MetricReading.Unknown : MetricReading.Valid(high ? 12 : 0);
+        sample[MonitoringMetric.MemoryPagesInputPerSecond] = MetricReading.Valid(high ? 12 : 0);
         sample[MonitoringMetric.DiskReadOperationsPerSecond] = MetricReading.Valid(high ? 20 : 0);
         if (high) sample[MonitoringMetric.DiskAverageReadLatencyMilliseconds] = MetricReading.Valid(25);
         return sample;
@@ -220,6 +220,7 @@ public sealed class BrainPressureCaptureTests
             var trigger = w.GetProperty("pressureTrigger");
             Assert.Equal(736d, trigger.GetProperty("availableMemoryMiB").GetDouble());
             Assert.Equal(96d, trigger.GetProperty("cpuPercent").GetDouble());
+            Assert.Equal(3, trigger.GetProperty("pageInputCoveredPolls").GetInt32());
             if (complete)
             {
                 Assert.True(w.GetProperty("startedUtc").GetDateTimeOffset() >= trigger.GetProperty("triggeredAtUtc").GetDateTimeOffset());
@@ -430,6 +431,7 @@ public sealed class BrainPressureCaptureTests
         Assert.Equal(3, t.CpuPressurePolls);
         Assert.Equal(3, t.MemoryPressurePolls);
         Assert.Equal(3, t.PressureAndPageInputPolls);
+        Assert.Equal(3, t.PageInputCoveredPolls);
         Assert.Equal(96d, t.CpuPercent);
         Assert.Equal(97.4, t.RamUsedPercent);
         Assert.Equal(736d, t.AvailableMemoryMiB);
@@ -448,6 +450,90 @@ public sealed class BrainPressureCaptureTests
         Assert.Contains("private commit: 11 ГиБ", html);
         Assert.DoesNotContain("Отдельный замер после системного окна", html);
         Assert.NotNull(workload.CompactCard(null)); // useful even if late average/profile is quiet
+    }
+
+    [Theory]
+    [InlineData("all-missing", 0, 0, null)]
+    [InlineData("mixed", 1, 1, null)]
+    [InlineData("valid-zero", 3, 0, 0d)]
+    [InlineData("terminal-zero", 3, 2, 0d)]
+    public async Task OptionalPageInputCoverageCannotHideRepeatedCpuRamCommitPressure(string mode, int covered, int joint, double? last)
+    {
+        var clock = new PressureClock();
+        var source = new PressureSource(_ => Task.FromResult<WorkloadResourceEvidence?>(Evidence(clock)));
+        MonitoringSample Sample(int i)
+        {
+            var sample = Poll(i < 3);
+            if (i < 3)
+                sample[MonitoringMetric.MemoryPagesInputPerSecond] = mode switch
+                {
+                    "valid-zero" => MetricReading.Valid(0),
+                    "terminal-zero" => MetricReading.Valid(i < 2 ? 12 : 0),
+                    "mixed" when i == 0 => MetricReading.Valid(12),
+                    _ when i == 0 => MetricReading.Unavailable,
+                    _ when i == 1 => MetricReading.Failed,
+                    _ => MetricReading.Unknown,
+                };
+            return sample;
+        }
+        var result = await RunCore(clock, new(false), new(source, 26100, default), Sample, default, source);
+        Assert.Equal(1, source.Calls);
+        Assert.Equal(BrainPressureCaptureState.Accepted, result.PressureCapture!.State);
+        var t = Assert.IsType<BrainPressureTrigger>(result.PressureCapture.Trigger);
+        Assert.Equal(3, t.CoveredPolls);
+        Assert.Equal(covered, t.PageInputCoveredPolls);
+        Assert.Equal(joint, t.PressureAndPageInputPolls);
+        Assert.Equal(last, t.PagesInputPerSecond);
+        var final = Assert.IsType<MonitoringResult>(result.LastWindow);
+        var report = BrainMonitoringReport.Capture(result, null, final, null, clock.GetUtcNow())!;
+        var workload = Assert.IsType<BrainWorkloadResourceReport>(report.WorkloadResources);
+        Assert.Equal(BrainWorkloadResourceReport.Quality.CompleteInitialCohort, workload.State);
+        var html = System.Net.WebUtility.HtmlDecode(MonitoringHtmlReport.Build(final, brain: report));
+        Assert.Contains($"ввод страниц измерен в {covered}/3", html);
+        Assert.Contains(last is null ? "ввод страниц не измерен" : "ввод страниц 0/с", html);
+        if (last is null) Assert.DoesNotContain("ввод страниц 0/с", html);
+#if DEV
+        // Monitoring selection alone deliberately excludes the separately opted-in workload
+        // receipt. Test the privacy boundary before checking its nullable measurement fields.
+        var monitoringOnly = DevShareReport.Build(null, DevShareBuildIdentity.Unknown, clock.GetUtcNow(),
+            sections: DevShareSections.Monitoring, stage: DevShareStage.MonitoringCompleted,
+            monitoring: final, brain: report);
+        using (var omitted = JsonDocument.Parse(monitoringOnly.ToJson()))
+        {
+            var brainObservation = omitted.RootElement.GetProperty("brainObservation");
+            Assert.False(brainObservation.TryGetProperty("workloadResources", out _));
+        }
+        var dev = DevShareReport.Build(null, DevShareBuildIdentity.Unknown, clock.GetUtcNow(),
+            sections: DevShareSections.Monitoring | DevShareSections.WorkloadResources, stage: DevShareStage.MonitoringCompleted,
+            monitoring: final, brain: report);
+        using var dto = JsonDocument.Parse(dev.ToJson());
+        var receipt = dto.RootElement.GetProperty("brainObservation").GetProperty("workloadResources").GetProperty("pressureTrigger");
+        Assert.Equal(covered, receipt.GetProperty("pageInputCoveredPolls").GetInt32());
+        Assert.Equal(joint, receipt.GetProperty("pressureAndPageInputPolls").GetInt32());
+        var value = receipt.GetProperty("pagesInputPerSecond");
+        if (last is double actual) Assert.Equal(actual, value.GetDouble());
+        else Assert.Equal(JsonValueKind.Null, value.ValueKind);
+#endif
+        // A missing counter cannot be relabeled as a covered zero or as a positive joint input.
+        var forged = t with { PageInputCoveredPolls = 0, PressureAndPageInputPolls = 1 };
+        var bad = new BrainPressureCaptureResult(result.PressureCapture.State, true, forged,
+            result.PressureCapture.SourceWindow, result.PressureCapture.Evidence,
+            result.PressureCapture.RequestedUtc, result.PressureCapture.CompletedUtc);
+        var altered = result.WithPressureCapture(bad);
+        Assert.Equal(BrainWorkloadResourceReport.Quality.Rejected,
+            BrainMonitoringReport.Capture(altered, null, final, null, clock.GetUtcNow())!.WorkloadResources!.State);
+        if (mode == "terminal-zero")
+        {
+            // All three page-input polls are covered, and the window maximum is positive.
+            // Nevertheless the terminal zero cannot be counted as a third positive joint poll.
+            var impossible = t with { PressureAndPageInputPolls = 3 };
+            var impossibleCapture = new BrainPressureCaptureResult(result.PressureCapture.State, true, impossible,
+                result.PressureCapture.SourceWindow, result.PressureCapture.Evidence,
+                result.PressureCapture.RequestedUtc, result.PressureCapture.CompletedUtc);
+            Assert.Equal(BrainWorkloadResourceReport.Quality.Rejected,
+                BrainMonitoringReport.Capture(result.WithPressureCapture(impossibleCapture), null, final, null,
+                    clock.GetUtcNow())!.WorkloadResources!.State);
+        }
     }
 
     [Fact]
