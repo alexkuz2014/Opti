@@ -1,0 +1,582 @@
+# LOCAL SOURCE TEMPLATE ONLY: requires immutable source and workflow review; not release approval.
+name: Opti next product isolated verification (no publication)
+
+on:
+  pull_request:
+    types: [opened]
+    branches: ['main']
+permissions:
+  contents: read
+
+env:
+  APPROVED_SOURCE_COMMIT: '577019d1ac58cc8e74ef0d75795a130641356767'
+  APPROVED_SOURCE_TREE: '87805ffda9fc4423c2321d30bd49cf839043c731'
+  APPROVED_BASE_COMMIT: 'e2b9304ff148445a7c9ad6e714d8d7355e93e671'
+  APPROVED_BASE_TREE: '487155e9844b92637ed88ddea66c3854d489ef0d'
+  APPROVED_HEAD_REF: 'dots/opti-next-verification-20261229'
+  APPROVED_BASE_REF: 'main'
+  APPROVED_WORKFLOW_PATH: '.github/workflows/next-product-verification-20261229.yml'
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+  EXPECTED_PR: ${{ github.event.number }}
+
+jobs:
+  product-tests:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-next-verification-20261229' && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == 'e2b9304ff148445a7c9ad6e714d8d7355e93e671'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      positive-head: ${{ steps.proof.outputs.positive-head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact approved source predecessor, sole workflow addition and hosted context
+        id: identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_HEAD_REF -cne $env:APPROVED_HEAD_REF -or $env:GITHUB_BASE_REF -cne $env:APPROVED_BASE_REF -or
+              -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Wrong isolated exact review context.' }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr=$event.pull_request
+          if ($event.action -cne 'opened' -or $pr.state -cne 'open' -or $pr.draft -isnot [bool] -or -not $pr.draft -or
+              [string]$event.number -cne $env:EXPECTED_PR -or [string]$pr.number -cne $env:EXPECTED_PR -or
+              [string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or [string]$pr.base.repo.id -cne '1449877776' -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $pr.head.ref -cne $env:APPROVED_HEAD_REF -or
+              $pr.base.sha -cne $env:APPROVED_BASE_COMMIT -or $pr.base.ref -cne $env:APPROVED_BASE_REF) { throw 'PR event source/base/repo differs from approval.' }
+          function GitValue([string[]]$Arguments) {
+              $value=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Git identity verification failed.' }
+              return ($value | Out-String).Trim()
+          }
+          $head=GitValue @('rev-parse','HEAD')
+          $tree=GitValue @('rev-parse','HEAD^{tree}')
+          if ($head -cne $env:EXPECTED_HEAD -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or $tree -cmatch '\A0{40}\z' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:APPROVED_SOURCE_COMMIT -or
+              (GitValue @('rev-parse',"${env:APPROVED_SOURCE_COMMIT}^{tree}")) -cne $env:APPROVED_SOURCE_TREE -or
+              (GitValue @('rev-parse',"${env:APPROVED_BASE_COMMIT}^{tree}")) -cne $env:APPROVED_BASE_TREE -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Wrong or dirty checkout or reviewed predecessor.' }
+          git merge-base --is-ancestor $env:APPROVED_BASE_COMMIT $env:APPROVED_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Exact delivered base must be an ancestor of the reviewed source.' }
+          $delta=GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_SOURCE_COMMIT,$head)
+          if ($delta -cne "A`t$env:APPROVED_WORKFLOW_PATH") { throw 'Only the reviewed sole workflow addition is allowed after the approved source tree.' }
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "tree=$tree" >> $env:GITHUB_OUTPUT
+          @("Exact reviewed workflow-added head: $head", "Exact checked-out tree: $tree", "Reviewed source predecessor: $env:APPROVED_SOURCE_COMMIT", "Delivered stacked base: $env:APPROVED_BASE_COMMIT") >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Exact ordinary DEV tests and WPF build; hard-off and static artifact gates
+        id: proof
+        shell: pwsh
+        env:
+          VERIFIED_TREE: ${{ steps.identity.outputs.tree }}
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          $version=([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          if ($version -cne '2.4.0' -or (& dotnet --version).Trim() -cne '10.0.405') { throw 'Wrong exact stable candidate version or SDK.' }
+          $repo=(Get-Location).Path
+          $work=Join-Path $env:RUNNER_TEMP 'opti24-stable-exact-product-tests'
+          if (Test-Path -LiteralPath $work) { throw 'Require absent isolated product test root.' }
+          [IO.Directory]::CreateDirectory($work)|Out-Null
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'; $env:DOTNET_NOLOGO='1'
+          # Tests in each fresh source worktree avoid stale ordinary/DEV outputs. No native opt-ins here.
+          if (@(Get-ChildItem Env: | Where-Object { $_.Name -like 'OPTI_*' -and $_.Value -eq '1' }).Count -ne 0) { throw 'Unexpected opt-in in ordinary/DEV product test job.' }
+          foreach($variant in @('ordinary','dev')) {
+              $checkout=Join-Path $work $variant
+              git -C $repo worktree add --detach $checkout $env:EXPECTED_HEAD
+              if ($LASTEXITCODE -ne 0 -or (& git -C $checkout rev-parse HEAD) -cne $env:EXPECTED_HEAD -or
+                  (& git -C $checkout rev-parse 'HEAD^{tree}') -cne $env:VERIFIED_TREE) { throw 'Wrong isolated product test source.' }
+              $resultDir=Join-Path $work ('results-'+$variant)
+              $env:OPTI_DATA_DIR=Join-Path $work ('profile-'+$variant)
+              [IO.Directory]::CreateDirectory($env:OPTI_DATA_DIR)|Out-Null
+              [IO.Directory]::CreateDirectory($resultDir)|Out-Null
+              $dev=if($variant -ceq 'dev'){'true'}else{'false'}
+              Push-Location $checkout
+              try {
+                  dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 "-p:DevBuild=$dev" '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' "-p:SourceRevisionId=$env:EXPECTED_HEAD" --results-directory $resultDir --logger 'trx;LogFileName=product.trx'
+                  if ($LASTEXITCODE -ne 0) { throw 'Exact ordinary/DEV product test failed.' }
+                  $trx=[xml](Get-Content -LiteralPath (Join-Path $resultDir 'product.trx') -Raw)
+                  $results=@($trx.SelectNodes('//*[local-name()="UnitTestResult"]'))
+                  $hardOff=@($results | Where-Object { $_.GetAttribute('testName') -ceq 'Opti.Tests.ClosedLoopTrialCoordinatorTests.Production_unavailable_and_absent_comparator_do_not_consume_eligibility_or_touch_lease' -and $_.GetAttribute('outcome') -ceq 'Passed' })
+                  if ($results.Count -eq 0 -or $hardOff.Count -ne 1 -or @($results | Where-Object { $_.GetAttribute('outcome') -notin @('Passed','NotExecuted') }).Count -ne 0) { throw 'Missing exact passing production hard-off and test receipt.' }
+                  $skipped=@($results | Where-Object { $_.GetAttribute('outcome') -ceq 'NotExecuted' })
+                  $linuxOnly=@('Opti.Tests.GameCaptureEvidenceTests.PresentMonEntryPoint_ConfirmsExitCodeAndTargetAndCleansPrivateCsv',
+                      'Opti.Tests.SyntheticRunnerLifecycleTests.ClosedWindowStopsBeforePartialResultOrFollowUpRun',
+                      'Opti.Tests.SyntheticRunnerLifecycleTests.Exit_CleansResultAndErrorFiles_WithoutChangingExitSemantics',
+                      'Opti.Tests.SyntheticRunnerLifecycleTests.InterruptedWait_StopsTheOwnedChildAndRemovesPartialFiles')
+                  foreach($skip in $skipped) {
+                      $skipName=$skip.GetAttribute('testName')
+                      if (@($linuxOnly | Where-Object { $skipName -ceq $_ -or $skipName.StartsWith($_+'(',[StringComparison]::Ordinal) }).Count -ne 1) { throw 'Unexpected skipped ordinary/DEV product test.' }
+                  }
+                  if ($skipped.Count -gt 13) { throw 'Unexpected number of platform-only skipped rows.' }
+                  $passed=@($results | Where-Object { $_.GetAttribute('outcome') -ceq 'Passed' }).Count
+                  if ($passed -lt 6000) { throw 'Full managed test suite coverage not confirmed.' }
+                  @("$variant managed passed: $passed; Linux-only skips: $($skipped.Count)") >> $env:GITHUB_STEP_SUMMARY
+                  # These managed fixtures verify the startup route, failure and measurement hold; they do not prove visible WPF startup on physical Windows.
+                  foreach($required in @('Opti.Tests.LegacyEtwPolicyTests.CompiledPolicyKeepsNativeLabAndLegacyCaptureDisabledForEveryVersion','Opti.Tests.LegacyEtwPolicyTests.GuardedEntryPointsRefuseBeforeAnyNativeOrPlatformProbe','Opti.Tests.LegacyEtwPolicyTests.MeasureAssemblyNeverReferencesLegacyTraceEvent','Opti.Tests.StartupPassiveObservationTests.LocalInitializationStartsPassiveObservationBeforePendingOptionalUpdate','Opti.Tests.StartupPassiveObservationTests.FailedLocalHistoryCustodyDoesNotStartPassiveOrOptionalNetworkUpdate','Opti.Tests.StartupPassiveObservationTests.OpenStartsSingleReadOnlyProvider_NoSessionOrExplicitResult_PausePersistsAndExitStops','Opti.Tests.StartupObservationMeasurementRouteTests.ManualBeforeMeasureWaitsForStartupObservationAndKeepsAnyExplicitOptOut','Opti.Tests.StartupPassiveObservationTests.PassiveStartupCompletedWindowNeverInvokesConsentedHardwareOrIdleProcessFollowups','Opti.Tests.StartupPassiveObservationTests.StartupSecurityDoesNotPublishWindowFromReplacedSession','Opti.Tests.BrainObservationTests.SecurityDevRequiresExplicitAggregateSectionExactReceiptAndAcceptedTime','Opti.Tests.BrainIdleResolutionIntegrationTests.ActualAcceptedIdlePressureProducesThreeBoundedDiagnosticCards','Opti.Tests.BrainIdleProcessResolutionTests.QuietWindowNoAdvice_OnlyActualRelevantCpu_ProtectedRoleNotTaskTermination','Opti.Tests.DevShareIdleHardwareTests.CheckboxChangesOnlyFutureLocalReportSelectionAndDefaultsOff','Opti.Tests.DevShareIdleHardwareTests.ExplicitHistoricalSelectionProjectsOnlyAcceptedRelativeAndHardwareFacts','Opti.Tests.DevShareMonitoringTests.PortableStartup_DefaultSensitiveSectionsOff_MatchesPreview4SmokeContract')) {
+                      if (@($results | Where-Object { $_.GetAttribute('testName') -ceq $required -and $_.GetAttribute('outcome') -ceq 'Passed' }).Count -ne 1) { throw 'Required exact managed startup, privacy or diagnostic fixture did not pass.' }
+                  }
+                  # Exact-source WPF and CLI compile. Pack job separately verifies the same-head published ordinary/DEV WPF bytes and hidden startup.
+                  dotnet build src/Opti.App/Opti.App.csproj -c Release --nologo -m:1 "-p:DevBuild=$dev" '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' "-p:SourceRevisionId=$env:EXPECTED_HEAD"
+                  if ($LASTEXITCODE -ne 0) { throw 'Exact WPF cross-variant build failed.' }
+                  # Actual hidden WPF and adjacent synthetic report startup on this disposable runner.
+                  # No retained package or publication: these binaries stay in fresh RUNNER_TEMP.
+                  $publish=Join-Path $work ('publish-'+$variant)
+                  if (Test-Path -LiteralPath $publish) { throw 'Require absent private publish directory.' }
+                  dotnet publish src/Opti.App/Opti.App.csproj -c Release -r win-x64 --self-contained false --source 'https://api.nuget.org/v3/index.json' --nologo -m:1 -o $publish "-p:Version=$version" "-p:SourceRevisionId=$env:EXPECTED_HEAD" "-p:DevBuild=$dev" '-p:IncludeSourceRevisionInInformationalVersion=true' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' '-p:PublishSingleFile=true' '-p:EnableCompressionInSingleFile=false' '-p:IncludeAllContentForSelfExtract=true' '-p:DebugType=none' '-p:DebugSymbols=false'
+                  if ($LASTEXITCODE -ne 0) { throw 'Actual private WPF publish failed.' }
+                  $exe=Join-Path $publish 'Opti.exe'
+                  if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or @(Get-ChildItem -LiteralPath $publish -Force).Count -ne 1) { throw 'Missing actual private WPF FDD bytes.' }
+                  $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+                  $env:OPTI_DATA_DIR=Join-Path $work ('ui-profile-'+$variant)
+                  $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR=Join-Path $work ('ui-extract-'+$variant)
+                  [IO.Directory]::CreateDirectory($env:OPTI_DATA_DIR)|Out-Null
+                  [IO.Directory]::CreateDirectory($env:DOTNET_BUNDLE_EXTRACT_BASE_DIR)|Out-Null
+                  & ./build/windows-stable-ui-smoke.ps1 -Executable $exe -ExpectedSha256 $hash
+                  if (@(Get-ChildItem -LiteralPath $env:OPTI_DATA_DIR -Force).Count -ne 0 -or @(Get-ChildItem -LiteralPath $publish -Force).Count -ne 1 -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash) { throw 'Hidden WPF smoke changed candidate/profile.' }
+                  $reportDir=Join-Path $work ('report-'+$variant)
+                  [IO.Directory]::CreateDirectory($reportDir)|Out-Null
+                  $name=if($variant -ceq 'dev'){'Opti.Dev.exe'}else{'Opti.exe'}
+                  $reportExe=Join-Path $reportDir $name
+                  Copy-Item -LiteralPath $exe -Destination $reportExe
+                  if ((Get-FileHash -LiteralPath $reportExe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash) { throw 'Private report smoke copy differs.' }
+                  $env:OPTI_DATA_DIR=Join-Path $work ('report-profile-'+$variant)
+                  $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR=Join-Path $work ('report-extract-'+$variant)
+                  [IO.Directory]::CreateDirectory($env:OPTI_DATA_DIR)|Out-Null
+                  [IO.Directory]::CreateDirectory($env:DOTNET_BUNDLE_EXTRACT_BASE_DIR)|Out-Null
+                  $process=Start-Process -FilePath $reportExe -ArgumentList '--smoke-dev-report' -WorkingDirectory $reportDir -PassThru
+                  try {
+                      if (-not $process.WaitForExit(30000)) { throw 'Private synthetic report smoke timed out.' }
+                      $expectedExit=if($variant -ceq 'dev'){0}else{2}
+                      if ($process.ExitCode -ne $expectedExit) { throw 'Private synthetic report smoke exit differs.' }
+                  } finally { $process.Dispose() } # Hosted teardown owns timeout, no PID reacquisition.
+                  if ((Get-FileHash -LiteralPath $reportExe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash -or @(Get-ChildItem -LiteralPath $env:OPTI_DATA_DIR -Force).Count -ne 0) { throw 'Private report smoke changed candidate/profile.' }
+                  $all=@(Get-ChildItem -LiteralPath $reportDir -Recurse -Force | ForEach-Object { [IO.Path]::GetRelativePath($reportDir,$_.FullName).Replace('\','/') })
+                  $wanted=if($variant -ceq 'dev'){@($name,'Opti.Dev-report','Opti.Dev-report/report-01.json')}else{@($name)}
+                  if (@(Compare-Object $all $wanted).Count -ne 0) { throw 'Unexpected private synthetic report files.' }
+                  if ($variant -ceq 'dev') {
+                      python -B build/stable-fdd-producer.py verify-dev-report --report (Join-Path $reportDir 'Opti.Dev-report/report-01.json') --commit $env:EXPECTED_HEAD
+                      if ($LASTEXITCODE -ne 0) { throw 'Private synthetic DEV report verification failed.' }
+                  }
+                  Write-Output "OPTI_NEXT_WPF_SMOKE_V1=$variant;hidden:1;syntheticReport:1;retained:0;gameFrames:0"
+                  if ($variant -ceq 'ordinary') {
+                      dotnet build src/Opti.Cli/Opti.Cli.csproj -c Release --nologo -m:1 '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' "-p:SourceRevisionId=$env:EXPECTED_HEAD"
+                      if ($LASTEXITCODE -ne 0) { throw 'Exact CLI build failed.' }
+                      $cliVersion=(& dotnet src/Opti.Cli/bin/Release/net10.0/opti-cli.dll version --offline | Out-String).Trim()
+                      if ($LASTEXITCODE -ne 0 -or $cliVersion -notmatch '(?m)^Opti 2\.4\.0(?:\s|$)') { throw 'Actual private CLI offline version entrypoint failed.' }
+                      Write-Output 'OPTI_NEXT_CLI_SMOKE_V1=offlineVersion:1;retained:0'
+                  }
+                  if (@(& git status --porcelain --untracked-files=normal).Count -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Product test source changed.' }
+              } finally { Pop-Location }
+          }
+          ./tests/windows-first-run-checksum.ps1
+          ./tests/windows-smoke-artifact.ps1
+          python -B -m unittest discover -s tests/release -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Release source invariants failed.' }
+          "positive-head=$env:EXPECTED_HEAD" >> $env:GITHUB_OUTPUT
+          'Exact ordinary+DEV tests, hard-off test, WPF/CLI build, first-run/notice/checksum gates passed; not native frame/performance proof.' >> $env:GITHUB_STEP_SUMMARY
+  passive-brain:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-next-verification-20261229' && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == 'e2b9304ff148445a7c9ad6e714d8d7355e93e671'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      positive-head: ${{ steps.proof.outputs.positive-head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact approved source predecessor, sole workflow addition and hosted context
+        id: identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_HEAD_REF -cne $env:APPROVED_HEAD_REF -or $env:GITHUB_BASE_REF -cne $env:APPROVED_BASE_REF -or
+              -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Wrong isolated exact review context.' }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr=$event.pull_request
+          if ($event.action -cne 'opened' -or $pr.state -cne 'open' -or $pr.draft -isnot [bool] -or -not $pr.draft -or
+              [string]$event.number -cne $env:EXPECTED_PR -or [string]$pr.number -cne $env:EXPECTED_PR -or
+              [string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or [string]$pr.base.repo.id -cne '1449877776' -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $pr.head.ref -cne $env:APPROVED_HEAD_REF -or
+              $pr.base.sha -cne $env:APPROVED_BASE_COMMIT -or $pr.base.ref -cne $env:APPROVED_BASE_REF) { throw 'PR event source/base/repo differs from approval.' }
+          function GitValue([string[]]$Arguments) {
+              $value=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Git identity verification failed.' }
+              return ($value | Out-String).Trim()
+          }
+          $head=GitValue @('rev-parse','HEAD')
+          $tree=GitValue @('rev-parse','HEAD^{tree}')
+          if ($head -cne $env:EXPECTED_HEAD -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or $tree -cmatch '\A0{40}\z' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:APPROVED_SOURCE_COMMIT -or
+              (GitValue @('rev-parse',"${env:APPROVED_SOURCE_COMMIT}^{tree}")) -cne $env:APPROVED_SOURCE_TREE -or
+              (GitValue @('rev-parse',"${env:APPROVED_BASE_COMMIT}^{tree}")) -cne $env:APPROVED_BASE_TREE -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Wrong or dirty checkout or reviewed predecessor.' }
+          git merge-base --is-ancestor $env:APPROVED_BASE_COMMIT $env:APPROVED_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Exact delivered base must be an ancestor of the reviewed source.' }
+          $delta=GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_SOURCE_COMMIT,$head)
+          if ($delta -cne "A`t$env:APPROVED_WORKFLOW_PATH") { throw 'Only the reviewed sole workflow addition is allowed after the approved source tree.' }
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "tree=$tree" >> $env:GITHUB_OUTPUT
+          @("Exact reviewed workflow-added head: $head", "Exact checked-out tree: $tree", "Reviewed source predecessor: $env:APPROVED_SOURCE_COMMIT", "Delivered stacked base: $env:APPROVED_BASE_COMMIT") >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - name: One actual exact-head passive Brain observation and cancellation
+        id: proof
+        shell: pwsh
+        env:
+          OPTI_BRAIN_WINDOWS_FULL: '1'
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (@(Get-ChildItem Env: | Where-Object { $_.Name -like 'OPTI_*' -and $_.Name -cne 'OPTI_BRAIN_WINDOWS_FULL' -and $_.Value -eq '1' }).Count -ne 0 -or $env:OPTI_BRAIN_WINDOWS_FULL -cne '1') { throw 'Combined or absent passive gate.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti24-stable-passive-brain'
+          if (Test-Path -LiteralPath $dir) { throw 'Require absent isolated result directory.' }
+          [IO.Directory]::CreateDirectory($dir)|Out-Null
+          $log=Join-Path $dir 'console.log'
+          $filter='Opti.Tests.WindowsBrainNativeSmokeTests.OptInRealBrainFirstWindowReceiptAndCancellation'
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' --filter "FullyQualifiedName=$filter" --results-directory $dir --logger 'trx;LogFileName=proof.trx' --logger 'console;verbosity=detailed' *> $log
+          if ($LASTEXITCODE -ne 0) { throw 'Exact native engineering/passive proof failed. No retry or release claim.' }
+          $file=Get-Item -LiteralPath (Join-Path $dir 'proof.trx') -Force
+          if ($file -isnot [IO.FileInfo] -or $file.Length -le 0 -or $file.Length -gt 1048576 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bounded TRX unavailable.' }
+          $settings=[Xml.XmlReaderSettings]::new(); $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit; $settings.XmlResolver=$null; $settings.MaxCharactersInDocument=1048576
+          $reader=[Xml.XmlReader]::Create($file.FullName,$settings)
+          try { $trx=[Xml.XmlDocument]::new(); $trx.XmlResolver=$null; $trx.Load($reader) } finally { $reader.Dispose() }
+          $ns=[Xml.XmlNamespaceManager]::new($trx.NameTable); $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+          $counters=@($trx.SelectNodes('/t:TestRun/t:ResultSummary/t:Counters',$ns))
+          if ($counters.Count -ne 1) { throw 'Passive result counters unavailable.' }
+          foreach($key in @('total','executed','passed')) { if ($counters[0].GetAttribute($key) -cne '1') { throw 'Exact passive result count not confirmed.' } }
+          foreach($key in @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','notExecuted','disconnected','warning','completed','inProgress','pending')) { if ($counters[0].GetAttribute($key) -cne '0') { throw 'Nonzero or absent passive error/skip count.' } }
+          $rows=@($trx.SelectNodes('/t:TestRun/t:Results/t:UnitTestResult',$ns))
+          $defs=@($trx.SelectNodes('/t:TestRun/t:TestDefinitions/t:UnitTest',$ns))
+          if ($defs.Count -ne 1 -or $rows.Count -ne 1 -or @($trx.SelectNodes('//*[local-name()="UnitTestResult"]')).Count -ne 1) { throw 'Unexpected passive test definition/result count.' }
+          $method=$defs[0].SelectSingleNode('t:TestMethod',$ns)
+          if ($null -eq $method -or ($method.GetAttribute('className')+'.'+$method.GetAttribute('name')) -cne $filter -or $rows[0].GetAttribute('testId') -cne $defs[0].GetAttribute('id')) { throw 'Exact passive test identity not confirmed.' }
+          $stdout=@($rows[0].SelectNodes('t:Output/t:StdOut',$ns))
+          if ($stdout.Count -ne 1 -or $stdout[0].InnerText.Length -gt 65536) { throw 'Bounded passive marker output unavailable.' }
+          if ($rows.Count -ne 1 -or $rows[0].GetAttribute('testName') -cne $filter -or $rows[0].GetAttribute('outcome') -cne 'Passed') { throw 'Expected one exact passing native test.' }
+          $marker='PASS: actual Brain first-window native receipt, held lease refusal, exact local reliability and process/workload projections, and short accepted-poll cancellation. No optimizer action, native frame capture, raw export, or forced provider stall.'
+          if (@($stdout[0].InnerText -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -ceq $marker}).Count -ne 1) { throw 'Missing exact positive receipt; disabled, unknown, skipped or duplicate does not pass.' }
+          if (@(& git status --porcelain --untracked-files=normal).Count -ne 0 -or $LASTEXITCODE -ne 0 -or (& git rev-parse HEAD).Trim() -cne $env:EXPECTED_HEAD) { throw 'Passive proof source changed.' }
+          Write-Output 'OPTI_STABLE_PASSIVE_BRAIN_V1={"passed":true,"tests":1,"productAction":false,"gameFrameEffect":false}'
+          "positive-head=$env:EXPECTED_HEAD" >> $env:GITHUB_OUTPUT
+  hardware-readonly:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-next-verification-20261229' && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == 'e2b9304ff148445a7c9ad6e714d8d7355e93e671'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      positive-head: ${{ steps.proof.outputs.positive-head }}
+      receipt: ${{ steps.proof.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact approved source predecessor, sole workflow addition and hosted context
+        id: identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_HEAD_REF -cne $env:APPROVED_HEAD_REF -or $env:GITHUB_BASE_REF -cne $env:APPROVED_BASE_REF -or
+              -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Wrong isolated exact review context.' }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr=$event.pull_request
+          if ($event.action -cne 'opened' -or $pr.state -cne 'open' -or $pr.draft -isnot [bool] -or -not $pr.draft -or
+              [string]$event.number -cne $env:EXPECTED_PR -or [string]$pr.number -cne $env:EXPECTED_PR -or
+              [string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or [string]$pr.base.repo.id -cne '1449877776' -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $pr.head.ref -cne $env:APPROVED_HEAD_REF -or
+              $pr.base.sha -cne $env:APPROVED_BASE_COMMIT -or $pr.base.ref -cne $env:APPROVED_BASE_REF) { throw 'PR event source/base/repo differs from approval.' }
+          function GitValue([string[]]$Arguments) {
+              $value=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Git identity verification failed.' }
+              return ($value | Out-String).Trim()
+          }
+          $head=GitValue @('rev-parse','HEAD')
+          $tree=GitValue @('rev-parse','HEAD^{tree}')
+          if ($head -cne $env:EXPECTED_HEAD -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or $tree -cmatch '\A0{40}\z' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:APPROVED_SOURCE_COMMIT -or
+              (GitValue @('rev-parse',"${env:APPROVED_SOURCE_COMMIT}^{tree}")) -cne $env:APPROVED_SOURCE_TREE -or
+              (GitValue @('rev-parse',"${env:APPROVED_BASE_COMMIT}^{tree}")) -cne $env:APPROVED_BASE_TREE -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Wrong or dirty checkout or reviewed predecessor.' }
+          git merge-base --is-ancestor $env:APPROVED_BASE_COMMIT $env:APPROVED_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Exact delivered base must be an ancestor of the reviewed source.' }
+          $delta=GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_SOURCE_COMMIT,$head)
+          if ($delta -cne "A`t$env:APPROVED_WORKFLOW_PATH") { throw 'Only the reviewed sole workflow addition is allowed after the approved source tree.' }
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "tree=$tree" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile exact managed qualification test assembly without capture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if ((& dotnet --version).Trim() -cne '10.0.405') { throw 'Unexpected SDK.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti-hosted-ro-build'
+          if (Test-Path -LiteralPath $dir) { throw 'Require absent isolated build root.' }
+          [IO.Directory]::CreateDirectory($dir)|Out-Null
+          $PSNativeCommandUseErrorActionPreference=$false
+          dotnet build tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' *> (Join-Path $dir 'build.log')
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath 'tests/Opti.Tests/bin/Release/net10.0/Opti.Tests.dll' -PathType Leaf)) { throw 'Exact managed build unavailable.' }
+          $status=@(& git status --porcelain --untracked-files=normal)
+          if ($LASTEXITCODE -ne 0 -or $status.Count -ne 0) { throw 'Source changed during build.' }
+      - name: One exact three-test hosted read-only qualification
+        id: proof
+        shell: pwsh
+        env:
+          OPTI_BRAIN_HOSTED_READONLY_QUALIFICATION: '1'
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          $other=@(Get-ChildItem Env: | Where-Object { $_.Name -like 'OPTI_*' -and $_.Name -cne 'OPTI_BRAIN_HOSTED_READONLY_QUALIFICATION' -and $_.Value -eq '1' })
+          if ($other.Count -ne 0 -or $env:OPTI_BRAIN_HOSTED_READONLY_QUALIFICATION -cne '1') { throw 'Combined or absent qualification gate.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti-hosted-ro-results'
+          if (Test-Path -LiteralPath $dir) { throw 'Require absent isolated result directory.' }
+          [IO.Directory]::CreateDirectory($dir)|Out-Null
+          $trx=Join-Path $dir 'qualification.trx'
+          $prefix='Opti.Tests.WindowsBrainHardwareSecurityReadOnlyTests'
+          $methods=@('OptInHardwareSnapshotActualMemoryAndTypedOptionalCoverage','OptInSecurityStatusAndRetainedEventsTypedCoverage','OptInActualOwnedTestHostSameHeldPair')
+          $filter=($methods | ForEach-Object {"FullyQualifiedName=$prefix.$_"}) -join '|'
+          function Convert-CoverageField([string]$text,[string[]]$allowed,[int]$max,[string]$kind) {
+              if ($text -cnotmatch '\A([A-Za-z]+),(0|[1-9][0-9]{0,2})\z') { throw 'Invalid coverage field.' }
+              $status=$Matches[1]; $count=[int]$Matches[2]
+              if ($allowed -cnotcontains $status -or $count -gt $max) { throw 'Coverage field out of scope.' }
+              switch -CaseSensitive ($kind) {
+                  'hardware' { if (($status -cin @('Available','Partial')) -ne ($count -gt 0)) { throw 'Hardware coverage contradiction.' } }
+                  'center' { if (($status -ceq 'Complete') -ne ($count -eq 1)) { throw 'Center coverage contradiction.' } }
+                  'defender' {
+                      if (($status -ceq 'Complete') -ne ($count -eq 3) -or ($status -ceq 'Partial') -ne ($count -in @(1,2))) { throw 'Defender coverage contradiction.' }
+                  }
+                  'events' {
+                      if ($status -ceq 'CompleteRetained' -and $count -ne 3) { throw 'Retained coverage contradiction.' }
+                      if ($status -ceq 'BudgetExceeded' -and $count -ne 0) { throw 'Unavailable event coverage contradiction.' }
+                  }
+                  default { throw 'Unexpected coverage kind.' }
+              }
+              return [ordered]@{coverage=$status;fields=$count}
+          }
+          function Convert-ExactReceipt([string]$method,[string]$stdout) {
+              $markers=@($stdout -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -match 'OPTI_HOSTED_RO_'})
+              if ($markers.Count -ne 1) { throw 'Absent, duplicate or mixed typed marker.' }
+              $marker=$markers[0]
+              $h=@('Available','Partial','Unavailable','Failed','LimitReached','BudgetElapsed','Busy','Unknown')
+              $s=@('Unavailable','Complete','CompleteRetained','Partial','LimitReached','AccessDenied','Failed','Cancelled','BudgetExceeded')
+              switch -CaseSensitive ($method) {
+                  'OptInHardwareSnapshotActualMemoryAndTypedOptionalCoverage' {
+                      if ($marker -cnotmatch '\AOPTI_HOSTED_RO_HARDWARE_V1=memory:4;cpu:([^;]+);disk:([^;]+);power:([^;]+);acpi:([^;]+);unsupported:4\z') { throw 'Invalid actual hardware marker.' }
+                      $cpu=$Matches[1]; $disk=$Matches[2]; $power=$Matches[3]; $acpi=$Matches[4]
+                      return [ordered]@{memoryFields=4;cpu=(Convert-CoverageField $cpu $h 16 hardware);disk=(Convert-CoverageField $disk $h 112 hardware);power=(Convert-CoverageField $power $h 3 hardware);acpi=(Convert-CoverageField $acpi $h 1 hardware);unsupported=4}
+                  }
+                  'OptInSecurityStatusAndRetainedEventsTypedCoverage' {
+                      if ($marker -cnotmatch '\AOPTI_HOSTED_RO_SECURITY_V1=center:([^;]+);defender:([^;]+);events:([^;]+)\z') { throw 'Invalid typed security marker.' }
+                      $center=$Matches[1]; $defender=$Matches[2]; $events=$Matches[3]
+                      return [ordered]@{center=(Convert-CoverageField $center @('Complete','Unavailable','AccessDenied','Failed','BudgetExceeded','Cancelled') 1 center);defender=(Convert-CoverageField $defender @('Complete','Partial','Unavailable','Cancelled') 3 defender);events=(Convert-CoverageField $events @($s|Where-Object {$_ -cne 'Complete'}) 3 events)}
+                  }
+                  'OptInActualOwnedTestHostSameHeldPair' {
+                      if ($marker -cne 'OPTI_HOSTED_RO_OWN_PAIR_V1=enumerated:1;opened:1;paired:1;cpu:1;commit:1;action:0') { throw 'Invalid actual own read pair marker.' }
+                      return [ordered]@{enumerated=1;opened=1;paired=1;cpu=1;commit=1;action=0}
+                  }
+                  default { throw 'Unknown exact test.' }
+              }
+          }
+          $PSNativeCommandUseErrorActionPreference=$false
+          $nativeExit=$null
+          try {
+              dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --no-build '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' --filter $filter --results-directory $dir --logger 'trx;LogFileName=qualification.trx' --logger 'console;verbosity=detailed' *> (Join-Path $dir 'console.log')
+              $nativeExit=$LASTEXITCODE
+          } catch { $nativeExit=$null }
+          try {
+              if ($null -eq $nativeExit -or $nativeExit -ne 0) { throw 'Actual tests failed.' }
+              $file=Get-Item -LiteralPath $trx -Force
+              if ($file -isnot [IO.FileInfo] -or $file.Length -le 0 -or $file.Length -gt 1048576 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bounded TRX unavailable.' }
+              $settings=[Xml.XmlReaderSettings]::new()
+              $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit; $settings.XmlResolver=$null; $settings.MaxCharactersInDocument=1048576
+              $reader=[Xml.XmlReader]::Create($trx,$settings)
+              try { $doc=[Xml.XmlDocument]::new(); $doc.XmlResolver=$null; $doc.Load($reader) } finally { $reader.Dispose() }
+              $ns=[Xml.XmlNamespaceManager]::new($doc.NameTable); $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+              $counter=@($doc.SelectNodes('/t:TestRun/t:ResultSummary/t:Counters',$ns))
+              if ($counter.Count -ne 1) { throw 'Counters unavailable.' }
+              foreach($key in @('total','executed','passed')) { if ($counter[0].GetAttribute($key) -cne '3') { throw 'Exact test count not confirmed.' } }
+              foreach($key in @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','notExecuted','disconnected','warning','completed','inProgress','pending')) { if ($counter[0].GetAttribute($key) -cne '0') { throw 'Nonzero or absent error/skip count.' } }
+              $defs=@($doc.SelectNodes('/t:TestRun/t:TestDefinitions/t:UnitTest',$ns)); $rows=@($doc.SelectNodes('/t:TestRun/t:Results/t:UnitTestResult',$ns))
+              if ($defs.Count -ne 3 -or $rows.Count -ne 3 -or @($doc.SelectNodes('//*[local-name()="UnitTestResult"]')).Count -ne 3) { throw 'Unexpected test definition/result count.' }
+              $result=[ordered]@{}
+              if (@($defs | ForEach-Object {$_.GetAttribute('id')} | Sort-Object -Unique).Count -ne 3) { throw 'Duplicate test definition ID.' }
+              foreach($method in $methods) {
+                  $def=@($defs|Where-Object { $tm=$_.SelectSingleNode('t:TestMethod',$ns); $null -ne $tm -and $tm.GetAttribute('className') -ceq $prefix -and $tm.GetAttribute('name') -ceq $method })
+                  if ($def.Count -ne 1 -or $def[0].GetAttribute('id') -cnotmatch '\A[0-9a-fA-F-]{36}\z') { throw 'Exact test identity not confirmed.' }
+                  $row=@($rows|Where-Object {$_.GetAttribute('testId') -ceq $def[0].GetAttribute('id')})
+                  if ($row.Count -ne 1 -or $row[0].GetAttribute('outcome') -cne 'Passed' -or
+                      $row[0].GetAttribute('testName') -cne "$prefix.$method") { throw 'Exact test result not passed.' }
+                  $stdout=@($row[0].SelectNodes('t:Output/t:StdOut',$ns))
+                  if ($stdout.Count -ne 1 -or $stdout[0].InnerText.Length -gt 65536) { throw 'Structured test output unavailable.' }
+                  foreach($child in $stdout[0].ChildNodes) {
+                      if ($child.NodeType -notin @([Xml.XmlNodeType]::Text,[Xml.XmlNodeType]::CDATA,[Xml.XmlNodeType]::Whitespace,[Xml.XmlNodeType]::SignificantWhitespace)) { throw 'Invalid structured output node.' }
+                  }
+                  $result[$method]=Convert-ExactReceipt $method $stdout[0].InnerText
+              }
+              $status=@(& git status --porcelain --untracked-files=normal)
+              if ($LASTEXITCODE -ne 0 -or $status.Count -ne 0 -or (& git rev-parse HEAD).Trim() -cne $env:EXPECTED_HEAD) { throw 'Post-test source identity changed.' }
+          } catch { Write-Output 'OPTI_HOSTED_RO_DISPOSITION_V1={"passed":false}'; throw 'Exact read-only qualification unavailable; no retry.' }
+          $receipt=([ordered]@{passed=$true;tests=3;receipts=$result;productAction=$false;gameFrameEffect=$false} | ConvertTo-Json -Depth 6 -Compress)
+          if ($receipt.Length -gt 8192 -or $receipt.Contains("`n") -or $receipt.Contains("`r")) { throw 'Typed receipt too large.' }
+          Write-Output ('OPTI_HOSTED_RO_DISPOSITION_V1='+$receipt)
+          "receipt=$receipt" >> $env:GITHUB_OUTPUT
+          "positive-head=$env:EXPECTED_HEAD" >> $env:GITHUB_OUTPUT
+  gpu-preference-witness:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-next-verification-20261229' && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == 'e2b9304ff148445a7c9ad6e714d8d7355e93e671'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      positive-head: ${{ steps.proof.outputs.positive-head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact approved source predecessor, sole workflow addition and hosted context
+        id: identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_HEAD_REF -cne $env:APPROVED_HEAD_REF -or $env:GITHUB_BASE_REF -cne $env:APPROVED_BASE_REF -or
+              -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Wrong isolated exact review context.' }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr=$event.pull_request
+          if ($event.action -cne 'opened' -or $pr.state -cne 'open' -or $pr.draft -isnot [bool] -or -not $pr.draft -or
+              [string]$event.number -cne $env:EXPECTED_PR -or [string]$pr.number -cne $env:EXPECTED_PR -or
+              [string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or [string]$pr.base.repo.id -cne '1449877776' -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $pr.head.ref -cne $env:APPROVED_HEAD_REF -or
+              $pr.base.sha -cne $env:APPROVED_BASE_COMMIT -or $pr.base.ref -cne $env:APPROVED_BASE_REF) { throw 'PR event source/base/repo differs from approval.' }
+          function GitValue([string[]]$Arguments) {
+              $value=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Git identity verification failed.' }
+              return ($value | Out-String).Trim()
+          }
+          $head=GitValue @('rev-parse','HEAD')
+          $tree=GitValue @('rev-parse','HEAD^{tree}')
+          if ($head -cne $env:EXPECTED_HEAD -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or $tree -cmatch '\A0{40}\z' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:APPROVED_SOURCE_COMMIT -or
+              (GitValue @('rev-parse',"${env:APPROVED_SOURCE_COMMIT}^{tree}")) -cne $env:APPROVED_SOURCE_TREE -or
+              (GitValue @('rev-parse',"${env:APPROVED_BASE_COMMIT}^{tree}")) -cne $env:APPROVED_BASE_TREE -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Wrong or dirty checkout or reviewed predecessor.' }
+          git merge-base --is-ancestor $env:APPROVED_BASE_COMMIT $env:APPROVED_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Exact delivered base must be an ancestor of the reviewed source.' }
+          $delta=GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_SOURCE_COMMIT,$head)
+          if ($delta -cne "A`t$env:APPROVED_WORKFLOW_PATH") { throw 'Only the reviewed sole workflow addition is allowed after the approved source tree.' }
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "tree=$tree" >> $env:GITHUB_OUTPUT
+          @("Exact reviewed workflow-added head: $head", "Exact checked-out tree: $tree", "Reviewed source predecessor: $env:APPROVED_SOURCE_COMMIT", "Delivered stacked base: $env:APPROVED_BASE_COMMIT") >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.405
+      - name: One exact own isolated registry preference witness
+        id: proof
+        shell: pwsh
+        env:
+          OPTI_BRAIN_HOSTED_GPU_PREFERENCE_WITNESS: '1'
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (@(Get-ChildItem Env: | Where-Object { $_.Name -like 'OPTI_*' -and $_.Name -cne 'OPTI_BRAIN_HOSTED_GPU_PREFERENCE_WITNESS' -and $_.Value -eq '1' }).Count -ne 0 -or $env:OPTI_BRAIN_HOSTED_GPU_PREFERENCE_WITNESS -cne '1') { throw 'Combined or absent owned preference witness gate.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti-next-own-gpu-preference-results'
+          if (Test-Path -LiteralPath $dir) { throw 'Require absent isolated results.' }
+          [IO.Directory]::CreateDirectory($dir)|Out-Null
+          $filter='Opti.Tests.WindowsBrainGpuPreferenceWitnessTests.OptInOwnedSyntheticPreferenceActualReadWriteRollback'
+          $log=Join-Path $dir 'console.log'
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=false' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' --filter "FullyQualifiedName=$filter" --results-directory $dir --logger 'trx;LogFileName=proof.trx' --logger 'console;verbosity=detailed' *> $log
+          if ($LASTEXITCODE -ne 0) { throw 'Owned synthetic registry witness failed; no retry or proof claim.' }
+          $file=Get-Item -LiteralPath (Join-Path $dir 'proof.trx') -Force
+          if ($file -isnot [IO.FileInfo] -or $file.Length -le 0 -or $file.Length -gt 1048576 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bounded TRX unavailable.' }
+          $settings=[Xml.XmlReaderSettings]::new(); $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit; $settings.XmlResolver=$null; $settings.MaxCharactersInDocument=1048576
+          $reader=[Xml.XmlReader]::Create($file.FullName,$settings)
+          try { $trx=[Xml.XmlDocument]::new(); $trx.XmlResolver=$null; $trx.Load($reader) } finally { $reader.Dispose() }
+          $ns=[Xml.XmlNamespaceManager]::new($trx.NameTable); $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
+          $counters=@($trx.SelectNodes('/t:TestRun/t:ResultSummary/t:Counters',$ns))
+          if ($counters.Count -ne 1) { throw 'Owned witness result counters unavailable.' }
+          foreach($key in @('total','executed','passed')) { if ($counters[0].GetAttribute($key) -cne '1') { throw 'Exact owned witness result count not confirmed.' } }
+          foreach($key in @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','notExecuted','disconnected','warning','completed','inProgress','pending')) { if ($counters[0].GetAttribute($key) -cne '0') { throw 'Nonzero or absent owned witness error/skip count.' } }
+          $rows=@($trx.SelectNodes('/t:TestRun/t:Results/t:UnitTestResult',$ns))
+          $defs=@($trx.SelectNodes('/t:TestRun/t:TestDefinitions/t:UnitTest',$ns))
+          if ($defs.Count -ne 1 -or $rows.Count -ne 1 -or @($trx.SelectNodes('//*[local-name()="UnitTestResult"]')).Count -ne 1) { throw 'Unexpected owned witness test count.' }
+          $method=$defs[0].SelectSingleNode('t:TestMethod',$ns)
+          if ($null -eq $method -or ($method.GetAttribute('className')+'.'+$method.GetAttribute('name')) -cne $filter -or $rows[0].GetAttribute('testId') -cne $defs[0].GetAttribute('id') -or $rows[0].GetAttribute('testName') -cne $filter -or $rows[0].GetAttribute('outcome') -cne 'Passed') { throw 'Exact owned witness test identity not confirmed.' }
+          $stdout=@($rows[0].SelectNodes('t:Output/t:StdOut',$ns))
+          if ($stdout.Count -ne 1 -or $stdout[0].InnerText.Length -gt 65536) { throw 'Bounded owned witness marker unavailable.' }
+          $lines=@($stdout[0].InnerText -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -like 'OPTI_HOSTED_GPU_PREFERENCE_V2=*'})
+          if ($lines.Count -ne 1) { throw 'Absent or multiple owned witness markers.' }
+          $pass='OPTI_HOSTED_GPU_PREFERENCE_V2=PASS;opaqueRejected:1;applyWrites:1;rollbackWrites:1;journalRows:1;retired:1;siblingUnchanged:1;cleanup:1;productionWriter:1;heldReadback:1;launch:0;cas:0;fps:0;durability:0'
+          if ($lines[0] -cne $pass) {
+              if ($lines[0] -cin @('OPTI_HOSTED_GPU_PREFERENCE_V2=UNAVAILABLE;parent:unreadable;writes:0','OPTI_HOSTED_GPU_PREFERENCE_V2=UNAVAILABLE;parent:unavailable;writes:0')) { Write-Output $lines[0]; throw 'Owned witness unavailable; no native proof, no retry.' }
+              throw 'Owned witness did not prove exact apply/readback/rollback and cleanup.'
+          }
+          if (@(& git status --porcelain --untracked-files=normal).Count -ne 0 -or $LASTEXITCODE -ne 0 -or (& git rev-parse HEAD).Trim() -cne $env:EXPECTED_HEAD) { throw 'Owned witness source changed.' }
+          Write-Output $pass
+          "positive-head=$env:EXPECTED_HEAD" >> $env:GITHUB_OUTPUT
