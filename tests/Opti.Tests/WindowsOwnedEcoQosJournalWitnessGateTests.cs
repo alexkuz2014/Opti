@@ -33,7 +33,7 @@ public sealed class WindowsOwnedEcoQosJournalWitnessGateTests
             missing.Remove(key);
             Assert.False(WindowsOwnedEcoQosJournalWitnessGate.Validate(k => missing.GetValueOrDefault(k)));
         }
-        Assert.True(WindowsOwnedEcoQosJournalWitnessGate.NativeObservationEnabled);
+        Assert.False(WindowsOwnedEcoQosJournalWitnessGate.NativeObservationEnabled);
         Assert.False(WindowsOwnedEcoQosJournalWitnessGate.Authorized);
         Assert.False(EcoQosTrialAvailability.ProductAvailable);
         Assert.False(WindowsOwnedEcoQosFixtureGate.Validate(k => shape.GetValueOrDefault(k)));
@@ -56,6 +56,8 @@ public sealed class WindowsOwnedEcoQosJournalWitnessGateTests
     [InlineData("OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE", "1")]
     [InlineData("OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE", "0")]
     [InlineData("OPTI_ECOQOS_OWNED_CHILD_SHA256", "d")]
+    [InlineData("OPTI_ECOQOS_STABLE_OWNED_CHILD_WINDOWS_SMOKE", "1")]
+    [InlineData("OPTI_ECOQOS_STABLE_OWNED_CHILD_SHA256", "d")]
     public void RejectsWrongScopeMalformedPinsAndAnyChildOptInOrImage(string key, string value)
     {
         var shape = ApprovedShape(); shape[key] = value;
@@ -83,6 +85,12 @@ public sealed class WindowsOwnedEcoQosJournalWitnessGateTests
         child[WindowsOwnedEcoQosJournalWitnessGate.OptIn] = "1";
         Assert.False(WindowsOwnedEcoQosFixtureGate.Validate(k => child.GetValueOrDefault(k)));
         child[WindowsOwnedEcoQosJournalWitnessGate.OptIn] = "0";
+        Assert.False(WindowsOwnedEcoQosFixtureGate.Validate(k => child.GetValueOrDefault(k)));
+        child.Remove(WindowsOwnedEcoQosJournalWitnessGate.OptIn);
+        child[WindowsOwnedEcoQosStableChildFixtureGate.OptIn] = "1";
+        Assert.False(WindowsOwnedEcoQosFixtureGate.Validate(k => child.GetValueOrDefault(k)));
+        child.Remove(WindowsOwnedEcoQosStableChildFixtureGate.OptIn);
+        child[WindowsOwnedEcoQosStableChildFixtureGate.ImageSha] = "d";
         Assert.False(WindowsOwnedEcoQosFixtureGate.Validate(k => child.GetValueOrDefault(k)));
     }
 

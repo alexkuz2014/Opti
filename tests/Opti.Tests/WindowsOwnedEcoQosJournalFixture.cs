@@ -33,26 +33,30 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalD
     private readonly string _name;
     private readonly Dictionary<EcoQosJournalPhase, HeldRecord> _files = [];
     private bool _poisoned, _closed;
+    private readonly bool _stableChild;
+    private readonly Dictionary<WindowsJournalLeaf, Metadata> _stablePublications = [];
+    internal int StableCurrentByteChecks { get; private set; }
+    internal uint StableObservedMask { get; private set; }
     internal int ActualWriteReadbacks { get; private set; }
     internal int ActualFileCount { get { lock (_sync) return _files.Count; } }
     internal bool NamespaceCrashDurabilityProved => false;
     private sealed record HeldRecord(FileStream Stream, NativeIdentity Identity, byte[] Bytes);
 
     private WindowsOwnedEcoQosJournalFixture(WindowsEcoQosHeldPathFixture anchor, SafeFileHandle directory,
-        NativeIdentity id, string name, SecurityIdentifier owner, OwnedEcoQosFixtureDiagnostics diag)
-        => (_anchor, _directory, _rootId, _name, _owner, _diag) = (anchor, directory, id, name, owner, diag);
+        NativeIdentity id, string name, SecurityIdentifier owner, OwnedEcoQosFixtureDiagnostics diag, bool stableChild = false)
+        => (_anchor, _directory, _rootId, _name, _owner, _diag, _stableChild) = (anchor, directory, id, name, owner, diag, stableChild);
     private string RootPath => Path.Combine(_anchor.DirectoryPath, _name);
 
-    internal static WindowsOwnedEcoQosJournalFixture CreateAuthorized(OwnedEcoQosFixtureDiagnostics? diagnostics = null)
+    internal static WindowsOwnedEcoQosJournalFixture CreateAuthorized(OwnedEcoQosFixtureDiagnostics? diagnostics = null, bool stableChild = false)
     {
         var diag = diagnostics ?? new();
-        if (!WindowsOwnedEcoQosFixtureGate.Authorized) throw diag.CheckError(Stage.Gate, Check.Gate);
+        if (!(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.Authorized : WindowsOwnedEcoQosFixtureGate.Authorized)) throw diag.CheckError(Stage.Gate, Check.Gate);
         WindowsEcoQosHeldPathFixture? anchor = null;
         SafeFileHandle? directory = null;
         WindowsOwnedEcoQosJournalFixture? result = null;
         try
         {
-            anchor = WindowsEcoQosHeldPathFixture.OpenRunnerTemp(diag);
+            anchor = WindowsEcoQosHeldPathFixture.OpenRunnerTemp(diag, stableChild);
             using var identity = WindowsIdentity.GetCurrent();
             SecurityIdentifier owner = identity.User ?? throw diag.CheckError(Stage.Journal, Check.JournalOwner);
             // One fresh exclusive random child; no adopting existing directories or path fallback.
@@ -63,7 +67,7 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalD
             if (!meta.Ordinary || !meta.Directory || meta.Identity.Volume != anchor.DirectoryIdentity.Volume)
                 throw diag.CheckError(Stage.Journal, Check.RootMetadata);
             if (!PrivateSecurity(directory, owner, true, diag)) throw new IOException("Fixture root custody unavailable.");
-            result = new(anchor, directory, meta.Identity, name, owner, diag);
+            result = new(anchor, directory, meta.Identity, name, owner, diag, stableChild);
             anchor = null!; directory = null;
             if (result.ReadAll() is not { Count: 0 }) throw diag.CheckError(Stage.Journal, Check.EmptyJournal);
             return result;
@@ -88,7 +92,7 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalD
             {
                 var rows = _memory.ReadAll();
                 if (rows is null || rows.Count != _files.Count) { _diag.Fail(Stage.Journal, Check.JournalCount); _poisoned = true; return null; }
-                if (!VerifyActual(rows)) { _poisoned = true; return null; }
+                if (!VerifyPhysical(rows)) { _poisoned = true; return null; }
                 return rows;
             }
             catch (Exception ex) when (OrdinaryFailure(ex)) { _diag.Fail(Stage.Journal, Check.JournalRead, Kind.Managed); _poisoned = true; return null; }
@@ -99,6 +103,8 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalD
     {
         lock (_sync)
         {
+            if (_stableChild && !WindowsOwnedEcoQosStableChildFixtureGate.Authorized)
+                { _poisoned = true; return _diag.Fail(Stage.Gate, Check.Gate); }
             if (_closed || _poisoned || slot != 1 || !Enum.IsDefined(phase) ||
                 record.Length != EcoQosJournalCodec.RecordBytes || _files.ContainsKey(phase) ||
                 EcoQosJournalCodec.Decode(record.ToArray()) is not { Slot: 1 } decoded || decoded.Phase != phase) return _diag.Fail(Stage.Journal, Check.JournalPolicy);
@@ -139,9 +145,10 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalD
                 WindowsEcoQosHeldPathFixture.ReadExact(stream.SafeFileHandle, read, _diag, Stage.Journal, Check.FileRead);
                 if (!CryptographicOperations.FixedTimeEquals(read, bytes)) throw _diag.CheckError(Stage.Journal, Check.FileReadback);
                 _files.Add(phase, new(stream, published.Identity, bytes)); stream = null;
+                if (_stableChild) _stablePublications.Add(new(WindowsJournalLeafKind.Record, slot, phase), published);
                 // The physical witness must agree *before* the synthetic receipt can be produced.
                 var expected = _memory.ReadAll()!.Append(new EcoQosStoredRecord(slot, phase, bytes)).ToArray();
-                if (!VerifyActual(expected)) throw new IOException("Fixture synthetic receipt unavailable.");
+                if (!VerifyPhysical(expected)) throw new IOException("Fixture synthetic receipt unavailable.");
                 if (!_memory.TryPublish(slot, phase, bytes)) throw _diag.CheckError(Stage.Journal, Check.JournalMemory);
                 if (ReadAll() is null) throw new IOException("Fixture synthetic receipt unavailable.");
                 ActualWriteReadbacks++;
@@ -175,6 +182,27 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture : IEcoQosJournalD
         var meta = WindowsEcoQosHeldPathFixture.Inspect(_directory, RootPath, _diag, Stage.Journal);
         if (!meta.Ordinary || !meta.Directory || meta.Identity != _rootId) throw _diag.CheckError(Stage.Journal, Check.RootIdentity);
         if (!PrivateSecurity(_directory, _owner, true, _diag)) throw new IOException("Fixture root identity changed.");
+    }
+
+    // Keep the original strict verifier as-is, including for the empty preflight. The new
+    // path grants only the current held synthetic fixture an in-memory receipt after full
+    // stable current-byte assessment and exact immutable post-rename anchors. No fallback.
+    private bool VerifyPhysical(IReadOnlyList<EcoQosStoredRecord> rows)
+    {
+        if (!_stableChild || rows.Count == 0) return VerifyActual(rows);
+        if (!WindowsOwnedEcoQosStableChildFixtureGate.Authorized || _stablePublications.Count != rows.Count || StableCurrentByteChecks >= 4096)
+            return _diag.Fail(Stage.Journal, Check.JournalWitness);
+        var receipt = AssessOwnedStableWitness(rows, _stablePublications);
+        if (!StableOwnedChildFixtureAdmission.CanConfirmSyntheticReceipt(receipt, rows.Count, _stableWitnessSeals?.Count ?? 0))
+        {
+            _stableWitnessRefused = true;
+            return receipt.ComparisonMask is { } mask && OwnedEcoQosJournalWitnessComparison.IsFailureMask(mask)
+                ? _diag.Fail(Stage.Journal, Check.FileMetadataWitnessComparison, Kind.Value, mask)
+                : _diag.Fail(Stage.Journal, Check.JournalWitness);
+        }
+        StableCurrentByteChecks++;
+        StableObservedMask |= receipt.ComparisonMask!.Value;
+        return true;
     }
 
     private bool VerifyActual(IReadOnlyList<EcoQosStoredRecord> rows)

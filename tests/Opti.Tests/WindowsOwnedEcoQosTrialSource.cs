@@ -50,13 +50,13 @@ internal sealed class WindowsOwnedEcoQosTrialSource : IEcoQosTrialSource, IDispo
         Game = new(int.MaxValue, 1); // invented controller-only token, never opened or looked up
         Target = new(BackgroundFocusApp.Paint, checked((int)child.Pid), child.Birth, fixtureSession, (nint)1);
     }
-    internal static WindowsOwnedEcoQosTrialSource CreateAuthorized(OwnedEcoQosFixtureDiagnostics? diagnostics = null)
+    internal static WindowsOwnedEcoQosTrialSource CreateAuthorized(OwnedEcoQosFixtureDiagnostics? diagnostics = null, bool stableChild = false)
     {
         var diag = diagnostics ?? new();
-        if (!WindowsOwnedEcoQosFixtureGate.Authorized)
+        if (!(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.Authorized : WindowsOwnedEcoQosFixtureGate.Authorized))
         { diag.Fail(Stage.Gate, Check.Gate); throw new InvalidOperationException("Owned child fixture not authorized."); }
         OwnedChild? child = null;
-        try { child = OwnedChild.Create(diag); return new(child, diag); }
+        try { child = OwnedChild.Create(diag, stableChild); return new(child, diag); }
         catch { diag.Fail(Stage.Child, Check.Managed, DiagKind.Managed); child?.Dispose(); throw; }
     }
 
@@ -168,9 +168,9 @@ internal sealed class WindowsOwnedEcoQosTrialSource : IEcoQosTrialSource, IDispo
         private OwnedChild(WindowsEcoQosHeldPathFixture image, SafeFileHandle job, SecurityIdentifier account, uint session, uint parent, long birth, OwnedEcoQosFixtureDiagnostics diag)
             => (_image, _job, _account, _session, ParentPid, ParentBirth, _diag) = (image, job, account, session, parent, birth, diag);
 
-        internal static OwnedChild Create(OwnedEcoQosFixtureDiagnostics diag)
+        internal static OwnedChild Create(OwnedEcoQosFixtureDiagnostics diag, bool stableChild)
         {
-            var image = WindowsEcoQosHeldPathFixture.OpenImage(diag);
+            var image = WindowsEcoQosHeldPathFixture.OpenImage(diag, stableChild);
             SafeFileHandle? job = null; OwnedChild? owner = null;
             try
             {
