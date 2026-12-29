@@ -1,5 +1,5 @@
 # INERT SOURCE-ONLY TEMPLATE. NEVER PLACE IN .github/workflows BEFORE EXACT REVIEW/BIND.
-# One workflow addition after exact tested merge only. No rebuild or old workflow mutation.
+# One workflow addition after exact tested merge, then one reviewed correction of that same workflow. No rebuild or other workflow mutation.
 name: Opti 2.4.0 exact one-shot stable promotion
 on:
   workflow_dispatch:
@@ -44,6 +44,11 @@ jobs:
       STAGE_RUN_HEAD: '62f8dcfa644b9ff4553246d4d7a001e9e883c33e'
       GENERIC_RUN_HEAD: '62f8dcfa644b9ff4553246d4d7a001e9e883c33e'
       MERGE_COMMIT: 'b1b1c462b07279097e34864b344be8f3c2b0fa16'
+      PREVIOUS_PROMOTER: '9b59e98b13625271fb07800c8b4f286517ad780a'
+      PREVIOUS_PROMOTER_BLOB: '7e28d1c731233a207a822109855e5748ad5a2d3d'
+      CANDIDATE_BRANCH: 'dots/opti-2.4.0-release-candidate2-20261229'
+      STAGE_WORKFLOW_ID: '472775051'
+      GENERIC_WORKFLOW_ID: '410856637'
       ARTIFACT_ID: '18134585175'
       ARTIFACT_DIGEST: '1bfbaca3d66097cb77d88d08a7c30dbb90abb47f24fa1acab88dd44320fcaee0'
       INNER_SHA: '82e667037822711ed57ed63631e1133230cdc219cd432b8b708678e77cf93923'
@@ -75,13 +80,13 @@ jobs:
               $env:TRIGGERING_ACTOR -cne 'alexkuz2014' -or -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP) {
               throw 'Wrong isolated owner/main/first-attempt promotion context.'
           }
-          foreach($v in @($env:TESTED,$env:TESTED_TREE,$env:ORIGINAL_BASE,$env:CANDIDATE_WORKFLOW_BLOB,$env:STAGE_RUN_HEAD,$env:GENERIC_RUN_HEAD,$env:MERGE_COMMIT,$env:GITHUB_SHA)) {
+          foreach($v in @($env:TESTED,$env:TESTED_TREE,$env:ORIGINAL_BASE,$env:CANDIDATE_WORKFLOW_BLOB,$env:STAGE_RUN_HEAD,$env:GENERIC_RUN_HEAD,$env:MERGE_COMMIT,$env:PREVIOUS_PROMOTER,$env:PREVIOUS_PROMOTER_BLOB,$env:GITHUB_SHA)) {
               if ($v -cnotmatch '\A[0-9a-f]{40}\z' -or $v -cmatch '\A0{40}\z') { throw 'Unbound or invalid exact identity.' }
           }
           foreach($v in @($env:ARTIFACT_DIGEST,$env:INNER_SHA,$env:RECEIPT_SHA,$env:NOTICE_SHA,$env:RIGHTS_SHA)) {
               if ($v -cnotmatch '\A[0-9a-f]{64}\z' -or $v -cmatch '\A0{64}\z') { throw 'Unbound or invalid exact digest.' }
           }
-          foreach($v in @($env:STAGE_RUN,$env:GENERIC_RUN,$env:ARTIFACT_ID)) {
+          foreach($v in @($env:STAGE_RUN,$env:GENERIC_RUN,$env:ARTIFACT_ID,$env:STAGE_WORKFLOW_ID,$env:GENERIC_WORKFLOW_ID)) {
               if ($v -cnotmatch '\A[1-9][0-9]{0,18}\z') { throw 'Unbound or invalid exact run/artifact ID.' }
           }
           $expectedConfirmation="RELEASE v2.4.0 $($env:ARTIFACT_ID) $($env:INNER_SHA) $($env:RIGHTS_SHA)"
@@ -128,15 +133,28 @@ jobs:
               throw 'Rights scope requires the same public repository and owner.'
           }
           $pr=ReadApi "$api/pulls/34"
-          if ($pr.merged -isnot [bool] -or -not $pr.merged -or $pr.state -cne 'closed' -or
-              $pr.head.sha -cne $env:TESTED -or [string]$pr.head.repo.id -cne '1449877776' -or
+          if ([string]$pr.id -cne '6117353708' -or [string]$pr.number -cne '34' -or $pr.merged -isnot [bool] -or -not $pr.merged -or $pr.state -cne 'closed' -or
+              $pr.head.sha -cne $env:TESTED -or $pr.head.ref -cne $env:CANDIDATE_BRANCH -or $pr.base.sha -cne $env:ORIGINAL_BASE -or [string]$pr.head.repo.id -cne '1449877776' -or
               [string]$pr.base.repo.id -cne '1449877776' -or $pr.base.ref -cne 'main' -or
               $pr.merge_commit_sha -cne $env:MERGE_COMMIT -or
               [DateTimeOffset]$pr.merged_at -gt [DateTimeOffset]$dispatch.created_at) {
               throw 'Exact #34 merged event/owner dispatch chronology differs.'
           }
+          $associated=@(ReadApi "$api/commits/$($env:TESTED)/pulls?per_page=100")
+          if ($associated.Count -ne 1 -or [string]$associated[0].id -cne '6117353708' -or
+              [string]$associated[0].number -cne '34' -or $associated[0].head.sha -cne $env:TESTED -or
+              $associated[0].base.sha -cne $env:ORIGINAL_BASE -or $associated[0].head.ref -cne $env:CANDIDATE_BRANCH -or
+              [string]$associated[0].head.repo.id -cne '1449877776' -or [string]$associated[0].base.repo.id -cne '1449877776' -or
+              $associated[0].base.ref -cne 'main' -or $associated[0].merge_commit_sha -cne $env:MERGE_COMMIT) {
+              throw 'Independent commit association does not bind exactly #34.'
+          }
           if ((GitValue @('rev-parse','HEAD')) -cne $env:GITHUB_SHA -or
-              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:MERGE_COMMIT -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:PREVIOUS_PROMOTER -or
+              (GitValue @('show','-s','--format=%P',$env:PREVIOUS_PROMOTER)) -cne $env:MERGE_COMMIT -or
+              (GitValue @('show','-s','--format=%P',$env:MERGE_COMMIT)) -cne "$($env:ORIGINAL_BASE) $($env:TESTED)" -or
+              (GitValue @('rev-parse',"$($env:PREVIOUS_PROMOTER):$($env:WORKFLOW_PATH)")) -cne $env:PREVIOUS_PROMOTER_BLOB -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:MERGE_COMMIT,$env:PREVIOUS_PROMOTER)) -cne "A`t$($env:WORKFLOW_PATH)" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:PREVIOUS_PROMOTER,$env:GITHUB_SHA)) -cne "M`t$($env:WORKFLOW_PATH)" -or
               (GitValue @('rev-parse',"$($env:TESTED)^{tree}")) -cne $env:TESTED_TREE -or
               (GitValue @('rev-parse',"$($env:MERGE_COMMIT)^{tree}")) -cne $env:TESTED_TREE -or
               (GitValue @('rev-parse',"$($env:TESTED):.github/workflows/stable-24-candidate2-verification.yml")) -cne $env:CANDIDATE_WORKFLOW_BLOB -or
@@ -150,19 +168,28 @@ jobs:
           $tag='v2.4.0'
           RequireAbsent "$api/git/ref/tags/$tag"
           RequireAbsent "$api/releases/tags/$tag"
-          function VerifyRun([string]$Id,[string]$ObservedHead,[string]$Path) {
+          function VerifyRun([string]$Id,[string]$ObservedHead,[string]$Path,[string]$WorkflowId) {
               $r=ReadApi "$api/actions/runs/$Id"
               if ([string]$r.id -cne $Id -or [string]$r.repository.id -cne '1449877776' -or
+                  [string]$r.head_repository.id -cne '1449877776' -or [string]$r.workflow_id -cne $WorkflowId -or
+                  $r.head_branch -cne $env:CANDIDATE_BRANCH -or
+                  [DateTimeOffset]$r.created_at -lt [DateTimeOffset]$pr.created_at -or
+                  [DateTimeOffset]$r.updated_at -gt [DateTimeOffset]$pr.merged_at -or
                   $r.event -cne 'pull_request' -or $r.status -cne 'completed' -or $r.conclusion -cne 'success' -or
                   [string]$r.run_attempt -cne '1' -or $r.head_sha -cne $ObservedHead -or
                   $r.path -cnotmatch ('\A'+[regex]::Escape($Path)+'(?:@.*)?\z')) {
                   throw 'Actual immutable candidate CI run differs or was not green.'
               }
-              $matches=@($r.pull_requests | Where-Object { [string]$_.number -ceq '34' -and $_.head.sha -ceq $env:TESTED -and $_.base.sha -ceq $env:ORIGINAL_BASE })
-              if ($matches.Count -ne 1) { throw 'Run does not bind exact #34 tested head/base.' }
+              # GitHub returned [] for both exact historical runs after #34 merge. A missing/null,
+              # non-array or any inconsistent nonempty association remains a hard failure.
+              if ($r.pull_requests -isnot [array]) { throw 'Run association must be an actual array.' }
+              if ($r.pull_requests.Count -ne 0) {
+                  $matches=@($r.pull_requests | Where-Object { [string]$_.number -ceq '34' -and $_.head.sha -ceq $env:TESTED -and $_.base.sha -ceq $env:ORIGINAL_BASE })
+                  if ($r.pull_requests.Count -ne 1 -or $matches.Count -ne 1) { throw 'Run does not bind exact #34 tested head/base.' }
+              }
           }
-          VerifyRun $env:STAGE_RUN $env:STAGE_RUN_HEAD '.github/workflows/stable-24-candidate2-verification.yml'
-          VerifyRun $env:GENERIC_RUN $env:GENERIC_RUN_HEAD '.github/workflows/ci.yml'
+          VerifyRun $env:STAGE_RUN $env:STAGE_RUN_HEAD '.github/workflows/stable-24-candidate2-verification.yml' $env:STAGE_WORKFLOW_ID
+          VerifyRun $env:GENERIC_RUN $env:GENERIC_RUN_HEAD '.github/workflows/ci.yml' $env:GENERIC_WORKFLOW_ID
           $jobs=ReadApi "$api/actions/runs/$($env:STAGE_RUN)/attempts/1/jobs?per_page=100"
           $wanted=@('product-tests','passive-brain','hardware-readonly','stable-candidate-retention')
           if ([int]$jobs.total_count -ne 4 -or @($jobs.jobs).Count -ne 4 -or
