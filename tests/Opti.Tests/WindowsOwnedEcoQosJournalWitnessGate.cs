@@ -17,7 +17,7 @@ internal static class WindowsOwnedEcoQosJournalWitnessGate
     internal const string ExpectedPrHead = "OPTI_ECOQOS_JOURNAL_EXPECTED_PR_HEAD";
     internal const string ExpectedPrBase = "OPTI_ECOQOS_JOURNAL_EXPECTED_PR_BASE";
     internal const string ExpectedTree = "OPTI_ECOQOS_JOURNAL_EXPECTED_TREE";
-    internal static bool NativeObservationEnabled => true;
+    internal static bool NativeObservationEnabled => false;
     internal static bool Requested => Environment.GetEnvironmentVariable(OptIn) == "1";
 
     internal static bool Authorized => NativeObservationEnabled && OperatingSystem.IsWindows() &&
@@ -33,7 +33,9 @@ internal static class WindowsOwnedEcoQosJournalWitnessGate
             Hex(env(ExpectedPrHead)) && Hex(env(ExpectedPrBase)) && Hex(env(ExpectedTree)) &&
             // The journal-only experiment does not authorize or receive a child image.
             string.IsNullOrEmpty(env(WindowsOwnedEcoQosFixtureGate.OptIn)) &&
-            string.IsNullOrEmpty(env(WindowsOwnedEcoQosFixtureGate.ImageSha));
+            string.IsNullOrEmpty(env(WindowsOwnedEcoQosFixtureGate.ImageSha)) &&
+            string.IsNullOrEmpty(env(WindowsOwnedEcoQosStableChildFixtureGate.OptIn)) &&
+            string.IsNullOrEmpty(env(WindowsOwnedEcoQosStableChildFixtureGate.ImageSha));
     }
     private static bool Hex(string? value) => value is { Length: 40 } && value.Any(c => c != '0') &&
         value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');

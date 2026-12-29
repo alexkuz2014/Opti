@@ -43,9 +43,9 @@ internal sealed class WindowsEcoQosHeldPathFixture : IDisposable
 
     private WindowsEcoQosHeldPathFixture(OwnedEcoQosFixtureDiagnostics diag) => _diag = diag;
 
-    internal static WindowsEcoQosHeldPathFixture OpenImage(OwnedEcoQosFixtureDiagnostics diag)
+    internal static WindowsEcoQosHeldPathFixture OpenImage(OwnedEcoQosFixtureDiagnostics diag, bool stableChild = false)
     {
-        var path = OpenDirectory(AppContext.BaseDirectory, diag);
+        var path = OpenDirectory(AppContext.BaseDirectory, diag, stableChild: stableChild);
         try
         {
             string imagePath = Path.Combine(path.DirectoryPath, WindowsOwnedEcoQosFixtureGate.ImageName);
@@ -58,7 +58,7 @@ internal sealed class WindowsEcoQosHeldPathFixture : IDisposable
                     metadata.Length is <= 0 or > 2 * 1024 * 1024) throw diag.CheckError(Stage.Image, Check.ImageMetadata);
                 byte[] bytes = new byte[(int)metadata.Length];
                 ReadExact(image, bytes, diag, Stage.Image, Check.ImageRead);
-                var expected = Convert.FromHexString(Environment.GetEnvironmentVariable(WindowsOwnedEcoQosFixtureGate.ImageSha)!);
+                var expected = Convert.FromHexString(Environment.GetEnvironmentVariable(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.ImageSha : WindowsOwnedEcoQosFixtureGate.ImageSha)!);
                 bool digestMatch = CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), expected);
                 diag.Fact(Fact.ImageDigest, digestMatch);
                 if (!digestMatch) throw diag.CheckError(Stage.Image, Check.ImageDigest);
@@ -72,13 +72,13 @@ internal sealed class WindowsEcoQosHeldPathFixture : IDisposable
         catch { diag.Fail(Stage.Image, Check.Managed, Kind.Managed); path.Dispose(); throw; }
     }
 
-    internal static WindowsEcoQosHeldPathFixture OpenRunnerTemp(OwnedEcoQosFixtureDiagnostics diag)
+    internal static WindowsEcoQosHeldPathFixture OpenRunnerTemp(OwnedEcoQosFixtureDiagnostics diag, bool stableChild = false)
     {
-        if (!WindowsOwnedEcoQosFixtureGate.Authorized) throw diag.CheckError(Stage.Gate, Check.Gate);
+        if (!(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.Authorized : WindowsOwnedEcoQosFixtureGate.Authorized)) throw diag.CheckError(Stage.Gate, Check.Gate);
         if (Environment.GetEnvironmentVariable("RUNNER_TEMP") is not { Length: > 3 and <= 1024 } path)
             throw diag.CheckError(Stage.Path, Check.PathShape);
         if (Path.TrimEndingDirectorySeparator(path).Length <= 3) throw diag.CheckError(Stage.Path, Check.PathShape);
-        return OpenDirectory(path, diag, allowNewPrivateChild: true);
+        return OpenDirectory(path, diag, allowNewPrivateChild: true, stableChild: stableChild);
     }
 
     // Distinct fixed journal-only admission; never used by OpenImage or the prior child proof.
@@ -93,11 +93,12 @@ internal sealed class WindowsEcoQosHeldPathFixture : IDisposable
     }
 
     private static WindowsEcoQosHeldPathFixture OpenDirectory(string untrusted, OwnedEcoQosFixtureDiagnostics diag,
-        bool allowNewPrivateChild = false, bool journalWitnessOnly = false)
+        bool allowNewPrivateChild = false, bool journalWitnessOnly = false, bool stableChild = false)
     {
-        if (journalWitnessOnly
+        if (journalWitnessOnly && stableChild || (journalWitnessOnly
             ? !allowNewPrivateChild || !WindowsOwnedEcoQosJournalWitnessGate.Authorized
-            : !WindowsOwnedEcoQosFixtureGate.Authorized) throw diag.CheckError(Stage.Gate, Check.Gate);
+            : !(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.Authorized : WindowsOwnedEcoQosFixtureGate.Authorized)))
+            throw diag.CheckError(Stage.Gate, Check.Gate);
         if (untrusted.Length is < 3 or > 1024 ||
             !char.IsAsciiLetter(untrusted[0]) || untrusted[1] != ':' || untrusted[2] != '\\' ||
             untrusted.Contains('/') || untrusted.Contains('\0')) throw diag.CheckError(Stage.Path, Check.PathShape);

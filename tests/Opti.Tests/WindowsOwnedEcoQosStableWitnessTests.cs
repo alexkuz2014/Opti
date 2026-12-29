@@ -54,6 +54,7 @@ public sealed class WindowsOwnedEcoQosStableWitnessTests
         Assert.Null(result.LastWriteMatches); Assert.Null(result.ChangeMatches);
         Assert.Equal(expectedMask, result.ComparisonMask);
         Assert.Null(seals); Assert.False(result.CanPublish); Assert.False(result.NamespaceCrashDurabilityProved);
+        Assert.False(StableOwnedChildFixtureAdmission.CanConfirmSyntheticReceipt(result, 1, 0));
     }
 
     [Theory]
@@ -74,7 +75,11 @@ public sealed class WindowsOwnedEcoQosStableWitnessTests
         Assert.Equal(1, result.RecordCount); Assert.Equal(writeMatches, result.LastWriteMatches); Assert.Equal(changeMatches, result.ChangeMatches);
         Assert.Equal((writeMatches ? 0u : 0x0800u) | (changeMatches ? 0u : 0x1000u), result.ComparisonMask);
         Assert.Single(seals!); Assert.False(result.CanPublish); Assert.False(result.NamespaceCrashDurabilityProved);
-        Assert.True(WindowsOwnedEcoQosStableWitness.NativeObservationEnabled);
+        // Descriptive freshness accepts both time bits; the separate held-child synthetic
+        // authority remains narrowed to the exact observed ChangeTime-only #28 shape.
+        Assert.Equal(writeMatches, StableOwnedChildFixtureAdmission.CanConfirmSyntheticReceipt(result, 1, seals!.Count));
+        Assert.False(StableOwnedChildFixtureAdmission.CanConfirmSyntheticReceipt(result, 1, 0));
+        Assert.False(WindowsOwnedEcoQosStableWitness.NativeObservationEnabled);
         // Exact same observation can be assessed again, never by rebasing a seal.
         Assert.Equal(result, f.Assess(out _, seals));
     }

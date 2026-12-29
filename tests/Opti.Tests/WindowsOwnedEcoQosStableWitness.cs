@@ -56,7 +56,7 @@ internal static class WindowsOwnedEcoQosStableWitness
 {
     // Deliberately unavailable, including for the old exact hosted composition. A future journal-only
     // experiment must separately review and wire the native observation path; no implicit flag.
-    internal static bool NativeObservationEnabled => true;
+    internal static bool NativeObservationEnabled => false;
     private const uint LastWriteBit = (uint)OwnedEcoQosJournalWitnessMismatch.DirectoryLastWriteTime;
     private const uint ChangeBit = (uint)OwnedEcoQosJournalWitnessMismatch.DirectoryChangeTime;
     private const uint TimeBits = LastWriteBit | ChangeBit;
@@ -188,7 +188,8 @@ internal sealed partial class WindowsOwnedEcoQosJournalFixture
     private StableOwnedWitnessReceipt AssessOwnedStableWitness(IReadOnlyList<EcoQosStoredRecord> expected,
         IReadOnlyDictionary<WindowsJournalLeaf, Metadata> published)
     {
-        if (!WindowsOwnedEcoQosStableWitness.NativeObservationEnabled || !WindowsOwnedEcoQosJournalWitnessGate.Authorized)
+        if (_stableChild ? !WindowsOwnedEcoQosStableChildFixtureGate.Authorized :
+            !WindowsOwnedEcoQosStableWitness.NativeObservationEnabled || !WindowsOwnedEcoQosJournalWitnessGate.Authorized)
             return WindowsOwnedEcoQosStableWitness.Refuse(StableOwnedWitnessRefusal.Unavailable);
         lock (_sync)
         {

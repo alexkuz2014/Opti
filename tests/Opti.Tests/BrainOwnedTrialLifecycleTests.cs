@@ -419,7 +419,12 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task ActualHostedWindowsOwnedChildCoordinatorRoundTrip()
+    public Task ActualHostedWindowsOwnedChildCoordinatorRoundTrip() => ActualHostedWindowsOwnedChildCoordinatorRoundTripCore(false);
+
+    [Fact]
+    public Task ActualHostedWindowsStableOwnedChildCoordinatorRoundTrip() => ActualHostedWindowsOwnedChildCoordinatorRoundTripCore(true);
+
+    private async Task ActualHostedWindowsOwnedChildCoordinatorRoundTripCore(bool stableChild)
     {
         var receipt = new OwnedProofReceipt();
         WindowsOwnedEcoQosJournalFixture? disk = null;
@@ -433,9 +438,9 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
             await receipt.RunBodyAsync(async () =>
             {
                 receipt.Enter(ProofPhase.Gate, ProofCheck.Request);
-                if (!WindowsOwnedEcoQosFixtureGate.Requested) { receipt.Gate = ProofGate.NotRequested; return; }
+                if (!(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.Requested : WindowsOwnedEcoQosFixtureGate.Requested)) { receipt.Gate = ProofGate.NotRequested; return; }
                 receipt.Enter(ProofPhase.Gate, ProofCheck.Authorize);
-                if (!OperatingSystem.IsWindows() || !WindowsOwnedEcoQosFixtureGate.Authorized)
+                if (!OperatingSystem.IsWindows() || !(stableChild ? WindowsOwnedEcoQosStableChildFixtureGate.TryClaim() : WindowsOwnedEcoQosFixtureGate.Authorized))
                     throw new InvalidOperationException("The exact isolated hosted Windows fixture is not authorized.");
                 receipt.Gate = ProofGate.Passed;
                 receipt.Enter(ProofPhase.ProductionOff, ProofCheck.ProductionDisabled);
@@ -445,7 +450,7 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
                 // Preflight the actual fresh private byte witness before a child is even created. This is
                 // synthetic journal authority + real file flush/no-replace/readback, not native crash durability.
                 receipt.Enter(ProofPhase.JournalPreflight, ProofCheck.CreateJournal);
-                disk = WindowsOwnedEcoQosJournalFixture.CreateAuthorized(receipt.Journal);
+                disk = WindowsOwnedEcoQosJournalFixture.CreateAuthorized(receipt.Journal, stableChild);
                 receipt.Enter(ProofPhase.JournalPreflight, ProofCheck.JournalCustody);
                 Assert.Equal(EcoQosJournalCustody.SyntheticMemoryFixture, disk.Custody);
                 Assert.False(disk.NamespaceCrashDurabilityProved);
@@ -456,7 +461,7 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
 
                 // Only the adapter's own fixed inert child, held from creation, guarded by its anonymous job.
                 receipt.Enter(ProofPhase.ChildCreate, ProofCheck.CreateChild);
-                child = WindowsOwnedEcoQosTrialSource.CreateAuthorized(receipt.Child);
+                child = WindowsOwnedEcoQosTrialSource.CreateAuthorized(receipt.Child, stableChild);
                 receipt.Enter(ProofPhase.ChildCreate, ProofCheck.Compose);
                 var clock = new TrialClock(); // intentionally synthetic observation times, not real capture or FPS
                 var timeline = new List<string>();
@@ -503,6 +508,11 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
                 receipt.Enter(ProofPhase.TerminalWitness, ProofCheck.TerminalWitness);
                 Assert.Equal(4, disk.ActualFileCount); Assert.Equal(4, disk.ActualWriteReadbacks);
                 Assert.True(disk.VerifyActualBytes()); Assert.False(disk.NamespaceCrashDurabilityProved);
+                if (stableChild)
+                {
+                    Assert.InRange(disk.StableCurrentByteChecks, 8, 4096);
+                    Assert.True(disk.StableObservedMask is 0 or 0x1000);
+                }
                 receipt.Enter(ProofPhase.TerminalWitness, ProofCheck.TerminalJournal);
                 var terminal = new EcoQosLeaseJournal(disk).Read();
                 Assert.Equal(EcoQosJournalStatus.Available, terminal.Status);
@@ -553,17 +563,25 @@ public sealed class BrainOwnedTrialLifecycleTests(ITestOutputHelper output)
             }
         }
         var outcome = receipt.Finish();
-        output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_RECEIPT_V1=" + receipt.ToJson(outcome));
+        string marker = stableChild ? "OPTI_BRAIN_STABLE_OWNED_CHILD_COORDINATOR_" : "OPTI_BRAIN_OWNED_CHILD_COORDINATOR_";
+        output.WriteLine(marker + "RECEIPT_V1=" + receipt.ToJson(outcome));
+        if (stableChild)
+            output.WriteLine(marker + "HELD_WITNESS_V1=" + JsonSerializer.Serialize(new
+            {
+                checks = disk is { StableCurrentByteChecks: >= 0 and <= 4096 } ? (int?)disk.StableCurrentByteChecks : null,
+                mask = disk is { StableCurrentByteChecks: > 0, StableObservedMask: 0 or 0x1000 } ? (uint?)disk.StableObservedMask : null,
+                syntheticHeldLifetimeOnly = true, canPublishDurable = false, namespaceCrashDurability = false
+            }));
         if (outcome == ProofOutcome.NotRun)
         {
-            output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_NOT_RUN");
+            output.WriteLine(marker + "NOT_RUN");
             return;
         }
         if (outcome != ProofOutcome.Passed)
             throw new InvalidOperationException("Exact owned child fixture failed; see typed receipt. No positive proof or retry.");
         // Only actual successful tuple readbacks and physical file witness plus exact child cleanup
         // can reach this fixed marker. It is not game/quality evidence or a production capability.
-        output.WriteLine("OPTI_BRAIN_OWNED_CHILD_COORDINATOR_ECOQOS_RESTORE_POSITIVE");
+        output.WriteLine(marker + "ECOQOS_RESTORE_POSITIVE");
     }
 
     private sealed class TestDisposal(Action action) : IDisposable { public void Dispose() => action(); }

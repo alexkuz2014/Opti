@@ -24,7 +24,9 @@ internal static class WindowsOwnedEcoQosFixtureGate
             Eq("OPTI_ECOQOS_EXPECTED_HEAD_REF", ProofBranch) && Eq("GITHUB_HEAD_REF", ProofBranch) &&
             Hex(env("OPTI_ECOQOS_EXPECTED_PR_HEAD"), 40) && Hex(env("OPTI_ECOQOS_EXPECTED_PR_BASE"), 40) &&
             Hex(env("OPTI_ECOQOS_EXPECTED_TREE"), 40) && Hex(env(ImageSha), 64) &&
-            string.IsNullOrEmpty(env(WindowsOwnedEcoQosJournalWitnessGate.OptIn)); // never combine separate experiments
+            string.IsNullOrEmpty(env(WindowsOwnedEcoQosJournalWitnessGate.OptIn)) &&
+            string.IsNullOrEmpty(env(WindowsOwnedEcoQosStableChildFixtureGate.OptIn)) &&
+            string.IsNullOrEmpty(env(WindowsOwnedEcoQosStableChildFixtureGate.ImageSha)); // never combine separate experiments
     }
     private static bool Hex(string? value, int width) => value is not null && value.Length == width &&
         value.Any(c => c != '0') && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
