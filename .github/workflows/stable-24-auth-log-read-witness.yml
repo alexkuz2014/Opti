@@ -1,0 +1,115 @@
+# Review-only qualification; no publication or repository writes from this job.
+name: Opti 2.4.0 authenticated historical-log read witness
+on:
+  push:
+    branches:
+      - dots/opti-2.4.0-auth-log-witness-20261229
+    paths:
+      - '.github/workflows/stable-24-auth-log-read-witness.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: opti-v2-4-0-auth-log-read-witness
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/dots/opti-2.4.0-auth-log-witness-20261229' &&
+      github.repository_id == '1449877776' &&
+      github.run_attempt == 1 &&
+      github.actor_id == '75032967' &&
+      github.actor == 'alexkuz2014' &&
+      github.triggering_actor == 'alexkuz2014'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read exact prior authenticated owner approval log
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_REF -cne 'refs/heads/dots/opti-2.4.0-auth-log-witness-20261229' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_ACTOR_ID -cne '75032967' -or $env:GITHUB_ACTOR -cne 'alexkuz2014' -or
+              $env:TRIGGERING_ACTOR -cne 'alexkuz2014' -or $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or -not $env:GH_TOKEN -or -not $env:GITHUB_EVENT_PATH) {
+              throw 'Wrong isolated read-only witness context.'
+          }
+          $base='809db4848adf5408f55f9fb15c812f4f4749f624'
+          $branch='dots/opti-2.4.0-auth-log-witness-20261229'
+          $path='.github/workflows/stable-24-auth-log-read-witness.yml'
+          $api='https://api.github.com/repos/alexkuz2014/Opti'
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          function ReadApi([string]$Uri) { Invoke-RestMethod -Uri $Uri -Headers $headers -Method Get -ErrorAction Stop }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ([string]$event.repository.id -cne '1449877776' -or [string]$event.sender.id -cne '75032967' -or
+              $event.sender.type -cne 'User' -or $event.sender.login -cne 'alexkuz2014' -or
+              $event.ref -cne "refs/heads/$branch" -or $event.before -cne $base -or
+              $event.after -cne $env:GITHUB_SHA -or $event.head_commit.id -cne $env:GITHUB_SHA -or
+              $event.created -isnot [bool] -or $event.created -or $event.deleted -isnot [bool] -or $event.deleted -or
+              $event.forced -isnot [bool] -or $event.forced) { throw 'Exact witness push identity differs.' }
+          $current=ReadApi "$api/actions/runs/$($env:GITHUB_RUN_ID)"
+          $commit=ReadApi "$api/commits/$($env:GITHUB_SHA)"
+          $main=ReadApi "$api/git/ref/heads/main"
+          $repo=ReadApi $api
+          if ([string]$repo.id -cne '1449877776' -or [string]$repo.owner.id -cne '75032967' -or
+              $repo.owner.login -cne 'alexkuz2014' -or $repo.private -isnot [bool] -or $repo.private -or
+              $repo.visibility -cne 'public' -or $repo.default_branch -cne 'main' -or
+              $main.object.sha -cne $base -or [string]$current.id -cne $env:GITHUB_RUN_ID -or
+              [string]$current.repository.id -cne '1449877776' -or [string]$current.head_repository.id -cne '1449877776' -or
+              $current.event -cne 'push' -or [string]$current.run_attempt -cne '1' -or $current.head_branch -cne $branch -or
+              $current.head_sha -cne $env:GITHUB_SHA -or $current.path -cnotmatch ('\A'+[regex]::Escape($path)+'(?:@.*)?\z') -or
+              [string]$current.actor.id -cne '75032967' -or $current.actor.login -cne 'alexkuz2014' -or
+              [string]$current.triggering_actor.id -cne '75032967' -or $current.triggering_actor.login -cne 'alexkuz2014' -or
+              $commit.sha -cne $env:GITHUB_SHA -or @($commit.parents).Count -ne 1 -or $commit.parents[0].sha -cne $base -or
+              @($commit.files).Count -ne 1 -or $commit.files[0].filename -cne $path -or $commit.files[0].status -cne 'added') {
+              throw 'Exact read-only witness source/owner binding differs.'
+          }
+          foreach($uri in @("$api/git/ref/tags/v2.4.0","$api/releases/tags/v2.4.0")) {
+              try { $null=ReadApi $uri } catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { continue }; throw }
+              throw 'Release or tag already exists; no witness necessary.'
+          }
+          $prior=ReadApi "$api/actions/runs/52504907522"
+          $priorJobs=ReadApi "$api/actions/runs/52504907522/attempts/1/jobs?per_page=100"
+          if ([string]$prior.id -cne '52504907522' -or [string]$prior.repository.id -cne '1449877776' -or
+              [string]$prior.head_repository.id -cne '1449877776' -or [string]$prior.workflow_id -cne '472790194' -or
+              $prior.event -cne 'workflow_dispatch' -or [string]$prior.run_attempt -cne '1' -or $prior.status -cne 'completed' -or
+              $prior.conclusion -cne 'failure' -or $prior.head_branch -cne 'main' -or $prior.head_sha -cne '9b59e98b13625271fb07800c8b4f286517ad780a' -or
+              [string]$prior.actor.id -cne '75032967' -or $prior.actor.login -cne 'alexkuz2014' -or
+              [string]$prior.triggering_actor.id -cne '75032967' -or $prior.triggering_actor.login -cne 'alexkuz2014' -or
+              [int]$priorJobs.total_count -ne 1 -or @($priorJobs.jobs).Count -ne 1) { throw 'Prior exact authenticated owner run differs.' }
+          $job=$priorJobs.jobs[0]
+          $steps=@($job.steps | Where-Object { $_.name -ceq 'Exact owner review, immutable candidate, and draft-first stable release' })
+          if ([string]$job.id -cne '162435928051' -or $job.name -cne 'promote' -or $job.status -cne 'completed' -or
+              $job.conclusion -cne 'failure' -or $steps.Count -ne 1 -or $steps[0].status -cne 'completed' -or
+              $steps[0].conclusion -cne 'failure') { throw 'Prior exact owner-gated job differs.' }
+          # The GitHub App installation GITHUB_TOKEN has Actions:read. PowerShell strips the
+          # Authorization header by default on redirects; never use PreserveAuthorizationOnRedirect
+          # or AllowInsecureRedirect. No response body, signed URI, exceptions, or token is printed.
+          try {
+              $response=Invoke-WebRequest -Uri "$api/actions/jobs/162435928051/logs" -Headers $headers -MaximumRedirection 5 -ErrorAction Stop
+          } catch {
+              $status='unknown'
+              if ($_.Exception.Response) { $status=[string][int]$_.Exception.Response.StatusCode }
+              "OPTI_AUTH_LOG_READ_V1=status:$status;markers:0" | Write-Output
+              throw 'Authenticated historical log read failed; stop, no fallback.'
+          }
+          if ($response.StatusCode -ne 200 -or $response.RawContentLength -le 0 -or $response.RawContentLength -gt 2MB) {
+              throw 'Authenticated historical log response invalid or excessive.'
+          }
+          $logText=if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
+          $logText=$logText -replace ([string][char]27+'\[[0-9;]*m'),''
+          if ($logText -cnotmatch '(?m)^2026-12-29T10:52:12\.6926362Z\s+96 \|.*Run does not bind exact #34 tested head/base\.' -or
+              $logText -cnotmatch '(?m)^2026-12-29T10:52:12\.6927527Z\s+\| Run does not bind exact #34 tested head/base\.' -or
+              $logText -cnotmatch '(?m)^2026-12-29T10:52:12\.7489756Z ##\[error\]Process completed with exit code 1\.') {
+              throw 'Exact historical pre-mutation log markers differ.'
+          }
+          $logText=$null; $response=$null
+          "OPTI_AUTH_LOG_READ_V1=status:200;markers:3;priorRun:52504907522;priorJob:162435928051;readOnly:1" | Write-Output
