@@ -107,6 +107,53 @@ try {
     $null=Check-Trx 'invalid NtStatus failed IO detail' (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u','Journal.RelativeCreateInformation.NtStatus.c0000001.00000000.1')) $false) 'Failed') 1 malformedReceipt Failed
     $null=Check-Trx 'invalid managed code' (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u','Acl.AclOwner.Managed.00000005.u.u')) $false) 'Failed') 1 malformedReceipt Failed
     $null=Check-Trx 'invalid unknown check' (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u','Acl.PRIVATE_TEST_STRING.Win32.00000005.u.u')) $false) 'Failed') 1 malformedReceipt Failed
+    # The preceding native receipt only identified the old aggregate metadata predicate.
+    # These are inert exact-format masks, not a reconstruction of any actual failed field.
+    $oldMetadata='Journal.FileMetadata.Check.u.u.u'
+    $oldReport=Check-Trx 'legacy aggregate metadata check preserved' (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u',$oldMetadata)) $false) 'Failed') 1 fixtureFailed Failed $true
+    if ($oldReport.receipt.journaldiag -cne $oldMetadata) { throw 'Legacy aggregate metadata check was changed.' }
+    foreach($bit in 0..12) {
+        $hex=([uint32](1 -shl $bit)).ToString('x8',[Globalization.CultureInfo]::InvariantCulture)
+        $token="Journal.FileMetadataWitnessComparison.Value.$hex.u.u"
+        $report=Check-Trx "known witness mask bit $bit preserved" (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u',$token)) $false) 'Failed') 1 fixtureFailed Failed $true
+        if ($report.receipt.journaldiag -cne $token) { throw 'Known fixed predicate mask was lost.' }
+    }
+    foreach($hex in @('00001fff','00001001','00000142')) {
+        $token="Journal.FileMetadataWitnessComparison.Value.$hex.u.u"
+        $report=Check-Trx "known combined witness mask $hex preserved" (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u',$token)) $false) 'Failed') 1 fixtureFailed Failed $true
+        if ($report.receipt.journaldiag -cne $token) { throw 'Known combined predicate mask was lost.' }
+    }
+    $invalidMasks=@(
+        'Journal.FileMetadataWitnessComparison.Value.00000000.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.00002000.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.00002001.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.ffffffff.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.00001FFF.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.1fff.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.u.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.00000001.00000000.u',
+        'Journal.FileMetadataWitnessComparison.Value.00000001.u.1',
+        'Journal.FileMetadataWitnessComparison.Value.00000001.u.over',
+        'Journal.FileMetadataWitnessComparison.Check.u.u.u',
+        'Journal.FileMetadataWitnessComparison.Managed.u.u.u',
+        'Journal.FileMetadataWitnessComparison.Win32.00000001.u.u',
+        'Journal.FileMetadataWitnessComparison.NtStatus.00000000.00000000.1',
+        'Journal.FileMetadataWitnessComparison.Wait.00000001.u.u',
+        'Child.FileMetadataWitnessComparison.Value.00000001.u.u',
+        'Acl.FileMetadataWitnessComparison.Value.00000001.u.u',
+        'Journal.fileMetadataWitnessComparison.Value.00000001.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.PRIVATE_TEST_STRING.u.u',
+        'Journal.FileMetadataWitnessComparison.Value.00000001.u.u.secret-user-path'
+    )
+    $case=0
+    foreach($token in $invalidMasks) {
+        $null=Check-Trx "invalid witness mask shape $case" (Make-Trx (Make-Output ($failure.Replace('Acl.AclOwner.Win32.00000005.u.u',$token)) $false) 'Failed') 1 malformedReceipt Failed
+        $case++
+    }
+    foreach($field in @('journaldiag','journalcleanup','childdiag','childcleanup')) {
+        $override=@{}; $override[$field]='Journal.FileMetadataWitnessComparison.Value.00000001.u.u'
+        $null=Check-Trx "positive with witness failure $field denied" (Make-Trx (Make-Output (Make-Receipt -Override $override))) 0 malformedReceipt Passed
+    }
     $overProgress='0,0,u,u,u,u,u,0,0,0,0,u,u,8,over,1,1,1,1,1,1,00000001-00000000-00000000'
     $overflow=Make-Receipt -Outcome 'failed' -Override @{firstFailure='apply-comparison-restore';firstCheck='result';childprogress=$overProgress}
     $reportedOver=Check-Trx 'failed explicit over counter preserved' (Make-Trx (Make-Output $overflow $false) 'Failed') 1 fixtureFailed Failed $true

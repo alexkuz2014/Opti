@@ -1,0 +1,141 @@
+# LOCAL TEMPLATE FOR INDEPENDENT REVIEW: not approved to run or publish.
+# Source predecessor token must be replaced with actual verified remote source object.
+name: Opti 2.4 exact journal-only byte witness engineering proof
+
+on:
+  pull_request:
+    types: [opened]
+    branches: ['dots/opti-2.4.0-ecoqos-diagnostic-proof-20261228']
+permissions:
+  contents: read
+
+env:
+  APPROVED_SOURCE_COMMIT: '2f6d07666f9cf54fa50752ee14bfea632bc356ac'
+  APPROVED_SOURCE_TREE: '1ca420ebd4d60863a3884406b4622f03ede565d8'
+  APPROVED_BASE_COMMIT: 'a23296f8929db6e1c6a025d47897e37c57631b9c'
+  APPROVED_BASE_TREE: '2d84eb19b32062dd8f570e4759c477fe36f19024'
+  APPROVED_HEAD_REF: 'dots/opti-2.4.0-ecoqos-journal-witness-proof-20261228'
+  APPROVED_BASE_REF: 'dots/opti-2.4.0-ecoqos-diagnostic-proof-20261228'
+  APPROVED_WORKFLOW_PATH: '.github/workflows/journal-only-ecoqos-byte-witness-proof.yml'
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+  EXPECTED_PR: ${{ github.event.number }}
+
+jobs:
+  journal-only:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true && github.run_attempt == 1 &&
+      github.repository_id == '1449877776' && github.event.number > 0 &&
+      github.event.pull_request.head.repo.id == 1449877776 && github.event.pull_request.base.repo.id == 1449877776 &&
+      github.event.pull_request.head.ref == 'dots/opti-2.4.0-ecoqos-journal-witness-proof-20261228' && github.event.pull_request.base.ref == 'dots/opti-2.4.0-ecoqos-diagnostic-proof-20261228' &&
+      github.event.pull_request.base.sha == 'a23296f8929db6e1c6a025d47897e37c57631b9c'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact approved source predecessor, sole workflow addition and hosted context
+        id: identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
+              $env:GITHUB_HEAD_REF -cne $env:APPROVED_HEAD_REF -or $env:GITHUB_BASE_REF -cne $env:APPROVED_BASE_REF -or
+              -not $env:GITHUB_EVENT_PATH -or -not $env:RUNNER_TEMP -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $env:EXPECTED_HEAD -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED_PR -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'Wrong isolated exact review context.' }
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $pr=$event.pull_request
+          if ($event.action -cne 'opened' -or $pr.state -cne 'open' -or $pr.draft -isnot [bool] -or -not $pr.draft -or
+              [string]$event.number -cne $env:EXPECTED_PR -or [string]$pr.number -cne $env:EXPECTED_PR -or
+              [string]$event.repository.id -cne '1449877776' -or [string]$pr.head.repo.id -cne '1449877776' -or [string]$pr.base.repo.id -cne '1449877776' -or
+              $pr.head.sha -cne $env:EXPECTED_HEAD -or $pr.head.ref -cne $env:APPROVED_HEAD_REF -or
+              $pr.base.sha -cne $env:APPROVED_BASE_COMMIT -or $pr.base.ref -cne $env:APPROVED_BASE_REF) { throw 'PR event source/base/repo differs from approval.' }
+          function GitValue([string[]]$Arguments) {
+              $value=& git @Arguments
+              if ($LASTEXITCODE -ne 0) { throw 'Git identity verification failed.' }
+              return ($value | Out-String).Trim()
+          }
+          $head=GitValue @('rev-parse','HEAD')
+          $tree=GitValue @('rev-parse','HEAD^{tree}')
+          if ($head -cne $env:EXPECTED_HEAD -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or $tree -cmatch '\A0{40}\z' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $env:APPROVED_SOURCE_COMMIT -or
+              (GitValue @('rev-parse',"${env:APPROVED_SOURCE_COMMIT}^{tree}")) -cne $env:APPROVED_SOURCE_TREE -or
+              (GitValue @('rev-parse',"${env:APPROVED_BASE_COMMIT}^{tree}")) -cne $env:APPROVED_BASE_TREE -or
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -cne '') { throw 'Wrong or dirty checkout or reviewed predecessor.' }
+          git merge-base --is-ancestor $env:APPROVED_BASE_COMMIT $env:APPROVED_SOURCE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Exact delivered base must be an ancestor of the reviewed source.' }
+          $delta=GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_SOURCE_COMMIT,$head)
+          if ($delta -cne "A`t$env:APPROVED_WORKFLOW_PATH") { throw 'Only the reviewed sole workflow addition is allowed after the approved source tree.' }
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "tree=$tree" >> $env:GITHUB_OUTPUT
+          @("Exact reviewed workflow-added head: $head", "Exact checked-out tree: $tree", "Reviewed source predecessor: $env:APPROVED_SOURCE_COMMIT", "Delivered stacked base: $env:APPROVED_BASE_COMMIT") >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile exact test assembly; no child or policy build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if ((& dotnet --version).Trim() -cne '10.0.405') { throw 'Unexpected SDK.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti24-journal-only-results'
+          if (Test-Path -LiteralPath $dir) { throw 'Require absent isolated result directory.' }
+          [IO.Directory]::CreateDirectory($dir)|Out-Null
+          $bin=Join-Path (Get-Location).Path 'tests/Opti.Tests/bin/Release/net10.0'
+          $exe=Join-Path $bin 'Opti.EcoQos.OwnedIdleChild.exe'
+          if (Test-Path -LiteralPath $exe) { throw 'Journal-only fixture must not have a child image.' }
+          $log=Join-Path $dir 'build.log'
+          $rc=$null
+          try {
+              $PSNativeCommandUseErrorActionPreference=$false
+              dotnet build tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=true' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' *> $log
+              $rc=$LASTEXITCODE
+          } catch { $rc=$null }
+          if ($null -eq $rc -or $rc -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $bin 'Opti.Tests.dll') -PathType Leaf) -or (Test-Path -LiteralPath $exe)) { throw 'Exact journal-only test build not confirmed.' }
+          if (@(& git status --porcelain --untracked-files=normal).Count -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Fixture source changed during compilation.' }
+      - name: One exact fixed-record current-byte witness (no child or process policy)
+        id: proof
+        shell: pwsh
+        env:
+          OPTI_ECOQOS_JOURNAL_WITNESS_WINDOWS_SMOKE: '1'
+          OPTI_ECOQOS_JOURNAL_EXPECTED_PR_HEAD: ${{ steps.identity.outputs.head }}
+          OPTI_ECOQOS_JOURNAL_EXPECTED_PR_BASE: 'a23296f8929db6e1c6a025d47897e37c57631b9c'
+          OPTI_ECOQOS_JOURNAL_EXPECTED_HEAD_REF: 'dots/opti-2.4.0-ecoqos-journal-witness-proof-20261228'
+          OPTI_ECOQOS_JOURNAL_EXPECTED_TREE: ${{ steps.identity.outputs.tree }}
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          if (-not [string]::IsNullOrEmpty($env:OPTI_ECOQOS_OWNED_CHILD_WINDOWS_SMOKE) -or -not [string]::IsNullOrEmpty($env:OPTI_ECOQOS_OWNED_CHILD_SHA256)) { throw 'Combined fixture or child image not permitted.' }
+          $dir=Join-Path $env:RUNNER_TEMP 'opti24-journal-only-results'
+          if (-not (Test-Path -LiteralPath $dir -PathType Container) -or (Test-Path -LiteralPath (Join-Path $dir 'proof.trx'))) { throw 'Unexpected isolated result directory state.' }
+          $filter='Opti.Tests.WindowsOwnedEcoQosJournalWitnessNativeTests.ActualHostedWindowsJournalWitnessOnly'
+          # Both parser suites are pure. Do not expose raw test data or run the witness after failure.
+          try {
+              ./tests/windows-owned-ecoqos-proof-receipt-tests.ps1 *> (Join-Path $dir 'prior-parser.log')
+              ./tests/windows-owned-ecoqos-journal-witness-only-receipt-tests.ps1 *> (Join-Path $dir 'journal-parser.log')
+              . ./tests/windows-owned-ecoqos-journal-witness-only-receipt.ps1
+          } catch { throw 'Pure receipt parser contract not confirmed.' }
+          $nativeExitCode=$null
+          $hasNativeErrorPreference=$null -ne (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue)
+          $priorNativeErrorPreference=$null
+          if ($hasNativeErrorPreference) { $priorNativeErrorPreference=$PSNativeCommandUseErrorActionPreference }
+          try {
+              if ($hasNativeErrorPreference) { $PSNativeCommandUseErrorActionPreference=$false }
+              dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo --no-build '-p:DevBuild=false' '-p:OptiIncludeExperimentalCapture=true' '-p:OptiBlockUnsafeLegacyEtw=true' '-p:OptiPublicUpdateChannel=false' --filter "FullyQualifiedName=$filter" --results-directory $dir --logger 'trx;LogFileName=proof.trx' --logger 'console;verbosity=detailed' *> (Join-Path $dir 'console.log')
+              $nativeExitCode=$LASTEXITCODE
+          } catch { $nativeExitCode=$null }
+          finally { if ($hasNativeErrorPreference) { $PSNativeCommandUseErrorActionPreference=$priorNativeErrorPreference } }
+          $disposition=Read-OwnedEcoQosJournalWitnessOnlyTrx (Join-Path $dir 'proof.trx') $nativeExitCode
+          # Fixed parser disposition only: raw XML, logs, paths, IDs and exceptions never printed or uploaded.
+          Write-Output ('OPTI_ECOQOS_JOURNAL_WITNESS_ONLY_DISPOSITION_V1='+($disposition | ConvertTo-Json -Depth 4 -Compress))
+          if (-not $disposition.passed) { throw 'Owned journal-only current-byte witness not confirmed. No retry or release claim.' }
+          Write-Output 'OPTI_ECOQOS_JOURNAL_WITNESS_ONLY_CURRENT_BYTES_POSITIVE'
+          @("Source: $env:EXPECTED_HEAD", "Tree: $env:OPTI_ECOQOS_JOURNAL_EXPECTED_TREE", 'One fixed synthetic record current bytes only. No child, process policy, journal authority, Windows crash durability, production activation or FPS claim.') >> $env:GITHUB_STEP_SUMMARY
