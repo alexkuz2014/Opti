@@ -129,18 +129,12 @@ public sealed class HomeUniversalLayoutTests
             Assert.Null(grid.Attribute("Width"));
             Assert.Null(grid.Attribute("Height"));
         }
-        foreach (string id in new[] { "StartQuickMonitor", "OptimizePc", "AnalyzeOnly" })
+        foreach (string id in new[] { "HomePrimaryAction", "OptimizePc", "AnalyzeOnly" })
         {
             var button = ById(id);
-            if (id == "StartQuickMonitor")
-            {
-                var style = Assert.Single(Page.Descendants(), e => (string?)e.Attribute(X + "Key") == "HomeNextObservationButton");
-                var repeat = Assert.Single(style.Descendants(), e => e.Name.LocalName == "DataTrigger");
-                foreach (var state in new[] { style, repeat })
-                    Assert.Equal((string?)Assert.Single(state.Elements(), e => (string?)e.Attribute("Property") == "Content").Attribute("Value"),
-                        (string?)Assert.Single(state.Elements(), e => (string?)e.Attribute("Property") == "AutomationProperties.Name").Attribute("Value"));
-            }
-            else Assert.Equal((string?)button.Attribute("Content"), (string?)button.Attribute("AutomationProperties.Name"));
+            Assert.Equal((string?)button.Attribute("Content"), (string?)button.Attribute("AutomationProperties.Name"));
+            if (id == "HomePrimaryAction")
+                Assert.Equal("{Binding}", (string?)button.Attribute("CommandParameter"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
             Assert.DoesNotContain(button.Descendants(), e => e.Attribute("Command") != null || e.Attribute("TextTrimming") != null);
         }

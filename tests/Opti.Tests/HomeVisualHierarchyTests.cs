@@ -52,16 +52,16 @@ public sealed class HomeVisualHierarchyTests
     public void ColdHomeHasOneSolidReadOnlyPrimaryAndNoDecorativeHero()
     {
         var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
-        var primary = By(launch, "AutomationProperties.AutomationId", "StartQuickMonitor");
-        var next = By(Home, X + "Key", "HomeNextObservationButton");
-        Assert.Equal("Ускорить", Setter(next, "Content"));
-        Assert.Equal("Ускорить", Setter(next, "AutomationProperties.Name"));
-        Assert.Equal("{Binding Main.QuickMonitor.StartBrainCommand}", (string?)primary.Attribute("Command"));
-        Assert.Equal("{StaticResource HomeNextObservationButton}", (string?)primary.Attribute("Style"));
-        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)next.Attribute("BasedOn"));
+        var primary = By(launch, "AutomationProperties.AutomationId", "HomePrimaryAction");
+        Assert.Equal("{Binding Title}", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding Title}", (string?)primary.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", (string?)primary.Attribute("Command"));
+        Assert.Equal("{Binding}", (string?)primary.Attribute("CommandParameter"));
+        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)primary.Attribute("Style"));
         Assert.Equal("48", Setter(By(Home, X + "Key", "HomePrimaryButton"), "MinHeight"));
         Assert.DoesNotContain(launch.Descendants(), e => e.Name.LocalName is "Canvas" or "Viewbox" or "LinearGradientBrush");
-        Assert.Contains("Ничего не меняем без подтверждения", (string?)By(launch, "AutomationProperties.AutomationId", "QuickMonitorScope").Attribute("Text"));
+        Assert.Equal("{Binding Hint}", (string?)By(launch, "AutomationProperties.AutomationId", "HomePrimaryHint").Attribute("Text"));
+        Assert.Equal("{Binding Hint}", (string?)primary.Attribute("AutomationProperties.HelpText"));
         var style = By(Home, X + "Key", "HomePrimaryButton");
         Assert.Equal("{DynamicResource AccentFillColorDefaultBrush}", Setter(style, "Background"));
         Assert.Equal("{DynamicResource TextOnAccentFillColorPrimaryBrush}", Setter(style, "Foreground"));
@@ -75,41 +75,20 @@ public sealed class HomeVisualHierarchyTests
     {
         var result = By(Home, "AutomationProperties.AutomationId", "MonitorResult");
         var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
-        var review = By(result, "AutomationProperties.AutomationId", "ReviewMonitorPlan");
+        var primary = By(launch, "AutomationProperties.AutomationId", "HomePrimaryAction");
         Assert.True(XNode.DocumentOrderComparer.Compare(result, launch) < 0);
-        Assert.Equal("{StaticResource HomeReviewPlanButton}", (string?)review.Attribute("Style"));
-        var reviewStyle = By(Home, X + "Key", "HomeReviewPlanButton");
-        Assert.Equal("{StaticResource HomePrimaryButton}", (string?)reviewStyle.Attribute("BasedOn"));
-        var secondaryReview = Assert.Single(reviewStyle.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
-            (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasTrialApproval}" && (string?)e.Attribute("Value") == "True");
-        Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(secondaryReview, "Background"));
-        Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(secondaryReview, "Foreground"));
-        Assert.Equal("36", Setter(secondaryReview, "MinHeight"));
-        Assert.Equal("{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)review.Attribute("Visibility"));
-        Assert.Equal("{Binding Main.QuickMonitor.ReviewPlanCommand}", (string?)review.Attribute("Command"));
-        var next = By(Home, X + "Key", "HomeNextObservationButton");
-        var repeat = Assert.Single(next.Descendants(), e => e.Name.LocalName == "DataTrigger" &&
-            (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasResult}" && (string?)e.Attribute("Value") == "True");
-        Assert.Equal("Повторить проверку", Setter(repeat, "Content"));
-        Assert.Equal(Setter(repeat, "Content"), Setter(repeat, "AutomationProperties.Name"));
-        Assert.DoesNotContain(repeat.Elements(), e => (string?)e.Attribute("Property") is "Background" or "Foreground" or "MinHeight");
-        var secondary = next.Descendants().Where(e => e.Name.LocalName == "MultiDataTrigger").ToArray();
-        Assert.Equal(2, secondary.Length);
-        foreach (var (trigger, action) in secondary.Zip(new[] { "HasReviewPlan", "HasTrialApproval" }))
-        {
-            Assert.Contains(trigger.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HasResult}" && (string?)e.Attribute("Value") == "True");
-            Assert.Contains(trigger.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor." + action + "}" && (string?)e.Attribute("Value") == "True");
-            Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Setter(trigger, "Background"));
-            Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Setter(trigger, "Foreground"));
-            Assert.Equal("{DynamicResource CardStrokeColorDefaultBrush}", Setter(trigger, "BorderBrush"));
-            Assert.Equal("36", Setter(trigger, "MinHeight"));
-        }
-        Assert.Contains("заменит текущий результат", Setter(repeat, "AutomationProperties.HelpText"));
-        var notice = By(launch, "AutomationProperties.AutomationId", "MonitorRepeatNotice");
-        Assert.Contains("HasResult", (string?)notice.Attribute("Visibility"));
-        Assert.True(XNode.DocumentOrderComparer.Compare(notice, By(launch, "AutomationProperties.AutomationId", "StartQuickMonitor")) < 0);
-        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.StartBrainCommand}");
-        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.ReviewPlanCommand}");
+        Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("{Binding PrimaryAction}", (string?)Assert.Single(primary.Ancestors(), e => e.Name.LocalName == "ContentControl").Attribute("Content"));
+        Assert.Equal("{Binding}", (string?)primary.Attribute("CommandParameter"));
+        Assert.Equal("{Binding PrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)launch.Attribute("Visibility"));
+        var details = By(launch, "AutomationProperties.AutomationId", "HomeAppliedDetails");
+        Assert.Equal("{StaticResource LinkButton}", (string?)details.Attribute("Style"));
+        Assert.Equal("{Binding}", (string?)details.Attribute("CommandParameter"));
+        Assert.Equal("{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)details.Attribute("Visibility"));
+        Assert.Equal("{Binding DataContext.OpenPrimaryDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", (string?)details.Attribute("Command"));
+        Assert.Equal("{StaticResource LinkButton}", (string?)By(result, "AutomationProperties.AutomationId", "ApproveClosedLoopTrial").Attribute("Style"));
+        Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("Command") is "{Binding Main.QuickMonitor.StartBrainCommand}" or "{Binding Main.QuickMonitor.ReviewPlanCommand}");
+        Assert.DoesNotContain(new[] { primary, details }, e => e.Attribute("Click") is not null);
         Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("IsDefault") == "True");
     }
 

@@ -30,9 +30,22 @@ public sealed class MonitoringHtmlReportTests
     private static string MetricRow(string html, string label)
     {
         html = Plain(html);
-        int pos = html.IndexOf("<tr><th scope=\"row\">" + label, StringComparison.Ordinal);
-        Assert.True(pos >= 0, "fixed row missing");
-        return html[pos..(html.IndexOf("</tr>", pos, StringComparison.Ordinal) + 5)];
+        // The passport summary precedes the original detailed table and intentionally repeats
+        // some metric labels with different columns. Scope legacy assertions to their table.
+        const string caption = "<caption>18 системных показателей</caption>";
+        int start = html.IndexOf(caption, StringComparison.Ordinal);
+        Assert.True(start >= 0, "detailed metric table missing");
+        Assert.Equal(-1, html.IndexOf(caption, start + caption.Length, StringComparison.Ordinal));
+        int end = html.IndexOf("</table>", start, StringComparison.Ordinal);
+        Assert.True(end > start, "detailed metric table not closed");
+        string table = html[start..end];
+        string prefix = "<tr><th scope=\"row\">" + label;
+        int pos = table.IndexOf(prefix, StringComparison.Ordinal);
+        Assert.True(pos >= 0, "fixed detailed row missing");
+        Assert.Equal(-1, table.IndexOf(prefix, pos + prefix.Length, StringComparison.Ordinal));
+        int rowEnd = table.IndexOf("</tr>", pos, StringComparison.Ordinal);
+        Assert.True(rowEnd > pos, "fixed detailed row not closed");
+        return table[pos..(rowEnd + 5)];
     }
 
     [Fact]

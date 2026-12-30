@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using Opti.Workflow.Game;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Opti.Tests")]
@@ -9,6 +10,13 @@ namespace Opti.Workflow.Monitoring;
 public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, IBrainForegroundEligibilityMonitoringService, IMonitoringLeaseObserver
 {
     private static int _active;
+    // Result identity, not record equality; a clone/import cannot confer this local
+    // source attestation. Only the exact existing ordinary worker path stamps it.
+    private sealed record OrdinaryResultStamp(WindowsMonitoringService Source, MonitoringReadDomain Domain);
+    private static readonly ConditionalWeakTable<MonitoringResult, OrdinaryResultStamp> OrdinaryResultStamps = new();
+    internal MonitoringReadDomain? OrdinaryReadDomainFor(MonitoringResult result, TimeProvider clock) =>
+        OrdinaryResultStamps.TryGetValue(result, out var stamp) && ReferenceEquals(stamp.Source, this) &&
+        ReferenceEquals(stamp.Domain.Clock, clock) ? stamp.Domain : null;
     public bool CanObserveForegroundEligibility => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
         RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
@@ -19,7 +27,32 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         CancellationToken cancellationToken = default)
     {
         MonitoringRunner.Validate(duration);
-        return WithWorker(worker => new MonitoringRunner(TimeProvider.System, readDomain: worker.ReadDomain).RunAsync(duration, worker.TryStart, progress, cancellationToken));
+        return WithWorker(worker => RunOrdinaryCoreAsync(worker, duration, progress, cancellationToken));
+    }
+
+    // Same exact ordinary worker path for the disposable managed fixture. There is
+    // no direct stamp injection or outward result/domain provider. No extra sample.
+    internal async Task<MonitoringResult> RunOrdinaryCoreAsync(MonitoringWorker worker, MonitoringDuration duration,
+        IProgress<MonitoringProgress>? progress, CancellationToken token,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        var domain = worker.ReadDomain;
+        var result = await new MonitoringRunner(domain.Clock, delay, readDomain: domain)
+            .RunAsync(duration, worker.TryStart, progress, token).ConfigureAwait(false);
+        if (!token.IsCancellationRequested && !result.Cancelled &&
+            MonitoringTimingLedger.ForExactResult(result) is { } ledger && ledger.MatchesClockOwner(domain))
+        {
+            // Optional provenance cannot change the mandatory passive result or trigger a retry.
+            try
+            {
+                OrdinaryResultStamps.Add(result, new(this, domain));
+                // The result has not left this method yet; a late cancellation must
+                // not grant a cooperative review even if sampling just completed.
+                if (token.IsCancellationRequested) OrdinaryResultStamps.Remove(result);
+            }
+            catch (ArgumentException) { }
+        }
+        return result;
     }
 
     public Task<BrainObservationResult> RunBrainAsync(BrainObservationBudget budget,
@@ -198,6 +231,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         var powerSource = new PowerSourceAccumulator();
         var radar = new CongestionRadarAccumulator(expected);
         var idleTrend = new IdleHardwareTrendAccumulator(expected);
+        var link = new LinkCounterAccumulator();
         var timingDomain = readDomain is not null && ReferenceEquals(readDomain.Clock, clock) ? readDomain : new MonitoringReadDomain(clock);
         var timing = new MonitoringTimingLedger.Builder(timingDomain, start, expected, fixtureRunClaim?.TryBegin(timingDomain));
         TimeSpan Elapsed() => clock.GetElapsedTime(start, clock.GetTimestamp());
@@ -273,6 +307,10 @@ internal sealed class MonitoringRunner(TimeProvider clock,
                 var readReceipt = timingState == MonitoringSlotState.Completed ? MonitoringTaskTiming.ReadAccepted(task, sample, timingDomain) : null;
                 if (readReceipt is { ProbeReturned: false }) timingState = MonitoringSlotState.Failed;
                 timing.Attempt(currentSlot, dispatchedAt, observedAt, readReceipt?.Bracket, timingState, sample);
+                // A failed exact probe must not supply a hidden counter baseline, even if a future
+                // provider returns a populated sample alongside its failure stamp.
+                link.Record(currentSlot, timingState == MonitoringSlotState.Completed ? sample.LinkCounters :
+                    sample.LinkCounters is null ? null : LinkCounterSample.Unknown);
                 Record(currentSlot, sample);
                 if (!cancelled && !cancellationToken.IsCancellationRequested && eligibilityWindow is not null)
                 {
@@ -299,7 +337,7 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         Report();
         long finishedAt = clock.GetTimestamp();
         var result = new MonitoringResult(duration, startUtc, clock.GetUtcNow(), clock.GetElapsedTime(start, finishedAt), Interval, expected, attempted, skipped, cancelled, Snapshot())
-        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot(), PowerSourceSlots = powerSource.Snapshot(), IdleHardwareTrend = idleTrend.Snapshot() };
+        { MemoryReadSlots = memoryReadSlots.Snapshot(), CongestionRadar = radar.Snapshot(), PowerSourceSlots = powerSource.Snapshot(), IdleHardwareTrend = idleTrend.Snapshot(), LinkCounters = link.Snapshot() };
         MonitoringTimingLedger.Attach(result, timing.Seal(finishedAt, attempted, skipped, cancelled));
         if (pressureWindow is not null) pressure!.RecordWindowResult(pressureWindow, result);
         if (eligibilityWindow is not null) try { eligibility!.RecordWindowResult(eligibilityWindow, result); } catch (Exception) { }

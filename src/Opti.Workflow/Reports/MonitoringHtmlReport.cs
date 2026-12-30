@@ -14,7 +14,10 @@ public sealed record MonitoringReviewedActionCounts(int Reviewed, int Applied, i
 /// <summary>Pure offline rendering of fixed, typed aggregates only. Saving or opening is the caller's separate explicit action.</summary>
 public static class MonitoringHtmlReport
 {
-    public const int MaximumUtf8Bytes = 64 * 1024;
+    // Existing report retains its original bound; each independently bounded passport fragment adds at most 24 KiB.
+    private const int MaximumLegacyUtf8Bytes = 64 * 1024, MaximumPassportFragmentUtf8Bytes = 24 * 1024;
+    public const int MaximumUtf8Bytes = MaximumLegacyUtf8Bytes + 2 * MaximumPassportFragmentUtf8Bytes +
+        TechnicalPassportNamedActionsHtml.MaximumUtf8Bytes;
     private const int MaximumMetrics = 18, MaximumSources = 11, MaximumReviewCount = 10000;
     // Rendering quality/bounds guard, not a purported hardware limit.
     private const double MaximumNumericValue = 1e15;
@@ -52,7 +55,8 @@ public static class MonitoringHtmlReport
 
     public static string Build(MonitoringResult result, ReliabilityResult? reliability = null,
         MonitoringFindingsCounts? findings = null, MonitoringReviewedActionCounts? reviewedActions = null,
-        ProcessMemorySnapshot? browserMemory = null, MonitoringPostActionReport? postAction = null, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null)
+        ProcessMemorySnapshot? browserMemory = null, MonitoringPostActionReport? postAction = null, AdaptiveFeedbackReport? adaptive = null, BrainMonitoringReport? brain = null,
+        TechnicalPassportInventory? inventory = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         var validated = ValidateSession(result);
@@ -84,7 +88,15 @@ public static class MonitoringHtmlReport
             if (!validated.UtcValid) html.Append("<p class=\"note\">UTC-время не подтверждено; длительность учитывается по монотонным часам отдельно.</p>");
         }
         else html.Append("<p class=\"note\">План, интервалы или счётчики попыток не подтверждены. Числовые показатели и связанные события не выводятся.</p>");
-        html.Append("</section><section aria-labelledby=\"metrics-title\"><h2 id=\"metrics-title\">Системные показатели</h2>")
+        html.Append("</section><p class=\"note\">Технический паспорт для передачи: используются ограниченные сведения без сырых журналов, имён пользователей, сетевых адресов и путей. Даже состав оборудования может быть узнаваемым; просмотрите отчёт перед передачей.</p>");
+        var inventoryHtml = PassportFragment(builder => TechnicalPassportInventoryHtml.Append(builder, inventory),
+            "<section><h2>Технический паспорт: конфигурация</h2><p>Сведения недоступны.</p></section>");
+        var measurementsHtml = PassportFragment(builder => TechnicalPassportMeasurementsHtml.Append(builder,
+            TechnicalPassportMeasurements.Capture(result, reliability, brain)),
+            "<section><h2>Технический паспорт: измерения</h2><p>Сведения недоступны.</p></section>");
+        int passportBytes = Encoding.UTF8.GetByteCount(inventoryHtml) + Encoding.UTF8.GetByteCount(measurementsHtml);
+        html.Append(inventoryHtml).Append(measurementsHtml);
+        html.Append("<section aria-labelledby=\"metrics-title\"><h2 id=\"metrics-title\">Системные показатели</h2>")
             .Append("<p>Среднее, минимум и максимум рассчитаны только по действительным наблюдениям. Покрытие — число действительных наблюдений от запланированных; неизвестное значение не равно нулю. Значения не выражают причинную связь между показателями.</p>")
             .Append("<div class=\"table-wrap\" role=\"region\" aria-label=\"Таблица системных показателей, прокрутка\" tabindex=\"0\"><table><caption>18 системных показателей</caption><thead><tr><th scope=\"col\">Показатель</th><th scope=\"col\">Единица</th><th scope=\"col\">Минимум</th><th scope=\"col\">Среднее</th><th scope=\"col\">Максимум</th><th scope=\"col\">Покрытие</th><th scope=\"col\">Состояние и пропуски чтения</th></tr></thead><tbody>");
         foreach (var row in MetricRows)
@@ -104,6 +116,14 @@ public static class MonitoringHtmlReport
             html.Append("</tr>");
         }
         html.Append("</tbody></table></div><p class=\"note\">Источники: системные счётчики PDH, локальные показатели памяти и пассивные байтовые счётчики сетевых интерфейсов. Нет данных частоты кадров, GPU и индивидуальных процессов. Среднее по выборке не является средней за все пропущенные интервалы или средневзвешенной задержкой каждой операции.</p></section>");
+        // A separate fixed aggregate from adjacent accepted passive interface reads.
+        if (result.LinkCounters is not null)
+        {
+            html.Append("<section aria-labelledby=\"link-counter-title\"><h2 id=\"link-counter-title\">LinkBrain: локальные интерфейсы</h2><ul>");
+            foreach (var line in LinkCounterEvidence.DetailLines(LinkCounterEvidence.Assess(result)))
+            { html.Append("<li>"); Text(html, line); html.Append("</li>"); }
+            html.Append("</ul></section>");
+        }
         // A separate accepted-slot categorical source, not a reconstruction from post-scan hardware snapshots.
         var decision = PracticalMonitoringResolution.EvaluateSnapshot(result,reliability);
         bool earlierStabilityOrUnknown = brain is not null && brain.Matches(result,reliability) &&
@@ -138,7 +158,9 @@ public static class MonitoringHtmlReport
         if (brain is not null && brain.Matches(result, reliability)) AppendBrain(html, brain);
         AppendReliability(html, result, reliability, validated);
         if (browserMemory is not null) AppendBrowserMemory(html, BrowserMemoryReportProjection.Project(browserMemory));
-        AppendReview(html, findings, reviewedActions, postAction);
+        var namedActionsHtml = TechnicalPassportNamedActionsHtml.Render(postAction);
+        passportBytes += Encoding.UTF8.GetByteCount(namedActionsHtml);
+        AppendReview(html, findings, reviewedActions, postAction, namedActionsHtml);
         if (adaptive is not null) AdaptiveFeedbackHtml.Append(html, adaptive);
         PracticalMonitoringResolution.AppendHtml(html, PracticalMonitoringResolution.FromDecision(decision, includeGenericResourceChoices: workloadChoice is null), workloadChoice is not null);
         html.Append("<section aria-labelledby=\"limits-title\"><h2 id=\"limits-title\">Что означает этот отчёт</h2><ul><li>Отдельные показатели характеризуют наблюдаемые системные ресурсы; совпадение по времени не устанавливает причину проблемы.</li><li>Недоступные, ошибочные и пропущенные измерения не заменены нулями.</li><li>");
@@ -147,9 +169,23 @@ public static class MonitoringHtmlReport
             : "Сопоставимое измерение до и после изменений не предоставлено: эффект, прирост FPS и восстановление производительности не подтверждены.");
         html.Append("</li><li>Отчёт не включает исходные журналы, сообщения событий, произвольные имена приложений, пользователей, устройств, сетевые адреса или файловые пути.</li></ul></section><footer>Статический локальный отчёт. Для просмотра не требуется подключение к интернету.</footer></main></body></html>");
         var output = html.ToString();
-        if (Encoding.UTF8.GetByteCount(output) > MaximumUtf8Bytes)
+        int totalBytes = Encoding.UTF8.GetByteCount(output);
+        if (totalBytes > MaximumUtf8Bytes || totalBytes - passportBytes > MaximumLegacyUtf8Bytes)
             throw new InvalidOperationException("Monitoring HTML exceeded its fixed UTF-8 output limit.");
         return output;
+    }
+
+    private static string PassportFragment(Action<StringBuilder> render, string unavailable)
+    {
+        try
+        {
+            var fragment = new StringBuilder(4096);
+            render(fragment);
+            var text = fragment.ToString();
+            if (text.Length != 0 && Encoding.UTF8.GetByteCount(text) <= MaximumPassportFragmentUtf8Bytes) return text;
+        }
+        catch (Exception) { /* optional projection failure must not discard the original local report */ }
+        return unavailable; // fixed local markup, no exception contents, source text or identifiers
     }
 
     private static void AppendOwnProcess(StringBuilder html, BrainOwnProcessOverhead own)
@@ -502,7 +538,7 @@ public static class MonitoringHtmlReport
         BrowserMemoryReportProjection.Kind.Chromium => "Chromium", _ => "Неуточнённая группа",
     };
 
-    private static void AppendReview(StringBuilder html, MonitoringFindingsCounts? findings, MonitoringReviewedActionCounts? reviewedActions, MonitoringPostActionReport? postAction)
+    private static void AppendReview(StringBuilder html, MonitoringFindingsCounts? findings, MonitoringReviewedActionCounts? reviewedActions, MonitoringPostActionReport? postAction, string namedActionsHtml)
     {
         html.Append("<section aria-labelledby=\"review-title\"><h2 id=\"review-title\">Проверка настроек и действия</h2>");
         if (findings is not null && ValidCount(findings.Advice) && ValidCount(findings.Important) && ValidCount(findings.Critical) &&
@@ -514,7 +550,7 @@ public static class MonitoringHtmlReport
             html.Append("</dl><p>Предложение не означает применение или установленную причину проблемы.</p>");
         }
         else html.Append("<p class=\"note\">Подтверждённая сводка проверки конфигурации не предоставлена.</p>");
-        if (postAction is not null) AppendPostAction(html, postAction);
+        if (postAction is not null) AppendPostAction(html, postAction, namedActionsHtml);
         else if (reviewedActions is not null && ValidCount(reviewedActions.Reviewed) && ValidCount(reviewedActions.Applied) &&
             ValidCount(reviewedActions.Skipped) && ValidCount(reviewedActions.Failed) && ValidCount(reviewedActions.RolledBack) &&
             (long)reviewedActions.Applied + reviewedActions.Skipped + reviewedActions.Failed == reviewedActions.Reviewed &&
@@ -530,7 +566,7 @@ public static class MonitoringHtmlReport
         html.Append("</section>");
     }
 
-    private static void AppendPostAction(StringBuilder html, MonitoringPostActionReport postAction)
+    private static void AppendPostAction(StringBuilder html, MonitoringPostActionReport postAction, string namedActionsHtml)
     {
         html.Append("<h3>Что удалось подтвердить при применении</h3>");
         if (postAction.Actions is { } a)
@@ -546,6 +582,7 @@ public static class MonitoringHtmlReport
             Field(html, "Неподтверждённые записи", Int(a.UnverifiedChangeRecords));
             Field(html, "Остались записи после ошибки", Int(a.RemainingRecordsAfterFailure));
             html.Append("</dl><p class=\"note\">Число действий и число строк журнала — разные единицы. Не каждое действие меняет что-либо; число строк не обязательно равно числу отдельных настроек.</p>");
+            html.Append(namedActionsHtml);
             if (a.UnrecordedReadbackCount > 0)
             { html.Append("<p class=\"note\">"); Text(html, "Не подтверждено сохранение отметок повторного чтения в журнале: " + Int(a.UnrecordedReadbackCount) + ". Это отдельная неопределённость записи доказательства; не повторяйте применение ради отметки."); html.Append("</p>"); }
             if (a.RestorePointWarningReported) html.Append("<p class=\"note\">Создание точки восстановления не подтверждено.</p>");

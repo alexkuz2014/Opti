@@ -53,6 +53,9 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     internal void RefreshPlanState()
     {
         RefreshFlightRecorderContext();
+        RefreshSteamCooperativeContext();
+        RefreshChromeCooperativeContext();
+        RefreshPassportOwnership();
         RefreshAdaptiveRecheckOwnership();
         CancelPressureIfOwnerChanged();
         _ = OwnProcessScopeCurrent();
@@ -92,7 +95,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     private bool CanStop() => IsRunning && !IsStopping;
     private bool CanOpenResult() => HasResult;
     private bool CanReviewPlan() => HasReviewPlan && !IsRunning;
-    private bool CanOpenHtml() => HasResult && _lastMonitoring is not null && !IsRunning && !IsTrialActive;
+    private bool CanOpenHtml() => !_shutdown && HasResult && _lastMonitoring is not null && !IsRunning && !IsTrialActive;
 
     [RelayCommand(CanExecute = nameof(CanStartQuick))]
     private Task StartQuickAsync() => RunAsync(MonitoringDuration.Minutes5);
@@ -139,37 +142,64 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     [RelayCommand(CanExecute = nameof(CanOpenHtml))]
     private async Task OpenHtmlAsync()
     {
-        if (!CanOpenHtml() || _lastMonitoring is not { } observation) return;
+        if (!CanOpenHtml() || _lastMonitoring is not { } observation || _passportOpen is not null) return;
+        RefreshPassportOwnership();
+        // Keep the independent returned window/retained events usable even after owner drift.
+        // Configuration inventory/findings/browser evidence are only from the exact accepted owner.
+        var passport = _acceptedPassport;
+        var owner = main.Session;
+        var source = main.Services.SystemMonitoring;
         var reliability = _lastReliability;
         var brainReport = _lastBrainReport;
-        var findings = _lastFindings;
-        var browserMemory = _lastBrowserMemory;
+        var findings = passport is null ? null : _lastFindings;
+        var browserMemory = passport is null ? null : _lastBrowserMemory;
         var postAction = PostActionForCurrentOwner();
         var adaptive = AdaptiveFeedbackReport.Capture(AdaptiveRecheckForCurrentOwner());
-        string path;
+        var reportsDirectory = main.Services.ReportsDir;
+        RefreshPassportOwnership();
+        if (!CanOpenHtml() || !ReferenceEquals(_lastMonitoring, observation) || !ReferenceEquals(main.Session, owner) ||
+            !ReferenceEquals(main.Services.SystemMonitoring, source) || !ReferenceEquals(_acceptedPassport, passport)) return;
+        var scope = new PassportOpenScope(observation, owner, source, passport);
+        _passportOpen = scope;
         try
         {
-            path = await Task.Run(() => MonitoringHtmlFile.Save(main.Services.ReportsDir, observation, reliability, findings, browserMemory: browserMemory, postAction: postAction, adaptive: adaptive, brain: brainReport));
+            string path;
+            try
+            {
+                path = await Task.Run(() => MonitoringHtmlFile.Save(reportsDirectory, observation, reliability, findings,
+                    browserMemory: browserMemory, postAction: postAction, adaptive: adaptive, brain: brainReport,
+                    inventory: passport?.Inventory));
+            }
+            catch (Exception)
+            {
+                if (!_shutdown && ReferenceEquals(_lastMonitoring, observation))
+                    main.ShowMessage("Не удалось сохранить подробный HTML в локальную папку отчётов. Сведения остаются в Opti.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
+                return;
+            }
+            RefreshPassportOwnership();
+            if (!scope.Check(_lastMonitoring, main.Session, main.Services.SystemMonitoring, _acceptedPassport, _shutdown) ||
+                !string.Equals(reportsDirectory, main.Services.ReportsDir, StringComparison.Ordinal))
+            {
+                if (!_shutdown && ReferenceEquals(_lastMonitoring, observation))
+                    main.ShowMessage("HTML сохранён локально, но контекст проверки изменился. Браузер не открыт.");
+                return;
+            }
+            LocalReportOpenResult request;
+            try { request = main.Services.RequestOpenMonitoringReport(path); }
+            catch (Exception) { request = LocalReportOpenResult.Failed; }
+            if (request == LocalReportOpenResult.Requested)
+                main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
+            else
+                main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов (monitoring).", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
         }
-        catch (Exception)
-        {
-            if (!_shutdown) main.ShowMessage("Не удалось сохранить подробный HTML в локальную папку отчётов. Сведения остаются в Opti.", error: true, issue: DevUiIssueCode.HtmlSaveFailed);
-            return;
-        }
-        if (_shutdown) return;
-        LocalReportOpenResult request;
-        try { request = main.Services.RequestOpenMonitoringReport(path); }
-        catch (Exception) { request = LocalReportOpenResult.Failed; }
-        if (request == LocalReportOpenResult.Requested)
-            main.ShowMessage("HTML сохранён. Запрос открытия передан браузеру.");
-        else
-            main.ShowMessage("HTML сохранён, но открыть его не удалось. Файл остаётся в локальной папке отчётов (monitoring).", error: true, issue: DevUiIssueCode.HtmlOpenFailed);
+        finally { if (ReferenceEquals(_passportOpen, scope)) _passportOpen = null; }
     }
 
     /// <summary>Closing Opti stops the in-process observer. Never keep sampling or publish after shutdown.</summary>
     public void Shutdown()
     {
         _shutdown = true;
+        ShutdownPassport();
         main.StopQuietUpdateChecks();
         StopStartupObservationForShutdown();
         ShutdownClosedLoopTrial();
@@ -197,6 +227,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         using var cts = new CancellationTokenSource();
         _active = cts;
         var originalSession = main.Session;
+        BeginPassportRun(originalSession, cts, service);
         BeginClosedLoopTrialObservation();
         ClearReviewReceipt();
         _lastDecision = null;
@@ -382,6 +413,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 {
                     acceptedAnalysis = plan.Analysis;
                     _lastBrowserMemory = acceptedAnalysis.Profile.Memory.ProcessMemory;
+                    CapturePassportAnalysis(result, plan.Session, acceptedAnalysis, service);
                 }
             }
 
@@ -516,6 +548,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             // result; property notifications cannot substitute a later session token.
             CaptureAcceptedClosedLoopTrialObservation(_brainMode && !stopped && brainAllowsReview && OwnProcessScopeCurrent(),
                 acceptedAnalysis is null ? originalSession : _planSession);
+            AcceptPassportResult(result, acceptedAnalysis, stopped || cts.IsCancellationRequested);
             ResultText = summary;
             bool hasReadings = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, main.Services.MonitoringClock.GetUtcNow()).Metrics.Any(m => m.ValidSamples > 0);
             StatusText = _brainObservation is { } completedBrain && !cts.IsCancellationRequested ? completedBrain.Summary
@@ -541,6 +574,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         finally
         {
             if (_shutdown || cts.IsCancellationRequested || !HasResult) ClearReviewReceipt();
+            EndPassportRun();
             _ownProcessOwner = null;
             _active = null;
             RemainingText = "";

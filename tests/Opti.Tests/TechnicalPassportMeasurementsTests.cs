@@ -1,0 +1,216 @@
+using System.Text;
+using Opti.Core.Profile;
+using Opti.Native;
+using Opti.Workflow.Monitoring;
+using Opti.Workflow.Reports;
+using Xunit;
+
+namespace Opti.Tests;
+
+/// <summary>Invented accepted inputs exercised through the actual existing validation and
+/// receipt classes. No native collector, game or external service is run.</summary>
+public sealed class TechnicalPassportMeasurementsTests
+{
+    private static readonly DateTimeOffset End = new(2031, 4, 5, 6, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Request = End.AddSeconds(15), Capture = Request.AddSeconds(1), Done = Request.AddSeconds(3);
+    private const long GiB = 1L << 30, MaxBytes = 16L << 40;
+
+    private static double Value(MonitoringMetric m) => m switch
+    {
+        MonitoringMetric.CpuPercent => 75,
+        MonitoringMetric.CpuUtilityPercentOfNominalCapacity => 120,
+        MonitoringMetric.MemoryUsedPercent => 81,
+        MonitoringMetric.MemoryAvailableMiB => 6100,
+        MonitoringMetric.CommitUsedPercent => 72,
+        MonitoringMetric.MemoryPagesInputPerSecond => 14,
+        MonitoringMetric.DiskReadBytesPerSecond => 1200000,
+        MonitoringMetric.DiskWriteBytesPerSecond => 600000,
+        MonitoringMetric.DiskReadOperationsPerSecond => 12,
+        MonitoringMetric.DiskWriteOperationsPerSecond => 3,
+        MonitoringMetric.DiskAverageReadLatencyMilliseconds => 0.0001,
+        MonitoringMetric.DiskAverageWriteLatencyMilliseconds => 8,
+        MonitoringMetric.DiskQueueLength => 2,
+        MonitoringMetric.NetworkReceivedBytesPerSecond => 2000,
+        MonitoringMetric.NetworkSentBytesPerSecond => 0,
+        _ => 0,
+    };
+    private static MonitoringResult Window(int attempted = 60, bool cancelled = false)
+    {
+        var elapsed = TimeSpan.FromSeconds(attempted*5);
+        var rows = Enum.GetValues<MonitoringMetric>().Select(m => m == MonitoringMetric.GpuUtilizationPercent
+            ? new MonitoringMetricSummary(m, MonitoringAvailability.Unavailable, 0, attempted, 0, 0, null,null,null,0)
+            : new MonitoringMetricSummary(m, attempted == 60 ? MonitoringAvailability.Available : MonitoringAvailability.Partial,
+                attempted, 0,0,0,Value(m),Value(m),Value(m),100d*attempted/60)).ToArray();
+        return new(MonitoringDuration.Minutes5,End-elapsed,End,elapsed,TimeSpan.FromSeconds(5),60,attempted,0,cancelled,rows)
+        {
+            PowerSourceSlots = new(attempted,0,0,0,attempted-1,0,0),
+        };
+    }
+    private static HardwareBehaviorSnapshot Hardware(bool fullest = false)
+    {
+        int cpus = fullest ? 8 : 1, disks = fullest ? 16 : 1;
+        var ops = fullest ? Enum.GetValues<HardwareDiskOperation>().Where(o => o != HardwareDiskOperation.Unknown).ToArray() : [HardwareDiskOperation.Ok];
+        return new(Capture, Done, HardwareSnapshotCoverage.Available,
+            Enumerable.Range(1,cpus).Select(i=>new HardwareCpuClock(i,fullest?100000:4130,fullest?100000:3500)).ToArray(),
+            HardwareSnapshotCoverage.Available,
+            Enumerable.Range(1,disks).Select(i=>new HardwareDiskBehavior(i,DiskMediaType.Ssd,HardwareDiskBus.Nvme,
+                HardwareDiskHealth.Warning,ops,HardwareSnapshotCoverage.Available,fullest?119:49,fullest?119:70,fullest?255:12)).ToArray(),
+            HardwareSnapshotCoverage.Available,new(fullest?MaxBytes:32*GiB,0,20*GiB,fullest?MaxBytes:40*GiB),
+            HardwareSnapshotCoverage.Available,new(true,true,0), HardwareSnapshotCoverage.Available,fullest?119:45);
+    }
+    private static GpuAdapterMemoryObservation Gpu(bool fullest = false, bool partial = false)
+    {
+        var val = new GpuMemorySegmentReading(GpuResourceAvailability.Available,fullest?MaxBytes:4*GiB,0);
+        var shared = partial ? new GpuMemorySegmentReading(GpuResourceAvailability.Unavailable) :
+            new GpuMemorySegmentReading(GpuResourceAvailability.Available,fullest?MaxBytes:2*GiB,GiB);
+        int perLogical = fullest ? 8 : 1, logical = fullest ? 2 : 1;
+        var rows = Enumerable.Range(1,logical).SelectMany(l=>Enumerable.Range(1,perLogical).Select(p=>
+            new GpuAdapterMemoryRow(l,p,GpuResourceVendor.Nvidia,false,val,shared))).ToArray();
+        return new(partial?GpuResourceAvailability.Partial:GpuResourceAvailability.Available,
+            partial?GpuResourceReason.SegmentQueriesUnavailable:GpuResourceReason.None,Capture,
+            new(logical,logical,0,0,rows.Length,rows.Length,partial?0:rows.Length),rows);
+    }
+    private static BrainMonitoringReport Brain(MonitoringResult final, HardwareBehaviorSnapshot? hardware, GpuAdapterMemoryObservation? gpu,
+        ReliabilityResult? reliability = null)
+    {
+        var observation = new BrainObservationResult(BrainObservationReason.QualifiedSystemEvidence,1,
+            TimeSpan.FromMinutes(5),final,[],false,final.StartedUtc,final.EndedUtc);
+        var brain = BrainMonitoringReport.Capture(observation,null,final,reliability,End)!;
+        Assert.Equal(BrainMonitoringReport.ReceiptQuality.CompletedWindowBounds,brain.Quality);
+        return brain.WithHardwareBehavior(BrainHardwareBehaviorResolution.Capture(hardware,final,Request,Done))
+            .WithGpuResources(BrainGpuResourceReport.Capture(gpu,final,Request,Done));
+    }
+    private static TechnicalPassportMeasurements.Metric Row(TechnicalPassportMeasurements p, MonitoringMetric metric)
+        => p.Metrics.Single(r=>r.Kind==metric);
+    private static string Render(TechnicalPassportMeasurements evidence)
+    {
+        var b = new StringBuilder(); TechnicalPassportMeasurementsHtml.Append(b,evidence); return b.ToString();
+    }
+
+    [Fact]
+    public void FullWindowReportsOnlyQualifiedSampleValuesAndScopes()
+    {
+        var w=Window(); var p=TechnicalPassportMeasurements.Capture(w,null,null);
+        Assert.True(p.WindowValid);
+        Assert.Equal(w.StartedUtc,p.StartedUtc);
+        Assert.Equal(75,Row(p,MonitoringMetric.CpuPercent).Average);
+        Assert.Equal(120,Row(p,MonitoringMetric.CpuUtilityPercentOfNominalCapacity).Average);
+        Assert.Equal(6100,Row(p,MonitoringMetric.MemoryAvailableMiB).Average);
+        Assert.Equal(0,Row(p,MonitoringMetric.NetworkSentBytesPerSecond).Average);
+        Assert.Null(Row(p,MonitoringMetric.GpuUtilizationPercent).Average);
+        Assert.Equal(MonitoringAvailability.Unavailable,Row(p,MonitoringMetric.GpuUtilizationPercent).Availability);
+        Assert.Equal(60,p.Power!.KnownSamples);
+        string html=Render(p);
+        Assert.Contains("0,0001 мс",html); Assert.Contains("0 Б/с",html);
+        Assert.Contains("60 / 60",html); Assert.Contains("Все физические диски",html);
+        Assert.Contains("не отдельный SSD",html); Assert.Contains("не скорость Интернета",html);
+        Assert.Contains("Заявленная/согласованная скорость интерфейса не является сетевым бенчмарком",html);
+        Assert.Contains("GPU: общий счётчик загрузки не подтверждён",html);
+        Assert.Null(p.Hardware); Assert.Null(p.Gpu);
+    }
+
+    [Fact]
+    public void PartialCancelledIsNotCompleteAndRetainsPlannedCoverage()
+    {
+        var w=Window(30,true); var p=TechnicalPassportMeasurements.Capture(w,null,null);
+        Assert.True(p.WindowValid); Assert.True(p.Cancelled);
+        var cpu=Row(p,MonitoringMetric.CpuPercent);
+        Assert.Equal(30,cpu.ValidSlots); Assert.Equal(60,cpu.PlannedSlots);
+        Assert.Equal(MonitoringAvailability.Partial,cpu.Availability);
+        Assert.Contains("30 / 60",Render(p)); Assert.Contains("Остановлено",Render(p));
+    }
+
+    [Fact]
+    public void InvalidClockOrLedgerFailsClosed()
+    {
+        var w=Window();
+        foreach(var invalid in new[]{w with { EndedUtc=End.AddMinutes(2) }, w with { ExpectedSamples=61 }})
+        {
+            var p=TechnicalPassportMeasurements.Capture(invalid,null,null);
+            Assert.False(p.WindowValid); Assert.Null(p.StartedUtc);
+            Assert.All(p.Metrics,r=>Assert.Null(r.Average)); Assert.Null(p.Power);
+            Assert.Contains("не подтверждены",Render(p)); Assert.DoesNotContain("1200000",Render(p));
+        }
+    }
+
+    [Fact]
+    public void MalformedGpuAndDuplicateCounterDoNotBecomeValues()
+    {
+        var w=Window();
+        var rows = w.Metrics.Where(m=>m.Metric!=MonitoringMetric.DpcPercent)
+            .Select(m=>m.Metric==MonitoringMetric.GpuUtilizationPercent ? m with
+            { Availability=MonitoringAvailability.Available,ValidSamples=60,UnavailableSamples=0,Average=88,Minimum=88,Maximum=88,CoveragePercent=100 } : m)
+            .Append(w.Metrics.Single(m=>m.Metric==MonitoringMetric.CpuPercent)).ToArray();
+        var p=TechnicalPassportMeasurements.Capture(w with { Metrics=rows },null,null);
+        Assert.True(p.WindowValid);
+        Assert.Null(Row(p,MonitoringMetric.CpuPercent).Average);
+        Assert.Null(Row(p,MonitoringMetric.GpuUtilizationPercent).Average);
+        Assert.Equal(6100,Row(p,MonitoringMetric.MemoryAvailableMiB).Average);
+    }
+
+    [Fact]
+    public void ExactFollowupsPreserveZeroAndUnknownSeparateFromWindow()
+    {
+        var w=Window(); var brain=Brain(w,Hardware(),Gpu(partial:true));
+        var p=TechnicalPassportMeasurements.Capture(w,null,brain);
+        var h=Assert.IsType<TechnicalPassportMeasurements.HardwarePoint>(p.Hardware);
+        var g=Assert.IsType<TechnicalPassportMeasurements.GpuPoint>(p.Gpu);
+        Assert.Equal(Capture,h.StartedUtc);
+        Assert.Equal(4130,Assert.Single(h.CpuClocks).CurrentReportedMhz);
+        var disk=Assert.Single(h.Disks);
+        Assert.Equal(HardwareDiskBus.Nvme,disk.Bus); Assert.Equal(HardwareDiskHealth.Warning,disk.Health);
+        Assert.Equal(49,disk.TemperatureC); Assert.Equal(12,disk.WearPercent);
+        Assert.Equal(0,h.Memory!.PhysicalAvailableBytes); Assert.Equal(0,h.Power!.BatteryChargePercent);
+        Assert.Equal(45,h.WarmestAcpiZoneC);
+        Assert.Equal(Capture,g.CapturedUtc);
+        Assert.Equal(0,Assert.Single(g.Adapters).Dedicated.ResidentBytes);
+        Assert.Null(Assert.Single(g.Adapters).Shared.ResidentBytes);
+        string html=System.Net.WebUtility.HtmlDecode(Render(p));
+        Assert.Contains("SMBIOS/WMI",html); Assert.Contains("не одновременно с игрой",html);
+        Assert.Contains("4130 МГц",html); Assert.Contains("NVMe",html); Assert.Contains("предупреждение",html);
+        Assert.Contains("0 Б",html); Assert.Contains("45 °C, компонент неизвестен",html);
+        Assert.Contains("резидентно 0 Б",html); Assert.Contains("общая — нет подтверждённых данных",html);
+        Assert.Contains("не выделенная ёмкость, бюджет или VRAM игры",html);
+        Assert.Contains("номера не связываются с другими снимками",html);
+        Assert.Contains("Не подтверждены измерения реальной частоты",html);
+    }
+
+    [Fact]
+    public void EqualTimeDifferentReferenceAndReliabilityDoNotCarryFollowups()
+    {
+        var w=Window(); var brain=Brain(w,Hardware(),Gpu());
+        var wrong=TechnicalPassportMeasurements.Capture(w with {},null,brain);
+        Assert.True(wrong.WindowValid); Assert.Null(wrong.Hardware); Assert.Null(wrong.Gpu);
+        var reliability = new ReliabilityResult(End,w.StartedUtc,End,[]);
+        wrong=TechnicalPassportMeasurements.Capture(w,reliability,brain);
+        Assert.Null(wrong.Hardware); Assert.Null(wrong.Gpu);
+        Assert.DoesNotContain("4130",Render(wrong));
+    }
+
+    [Fact]
+    public void RejectedAndUnavailableFollowupsNeverBecomePointValues()
+    {
+        var w=Window();
+        var source=Hardware() with { StartedUtc=End };
+        var brain=Brain(w,source,null);
+        var p=TechnicalPassportMeasurements.Capture(w,null,brain);
+        Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,p.Hardware!.State);
+        Assert.Empty(p.Hardware.CpuClocks); Assert.Null(p.Hardware.Memory);
+        Assert.Null(p.Hardware.StartedUtc); Assert.Null(p.Gpu!.CapturedUtc);
+        Assert.Empty(p.Gpu.Adapters); Assert.DoesNotContain("4130",Render(p));
+    }
+
+    [Fact]
+    public void AcceptedMaximumReceiptFitsBoundedFragmentWithoutTruncation()
+    {
+        var w=Window();var p=TechnicalPassportMeasurements.Capture(w,null,Brain(w,Hardware(fullest:true),Gpu(fullest:true)));
+        Assert.Equal(8,p.Hardware!.CpuClocks.Count); Assert.Equal(16,p.Hardware.Disks.Count);
+        Assert.Equal(16,p.Gpu!.Adapters.Count); Assert.Equal(BrainGpuResourceReport.Quality.CompleteCompatibleList,p.Gpu.State);
+        string html=Render(p); int bytes=Encoding.UTF8.GetByteCount(html);
+        Assert.InRange(bytes,1,TechnicalPassportMeasurementsHtml.MaximumUtf8Bytes);
+        Assert.DoesNotContain("Превышено ограничение",html);
+        Assert.Contains("CPU №8",html); Assert.Contains("Накопитель №16",html); Assert.Contains("Адаптер 2.8",html);
+        Assert.DoesNotContain("PRIVATE-",html); Assert.DoesNotContain("<script",html);
+        Console.WriteLine("TECHNICAL_PASSPORT_MAX_FIXTURE_UTF8_BYTES="+bytes);
+    }
+}

@@ -66,6 +66,8 @@ public sealed partial class QuickMonitorViewModel
         if (!enabled)
         {
             PauseFlightRecorder();
+            RetireSteamCooperative();
+            RetireChromeCooperative();
             _startupLifetime?.Cancel();
             StartupObservationStatus = "Фон: пауза.";
             StartupObservationProgress = 0;
@@ -107,9 +109,13 @@ public sealed partial class QuickMonitorViewModel
         {
             while (IsCurrent())
             {
+                RefreshSteamCooperativeContext();
+                RefreshChromeCooperativeContext();
                 if (!ReferenceEquals(main.Services.SystemMonitoring, service))
                 {
                     CloseFlightRecorder();
+                    RetireSteamCooperative();
+                    RetireChromeCooperative();
                     StartupObservationStatus = "Фон: источник изменился. Возобновите вручную.";
                     return;
                 }
@@ -135,7 +141,9 @@ public sealed partial class QuickMonitorViewModel
                 var progress = new Progress<MonitoringProgress>(value =>
                 {
                     if (!IsCurrent() || !ReferenceEquals(_startupWindow, window) || window.IsCancellationRequested) return;
-                    if (!CanObserve()) { window.Cancel(); return; }
+                    if (!CanObserve()) { RetireSteamCooperative(); RetireChromeCooperative(); window.Cancel(); return; }
+                    RefreshSteamCooperativeContext();
+                    RefreshChromeCooperativeContext();
                     if (value.Duration != MonitoringDuration.Minutes5) return;
                     StartupObservationProgress = Math.Max(StartupObservationProgress, Math.Clamp(value.Elapsed.TotalMinutes / 5 * 100, 0, 100));
                 });
@@ -159,6 +167,8 @@ public sealed partial class QuickMonitorViewModel
                         !details.Metrics.Any(m => m.ValidSamples > 0))
                     {
                         AbandonFlightRecorderWindow(flightTicket);
+                        RetireSteamCooperative();
+                        RetireChromeCooperative();
                         StartupObservationStatus = "Фон остановлен: нет пригодных показаний. Пауза → возобновить.";
                         return;
                     }
@@ -166,6 +176,20 @@ public sealed partial class QuickMonitorViewModel
                     // obtain a game scope or a mutation permission from this aggregate.
                     AcceptFlightRecorderWindow(flightTicket, result);
                     AbandonFlightRecorderWindow(flightTicket);
+                    // Offer/compare only the already accepted passive window, before optional follow-ups.
+                    // Failure of this optional cooperative card cannot invalidate the normal observation.
+                    // Preserve one cooperative card: finish an already accepted Chrome review,
+                    // otherwise give the existing Steam route first choice when both offer.
+                    if (!HasChromeCooperativeCard)
+                    {
+                        try { AcceptSteamCooperativeWindow(service, windowOwner, result); }
+                        catch (Exception) { RetireSteamCooperative(); }
+                    }
+                    if (!HasSteamCooperativeCard)
+                    {
+                        try { AcceptChromeCooperativeWindow(service, windowOwner, result); }
+                        catch (Exception) { RetireChromeCooperative(); }
+                    }
                     // Fixed-size summary only. Never authorize a fix, infer FPS, or label cause.
                     var cpu = details.Metrics.FirstOrDefault(m => m.Metric == MonitoringMetric.CpuPercent && m.ValidSamples > 0);
                     var ram = details.Metrics.FirstOrDefault(m => m.Metric == MonitoringMetric.MemoryUsedPercent && m.ValidSamples > 0);
@@ -230,9 +254,12 @@ public sealed partial class QuickMonitorViewModel
                 else if (CanObserve() && result is { Cancelled: true } && !window.IsCancellationRequested)
                 {
                     AbandonFlightRecorderWindow(flightTicket);
+                    RetireSteamCooperative();
+                    RetireChromeCooperative();
                     StartupObservationStatus = "Фон остановлен источником. Пауза → возобновить.";
                     return;
                 }
+                else { RetireSteamCooperative(); RetireChromeCooperative(); } // cancelled or rejected window cannot keep a stale cooperative review
                 AbandonFlightRecorderWindow(flightTicket);
                 // No retry storm or tight native acquisition loop. Even fast synthetic providers
                 // and cancelled/busy windows have a minimum interval; no catch-up polling.
@@ -248,6 +275,8 @@ public sealed partial class QuickMonitorViewModel
         {
             if (ReferenceEquals(_startupLifetime, lifetime))
             {
+                RetireSteamCooperative();
+                RetireChromeCooperative();
                 _startupLifetime = null;
                 _startupTask = null;
                 IsStartupObservationRunning = false;
@@ -276,6 +305,8 @@ public sealed partial class QuickMonitorViewModel
     public async Task<IDisposable?> SuspendStartupObservationAsync(CancellationToken token = default)
     {
         if (_shutdown || token.IsCancellationRequested) return null;
+        RetireSteamCooperative();
+        RetireChromeCooperative();
         var hold = new StartupHold(this);
         _startupHolds++;
         bool success = false;
@@ -312,6 +343,8 @@ public sealed partial class QuickMonitorViewModel
     private void StopStartupObservationForShutdown()
     {
         CloseFlightRecorder();
+        RetireSteamCooperative();
+        RetireChromeCooperative();
         _startupLifetime?.Cancel();
         StartupObservationStatus = "Фон остановлен.";
         NotifyStartupObservationControls();

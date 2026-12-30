@@ -618,6 +618,205 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         main.QuickMonitor.Shutdown();
     }
 
+    private sealed class ReplacementRecheckClock : TimeProvider { }
+
+    [Theory]
+    [InlineData(true,false)]
+    [InlineData(false,false)]
+    [InlineData(true,true)]
+    [InlineData(false,true)]
+    public async Task RecheckSourceOrClockReplacementDuringReadRetiresReceiptAndPreservesActualWrites(bool sourceChanged,bool restoreBeforeReturn)
+    {
+        var (main,host)=Setup();
+        var owner=await Review(main);
+        var originalSource=host.SystemMonitoring;
+        var originalClock=host.MonitoringClock;
+        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.MonitoringAnalysisFixture=async _=>
+        { entered.TrySetResult();await release.Task;return Analyze(FreshRead(host)); };
+        var task=main.Strategy.ApplyCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(main.QuickMonitor.IsAdaptiveRechecking);
+            if(sourceChanged)host.SystemMonitoring=new SyntheticMonitor();
+            else host.MonitoringClock=new ReplacementRecheckClock();
+            if(restoreBeforeReturn)
+            {
+                // Observed replacement cannot resurrect the same approval/result after
+                // returning the old source/clock while the collector is still in flight.
+                Assert.False(main.QuickMonitor.IsAdaptiveRechecking);
+                Assert.Contains("Источник наблюдения или часы изменились",main.QuickMonitor.AdaptiveRecheckText);
+                host.SystemMonitoring=originalSource;
+                host.MonitoringClock=originalClock;
+            }
+            release.TrySetResult();
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(owner,main.Session);
+            Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.False(main.QuickMonitor.IsAdaptiveRechecking);
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Null(main.QuickMonitor.PersonalMemoryText);
+            Assert.Contains("Подтверждено при применении: 2",main.QuickMonitor.PostActionText);
+            Assert.Contains("Источник наблюдения или часы изменились",main.QuickMonitor.PostActionText);
+            Assert.Equal(2,host.MonitoringAnalyses);
+            Assert.Equal(2,host.Journal.GetAll().Count);
+            Assert.All(host.Journal.GetAll(),row=>{Assert.Equal(owner.Id,row.SessionId);Assert.False(row.RolledBack);});
+            Assert.Single(host.Map[ChangeType.Display].Writes);
+            Assert.Single(host.Map[ChangeType.Registry].Writes);
+            Assert.Equal(StateValue.Str("120"),host.Map[ChangeType.Display].Read(DisplayTarget));
+            Assert.Equal(StateValue.DWord(1),host.Map[ChangeType.Registry].Read(GameModeTarget));
+            Assert.False(host.Restarted);
+            // Existing explicit rollback remains usable; no second verification or automatic rollback.
+            host.SystemMonitoring=originalSource;
+            host.MonitoringClock=originalClock;
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            await ((ApplyViewModel)main.CurrentPage).RollbackCommand.ExecuteAsync(null);
+            Assert.All(host.Journal.GetAll(),row=>Assert.True(row.RolledBack));
+            Assert.Equal(StateValue.Str("60"),host.Map[ChangeType.Display].Read(DisplayTarget));
+            Assert.Equal(StateValue.DWord(0),host.Map[ChangeType.Registry].Read(GameModeTarget));
+            Assert.Equal(2,host.MonitoringAnalyses);
+        }
+        finally
+        {
+            release.TrySetResult();
+            main.QuickMonitor.Shutdown();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TerminalRecheckReceiptCannotReappearInUiOrHtmlAfterObservedSourceOrClockReplacement(bool sourceChanged)
+    {
+        var (main,host)=Setup();
+        var owner=await Review(main);
+        var originalSource=host.SystemMonitoring;
+        var originalClock=host.MonitoringClock;
+        try
+        {
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(AdaptiveRecheckState.VerifiedSettingsOnly,main.QuickMonitor.AdaptiveRecheckForCurrentOwner()!.State);
+            if(sourceChanged)host.SystemMonitoring=new SyntheticMonitor();
+            else host.MonitoringClock=new ReplacementRecheckClock();
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Contains("Источник наблюдения или часы изменились",main.QuickMonitor.AdaptiveRecheckText);
+            host.SystemMonitoring=originalSource;
+            host.MonitoringClock=originalClock;
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Null(main.QuickMonitor.PersonalMemoryText);
+            Assert.Contains("Подтверждено при применении: 2",main.QuickMonitor.PostActionText);
+            await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+            var html=System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(host.Opened)));
+            Assert.DoesNotContain("<h2>Повторная проверка настроек</h2>",html);
+            Assert.Equal(2,host.MonitoringAnalyses);
+            Assert.Equal(2,host.Journal.GetAll().Count);
+            Assert.All(host.Journal.GetAll(),row=>{Assert.Equal(owner.Id,row.SessionId);Assert.False(row.RolledBack);});
+            Assert.Single(host.Map[ChangeType.Display].Writes);
+            Assert.Single(host.Map[ChangeType.Registry].Writes);
+        }
+        finally{main.QuickMonitor.Shutdown();}
+    }
+
+    [Fact]
+    public async Task GetterFirstDriftThenExistingRefreshCancelsHeldReadEvenIfCancelCallbackThrows()
+    {
+        var (main,host)=Setup();
+        var owner=await Review(main);
+        var original=host.SystemMonitoring;
+        var entered=new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drained=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.MonitoringAnalysisFixture=async ct=>
+        {
+            using var throwing=ct.Register(()=>throw new InvalidOperationException("fixture cancellation callback"));
+            entered.TrySetResult(ct);
+            try { await release.Task;return Analyze(FreshRead(host)); }
+            finally { drained.TrySetResult(); }
+        };
+        var task=main.Strategy.ApplyCommand.ExecuteAsync(null);
+        try
+        {
+            var readToken=await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(main.QuickMonitor.IsAdaptiveRechecking);
+            host.SystemMonitoring=new SyntheticMonitor();
+            Assert.False(main.QuickMonitor.IsAdaptiveRechecking); // getter first sticky invalidation
+            Assert.False(readToken.IsCancellationRequested);
+            Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
+            // Existing stale-plan command deliberately refreshes plan state without
+            // starting another scan or granting a change. It must still cancel the read
+            // after the getter already observed drift, even with a throwing callback.
+            main.QuickMonitor.ReviewPlanCommand.Execute(null);
+            Assert.True(readToken.IsCancellationRequested);
+            Assert.False(drained.Task.IsCompleted);
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(owner,main.Session);
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Contains("Подтверждено при применении: 2",main.QuickMonitor.PostActionText);
+            host.SystemMonitoring=original;
+            release.TrySetResult();
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Equal(2,host.MonitoringAnalyses);
+            Assert.Equal(2,host.Journal.GetAll().Count);
+            Assert.All(host.Journal.GetAll(),row=>Assert.False(row.RolledBack));
+            Assert.Single(host.Map[ChangeType.Display].Writes);
+            Assert.Single(host.Map[ChangeType.Registry].Writes);
+        }
+        finally
+        {
+            release.TrySetResult();
+            main.QuickMonitor.Shutdown();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OwnerReplacementOrShutdownCancelsHeldReadEvenIfCancelCallbackThrows(bool shutdown)
+    {
+        var (main,host)=Setup();
+        var owner=await Review(main);
+        var entered=new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drained=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.MonitoringAnalysisFixture=async ct=>
+        {
+            using var throwing=ct.Register(()=>throw new InvalidOperationException("fixture cancellation callback"));
+            entered.TrySetResult(ct);
+            try { await release.Task;return Analyze(FreshRead(host)); }
+            finally { drained.TrySetResult(); }
+        };
+        var task=main.Strategy.ApplyCommand.ExecuteAsync(null);
+        try
+        {
+            var readToken=await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(main.QuickMonitor.IsAdaptiveRechecking);
+            var replacement=new TuneSession();
+            if(shutdown)main.QuickMonitor.Shutdown();else main.Session=replacement;
+            Assert.True(readToken.IsCancellationRequested);
+            Assert.False(drained.Task.IsCompleted);
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            if(!shutdown)Assert.Same(replacement,main.Session);
+            Assert.False(main.QuickMonitor.IsAdaptiveRechecking);
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            release.TrySetResult();
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Equal(2,host.MonitoringAnalyses);
+            Assert.Equal(2,host.Journal.GetAll().Count);
+            Assert.All(host.Journal.GetAll(),row=>{Assert.Equal(owner.Id,row.SessionId);Assert.False(row.RolledBack);});
+            Assert.Single(host.Map[ChangeType.Display].Writes);
+            Assert.Single(host.Map[ChangeType.Registry].Writes);
+        }
+        finally
+        {
+            release.TrySetResult();
+            main.QuickMonitor.Shutdown();
+        }
+    }
+
     private sealed class TimeoutClock : TimeProvider
     {
         public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

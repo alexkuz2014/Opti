@@ -183,6 +183,54 @@
                                               AutomationProperties.AutomationId="BackgroundDetailsViewport"
                                               AutomationProperties.Name="Последние данные и история фона">
                                     <StackPanel>
+                                        <!-- Optional cooperative solution in the same bounded viewport, never a competing primary action. -->
+                                        <StackPanel Margin="0,2,0,6" AutomationProperties.AutomationId="SteamCooperativeCard"
+                                                    Visibility="{Binding QuickMonitor.HasSteamCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                                            <TextBlock Text="{Binding QuickMonitor.SteamCooperativeText, NotifyOnTargetUpdated=True}" Style="{StaticResource Caption}"
+                                                       TextWrapping="Wrap" TargetUpdated="OnMonitorStatusUpdated" AutomationProperties.LiveSetting="Polite"
+                                                       AutomationProperties.AutomationId="SteamCooperativeText"/>
+                                            <WrapPanel>
+                                                <Button Content="Steam скачивает — открыть решение" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmSteamDownloadingCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmSteamDownloading, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmSteamDownloading"
+                                                        AutomationProperties.HelpText="Подтверждаю, что в указанном окне Steam скачивал, игра и нужные программы работали. Открыть официальную инструкцию Steam; настройки не меняются."/>
+                                                <Button Style="{StaticResource LinkButton}" Margin="0,2,12,0" HorizontalContentAlignment="Left"
+                                                        Command="{Binding QuickMonitor.ConfirmSteamPausedCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmSteamPaused, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmSteamPaused" AutomationProperties.Name="Вручную приостановил ту же незавершённую загрузку; игра и программы работают"
+                                                        AutomationProperties.HelpText="Подтверждаю, что вручную нажал «Пауза» в загрузках Steam для той же незавершённой загрузки, игра и тот же рабочий сценарий с RustDesk, Spotify и OBS продолжаются. Не подтверждаю автоматическую паузу, запуск игры, завершение загрузки, установку или копирование. Opti использует только следующее подходящее фоновое окно.">
+                                                    <TextBlock Text="Вручную приостановил ту же незавершённую загрузку; игра и программы работают" TextWrapping="Wrap"/>
+                                                </Button>
+                                                <Button Content="Скрыть" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
+                                                        Command="{Binding QuickMonitor.DismissSteamCooperativeCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        AutomationProperties.AutomationId="DismissSteamCooperative" AutomationProperties.Name="Скрыть решение Steam"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                        <!-- Optional browser cooperative choice; same bounded background viewport. -->
+                                        <StackPanel Margin="0,2,0,6" AutomationProperties.AutomationId="ChromeCooperativeCard"
+                                                    Visibility="{Binding QuickMonitor.HasChromeCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                                            <TextBlock Text="{Binding QuickMonitor.ChromeCooperativeText, NotifyOnTargetUpdated=True}" Style="{StaticResource Caption}"
+                                                       TextWrapping="Wrap" TargetUpdated="OnMonitorStatusUpdated" AutomationProperties.LiveSetting="Polite"
+                                                       AutomationProperties.AutomationId="ChromeCooperativeText"/>
+                                            <WrapPanel>
+                                                <Button Content="Chrome работает — инструкция" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmChromeRunningCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmChromeRunning, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmChromeRunning"
+                                                        AutomationProperties.HelpText="Подтверждаю, что Chrome работал в указанном окне вместе с игрой и необходимыми программами. Открыть официальную инструкцию Google; Opti не меняет настройки."/>
+                                                <Button Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmChromeChoiceCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmChromeChoice, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmChromeChoice" AutomationProperties.Name="Сам изменил экономию памяти; рабочие сайты защищены, сценарий тот же"
+                                                        AutomationProperties.HelpText="Подтверждаю, что самостоятельно изменил режим экономии памяти Chrome, сохранил незавершённую работу и исключил рабочие сайты. Игра и тот же рабочий сценарий с RustDesk, Spotify и OBS продолжаются. Opti сравнит следующее подходящее фоновое окно. Если режим не менялся или изменился сценарий, не подтверждаю.">
+                                                    <TextBlock Text="Сам изменил экономию памяти; рабочие сайты защищены, сценарий тот же" TextWrapping="Wrap"/>
+                                                </Button>
+                                                <Button Content="Скрыть" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
+                                                        Command="{Binding QuickMonitor.DismissChromeCooperativeCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        AutomationProperties.AutomationId="DismissChromeCooperative" AutomationProperties.Name="Скрыть решение Chrome"/>
+                                            </WrapPanel>
+                                        </StackPanel>
                                         <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"
                                                    Visibility="{Binding QuickMonitor.StartupObservationSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                                         <TextBlock Text="{Binding QuickMonitor.FlightRecorderSummaryText, NotifyOnTargetUpdated=True}" Style="{StaticResource Caption}" TextWrapping="Wrap"

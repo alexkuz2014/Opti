@@ -52,60 +52,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- One primary approval if a qualified trial is actually offered; the existing
-             manual plan remains a secondary choice and is primary again when no offer exists. -->
-        <Style x:Key="HomeReviewPlanButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding Main.QuickMonitor.HasTrialApproval}" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-                    <Setter Property="Padding" Value="14,8"/>
-                    <Setter Property="MinHeight" Value="36"/>
-                    <Setter Property="FontWeight" Value="Normal"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <!-- The same command remains available after completion, but cannot compete with a real review plan. -->
-        <Style x:Key="HomeNextObservationButton" TargetType="Button" BasedOn="{StaticResource HomePrimaryButton}">
-            <Setter Property="Content" Value="Ускорить"/>
-            <Setter Property="AutomationProperties.Name" Value="Ускорить"/>
-            <Setter Property="AutomationProperties.HelpText" Value="Углубить проверку Opti Brain: сначала 5 минут, дополнительные опросы только с вашим согласием в начале, общая длительность до 60 минут, если доступны. Ручной A/B не требуется. Проверка без сетевых тестов и изменения настроек ПК."/>
-            <Setter Property="MinWidth" Value="168"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding Main.QuickMonitor.HasResult}" Value="True">
-                    <Setter Property="Content" Value="Повторить проверку"/>
-                    <Setter Property="AutomationProperties.Name" Value="Повторить проверку"/>
-                    <Setter Property="AutomationProperties.HelpText" Value="Новая умная проверка заменит текущий результат на главной. Настройки ПК не меняются."/>
-                </DataTrigger>
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="True"/>
-                        <Condition Binding="{Binding Main.QuickMonitor.HasReviewPlan}" Value="True"/>
-                    </MultiDataTrigger.Conditions>
-                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-                    <Setter Property="Padding" Value="14,8"/>
-                    <Setter Property="MinHeight" Value="36"/>
-                    <Setter Property="MinWidth" Value="0"/>
-                    <Setter Property="FontWeight" Value="Normal"/>
-                </MultiDataTrigger>
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="True"/>
-                        <Condition Binding="{Binding Main.QuickMonitor.HasTrialApproval}" Value="True"/>
-                    </MultiDataTrigger.Conditions>
-                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-                    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-                    <Setter Property="Padding" Value="14,8"/>
-                    <Setter Property="MinHeight" Value="36"/>
-                    <Setter Property="MinWidth" Value="0"/>
-                    <Setter Property="FontWeight" Value="Normal"/>
-                </MultiDataTrigger>
-            </Style.Triggers>
-        </Style>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Focusable="False" KeyboardNavigation.TabNavigation="Continue">
@@ -123,10 +69,10 @@
                     <TextBlock Text="{Binding HistoryIssue}" Style="{StaticResource Body}" Margin="0,4,0,8"
                                AutomationProperties.LiveSetting="Polite"/>
                     <WrapPanel>
-                        <Button Content="Открыть историю" Command="{Binding OpenHistoryCommand}" Margin="0,4,12,0" MinHeight="40"
+                        <Button Content="Открыть историю" Style="{StaticResource LinkButton}" Command="{Binding OpenHistoryCommand}" Margin="0,4,12,0" MinHeight="32"
                                 FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="OpenHistoryRecovery"
                                 AutomationProperties.HelpText="Показать сохранённые записи. Откат не запускается."/>
-                        <Button Content="Проверить снова" Command="{Binding RecheckHistoryCommand}" Margin="0,4,0,0" MinHeight="40"
+                        <Button Content="Проверить снова" Style="{StaticResource LinkButton}" Command="{Binding RecheckHistoryCommand}" Margin="0,4,0,0" MinHeight="32"
                                 FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="RecheckHistory"
                                 AutomationProperties.HelpText="Перечитать историю без запуска оптимизации или отката."/>
                     </WrapPanel>
@@ -155,7 +101,8 @@
                                    AutomationProperties.ItemStatus="{Binding OpenSessionTitle}"/>
                     </Border>
                     <WrapPanel>
-                        <Button Content="{Binding ContinueText}" Command="{Binding ContinueSessionCommand}" Margin="0,10,16,0" MinHeight="40"
+                        <Button Content="{Binding ContinueText}" Style="{StaticResource LinkButton}" Command="{Binding ContinueSessionCommand}" Margin="0,10,16,0" MinHeight="32"
+                                Visibility="{Binding ShowSecondarySessionAction, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                 FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResumeSession"
                                 AutomationProperties.HelpText="{Binding OpenSessionText}"/>
                         <Button Content="Открыть историю" Style="{StaticResource LinkButton}" Command="{Binding OpenHistoryCommand}" Margin="0,10,0,0"
@@ -173,7 +120,7 @@
                         <TextBlock Text="{Binding DriftIcon}" Style="{StaticResource Icon}" Foreground="{Binding DriftTone, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
                         <TextBlock Text="{Binding DriftText}" Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
-                    <Button Content="Восстановить" Command="{Binding RestoreDriftCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                    <Button Content="Восстановить настройки Opti" Style="{StaticResource LinkButton}" Command="{Binding RestoreDriftCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
                             Visibility="{Binding HasDriftChanges, Converter={StaticResource BoolToVis}}" FocusVisualStyle="{StaticResource FocusRing}"
                             AutomationProperties.HelpText="Повторно применить настройки Opti при подтверждённых отклонениях. Это не откат."
                             ToolTip="Повторно применить настройки Opti. Для отката откройте историю."/>
@@ -235,7 +182,7 @@
                                     <TextBlock Text="Короткая проба" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
                                     <TextBlock Text="{Binding Description}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,8"
                                                Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                    <Button Content="Разрешить пробу" Style="{StaticResource HomePrimaryButton}" HorizontalAlignment="Left"
+                                    <Button Content="Разрешить пробу" Style="{StaticResource LinkButton}" HorizontalAlignment="Left"
                                             Command="{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                             CommandParameter="{Binding Offer}" FocusVisualStyle="{StaticResource FocusRing}"
                                             AutomationProperties.AutomationId="ApproveClosedLoopTrial"
@@ -282,11 +229,6 @@
                 </TextBlock>
                 <!-- These are review/export actions, never automatic application or automatic sharing. -->
                 <WrapPanel AutomationProperties.AutomationId="MonitorResultActions">
-                    <Button Content="Посмотреть исправления" Style="{StaticResource HomeReviewPlanButton}" Command="{Binding Main.QuickMonitor.ReviewPlanCommand}"
-                            Visibility="{Binding Main.QuickMonitor.HasReviewPlan, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                            HorizontalAlignment="Left" Margin="0,8,0,8" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.AutomationId="ReviewMonitorPlan" AutomationProperties.Name="Посмотреть исправления"
-                            AutomationProperties.HelpText="Посмотреть подготовленный план. Настройки не меняются, пока вы не подтвердите действие."/>
                     <Button Content="Открыть отчёт (HTML)" Style="{StaticResource LinkButton}" Command="{Binding Main.QuickMonitor.OpenHtmlCommand}"
                             Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                             MinHeight="32" VerticalAlignment="Center" Margin="12,4,0,4" FocusVisualStyle="{StaticResource FocusRing}"
@@ -360,39 +302,29 @@
             </StackPanel>
 
             <Border AutomationProperties.AutomationId="HomeLaunch" Padding="0,12,0,12"
-                    Visibility="{Binding CanStartNewSession, Mode=OneWay, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                <Grid Visibility="{Binding Main.QuickMonitor.IsRunning, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
-                <StackPanel Visibility="{Binding IsIdle, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="5 минут. До 60 минут — только с разрешения в начале. Ничего не меняем без подтверждения."
-                               Margin="0,0,0,8" TextWrapping="Wrap" AutomationProperties.AutomationId="QuickMonitorScope">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
-                                <Setter Property="Visibility" Value="Collapsed"/>
-                                <Style.Triggers>
-                                    <MultiDataTrigger>
-                                        <MultiDataTrigger.Conditions>
-                                            <Condition Binding="{Binding Main.QuickMonitor.Available}" Value="True"/>
-                                            <Condition Binding="{Binding Main.QuickMonitor.HasResult}" Value="False"/>
-                                        </MultiDataTrigger.Conditions>
-                                        <Setter Property="Visibility" Value="Visible"/>
-                                    </MultiDataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                    <TextBlock Text="Новая проверка заменит текущий результат." Style="{StaticResource Secondary}"
-                               Margin="0,0,0,8" AutomationProperties.AutomationId="MonitorRepeatNotice"
-                               Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
-                    <TextBlock Text="Наблюдение недоступно. Можно проверить настройки ПК без изменений." Style="{StaticResource Secondary}"
-                               Margin="0,0,0,8" AutomationProperties.AutomationId="QuickMonitorUnavailable"
-                               Visibility="{Binding Main.QuickMonitor.Available, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"/>
-                    <Button Style="{StaticResource HomeNextObservationButton}"
-                            Command="{Binding Main.QuickMonitor.StartBrainCommand}" IsEnabled="{Binding Main.QuickMonitor.CanStart}"
-                            Visibility="{Binding Main.QuickMonitor.Available, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                            HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.AutomationId="StartQuickMonitor"/>
-                </StackPanel>
-                </Grid>
+                    Visibility="{Binding PrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                <ContentControl Content="{Binding PrimaryAction}" Focusable="False">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,0,0,8"
+                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="HomePrimaryHint"/>
+                                <Button Content="{Binding Title}" Style="{StaticResource HomePrimaryButton}" MinWidth="168"
+                                        Command="{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                        AutomationProperties.AutomationId="HomePrimaryAction"
+                                        AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Hint}"/>
+                                <Button Content="Посмотреть изменения" Style="{StaticResource LinkButton}" Margin="0,6,0,0"
+                                        Command="{Binding DataContext.OpenPrimaryDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                        Visibility="{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                        AutomationProperties.AutomationId="HomeAppliedDetails"
+                                        AutomationProperties.HelpText="Открыть доступный исходный отчёт применения или сохранённую историю. Настройки не меняются."/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
             </Border>
 
             <Border AutomationProperties.AutomationId="HomeStaticCheck" Visibility="{Binding CanStartNewSession, Converter={StaticResource BoolToVis}}"
@@ -425,6 +357,7 @@
                             <WrapPanel Margin="0,0,0,4">
                                 <TextBlock Text="Отчёт без изменения настроек" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,12,4" VerticalAlignment="Center"/>
                                 <Button Content="Проверить настройки" Style="{StaticResource LinkButton}" Command="{Binding AnalyzeCommand}"
+                                        Visibility="{Binding ShowSecondaryAnalyze, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                         HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
                                         AutomationProperties.Name="Проверить настройки"
                                         AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."/>

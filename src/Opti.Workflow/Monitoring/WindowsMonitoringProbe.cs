@@ -105,9 +105,12 @@ internal sealed class WindowsMonitoringProbe : IMonitoringProbe
     private void ReadNetwork(MonitoringSample target, CancellationToken cancellationToken)
     {
         MetricReading received, sent;
+        target.LinkCounters = LinkCounterSample.Unknown;
         try
         {
             var snapshot = new Dictionary<string, InterfaceBytes>(StringComparer.OrdinalIgnoreCase);
+            var linkRows = new Dictionary<string, LinkCounters>(StringComparer.OrdinalIgnoreCase);
+            LinkCounterState linkState = LinkCounterState.Captured;
             var start = Stopwatch.GetTimestamp();
             var interfaces = NetworkInterface.GetAllNetworkInterfaces();
             if (interfaces.Length > NetworkRateTracker.MaxInterfaces)
@@ -126,17 +129,41 @@ internal sealed class WindowsMonitoringProbe : IMonitoringProbe
                     var counters = adapter.GetIPStatistics();
                     if (string.IsNullOrEmpty(key) || key.Length > 512 ||
                         !snapshot.TryAdd(key, new(counters.BytesReceived, counters.BytesSent))) { valid = false; break; }
+                    // Read the same managed statistics object; no additional adapter/provider call.
+                    // An unavailable or malformed optional field does not invalidate legacy byte counters.
+                    var linkRead = LinkCounterSample.Read(counters);
+                    if (linkRead.State != LinkCounterState.Captured)
+                    {
+                        if (linkRead.State == LinkCounterState.Failed || linkState == LinkCounterState.Captured ||
+                            (linkRead.State == LinkCounterState.Unknown && linkState == LinkCounterState.Unavailable))
+                            linkState = linkRead.State;
+                    }
+                    else linkRows.Add(key, linkRead.Counters);
                 }
                 var end = Stopwatch.GetTimestamp();
                 // Reject a long enumeration: per-interface times would not represent a coherent observation window.
                 if (!valid || Stopwatch.GetElapsedTime(start, end) > TimeSpan.FromSeconds(1))
                 { _network.Reset(); received = sent = MetricReading.Unknown; }
-                else (received, sent) = _network.Observe(snapshot, end, Stopwatch.Frequency, MaximumRateGap);
+                else
+                {
+                    (received, sent) = _network.Observe(snapshot, end, Stopwatch.Frequency, MaximumRateGap);
+                    target.LinkCounters = linkState switch
+                    {
+                        LinkCounterState.Captured => LinkCounterSample.Capture(linkRows, start, end, Stopwatch.Frequency),
+                        LinkCounterState.Failed => LinkCounterSample.Failed,
+                        LinkCounterState.Unavailable => LinkCounterSample.Unavailable,
+                        _ => LinkCounterSample.Unknown
+                    };
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
-        { _network.Reset(); received = sent = ClassifyException(ex); }
+        {
+            _network.Reset(); received = sent = ClassifyException(ex);
+            target.LinkCounters = received.Availability == MonitoringAvailability.Unavailable
+                ? LinkCounterSample.Unavailable : LinkCounterSample.Failed;
+        }
         target[MonitoringMetric.NetworkReceivedBytesPerSecond] = received;
         target[MonitoringMetric.NetworkSentBytesPerSecond] = sent;
     }

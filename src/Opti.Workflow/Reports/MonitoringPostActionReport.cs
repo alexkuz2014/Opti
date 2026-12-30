@@ -21,6 +21,20 @@ public sealed record ReportRollbackCounts(int RestoredTargets, int SupersededLay
     public bool RequiresReview => ExternalConflictLayers > 0 || ErrorEntries > 0;
 }
 public sealed record ReportCompensations(int AttemptedFixes, int IncompleteFixes, ReportRollbackCounts Receipt);
+/// <summary>Fixed catalog label and already validated apply outcome. No raw action ID, target, values or errors.
+/// These rows describe the application receipt at its recorded time, not current state after rollback.</summary>
+public sealed class ReportNamedAction
+{
+    internal ReportNamedAction(string title, FixOutcome outcome, int changeRecords, int unverifiedRecords, bool compensationIncomplete)
+        => (Title, Outcome, ChangeRecords, UnverifiedRecords, CompensationIncomplete)
+            = (title, outcome, changeRecords, unverifiedRecords, compensationIncomplete);
+    public string Title { get; }
+    public FixOutcome Outcome { get; }
+    public int ChangeRecords { get; }
+    public int UnverifiedRecords { get; }
+    public bool CompensationIncomplete { get; }
+}
+
 public sealed record ReportPostReboot(int ConfirmedTargets, int NotApplied, int ReadErrors, int ReportedCrashEvents)
 {
     public bool RequiresReview => NotApplied > 0 || ReadErrors > 0 || ReportedCrashEvents > 0;
@@ -38,15 +52,18 @@ public sealed record ReportEffect(ReportEffectState State, ReportEffectSource? S
 public sealed class MonitoringPostActionReport
 {
     private const int MaximumFixes = 128, MaximumRecords = 4096, MaximumRuns = 24, MaximumIntervalsPerRun = 100_000;
+    public const int MaximumNamedActionRows = 32;
     private const int MaximumIntervalsTotal = 1_000_000;
     private const double MaximumMetricValue = 1e9;
     private MonitoringPostActionReport(ReportReceiptState applyState, ReportAppliedActions? actions,
         ReportReceiptState rollbackState, ReportRollbackCounts? rollback, bool awaitingReboot,
-        bool rollbackRecorded, ReportPostReboot? postReboot, bool postRebootUnconfirmed, bool requiresReview, ReportEffect effect)
+        bool rollbackRecorded, ReportPostReboot? postReboot, bool postRebootUnconfirmed, bool requiresReview, ReportEffect effect,
+        IReadOnlyList<ReportNamedAction> namedActions, int omittedNamedActionRows)
     {
         ApplyState = applyState; Actions = actions; RollbackState = rollbackState; Rollback = rollback;
         AwaitingReboot = awaitingReboot; RollbackRecorded = rollbackRecorded; PostReboot = postReboot;
         PostRebootUnconfirmed = postRebootUnconfirmed; RequiresReview = requiresReview; Effect = effect;
+        NamedActions = Array.AsReadOnly(namedActions.ToArray()); OmittedNamedActionRows = omittedNamedActionRows;
     }
     public ReportReceiptState ApplyState { get; }
     public ReportAppliedActions? Actions { get; }
@@ -58,6 +75,8 @@ public sealed class MonitoringPostActionReport
     public bool PostRebootUnconfirmed { get; }
     public bool RequiresReview { get; }
     public ReportEffect Effect { get; }
+    public IReadOnlyList<ReportNamedAction> NamedActions { get; }
+    public int OmittedNamedActionRows { get; }
 
     public static MonitoringPostActionReport Capture(TuneSession session, ApplyReport? apply,
         RollbackReport? rollback = null, CompareOutcome? comparison = null)
@@ -65,7 +84,9 @@ public sealed class MonitoringPostActionReport
         ArgumentNullException.ThrowIfNull(session);
         bool sessionKnown = ValidId(session.Id) && Enum.IsDefined(session.Stage) && Enum.IsDefined(session.Outcome)
             && session.Stage >= SessionStage.Applied && session.AppliedAt is { } at && SafeDate(at);
-        var actions = sessionKnown && apply is not null ? ProjectApply(session, apply) : null;
+        ReportNamedAction[] named = [];
+        int omitted = 0;
+        var actions = sessionKnown && apply is not null ? ProjectApply(session, apply, out named, out omitted) : null;
         var applyState = apply is null ? ReportReceiptState.Missing : actions is null ? ReportReceiptState.InvalidOrMismatched : ReportReceiptState.Accepted;
         var explicitRollback = sessionKnown && rollback is not null ? ProjectRollback(session.Id, rollback) : null;
         var rollbackState = rollback is null ? ReportReceiptState.Missing : explicitRollback is null ? ReportReceiptState.InvalidOrMismatched : ReportReceiptState.Accepted;
@@ -79,8 +100,41 @@ public sealed class MonitoringPostActionReport
             explicitRollback?.RequiresReview == true || awaitingReboot || postRebootUnconfirmed || postReboot?.RequiresReview == true;
         var effect = EffectFor(session, actions, rollback is not null, rollbackRecorded, awaitingReboot, postRebootUnconfirmed, postReboot, comparison);
         return new(applyState, actions, rollbackState, explicitRollback, awaitingReboot, rollbackRecorded, postReboot,
-            postRebootUnconfirmed, review, effect);
+            postRebootUnconfirmed, review, effect, named, omitted);
     }
+
+    // Explicit fixed labels rather than FixIds.Title: the latter falls back to arbitrary input.
+    // Unknown/custom tweak names are intentionally suppressed; aggregate counts still include them.
+    private static string SafeActionTitle(string id) => id switch
+    {
+        FixIds.DisplayMaxHz => "Частота обновления экрана",
+        FixIds.GpuPrefDgpu => "Предпочтение GPU для игры",
+        FixIds.WindowedOptimizations => "Оптимизация оконных игр и VRR",
+        FixIds.GameModeOn => "Игровой режим Windows",
+        FixIds.GameDvrOff => "Запись Game Bar",
+        FixIds.MpoReset => "Настройка MPO",
+        FixIds.HagsAb => "Планирование графики HAGS",
+        FixIds.PowerSchemePerf => "Схема питания",
+        FixIds.PowerAcTuning => "Питание от сети",
+        FixIds.PowerThrottlingOff => "Power Throttling",
+        FixIds.BcdTimersReset => "Таймеры загрузки",
+        FixIds.TimerResGlobal => "Разрешение таймера",
+        FixIds.ObsGameCapture => "Источник захвата OBS",
+        FixIds.ObsNoAdmin => "Флаг совместимости OBS",
+        FixIds.StartupDisable => "Автозагрузка",
+        FixIds.NetAdapterPowerOff => "Энергосбережение сетевого адаптера",
+        FixIds.MouseAccelOff => "Ускорение мыши",
+        FixIds.AccessibilityHotkeysOff => "Горячие клавиши специальных возможностей",
+        FixIds.PageFileAuto => "Настройка файла подкачки",
+        FixIds.RegistryPerfDefaults => "Параметры реестра производительности",
+        FixIds.RegistrySecurityDefaults => "Параметры реестра защиты",
+        FixIds.NetNagleOff => "Алгоритм Нейгла",
+        FixIds.NetEeeOff => "Энергосбережение Ethernet EEE",
+        FixIds.TrimOn => "TRIM",
+        FixIds.BcdBootLimitsReset => "Ограничения загрузки",
+        FixIds.NetRssOn => "RSS",
+        _ => "Другая настройка (название скрыто)"
+    };
 
     public string SummaryText
     {
@@ -118,8 +172,11 @@ public sealed class MonitoringPostActionReport
         _ => "Эффект неизвестен: нет подтверждённого замера до и после.",
     };
 
-    private static ReportAppliedActions? ProjectApply(TuneSession session, ApplyReport apply)
+    private static ReportAppliedActions? ProjectApply(TuneSession session, ApplyReport apply,
+        out ReportNamedAction[] namedActions, out int omittedNamedActionRows)
     {
+        namedActions = []; omittedNamedActionRows = 0;
+        var named = new List<ReportNamedAction>(MaximumNamedActionRows);
         if (!string.Equals(session.Id, apply.SessionId, StringComparison.Ordinal) || apply.Results.Count > MaximumFixes ||
             !BoundedUniqueIds(session.SelectedFixIds, MaximumFixes, out var selected) || selected.Count != apply.Results.Count ||
             !BoundedUniqueIds(session.AppliedFixIds, MaximumFixes, out var claimedApplied) || apply.UnrecordedReadbackCount < 0)
@@ -144,6 +201,7 @@ public sealed class MonitoringPostActionReport
             changes += rowIds.Count; unverifiedRecords += unknown.Count;
             if (changes > MaximumRecords) return null;
             if (row.Outcome != FixOutcome.Failed && row.Compensation is not null) return null;
+            bool compensationIncomplete = row.CompensationIncomplete;
             switch (row.Outcome)
             {
                 case FixOutcome.Applied when rowIds.Count > 0 && unknown.Count == 0 && row.Error is null:
@@ -160,12 +218,18 @@ public sealed class MonitoringPostActionReport
                             !TryAdd(compensationCounts, counts, out compensationCounts)) return null;
                         compensationAttempts++;
                     }
-                    if (row.CompensationIncomplete) incompleteCompensations++;
+                    if (compensationIncomplete) incompleteCompensations++;
                     break;
                 default: return null;
             }
+            // Derive the names/counts from the same validated row, never re-read
+            // mutable receipt records after ProjectApply accepts the batch.
+            if (named.Count < MaximumNamedActionRows)
+                named.Add(new(SafeActionTitle(row.FixId), row.Outcome, rowIds.Count, unknown.Count, compensationIncomplete));
         }
         if (!confirmedFixes.SetEquals(claimedApplied) || apply.UnrecordedReadbackCount > potentialVerified) return null;
+        namedActions = named.ToArray();
+        omittedNamedActionRows = seenFixes.Count - namedActions.Length;
         return new(selected.Count, confirmedFixes.Count, noChange, skipped, unverified, failed, changes, confirmedRecords,
             unverifiedRecords, remaining, apply.UnrecordedReadbackCount, !string.IsNullOrWhiteSpace(apply.RestorePoint),
             !string.IsNullOrWhiteSpace(apply.RestorePointWarning), apply.RebootRequired,

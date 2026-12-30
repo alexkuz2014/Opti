@@ -40,7 +40,19 @@ public sealed class HomeActionLayoutTests
         Assert.Contains(optional, goal.Ancestors());
         Assert.Contains(optional, choices.Ancestors());
         Assert.Contains(optional, start.Ancestors());
-        var primary = Bound("Command", "Main.QuickMonitor.StartBrainCommand");
+        var primary = Assert.Single(View.Descendants(), e =>
+            (string?)e.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("HomePrimaryAction", (string?)primary.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{Binding Title}", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",
+            (string?)primary.Attribute("Command"));
+        Assert.Equal("{Binding}", (string?)primary.Attribute("CommandParameter"));
+        Assert.Equal("{Binding Title}", (string?)primary.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding Hint}", (string?)primary.Attribute("AutomationProperties.HelpText"));
+        Assert.NotNull(primary.Attribute("FocusVisualStyle"));
+        Assert.Contains(primary.Ancestors(), e => (string?)e.Attribute("Content") == "{Binding PrimaryAction}");
+        Assert.DoesNotContain(View.Descendants(), e =>
+            (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.StartBrainCommand}");
         Assert.DoesNotContain(optional, primary.Ancestors());
         Assert.True(XNode.DocumentOrderComparer.Compare(primary, optional) < 0);
         Assert.DoesNotContain(new[] { check, start }.SelectMany(e => e.AncestorsAndSelf()),

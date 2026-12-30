@@ -91,31 +91,31 @@ public sealed class OverlayHeavyDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var o = p.Background.RunningOverlays;
-        if (o.Count < 2) yield break;
-        yield return new Finding
+        var helpers = OverlayHelperEvidence.MatchKnownLabels(p.Background.RunningOverlays);
+        if (helpers.Length < 2) yield break;
+        var finding = new Finding
         {
             Id = Id,
-            Title = "Одновременно работает несколько оверлеев",
+            Title = "Найдены фоновые приложения с функциями оверлея",
             Severity = Severity.Advice,
-            Explanation = "Каждый оверлей встраивается в вывод кадров игры. Несколько сразу увеличивают задержку и могут сбивать режим Independent Flip. " +
-                          "Оставьте один (тот, которым пользуетесь). Программа не меняет настройки чужих программ — ниже инструкции.",
-            Evidence = o.Select(x => $"Запущен: {x}").ToList(),
-            ManualSteps = o.Select(OverlayHint).Where(h => h is not null).Cast<string>().ToList(),
+            Explanation = "Совпадения по именам процессов не подтверждают включение оверлеев, загрузку DLL в игру, подлинность издателя или влияние на FPS. " +
+                          "Если возникают рывки, сначала проверьте настройки оверлея для конкретной игры; нужные функции записи, чата и мониторинга оставьте включёнными.",
+            Evidence = helpers.Select(x => $"Совпадение имени процесса с известным приложением: {x}").ToList(),
         };
+        if (helpers.Contains("Steam (оверлей)"))
+        {
+            finding.ManualSteps.Add("Если оверлей Steam не нужен именно в этой игре, проверьте его отдельную настройку в свойствах игры; не выключайте Steam или загрузки.");
+            finding.Links.Add("https://help.steampowered.com/en/faqs/view/3978-072C-18DF-FBF9");
+        }
+        if (helpers.Contains("Discord (оверлей, если включён)"))
+        {
+            finding.ManualSteps.Add("Если оверлей Discord не нужен именно в этой игре, проверьте настройку игры в Discord; голосовую связь оставьте включённой.");
+            finding.Links.Add("https://support.discord.com/hc/en-us/articles/217659737-Game-Overlay-101");
+        }
+        if (finding.ManualSteps.Count > 0)
+            finding.ManualSteps.Add("После выбранного вами изменения сравните те же рывки в игре; без измерения нельзя утверждать, что стало лучше.");
+        yield return finding;
     }
-
-    private static string? OverlayHint(string name) => name.ToLowerInvariant() switch
-    {
-        var n when n.Contains("discord") => "Discord: Настройки → Игровой оверлей → выключить.",
-        var n when n.Contains("steam") => "Steam: Настройки → В игре → снять «Включить оверлей Steam в игре».",
-        var n when n.Contains("nvidia") => "NVIDIA App: Настройки → Оверлей в игре → выключить (если не нужны запись/фильтры).",
-        var n when n.Contains("overwolf") => "Overwolf: Настройки → Оверлей и горячие клавиши → отключите для нужных игр.",
-        var n when n.Contains("rtss") || n.Contains("rivatuner") => "RTSS: если нужен только лимит FPS — используйте лимитер драйвера или игры.",
-        var n when n.Contains("radeon") || n.Contains("amd") => "AMD Software: Настройки → Общие → «Оверлей в игре» → выключить.",
-        var n when n.Contains("xbox") || n.Contains("gamebar") => "Xbox Game Bar: Параметры → Игры → Xbox Game Bar → выключить.",
-        _ => null,
-    };
 }
 
 public sealed class WifiGamingDetector : DetectorBase
