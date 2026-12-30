@@ -1,4 +1,4 @@
-name: Opti FULL 2267 synthetic visual verification (no release)
+name: Opti FULL 2267 Home layout diagnostic only (no release)
 
 on:
   push:
@@ -20,6 +20,7 @@ jobs:
       OPTI_VARIANT: ${{ matrix.variant }}
       OPTI_EXPECTED_PRODUCT_PARENT: 'ef3e1e09fbdf6d0dd3d479e12e1f7778fc58aca7'
       OPTI_EXPECTED_FIXTURE_PARENT: '50e4582da2758e9bc20768b75dacf946d9843ab6'
+      OPTI_EXPECTED_DIAGNOSTIC_PARENT: 'b3414e5ece15277780cc8e03cd95f0b7d3c11dbd'
       OPTI_BRAIN_WINDOWS_FULL: '0'
       OPTI_MONITORING_WINDOWS_FULL: '0'
       OPTI_MONITORING_WINDOWS_SMOKE: '0'
@@ -31,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 6
+          fetch-depth: 8
           persist-credentials: false
       - name: Bind exact push head and reviewed product tree
         shell: pwsh
@@ -47,7 +48,23 @@ jobs:
           $parents = (git rev-list --parents -n 1 HEAD) -split ' '
           $fixtureParent = $env:OPTI_EXPECTED_FIXTURE_PARENT
           $retryParent = 'd6f6685c8c7e838c013944bb057e9d9b03cb6f79'
-          if ($fixtureParent -cnotmatch '\A[0-9a-f]{40}\z' -or $LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $fixtureParent) { throw 'Unexpected fixture-corrected workflow ancestry.' }
+          $diagnosticParent = $env:OPTI_EXPECTED_DIAGNOSTIC_PARENT
+          $priorProjectionWorkflow = '480eb1d52c99f20b7f3bf66ade9bf4f2b4817fbd'
+          if ($fixtureParent -cnotmatch '\A[0-9a-f]{40}\z' -or $diagnosticParent -cnotmatch '\A[0-9a-f]{40}\z' -or $LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $diagnosticParent) { throw 'Unexpected diagnostic-only workflow ancestry.' }
+          $diagnosticTree = git rev-parse "${diagnosticParent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $diagnosticTree -cne 'b0061439ba65ead741eef6463822b1e02a2e122d') { throw 'Unexpected exact diagnostic-only fixture tree.' }
+          $diagnosticParents = (git rev-list --parents -n 1 $diagnosticParent) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $diagnosticParents.Count -ne 2 -or $diagnosticParents[0] -cne $diagnosticParent -or $diagnosticParents[1] -cne $priorProjectionWorkflow) { throw 'Unexpected diagnostic-only fixture parent ancestry.' }
+          $priorProjectionTree = git rev-parse "${priorProjectionWorkflow}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $priorProjectionTree -cne 'cdbb0b8b1ccf80983f933ce7dcde794b31895bef') { throw 'Unexpected immutable projection workflow tree.' }
+          $priorProjectionParents = (git rev-list --parents -n 1 $priorProjectionWorkflow) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $priorProjectionParents.Count -ne 2 -or $priorProjectionParents[0] -cne $priorProjectionWorkflow -or $priorProjectionParents[1] -cne $fixtureParent) { throw 'Unexpected immutable projection workflow ancestry.' }
+          $priorProjectionBlob = git rev-parse "${priorProjectionWorkflow}:.github/workflows/opti-next-dual-verification.yml"
+          if ($LASTEXITCODE -ne 0 -or $priorProjectionBlob -cne '01b81060e7434975d349cb1204d6695e9a0e5d4c') { throw 'Unexpected prior projection workflow blob.' }
+          $projectionChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $fixtureParent $priorProjectionWorkflow)
+          if ($LASTEXITCODE -ne 0 -or $projectionChanges.Count -ne 1 -or $projectionChanges[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Prior projection workflow must be sole workflow correction.' }
+          $diagnosticChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $priorProjectionWorkflow $diagnosticParent)
+          if ($LASTEXITCODE -ne 0 -or $diagnosticChanges.Count -ne 2 -or $diagnosticChanges -cnotcontains "M`ttests/Opti.HomeViewportFixture/Program.cs" -or $diagnosticChanges -cnotcontains "M`ttests/Opti.HomeViewportFixture/FixtureResourceProjection.cs") { throw 'Unexpected diagnostic-only source paths.' }
           $fixtureTree = git rev-parse "${fixtureParent}^{tree}"
           if ($LASTEXITCODE -ne 0 -or $fixtureTree -cne '5b485aaa784d170e6b3bcb2357f825cbc5cc16af') { throw 'Unexpected exact fixture-only parent tree.' }
           $fixtureParents = (git rev-list --parents -n 1 $fixtureParent) -split ' '
@@ -91,8 +108,8 @@ jobs:
           $newWorkflowLeaves = @(git ls-tree -r HEAD -- .github)
           if ($LASTEXITCODE -ne 0 -or $newWorkflowLeaves.Count -ne 20) { throw 'Expected historical .github leaves plus one.' }
           foreach ($leaf in $oldWorkflowLeaves) { if ($newWorkflowLeaves -cnotcontains $leaf) { throw 'Historical workflow/config changed.' } }
-          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $fixtureParent HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Expected only the fixture-bound workflow correction.' }
+          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $diagnosticParent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Expected only the diagnostic-bound workflow correction.' }
           $roots = [ordered]@{
             '.gitignore' = 'bc98d7deb312db5e468b12a9533f0cfbdcf7cdbe'
             'CHANGELOG.md' = '6bf2ee5f5ea77e152794f1e830a62f26b99fd2eb'
@@ -107,7 +124,7 @@ jobs:
             'experiments' = 'f70a6b3a0fb65b413a6f25987d516e441ca34253'
             'global.json' = '98c719fef109b8dd18346627aacd12ca625f7253'
             'src' = '65a5d18b414aec4aa6508f58bc79f3e203847c53'
-            'tests' = 'b1414842cbdb134729a730aa79470c0d363edf52'
+            'tests' = 'da3eaf533cd721614d607550f1f0c1fa37f3f19f'
           }
           $actualNames = @(git ls-tree --name-only HEAD)
           if ($LASTEXITCODE -ne 0 -or $actualNames.Count -ne ($roots.Count + 1) -or $actualNames -cnotcontains '.github') { throw 'Unexpected root entries.' }
@@ -118,8 +135,8 @@ jobs:
           }
           $fixtureLeaves = [ordered]@{
             'src/Opti.App/App.xaml' = '235776a8bc4b6cb76c45f7b2eb56049da151de1f'
-            'tests/Opti.HomeViewportFixture/FixtureResourceProjection.cs' = '978342a5ca46efeea825663347706aa41a6dd124'
-            'tests/Opti.HomeViewportFixture/Program.cs' = '133e217429475ebbb849a3771cae48ecde452613'
+            'tests/Opti.HomeViewportFixture/FixtureResourceProjection.cs' = '1240d1029c7dac277982d96cec81c8b816366932'
+            'tests/Opti.HomeViewportFixture/Program.cs' = '5fdb95eddd44e0b731f75c9e005e57ab1dfc321e'
             'tests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj' = '0398f19cb32962462713a689f4b18baa3e63a848'
             'tests/Opti.Tests/HomeViewportOwnedScenario.cs' = '3ef5f6e1e9f45110208d01dd0f5873c06a20e12f'
             'tests/Opti.HomeViewportFixture/README.md' = '84034340545c0983e2af0b94be09fd58b5cf2c9c'
@@ -149,7 +166,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Checkout not clean.' }
           $headTree = git rev-parse 'HEAD^{tree}'
           if ($LASTEXITCODE -ne 0 -or $headTree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing checkout tree.' }
-          @("### $env:OPTI_VARIANT", "- Exact checkout: ``$actual``", "- Checkout tree: ``$headTree``", "- Reviewed product parent: ``$parent``", "- Reviewed fixture-only correction parent: ``$fixtureParent``", '- FULL-only exact 2267 candidate; only bounded validated synthetic visual artifact transport, no package publication.') >> $env:GITHUB_STEP_SUMMARY
+          @("### $env:OPTI_VARIANT", "- Exact checkout: ``$actual``", "- Checkout tree: ``$headTree``", "- Reviewed product parent: ``$parent``", "- Reviewed fixture-only correction parent: ``$fixtureParent``", "- Reviewed diagnostic-only correction parent: ``$diagnosticParent``", '- FULL-only exact 2267 candidate; diagnostic-only failure transport, no success upload or package publication.') >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.405
@@ -419,6 +436,7 @@ jobs:
           if ((Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash -cne $testSha) { throw 'Managed test assembly changed during verification.' }
           @("- FULL managed tests: $($full.Counts.passed) passed, $($full.Counts.failed) failed, $($full.Skips.Count) allowlisted platform skips, total $($full.Counts.total).", '- Native opt-in witnesses remain disabled; managed pass is not optimization/FPS or physical device proof.') >> $env:GITHUB_STEP_SUMMARY
       - name: Populated WPF Home private synthetic viewport
+        id: home_fixture
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -426,6 +444,7 @@ jobs:
           $fixtureRoot = 'tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows'
           $fixture = Join-Path $fixtureRoot 'Opti.HomeViewportFixture.dll'
           $output = Join-Path $fixtureRoot 'home-viewport-results'
+          if (Test-Path -LiteralPath (Join-Path $fixtureRoot 'home-layout-diagnostic')) { throw 'Home diagnostic output is not fresh.' }
           if (Test-Path -LiteralPath $output) { throw 'Populated fixture output is not fresh.' }
           $actualHashes = @{}
           $assemblyFiles = [ordered]@{ productAssemblySha256='Opti.dll'; viewModelsAssemblySha256='Opti.ViewModels.dll'; scenarioAssemblySha256='Opti.Tests.dll'; fixtureAssemblySha256='Opti.HomeViewportFixture.dll' }
@@ -446,8 +465,14 @@ jobs:
             foreach ($key in $origins.Keys) {
               if ((Get-FileHash -LiteralPath $origins[$key] -Algorithm SHA256).Hash.ToLowerInvariant() -cne $actualHashes[$key]) { throw 'Fixture differs from common origin assembly.' }
             }
-            $fixtureOutput = @(& dotnet $fixture --synthetic-fixture-only)
-            if ($LASTEXITCODE -ne 0 -or $fixtureOutput.Count -ne 1 -or $fixtureOutput[0] -cne 'OPTI_POPULATED_HOME_WPF_V1=PASS;captures=8;syntheticOnly=true') { throw 'Populated viewport fixture failed or unavailable.' }
+            $fixtureOutput = @(& dotnet $fixture --synthetic-fixture-only 2>&1)
+            $nativeExit = $LASTEXITCODE
+            if ($nativeExit -eq 1 -and $fixtureOutput.Count -eq 1 -and ([string]$fixtureOutput[0]) -cmatch '\AOPTI_POPULATED_HOME_WPF_V1=FAIL;FixtureInvariantException;stage=(HomeClientDimensions|HomeRootLoadedVisible|HomeRootOwner)\z') {
+              'nativeExit1=true' >> $env:GITHUB_OUTPUT
+              "nativeFailureStage=$($Matches[1])" >> $env:GITHUB_OUTPUT
+              Write-Host ("OPTI_POPULATED_HOME_WPF_V1=FAIL;FixtureInvariantException;stage=" + $Matches[1])
+            }
+            if ($nativeExit -ne 0 -or $fixtureOutput.Count -ne 1 -or $fixtureOutput[0] -cne 'OPTI_POPULATED_HOME_WPF_V1=PASS;captures=8;syntheticOnly=true') { throw 'Populated viewport fixture failed or unavailable.' }
             $receiptPath = Join-Path $output 'receipt.json'
             if ((Get-Item -LiteralPath $receiptPath).Length -gt 65536) { throw 'Oversized fixture receipt.' }
             $raw = Get-Content -Raw -LiteralPath $receiptPath
@@ -855,13 +880,144 @@ jobs:
             if ($item -isnot [System.IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $allNames.Contains($item.Name)) { throw 'Unapproved artifact staging entry.' }
           }
           $verificationSha = (Get-FileHash -LiteralPath $verificationPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          @('- Synthetic visual artifact staging: 12 exact verified PNGs plus minimal derived verification.json, retention 1 day.', "- Derived verification receipt SHA-256: $verificationSha.", '- No raw receipts/logs, desktop images, host/user data, binaries or failed captures.') >> $env:GITHUB_STEP_SUMMARY
-      - name: Retain approved synthetic-only visual artifact (1 day)
-        if: success()
+          @('- Synthetic visual artifact staging check: 12 exact verified PNGs plus minimal derived verification.json; success upload disabled in this diagnostic-only run.', "- Derived verification receipt SHA-256: $verificationSha.", '- No raw receipts/logs, desktop images, host/user data, binaries or failed captures.') >> $env:GITHUB_STEP_SUMMARY
+      - name: Disabled success transport in diagnostic-only run
+        if: ${{ false }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: opti-2267-visual-${{ matrix.variant }}-${{ github.run_id }}
           path: ${{ runner.temp }}/opti-visual-artifact-${{ matrix.variant }}
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+          compression-level: 0
+      - name: Validate bounded Home layout failure diagnostic only
+        id: home_diagnostic
+        if: ${{ failure() && steps.home_fixture.outcome == 'failure' && steps.home_fixture.outputs.nativeExit1 == 'true' }}
+        env:
+          OPTI_HOME_FAILURE_STAGE: ${{ steps.home_fixture.outputs.nativeFailureStage }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected Home diagnostic runner scope.' }
+          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_PRODUCT_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_DIAGNOSTIC_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') { throw 'Missing exact Home diagnostic run identity.' }
+          if ($env:OPTI_HOME_FAILURE_STAGE -cnotin @('HomeClientDimensions','HomeRootLoadedVisible','HomeRootOwner')) { throw 'Missing exact native Home failure marker stage.' }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Home diagnostic checkout drift.' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing exact Home diagnostic tree.' }
+          $fixtureRoot = 'tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows'
+          $root = Join-Path $fixtureRoot 'home-layout-diagnostic'
+          if (-not (Test-Path -LiteralPath $root)) { 'Home layout diagnostic unavailable; original failure retained.' >> $env:GITHUB_STEP_SUMMARY; return }
+          $dir = Get-Item -LiteralPath $root -Force
+          if ($dir -isnot [System.IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid Home diagnostic directory.' }
+          $tested = [ordered]@{'Opti.dll'=$env:OPTI_TESTED_APP_SHA;'Opti.ViewModels.dll'=$env:OPTI_TESTED_VM_SHA;'Opti.Tests.dll'=$env:OPTI_TESTED_TEST_SHA;'Opti.HomeViewportFixture.dll'=$env:OPTI_TESTED_HOME_SHA}
+          foreach ($name in $tested.Keys) {
+            if ($tested[$name] -cnotmatch '\A[0-9a-f]{64}\z' -or (Get-FileHash -LiteralPath (Join-Path $fixtureRoot $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$name]) { throw 'Home diagnostic assembly drift.' }
+          }
+          $receiptPath = Join-Path $root 'diagnostic.json'
+          $item = Get-Item -LiteralPath $receiptPath -Force
+          if ($item -isnot [System.IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 2 -or $item.Length -gt 8192) { throw 'Invalid bounded Home diagnostic receipt.' }
+          $receiptBytes = [IO.File]::ReadAllBytes($receiptPath)
+          $utf8 = [System.Text.UTF8Encoding]::new($false,$true)
+          $raw = $utf8.GetString($receiptBytes)
+          function No-DuplicateJsonKeys([System.Text.Json.JsonElement]$element) {
+            if ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+              $keys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($property in $element.EnumerateObject()) {
+                if (-not $keys.Add($property.Name)) { throw 'Duplicate diagnostic JSON key.' }
+                No-DuplicateJsonKeys $property.Value
+              }
+            } elseif ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) { throw 'Unexpected diagnostic JSON array.' }
+          }
+          $doc = [System.Text.Json.JsonDocument]::Parse($raw)
+          try { No-DuplicateJsonKeys $doc.RootElement } finally { $doc.Dispose() }
+          $r = $raw | ConvertFrom-Json -AsHashtable
+          function Require-Keys($value,[string[]]$expected) {
+            if ($value -isnot [System.Collections.IDictionary]) { throw 'Invalid diagnostic receipt object.' }
+            $actual = @($value.Keys)
+            if ($actual.Count -ne $expected.Count) { throw 'Unexpected diagnostic receipt keys.' }
+            foreach ($key in $expected) { if ($actual -cnotcontains $key) { throw 'Missing diagnostic receipt key.' } }
+          }
+          function Is-Integer($value) { return ($value -is [int] -or $value -is [long]) }
+          function Finite-Number($value,[double]$minimum,[double]$maximum) {
+            if ($null -eq $value -or $value -is [bool] -or $value -is [string] -or $value -isnot [ValueType]) { throw 'Invalid diagnostic geometry number.' }
+            $n = [double]$value
+            if (-not [double]::IsFinite($n) -or $n -lt $minimum -or $n -gt $maximum) { throw 'Out-of-range diagnostic geometry number.' }
+            return $n
+          }
+          $expected = @('schema','syntheticOnly','productionStartupInvoked','realWindowsSettingsWritten','gameFramesMeasured','desktopCapture','failureStage','dark','requestedWidth','requestedHeight','rootWidth','rootHeight','windowWidth','windowHeight','dpiScaleX','dpiScaleY','dimensionsMatch','rootLoaded','rootVisible','rootSameOwner','windowSameOwner','rootSameContent','ctaBounds','pngWidth','pngHeight','pngSha256')
+          Require-Keys $r $expected
+          if ($r.schema -cne 'opti.home-layout-diagnostic.v1' -or $r.failureStage -cnotin @('HomeClientDimensions','HomeRootLoadedVisible','HomeRootOwner') -or $r.syntheticOnly -isnot [bool] -or -not $r.syntheticOnly) { throw 'Unexpected diagnostic schema/stage.' }
+          foreach ($key in @('dark','dimensionsMatch','rootLoaded','rootVisible','rootSameOwner','windowSameOwner','rootSameContent')) { if ($r[$key] -isnot [bool]) { throw 'Non-boolean diagnostic flag.' } }
+          foreach ($key in @('productionStartupInvoked','realWindowsSettingsWritten','gameFramesMeasured','desktopCapture')) { if ($r[$key] -isnot [bool] -or $r[$key]) { throw 'Unsafe diagnostic scope.' } }
+          if (-not $r.windowSameOwner -or -not $r.rootSameContent) { 'Home diagnostic not transported: owned fixture proof absent; original failure retained.' >> $env:GITHUB_STEP_SUMMARY; return }
+          if (-not (Is-Integer $r.requestedWidth) -or -not (Is-Integer $r.requestedHeight) -or -not (($r.requestedWidth -eq 1164 -and $r.requestedHeight -eq 709) -or ($r.requestedWidth -eq 1366 -and $r.requestedHeight -eq 768))) { throw 'Unexpected requested diagnostic size.' }
+          foreach ($key in @('rootWidth','rootHeight','windowWidth','windowHeight')) { if ($null -ne $r[$key]) { $null = Finite-Number $r[$key] 0 4096 } }
+          foreach ($key in @('dpiScaleX','dpiScaleY')) { if ($null -ne $r[$key]) { if ((Finite-Number $r[$key] 0 8) -le 0) { throw 'Invalid diagnostic DPI.' } } }
+          $dimensionEvidence = $null -ne $r.rootWidth -and $null -ne $r.rootHeight -and [math]::Abs($r.rootWidth-$r.requestedWidth) -le 1 -and [math]::Abs($r.rootHeight-$r.requestedHeight) -le 1
+          if ($r.dimensionsMatch -ne $dimensionEvidence) { throw 'Diagnostic dimension assertion disagrees with geometry.' }
+          $stage = if (-not $r.dimensionsMatch) { 'HomeClientDimensions' } elseif (-not $r.rootLoaded -or -not $r.rootVisible) { 'HomeRootLoadedVisible' } elseif (-not $r.rootSameOwner) { 'HomeRootOwner' } else { throw 'No original failing Home layout assertion.' }
+          if ($r.failureStage -cne $stage -or $stage -cne $env:OPTI_HOME_FAILURE_STAGE) { throw 'Diagnostic stage does not match failed assertion and native marker.' }
+          $safeRoot = $r.rootLoaded -and $r.rootVisible -and $r.rootSameOwner -and $r.windowSameOwner -and $r.rootSameContent
+          if ($null -ne $r.ctaBounds) {
+            if (-not $safeRoot) { throw 'Unowned diagnostic CTA geometry.' }
+            Require-Keys $r.ctaBounds @('X','Y','Width','Height')
+            foreach ($key in @('X','Y')) { $null = Finite-Number $r.ctaBounds[$key] -4096 4096 }
+            foreach ($key in @('Width','Height')) { if ((Finite-Number $r.ctaBounds[$key] 0 4096) -le 0) { throw 'Nonpositive diagnostic CTA dimension.' } }
+          }
+          $hasPng = $null -ne $r.pngWidth -or $null -ne $r.pngHeight -or $null -ne $r.pngSha256
+          $files = @(Get-ChildItem -LiteralPath $root -Force)
+          $expectedNames = @('diagnostic.json')
+          $pngBytes = $null
+          if ($hasPng) {
+            if (-not $safeRoot -or $null -eq $r.rootWidth -or $null -eq $r.rootHeight -or -not (Is-Integer $r.pngWidth) -or -not (Is-Integer $r.pngHeight) -or $r.pngSha256 -isnot [string] -or $r.pngSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $r.pngWidth -lt 1 -or $r.pngHeight -lt 1 -or $r.pngWidth -gt 1600 -or $r.pngHeight -gt 1200 -or $r.pngWidth -ne [math]::Ceiling($r.rootWidth) -or $r.pngHeight -ne [math]::Ceiling($r.rootHeight)) { throw 'Invalid diagnostic PNG identity.' }
+            $expectedNames += 'diagnostic.png'
+            $pngPath = Join-Path $root 'diagnostic.png'
+            $png = Get-Item -LiteralPath $pngPath -Force
+            if ($png -isnot [System.IO.FileInfo] -or ($png.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $png.Length -lt 4097 -or $png.Length -gt 16777216) { throw 'Invalid diagnostic PNG file.' }
+            $pngBytes = [IO.File]::ReadAllBytes($pngPath)
+            if ($pngBytes.Length -lt 4097 -or $pngBytes.Length -gt 16777216 -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pngBytes)).ToLowerInvariant() -cne $r.pngSha256) { throw 'Diagnostic PNG digest/size mismatch.' }
+            function Read-U32([byte[]]$bytes,[int]$index) { return ([long]$bytes[$index] * 16777216) + ([long]$bytes[$index+1] * 65536) + ([long]$bytes[$index+2] * 256) + [long]$bytes[$index+3] }
+            if ([Convert]::ToHexString($pngBytes[0..7]) -cne '89504E470D0A1A0A' -or (Read-U32 $pngBytes 8) -ne 13 -or [Text.Encoding]::ASCII.GetString($pngBytes,12,4) -cne 'IHDR' -or (Read-U32 $pngBytes 16) -ne $r.pngWidth -or (Read-U32 $pngBytes 20) -ne $r.pngHeight) { throw 'Invalid diagnostic PNG geometry.' }
+            # Permit only image/standard color chunks, not text, metadata or trailing payloads.
+            $offset=8; $sawIdat=$false; $sawEnd=$false; $chunks=0
+            while ($offset -lt $pngBytes.Length) {
+              $chunks += 1
+              if ($pngBytes.Length-$offset -lt 12 -or $chunks -gt 4096) { throw 'Invalid diagnostic PNG chunk framing.' }
+              $n=Read-U32 $pngBytes $offset
+              if ($n -gt $pngBytes.Length-$offset-12) { throw 'Invalid diagnostic PNG chunk size.' }
+              $type=[Text.Encoding]::ASCII.GetString($pngBytes,$offset+4,4)
+              if ($type -cnotin @('IHDR','IDAT','IEND','PLTE','tRNS','sRGB','gAMA','cHRM','pHYs','bKGD','sBIT') -or ($type -ceq 'IHDR' -and $offset -ne 8)) { throw 'Unapproved diagnostic PNG ancillary content.' }
+              if ($type -ceq 'IDAT') { $sawIdat=$true }
+              $offset += [int]$n+12
+              if ($type -ceq 'IEND') { if ($n -ne 0 -or -not $sawIdat -or $offset -ne $pngBytes.Length) { throw 'Invalid diagnostic PNG end.' }; $sawEnd=$true; break }
+            }
+            if (-not $sawEnd) { throw 'Diagnostic PNG lacks exact ending.' }
+          }
+          if ($files.Count -ne $expectedNames.Count) { throw 'Unexpected diagnostic output count.' }
+          foreach ($file in $files) { if ($file -isnot [System.IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $expectedNames -cnotcontains $file.Name) { throw 'Unexpected diagnostic output entry.' } }
+          # Recheck source receipt bytes, then serialize only validated fixed-type fields, never raw logs/paths.
+          if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($receiptPath))) -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($receiptBytes))) { throw 'Diagnostic receipt changed during validation.' }
+          $staging = Join-Path $env:RUNNER_TEMP "opti-home-layout-failure-$env:OPTI_VARIANT"
+          if (Test-Path -LiteralPath $staging) { throw 'Diagnostic stage is not fresh.' }
+          $null = New-Item -ItemType Directory -Path $staging
+          $derived = [ordered]@{ status='FAIL'; qualification='not-qualified'; variant=$env:OPTI_VARIANT; runId=$env:GITHUB_RUN_ID; runAttempt=$env:GITHUB_RUN_ATTEMPT; head=$head; tree=$tree; reviewedProductParent=$env:OPTI_EXPECTED_PRODUCT_PARENT; reviewedDiagnosticParent=$env:OPTI_EXPECTED_DIAGNOSTIC_PARENT }
+          foreach ($key in $expected) { $derived[$key]=$r[$key] }
+          [IO.File]::WriteAllText((Join-Path $staging 'diagnostic.json'),($derived | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
+          if ($hasPng) { [IO.File]::WriteAllBytes((Join-Path $staging 'diagnostic.png'),$pngBytes) }
+          $staged=@(Get-ChildItem -LiteralPath $staging -Force)
+          if ($staged.Count -ne $expectedNames.Count) { throw 'Unexpected staged diagnostic output count.' }
+          foreach ($file in $staged) { if ($file -isnot [System.IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $expectedNames -cnotcontains $file.Name) { throw 'Unexpected staged diagnostic entry.' } }
+          if ($hasPng -and (Get-FileHash -LiteralPath (Join-Path $staging 'diagnostic.png') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $r.pngSha256) { throw 'Staged diagnostic PNG digest mismatch.' }
+          'ready=true' >> $env:GITHUB_OUTPUT
+          "- Home layout diagnostic: FAIL ($stage), bounded typed receipt; synthetic root PNG=$hasPng. Original failure retained; no visual qualification." >> $env:GITHUB_STEP_SUMMARY
+      - name: Retain only validated Home layout failure diagnostic (1 day)
+        if: ${{ failure() && steps.home_fixture.outcome == 'failure' && steps.home_fixture.outputs.nativeExit1 == 'true' && steps.home_diagnostic.outcome == 'success' && steps.home_diagnostic.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opti-2267-home-layout-failure-${{ matrix.variant }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/opti-home-layout-failure-${{ matrix.variant }}
           retention-days: 1
           if-no-files-found: error
           include-hidden-files: false
