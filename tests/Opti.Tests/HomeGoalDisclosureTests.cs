@@ -43,7 +43,7 @@ public sealed class HomeGoalDisclosureTests
         // requiring the goal selector or the legacy optimization disclosure to open.
         var optional = Assert.Single(Page.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
-        Assert.Same(optional, Assert.Single(goal.Ancestors(), e => e.Name.LocalName == "Expander"));
+        Assert.Same(optional, goal.Ancestors().First(e => e.Name.LocalName == "Expander"));
         Assert.Contains(optional, Selector.Ancestors());
         Assert.Contains(optional, disclosure.Ancestors());
         Before(goal, Bound("Command", "AnalyzeCommand"));

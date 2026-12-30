@@ -189,7 +189,7 @@ public sealed class ShellMessageLayoutTests
             (string?)e.Attribute("Value") == "False");
         Assert.Contains(reading.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HomeObservationSummary}" &&
             (string?)e.Attribute("Value") == "{x:Null}");
-        var details = result.Descendants().Single(e => (string?)e.Attribute("AutomationProperties.AutomationId") == "MonitorDetails");
+        var details = home.Descendants().Single(e => (string?)e.Attribute("AutomationProperties.AutomationId") == "MonitorDetails");
         Assert.Contains(details.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
     }
 

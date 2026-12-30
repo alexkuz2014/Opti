@@ -15,6 +15,8 @@ public sealed class HomeP0ActualRouteSmoke
         var main = new MainViewModel(svc);
         var cold = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
         Assert.Equal("Проверить настройки", cold.Title);
+        Assert.Equal("Проверка ПК", cold.Heading);
+        Assert.Equal("\uE9D9", cold.StateGlyph);
         await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
         Assert.Same(main.Analysis,main.CurrentPage);
         var owner=Assert.IsType<TuneSession>(main.Session);
@@ -23,6 +25,8 @@ public sealed class HomeP0ActualRouteSmoke
         Assert.Same(main.Home,main.CurrentPage);
         var review=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
         Assert.Equal("Улучшить ПК",review.Title);
+        Assert.Equal("Есть исправления",review.Heading);
+        Assert.Equal("\uE90F",review.StateGlyph);
         await main.Home.ExecutePrimaryCommand.ExecuteAsync(review);
         Assert.Same(main.Strategy,main.CurrentPage);
         Assert.Same(owner,main.Session);
@@ -40,6 +44,8 @@ public sealed class HomeP0ActualRouteSmoke
         main.NavigateToCommand.Execute(main.Nav[0]);
         var next=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
         Assert.Equal("Продолжить оптимизацию",next.Title);
+        Assert.Equal("Следующая проверка",next.Heading);
+        Assert.Equal("\uE9D9",next.StateGlyph);
         var count=svc.Journal.GetAll().Count;
         await main.Home.ExecutePrimaryCommand.ExecuteAsync(next);
         Assert.Same(main.Analysis,main.CurrentPage);
@@ -96,6 +102,8 @@ public sealed class HomeP0ActualRouteSmoke
             main.NavigateToCommand.Execute(main.Nav[0]);
             var report = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
             Assert.Equal("Посмотреть отчёт",report.Title);
+            Assert.Equal("Проверка завершена",report.Heading);
+            Assert.Equal("\uE946",report.StateGlyph);
             Assert.Contains("нет доступных обычных исправлений",report.Hint,StringComparison.OrdinalIgnoreCase);
             if (partial)
             {

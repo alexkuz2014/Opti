@@ -42,7 +42,7 @@ public sealed class GuidedOptimizeTests : IDisposable
         Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
         var optional = Assert.Single(view.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
-        Assert.Same(optional, Assert.Single(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander"));
+        Assert.Same(optional, staticCheck.Ancestors().First(e => e.Name.LocalName == "Expander"));
         var optionalStyle = Assert.Single(optional.Elements(), e => e.Name.LocalName == "Expander.Style").Elements().Single();
         var defaultExpansion = Assert.Single(optionalStyle.Elements(), e => (string?)e.Attribute("Property") == "IsExpanded");
         Assert.Equal("False", (string?)defaultExpansion.Attribute("Value"));

@@ -58,6 +58,7 @@ public sealed class AnalysisPrimaryRouteTests
         var page = f.Main.Analysis;
         var card = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(page.AnalysisPrimaryAction);
         Assert.False(card.IsReview); Assert.Equal("Сохранить HTML-отчёт", card.Title);
+        Assert.False(page.ShowOptionalAnalysisRoutes);
         Assert.Contains("ничего не отправится", card.Hint); Assert.Empty(f.Reports());
         Assert.False(page.SkipToStrategyCommand.CanExecute(null));
         page.SkipToStrategyCommand.Execute(null); // old direct action cannot open empty Strategy
@@ -121,9 +122,11 @@ public sealed class AnalysisPrimaryRouteTests
         if (id != FixIds.GameModeOn) Assert.Equal(0, page.RecommendedCount);
         var card = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(page.AnalysisPrimaryAction);
         Assert.True(card.IsReview); Assert.Equal("Посмотреть исправления", card.Title);
+        Assert.True(page.ShowOptionalAnalysisRoutes);
         Assert.True(page.ExecuteAnalysisPrimaryCommand.CanExecute(card));
         page.ExecuteAnalysisPrimaryCommand.Execute(card);
         Assert.Same(f.Main.Strategy, f.Main.CurrentPage);
+        Assert.False(page.ShowOptionalAnalysisRoutes);
         Assert.Equal(id, Assert.Single(separateAb ? f.Main.Strategy.AbFixes : f.Main.Strategy.Fixes).Id);
         if (id == FixIds.StartupDisable) Assert.Equal(3, f.Main.Strategy.StartupChoices.Count);
         Assert.Empty(f.Reports()); f.NoActions(owner);
@@ -185,6 +188,7 @@ public sealed class AnalysisPrimaryRouteTests
         Assert.Same(page, f.Main.CurrentPage); Assert.Empty(f.Reports());
         if (replacement is not null) Assert.Same(replacement, page.AnalysisPrimaryAction);
         else Assert.Null(page.AnalysisPrimaryAction);
+        Assert.False(page.ShowOptionalAnalysisRoutes);
         Assert.False(page.SkipToStrategyCommand.CanExecute(null)); f.NoActions(owner);
     }
 
@@ -216,6 +220,7 @@ public sealed class AnalysisPrimaryRouteTests
         Assert.False(f.Main.Home.HasDriftChanges);
         Assert.Contains("Не удалось прочитать журнал", f.Main.Home.DriftText);
         Assert.Null(page.AnalysisPrimaryAction);
+        Assert.False(page.ShowOptionalAnalysisRoutes);
         Assert.False(page.ExecuteAnalysisPrimaryCommand.CanExecute(old));
         page.ExecuteAnalysisPrimaryCommand.Execute(old);
         Assert.Same(page, f.Main.CurrentPage); Assert.Empty(f.Reports());
@@ -292,13 +297,19 @@ public sealed class AnalysisPrimaryRouteTests
         var owner = await f.Analyze(); var page = f.Main.Analysis;
         var old = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(page.AnalysisPrimaryAction);
         Assert.True(old.IsReview);
+        Assert.True(page.ShowOptionalAnalysisRoutes);
+        var optionalNotifications = new List<bool>();
+        page.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(AnalysisViewModel.ShowOptionalAnalysisRoutes)) optionalNotifications.Add(page.ShowOptionalAnalysisRoutes); };
         f.Host.Settings.ExcludedFixIds.Add(FixIds.GameModeOn);
+        Assert.False(page.ShowOptionalAnalysisRoutes);
         Assert.False(page.ExecuteAnalysisPrimaryCommand.CanExecute(old));
         page.ExecuteAnalysisPrimaryCommand.Execute(old);
         Assert.Same(page, f.Main.CurrentPage); Assert.Empty(f.Reports());
         f.Main.Navigate(f.Main.Home); f.Main.Navigate(page);
         var fresh = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(page.AnalysisPrimaryAction);
         Assert.False(fresh.IsReview); Assert.NotSame(old, fresh);
+        Assert.False(page.ShowOptionalAnalysisRoutes);
+        Assert.NotEmpty(optionalNotifications); Assert.All(optionalNotifications, value => Assert.False(value));
         Assert.Empty(f.Reports()); f.NoActions(owner);
     }
 }

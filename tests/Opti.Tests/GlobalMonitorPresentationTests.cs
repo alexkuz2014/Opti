@@ -14,7 +14,10 @@ public sealed class GlobalMonitorPresentationTests
         Assert.Equal(monitor.BrainObservationText, monitor.StatusText);
         Assert.NotEmpty(monitor.BrainResolutionCards);
         Assert.Equal(Opti.Workflow.Monitoring.BrainObservationReason.QualifiedSystemEvidence, monitor.BrainObservation!.Reason);
-        Assert.Equal("Данных достаточно для следующего шага.", monitor.HomeObservationSummary);
+        Assert.Equal("Проверка завершена.", monitor.HomeObservationSummary);
+        Assert.Equal("Есть исправления", main.Home.PrimaryAction!.Heading);
+        Assert.Equal(monitor.BrainResolutionCards.Take(3), monitor.HomeBriefCards);
+        Assert.InRange(monitor.HomeBriefCards.Count, 1, 3);
         Assert.Contains(monitor.BrainObservationText!, monitor.ResultText!);
         var states = new List<bool>();
         monitor.PropertyChanged += (_, e) =>
@@ -48,6 +51,7 @@ public sealed class GlobalMonitorPresentationTests
         monitor.IsStopping = false;
         Assert.True(monitor.HideDuplicateCompletedStatusOnHome);
         // Existing accepted synthetic result and all zero-write invariants survive.
+        Assert.Equal(monitor.BrainResolutionCards.Take(3), monitor.HomeBriefCards);
         scenario.VerifyReadOnlyAndPopulated();
     }
 
@@ -61,8 +65,10 @@ public sealed class GlobalMonitorPresentationTests
         Assert.NotNull(owner);
         Assert.True(monitor.HideDuplicateCompletedStatusOnHome);
         var states = new List<bool>();
+        var briefNotifications = 0;
         monitor.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(QuickMonitorViewModel.HomeBriefCards)) briefNotifications++;
             if (e.PropertyName == nameof(QuickMonitorViewModel.HideDuplicateCompletedStatusOnHome))
                 states.Add(monitor.HideDuplicateCompletedStatusOnHome);
         };
@@ -71,6 +77,8 @@ public sealed class GlobalMonitorPresentationTests
         Assert.False(monitor.HideDuplicateCompletedStatusOnHome);
         Assert.Equal(monitor.BrainObservationText, monitor.HomeObservationSummary);
         Assert.NotEmpty(states); Assert.False(states[^1]); states.Clear();
+        Assert.True(briefNotifications > 0);
+        Assert.Equal(monitor.BrainResolutionCards.Take(3), monitor.HomeBriefCards);
         main.Session = owner;
         Assert.False(monitor.HideDuplicateCompletedStatusOnHome);
         Assert.NotEmpty(states); Assert.False(states[^1]);

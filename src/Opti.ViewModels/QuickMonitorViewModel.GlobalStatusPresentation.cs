@@ -1,4 +1,5 @@
 using Opti.Workflow.Monitoring;
+using Opti.Workflow.Reports;
 
 namespace Opti.ViewModels;
 
@@ -15,7 +16,11 @@ public sealed partial class QuickMonitorViewModel
     // retains the actual original observation in the expanded MonitorDetails.
     public string? HomeObservationSummary => HasAcceptedCurrentObservation && !IsRunning && !IsStopping &&
         !IsAdaptiveRechecking && !IsTrialActive && !ShowGlobalTrialStatus && _brainObservation?.Reason == BrainObservationReason.QualifiedSystemEvidence
-        ? "Данных достаточно для следующего шага." : BrainObservationText;
+        ? "Проверка завершена." : BrainObservationText;
+
+    // Last observed guidance only: the existing order and content remain authoritative.
+    // The full bounded cards (including warnings and tradeoffs) stay in the details.
+    public IReadOnlyList<PracticalResolutionCard> HomeBriefCards => BrainResolutionCards.Take(3).ToArray();
 
     // The compact Home result renders HomeObservationSummary only when practical
     // cards exist; otherwise it renders ResultText. Authorize hiding a duplicate
@@ -45,6 +50,7 @@ public sealed partial class QuickMonitorViewModel
     {
         // Observe only actual source property notifications. This never runs a
         // collector or changes the accepted receipt, status, command, or page.
+        if (propertyName == nameof(BrainResolutionCards)) OnPropertyChanged(nameof(HomeBriefCards));
         if (propertyName is nameof(StatusText) or nameof(ResultText) or nameof(HasResult) or
             nameof(BrainObservationText) or nameof(BrainResolutionCards) or nameof(IsRunning) or nameof(IsStopping) or
             nameof(IsAdaptiveRechecking) or nameof(IsTrialActive) or nameof(ShowGlobalTrialStatus) or nameof(HasReviewPlan))

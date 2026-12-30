@@ -72,8 +72,10 @@ public sealed class ResourceFactsLayoutTests
         var facts = Assert.Single(page.Descendants(V + "ResourceFactsView"));
         Assert.Equal("{Binding Main.Resources}", Attr(facts,"DataContext"));
         var disclosure = Assert.Single(facts.Ancestors(), e=>Attr(e,"AutomationProperties.AutomationId") == "AnalysisResourceFacts");
-        Assert.Equal("Expander", disclosure.Name.LocalName);
-        Assert.Equal("False", Attr(disclosure,"IsExpanded"));
+        Assert.Equal("StackPanel", disclosure.Name.LocalName);
+        var details = Assert.Single(disclosure.Ancestors(), e => Attr(e,"AutomationProperties.AutomationId") == "AnalysisDetails");
+        Assert.Equal("Expander", details.Name.LocalName);
+        Assert.Equal("False", Attr(details,"IsExpanded"));
         Assert.Equal("{Binding Main.Resources.ShowColdResourceFacts, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", Attr(disclosure,"Visibility"));
         Assert.Single(facts.Ancestors(), e=>e.Name.LocalName == "ScrollViewer");
         Assert.DoesNotContain(disclosure.Descendants(), e=>e.Attribute("Command") is not null);

@@ -22,6 +22,28 @@ public sealed partial class HomeViewModel
             Profile=owner?.Profile;Findings=owner?.Findings;
         }
         public string Title { get; }
+        // Presentation only; derived from the exact selected route, not from
+        // a result string, score or presumed effect on performance.
+        public string Heading => Kind switch
+        {
+            PrimaryKind.History => "Требуется внимание",
+            PrimaryKind.Resume => "Есть незавершённый шаг",
+            PrimaryKind.BrainReview or PrimaryKind.OrdinaryReview => "Есть исправления",
+            PrimaryKind.Report => "Проверка завершена",
+            PrimaryKind.Analyze when Profile is null => "Проверка ПК",
+            PrimaryKind.ContinueAnalyze or PrimaryKind.Analyze => "Следующая проверка",
+            _ => "Проверка ПК",
+        };
+        // Existing app glyphs communicate the available route, never a score or
+        // confirmed success. Heading and title remain the accessible labels.
+        public string StateGlyph => Kind switch
+        {
+            PrimaryKind.History => "\uE7BA",
+            PrimaryKind.Resume => "\uE823",
+            PrimaryKind.BrainReview or PrimaryKind.OrdinaryReview => "\uE90F",
+            PrimaryKind.Report => "\uE946",
+            _ => "\uE9D9",
+        };
         public string Hint { get; }
         public bool HasDetails { get; }
         internal PrimaryKind Kind { get; }

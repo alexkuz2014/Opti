@@ -53,6 +53,9 @@ public sealed class CompactBrainCardTests
         var cards=BrainIdleResolution.Project(assessed);
         Assert.Equal(new[]{"Давление памяти в простое","Задержка накопителей в простое","Фоновая загрузка процессора"},cards.Select(c=>c.Title));
         Assert.All(cards,Short);
+        Assert.Equal(new[]{"≥90% лимита выделяемой памяти","≥20 мс","ЦП ≥40%"},cards.Select(c=>c.BriefObserved));
+        Assert.DoesNotContain("BriefObserved",JsonSerializer.Serialize(cards));
+        Assert.Equal(cards[0].BriefObserved,(cards[0] with { Observed="Дополнено измерением" }).BriefObserved);
         Assert.Contains("≥90% лимита памяти Windows, 60 опросов",cards[0].CompactNextStep!);
         Assert.Contains("736 МиБ (60/60)",cards[0].Observed);
         Assert.Contains("не процент занятой ОЗУ",cards[0].CheckResult);
@@ -69,12 +72,14 @@ public sealed class CompactBrainCardTests
     {
         var w=await Window();var cards=PracticalMonitoringResolution.Project(w);
         Assert.InRange(cards.Count,2,4);Assert.All(cards,Short);
+        Assert.All(cards,c=>Assert.Null(c.BriefObserved));
         Assert.Contains(cards,c=>c.CompactNextStep!.Contains("Если используете Chrome",StringComparison.Ordinal));
         Assert.Contains(cards,c=>c.CompactNextStep!.Contains("Если работает OBS",StringComparison.Ordinal));
         var json=JsonSerializer.Serialize(cards);
         Assert.DoesNotContain("CompactNextStep",json);
         Assert.Contains("NextTest",json);Assert.Contains("CheckResult",json);Assert.Contains("Tradeoff",json);
         var untyped=new PracticalResolutionCard("Тема","Наблюдение","Действие","Проверка","Граница");
+        Assert.Null(untyped.BriefObserved);Assert.Null((untyped with { Title="Давление памяти в простое" }).BriefObserved);
         Assert.Null(untyped.CompactNextStep);Assert.Null((untyped with { Title="Давление памяти в простое" }).CompactNextStep);
         Assert.Empty(PracticalMonitoringResolution.Project(await Window(false)));
         Assert.Empty(PracticalMonitoringResolution.Project(w with {Cancelled=true}));

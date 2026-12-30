@@ -36,7 +36,7 @@ public sealed class HomeActionLayoutTests
         Assert.True(XNode.DocumentOrderComparer.Compare(choices, start) < 0);
         var optional = Assert.Single(View.Descendants(), e =>
             (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
-        Assert.Same(optional, Assert.Single(check.Ancestors(), e => e.Name.LocalName == "Expander"));
+        Assert.Same(optional, check.Ancestors().First(e => e.Name.LocalName == "Expander"));
         Assert.Contains(optional, goal.Ancestors());
         Assert.Contains(optional, choices.Ancestors());
         Assert.Contains(optional, start.Ancestors());

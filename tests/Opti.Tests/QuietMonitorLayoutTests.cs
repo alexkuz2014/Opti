@@ -117,10 +117,13 @@ public sealed class QuietMonitorLayoutTests
     [Fact]
     public void ActualMonitorResultAndOptionalDetailsUseTheDedicatedReadOnlyModel()
     {
-        var result = Id(Load("Views/HomeView.xaml"), "MonitorResult");
+        var home = Load("Views/HomeView.xaml");
+        var result = Id(home, "MonitorResult");
         Assert.Contains("HasResult", (string?)result.Attribute("Visibility"));
-        Assert.Contains(result.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
-        var detail = Id(result,"MonitorDetails");
+        var detail = Id(home,"MonitorDetails");
+        var full = Id(detail, "FullMonitorResult");
+        Assert.Contains(full.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
+        Assert.Contains("HasResult", (string?)full.Attribute("Visibility"));
         Assert.Equal("False", (string?)detail.Attribute("IsExpanded"));
         var detailText = Assert.Single(detail.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.DetailText}");
         Assert.Equal("True", (string?)detailText.Attribute("Focusable"));
@@ -130,39 +133,39 @@ public sealed class QuietMonitorLayoutTests
         var plan = Id(result, "MonitorPlanStatus");
         Assert.Equal("{Binding Main.QuickMonitor.PlanText}", (string?)plan.Attribute("Text"));
         Assert.Equal("{Binding Main.QuickMonitor.PlanText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)plan.Attribute("Visibility"));
-        var html = Id(result, "OpenMonitorHtml");
-        Assert.DoesNotContain(detail, html.Ancestors());
-        Assert.Same(Id(result, "MonitorResultActions"), html.Parent);
+        var html = Id(full, "OpenMonitorHtml");
+        Assert.Contains(detail, html.Ancestors());
+        Assert.Same(Id(full, "MonitorResultActions"), html.Parent);
         Before(plan, html);
         Assert.Equal("{StaticResource LinkButton}", (string?)html.Attribute("Style"));
         Assert.Equal("Открыть отчёт (HTML)", (string?)html.Attribute("Content"));
-        Before(html,detail);
+        Before(detail,html);
         Assert.Equal("{Binding Main.QuickMonitor.OpenHtmlCommand}", (string?)html.Attribute("Command"));
         Assert.Contains("HasResult", (string?)html.Attribute("Visibility"));
         Assert.Contains("локальный", (string?)html.Attribute("AutomationProperties.HelpText"));
         Assert.Contains("ничего не отправляется", (string?)html.Attribute("AutomationProperties.HelpText"));
         Assert.Contains("Без нового анализа", (string?)html.Attribute("AutomationProperties.HelpText"));
-        var hardware=Id(result,"OpenBrainHardwareSettings");
-        Assert.DoesNotContain(detail,hardware.Ancestors());
-        Assert.Contains(Id(result,"BrainEvidenceLinks"),hardware.Ancestors());
-        Before(hardware,detail);
+        var hardware=Id(full,"OpenBrainHardwareSettings");
+        Assert.Contains(detail,hardware.Ancestors());
+        Assert.Contains(Id(full,"BrainEvidenceLinks"),hardware.Ancestors());
+        Before(detail,hardware);
         Assert.Equal("{StaticResource LinkButton}",(string?)hardware.Attribute("Style"));
         Assert.Equal("{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}",(string?)hardware.Attribute("Command"));
         Assert.Contains("HasBrainHardwareSettings",(string?)hardware.Attribute("Visibility"));
         Assert.Contains("Ничего не меняется автоматически",(string?)hardware.Attribute("AutomationProperties.HelpText"));
         Assert.Null(hardware.Attribute("CommandParameter"));
         Assert.Null(hardware.Attribute("IsDefault"));
-        var driver = Id(result, "OpenBrainDriverSupport");
-        Assert.DoesNotContain(detail, driver.Ancestors());
-        Assert.Contains(Id(result,"BrainEvidenceLinks"),driver.Ancestors());
-        Before(driver,detail);
+        var driver = Id(full, "OpenBrainDriverSupport");
+        Assert.Contains(detail, driver.Ancestors());
+        Assert.Contains(Id(full,"BrainEvidenceLinks"),driver.Ancestors());
+        Before(detail,driver);
         Assert.Equal("{StaticResource LinkButton}", (string?)driver.Attribute("Style"));
         Assert.Equal("{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}", (string?)driver.Attribute("Command"));
         Assert.Contains("HasBrainDriverSupport", (string?)driver.Attribute("Visibility"));
         Assert.Contains("не скачивает и не устанавливает", (string?)driver.Attribute("AutomationProperties.HelpText"));
         Assert.Null(driver.Attribute("CommandParameter"));
         Assert.Null(driver.Attribute("IsDefault"));
-        var capture = Id(result, "OpenGameDvrSettings");
+        var capture = Id(full, "OpenGameDvrSettings");
         Assert.Contains(detail, capture.Ancestors());
         Assert.Equal("{Binding Main.QuickMonitor.OpenGameDvrSettingsCommand}", (string?)capture.Attribute("Command"));
         Assert.Contains("HasGameDvrSettings", (string?)capture.Attribute("Visibility"));
@@ -174,7 +177,7 @@ public sealed class QuietMonitorLayoutTests
             "{Binding Main.QuickMonitor.OpenHtmlCommand}",
             "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}", "{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}",
             "{Binding Main.QuickMonitor.OpenGameDvrSettingsCommand}",
-        }, result.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
+        }, result.Descendants().Concat(full.Descendants()).Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
         Assert.DoesNotContain(result.Descendants(), e => e.Name.LocalName is "Canvas" or "Polyline" || e.Attribute("IsDefault") is not null);
     }
 
@@ -235,7 +238,9 @@ public sealed class QuietMonitorLayoutTests
     [Fact]
     public void ActualBrainOutcomeAndPracticalChoicesRemainCompactAndOwnerBound()
     {
-        var result=Id(Load("Views/HomeView.xaml"),"MonitorResult");
+        var home=Load("Views/HomeView.xaml");
+        var result=Id(home,"MonitorResult");
+        var details=Id(home,"MonitorDetails");
         XNamespace x="http://schemas.microsoft.com/winfx/2006/xaml";
         var reading=Assert.Single(result.Descendants(),e=>(string?)e.Attribute(x+"Name")=="MonitorResultReading");
         var readingStyle=Assert.Single(reading.Descendants(),e=>e.Name.LocalName=="Style");
@@ -248,41 +253,38 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("False",(string?)noCards.Attribute("Value"));
         Assert.Contains(noCards.Elements(),e=>(string?)e.Attribute("Value")=="{Binding Main.QuickMonitor.ResultText}");
         var cards=Id(result,"BrainResolvedChoices");
-        var list=Assert.Single(cards.Descendants(),e=>e.Name.LocalName=="ItemsControl");
-        Assert.Equal("{Binding Main.QuickMonitor.BrainResolutionCards}",(string?)list.Attribute("ItemsSource"));
+        Assert.Equal("{Binding Main.QuickMonitor.HomeBriefCards}",(string?)cards.Attribute("ItemsSource"));
         Assert.Contains("HasItems",(string?)cards.Attribute("Visibility"));
-        var evidence=Assert.Single(list.Descendants(),e=>e.Name.LocalName=="Expander");
-        Assert.Equal("False",(string?)evidence.Attribute("IsExpanded"));
-        Assert.Equal("{Binding}",(string?)evidence.Attribute("Header"));
-        var header=Assert.Single(evidence.Elements(),e=>e.Name.LocalName=="Expander.HeaderTemplate");
-        var title=Assert.Single(header.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Title}");
-        var shortStep=Assert.Single(header.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding CompactNextStep}");
-        Before(title,shortStep);
-        Assert.Equal("{Binding CompactNextStep, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}",(string?)shortStep.Attribute("Visibility"));
-        Assert.Contains(header.Descendants(),e=>(string?)e.Attribute("Text")=="Подробнее");
+        Assert.DoesNotContain(cards.Descendants(),e=>e.Name.LocalName=="Expander");
+        var separator=Assert.Single(cards.Descendants(),e=>e.Name.LocalName=="Border");
+        Assert.Equal("0,0,0,1",(string?)separator.Attribute("BorderThickness"));
+        Assert.Null(separator.Attribute("Background"));
+        var briefTitle=Assert.Single(cards.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Title}");
+        Assert.Equal("{Binding CompactNextStep}",(string?)briefTitle.Attribute("AutomationProperties.HelpText"));
+        var evidence=Id(details,"BrainFullResolutionList");
+        Assert.Equal("{Binding Main.QuickMonitor.BrainResolutionCards}",(string?)evidence.Attribute("ItemsSource"));
         foreach(var field in new[]{"Observed","NextTest","CheckResult","Tradeoff"})
         {
             var detail=Assert.Single(evidence.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding "+field+"}");
-            Assert.DoesNotContain(header,detail.Ancestors());
             Assert.Equal("True",(string?)detail.Attribute("Focusable"));
             Assert.Equal("True",(string?)detail.Attribute("KeyboardNavigation.IsTabStop"));
             Assert.Equal("{StaticResource FocusRing}",(string?)detail.Attribute("FocusVisualStyle"));
             Assert.Equal("Wrap",(string?)detail.Attribute("TextWrapping"));
         }
-        Assert.Contains(Id(result,"MonitorDetails").Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Main.QuickMonitor.ResultText}");
+        Assert.Contains(details.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Main.QuickMonitor.ResultText}");
         Assert.DoesNotContain(cards.Descendants(),e=>e.Attribute("Command") is not null);
         var adaptive=Id(result,"BrainAdaptiveRecheck");
-        var memory=Id(result,"BrainPersonalMemory");
+        var memory=Id(details,"BrainPersonalMemory");
         Assert.Equal("{Binding Main.QuickMonitor.AdaptiveRecheckText}",(string?)adaptive.Attribute("Text"));
         Assert.Equal("{Binding Main.QuickMonitor.PersonalMemoryText}",(string?)memory.Attribute("Text"));
         Assert.Contains("StrToVis",(string?)memory.Attribute("Visibility"));
-        Assert.Contains(Id(result,"MonitorDetails"),memory.Ancestors());
+        Assert.Contains(details,memory.Ancestors());
         var historical=Id(result,"MonitorActionResult");
         Assert.Equal("{Binding Main.QuickMonitor.PostActionText}",(string?)historical.Attribute("Text"));
         Assert.Contains(historical.Descendants(),e=>e.Name.LocalName=="DataTrigger" && (string?)e.Attribute("Binding")=="{Binding Main.QuickMonitor.AdaptiveRecheckText}" && (string?)e.Attribute("Value")=="{x:Null}");
-        Assert.Contains(Id(result,"MonitorDetails").Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Main.QuickMonitor.PostActionText}");
-        Before(Id(result,"MonitorResultActions"),cards);
-        Before(cards,Id(result,"MonitorDetails"));
+        Assert.Contains(details.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Main.QuickMonitor.PostActionText}");
+        Before(cards,details);
+        Assert.Contains(details,Id(details,"MonitorResultActions").Ancestors());
     }
 
     [Fact]
@@ -290,7 +292,7 @@ public sealed class QuietMonitorLayoutTests
     {
         var vm=typeof(Opti.ViewModels.QuickMonitorViewModel);
         foreach(var property in new[]{"StartBrainCommand","CanStart","IsRunning","IsStopping","StopCommand","StatusText","RemainingText",
-            "ProgressPercent","BrainObservationText","HomeObservationSummary","ResultText","DetailText","PlanText","PostActionText","BrainResolutionCards",
+            "ProgressPercent","BrainObservationText","HomeObservationSummary","ResultText","DetailText","PlanText","PostActionText","BrainResolutionCards","HomeBriefCards",
             "AdaptiveRecheckText","IsAdaptiveRechecking","PersonalMemoryText","ReviewPlanCommand","HasReviewPlan","OpenHtmlCommand"})
             Assert.NotNull(vm.GetProperty(property));
         Assert.Equal(typeof(IReadOnlyList<Opti.Workflow.Reports.PracticalResolutionCard>),vm.GetProperty("BrainResolutionCards")!.PropertyType);
@@ -310,7 +312,7 @@ public sealed class QuietMonitorLayoutTests
         Assert.Equal("{Binding AnalyzeCommand}", (string?)staticCheck.Attribute("Command"));
         Assert.Equal("{StaticResource LinkButton}", (string?)staticCheck.Attribute("Style"));
         var optional = Id(home, "HomeOptionalParameters");
-        Assert.Same(optional, Assert.Single(staticCheck.Ancestors(), e => e.Name.LocalName == "Expander"));
+        Assert.Same(optional, staticCheck.Ancestors().First(e => e.Name.LocalName == "Expander"));
         var optionalStyle = Assert.Single(optional.Elements(), e => e.Name.LocalName == "Expander.Style").Elements().Single();
         Assert.Equal("{StaticResource {x:Type Expander}}", (string?)optionalStyle.Attribute("BasedOn"));
         var expanded = Assert.Single(optionalStyle.Elements(), e => (string?)e.Attribute("Property") == "IsExpanded");
@@ -336,7 +338,7 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains(automatic, scope.Ancestors());
         Assert.Contains(automatic, Id(home, "OptimizePc").Ancestors());
         var settings = Assert.Single(home.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.SettingsPage.ActiveChecks, Mode=OneWay}");
-        Assert.Same(optional, Assert.Single(settings.Ancestors(), e => e.Name.LocalName == "Expander"));
+        Assert.Same(optional, settings.Ancestors().First(e => e.Name.LocalName == "Expander"));
         Before(settings, staticCheck);
         Before(settings, Id(home, "OptimizePc"));
     }

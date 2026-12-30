@@ -12,6 +12,10 @@ public sealed record PracticalResolutionCard(string Title,string Observed,string
     // Omitting it preserves the original card and report semantics. It is not approval/action authority.
     [System.Text.Json.Serialization.JsonIgnore]
     public string? CompactNextStep { get; init; }
+
+    // Optional bounded, typed observation for the brief Home row; never action authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? BriefObserved { get; init; }
 }
 
 /// <summary>Practical guidance for an active game + browser/remote/audio/recording workload. Fixed text,

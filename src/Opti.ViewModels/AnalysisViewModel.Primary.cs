@@ -28,8 +28,8 @@ public sealed partial class AnalysisViewModel
         internal ImmutableArray<string>? ReviewedIds { get; }
         public bool IsReview => Rows.Length > 0;
         public string Title => IsReview ? "Посмотреть исправления" : "Сохранить HTML-отчёт";
-        public string Hint => IsReview ? "Просмотр без обязательного замера. Применение отдельно."
-            : "В доступном плане нет исправлений. Сокращённая копия сохранится локально, ничего не отправится.";
+        public string Hint => IsReview ? "Изменения только после подтверждения."
+            : "Сокращённая копия локальная, ничего не отправится.";
     }
 
     private AnalysisPrimaryActionCard? _analysisPrimary;
@@ -41,6 +41,10 @@ public sealed partial class AnalysisViewModel
     // CanExecute use cheap exact references/owner/policy/state guards; in-place
     // content changes are rechecked by digest only at deliberate refresh/click.
     public AnalysisPrimaryActionCard? AnalysisPrimaryAction => _analysisPrimary is { } card && IsCurrentAnalysisPrimary(card) ? card : null;
+
+    // Secondary measurement and automatic-plan entry belongs only to a currently
+    // proven nonempty review presentation; empty, stale and blocked are not plans.
+    public bool ShowOptionalAnalysisRoutes => AnalysisPrimaryAction?.IsReview == true;
 
     private bool CanPresentAnalysisPrimary() => _analysisPrimaryLoadDepth == 0 && CanStartPlan() && Main.CanBeginMonitoring() && !Main.QuickMonitor.IsRunning &&
         !Main.QuickMonitor.HasTrialRecoveryAttention && Main.History.RecoveryNotice is null && Main.Home.HistoryIssue is null &&
@@ -87,6 +91,7 @@ public sealed partial class AnalysisViewModel
     private void NotifyAnalysisPrimary()
     {
         OnPropertyChanged(nameof(AnalysisPrimaryAction));
+        OnPropertyChanged(nameof(ShowOptionalAnalysisRoutes));
         ExecuteAnalysisPrimaryCommand.NotifyCanExecuteChanged();
         SkipToStrategyCommand.NotifyCanExecuteChanged();
     }

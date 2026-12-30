@@ -7,6 +7,7 @@ public sealed class AnalysisReadingOrderTests
 {
     private static readonly XElement Page = Load();
     private static readonly XElement Report = Assert.Single(Page.Descendants(), e => e.Name.LocalName == "ScrollViewer");
+    private static readonly XElement Details = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisDetails");
 
     private static XElement Load()
     {
@@ -29,15 +30,15 @@ public sealed class AnalysisReadingOrderTests
     {
         Assert.Equal("Disabled", (string?)Report.Attribute("HorizontalScrollBarVisibility"));
         var summary = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisCurrentSummary");
-        var initial = Assert.Single(summary.Descendants(), e => (string?)e.Attribute("Property") == "Text" && (string?)e.Attribute("Value") == "{Binding CompactAnalysisSummary}");
-        var fallback = Assert.Single(summary.Descendants(), e => e.Name.LocalName == "DataTrigger");
-        Assert.Equal("{Binding CompactAnalysisSummary, FallbackValue={x:Null}}", (string?)fallback.Attribute("Binding"));
+        var initial = Assert.Single(summary.Descendants(), e => (string?)e.Attribute("Property") == "Text" && (string?)e.Attribute("Value") == "{Binding SimpleAnalysisSummary}");
+        var fallback = Assert.Single(summary.Descendants(), e => e.Name.LocalName == "DataTrigger" && (string?)e.Attribute("Binding") == "{Binding SimpleAnalysisSummary, FallbackValue={x:Null}}");
+        Assert.Equal("{Binding SimpleAnalysisSummary, FallbackValue={x:Null}}", (string?)fallback.Attribute("Binding"));
         Assert.Equal("{x:Null}", (string?)fallback.Attribute("Value"));
         Assert.Contains(fallback.Elements(), e => (string?)e.Attribute("Property") == "Text" && (string?)e.Attribute("Value") == "{Binding Summary}");
         Assert.NotNull(initial);
         var detail = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisFullSummary");
-        Assert.Equal("False", (string?)detail.Attribute("IsExpanded"));
-        Assert.Equal("{Binding CompactAnalysisSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)detail.Attribute("Visibility"));
+        Assert.Contains(Details, detail.Ancestors());
+        Assert.Equal("{Binding SimpleAnalysisSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)detail.Attribute("Visibility"));
         var full = Bound(detail, "Text", "Summary");
         Assert.Equal("True", (string?)full.Attribute("Focusable"));
         Assert.Equal("True", (string?)full.Attribute("KeyboardNavigation.IsTabStop"));
@@ -45,12 +46,13 @@ public sealed class AnalysisReadingOrderTests
         Assert.Equal("Wrap", (string?)full.Attribute("TextWrapping"));
         Assert.Null(full.Attribute("TextTrimming"));
         var errors = Bound(Report, "ItemsSource", "Errors");
-        var caveat = Assert.Single(errors.Ancestors(), e => e.Name.LocalName == "Expander");
+        var caveat = errors.Parent!;
+        Assert.Contains(Details, caveat.Ancestors());
         Assert.StartsWith("{Binding Errors.Count,", (string?)caveat.Attribute("Visibility"));
         Assert.Contains(caveat.Descendants(), e => ((string?)e.Attribute("Text"))?.StartsWith("{Binding Errors.Count,") is true);
         Assert.Equal("Polite", (string?)summary.Attribute("AutomationProperties.LiveSetting"));
         Before(summary, caveat);
-        Before(caveat, detail);
+        Before(detail, caveat);
         Before(detail, Bound(Report, "IsChecked", "FilterCritical"));
         var empty = Bound(Report, "Text", "EmptyText");
         Assert.Contains("ConverterParameter=invert", (string?)empty.Parent!.Attribute("Visibility"));
@@ -111,12 +113,9 @@ public sealed class AnalysisReadingOrderTests
     }
 
     [Fact]
-    public void PinnedReviewIsPrimaryAndOptionalRoutesStayGuardedReachableWithoutMeasurement()
+    public void PrimaryIsInitialAndOptionalRoutesAreBehindOneDisclosure()
     {
-        var bar = Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource ActionBar}"
-            && (string?)e.Attribute("Grid.Row") == "1");
-        Assert.DoesNotContain(Report, bar.Ancestors());
-        var primary = Bound(bar, "Command", "ExecuteAnalysisPrimaryCommand");
+        var primary = Bound(Report, "Command", "ExecuteAnalysisPrimaryCommand");
         Assert.Equal("{Binding AnalysisPrimaryAction.Title}", (string?)primary.Attribute("Content"));
         Assert.Equal("{Binding AnalysisPrimaryAction}", (string?)primary.Attribute("CommandParameter"));
         Assert.Equal("AnalysisPrimaryAction", (string?)primary.Attribute("AutomationProperties.AutomationId"));
@@ -124,29 +123,34 @@ public sealed class AnalysisReadingOrderTests
         Assert.Equal("{Binding AnalysisPrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)primary.Attribute("Visibility"));
         Assert.Equal("{Binding AnalysisPrimaryAction.Title}", (string?)primary.Attribute("AutomationProperties.Name"));
         Assert.Equal("{Binding AnalysisPrimaryAction.Hint}", (string?)primary.Attribute("AutomationProperties.HelpText"));
-        var hint = Bound(bar, "Text", "AnalysisPrimaryAction.Hint");
+        var hint = Bound(Report, "Text", "AnalysisPrimaryAction.Hint");
         Assert.Equal((string?)primary.Attribute("Visibility"), (string?)hint.Attribute("Visibility"));
+        Assert.Same(primary.Parent, hint.Parent);
         Before(primary, hint);
+        Before(hint, Details);
+        var hero = Assert.Single(primary.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisHero");
+        Assert.Same(Details.Parent, hero.Parent);
+        Assert.DoesNotContain(Details, primary.Ancestors());
+        Before(primary, Details);
         Assert.Equal("{StaticResource FocusRing}", (string?)primary.Attribute("FocusVisualStyle"));
         Assert.Same(primary, Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource AccentButton}"));
-        var optional = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisOptionalReviewRoutes");
-        Assert.Equal("False", (string?)optional.Attribute("IsExpanded"));
+        var optional = Assert.Single(Details.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisOptionalReviewRoutes");
+        Assert.Equal("StackPanel", optional.Name.LocalName);
         Assert.Equal("Continue", (string?)optional.Attribute("KeyboardNavigation.TabNavigation"));
-        Assert.Equal("{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}", (string?)optional.Attribute("Visibility"));
-        Before(optional, Bound(Report, "ItemsSource", "Findings"));
+        Assert.Equal("{Binding ShowOptionalAnalysisRoutes, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)optional.Attribute("Visibility"));
+        Before(optional, Bound(Details, "ItemsSource", "Findings"));
         foreach (var command in new[] { "AutoFixCommand", "MeasureBeforeCommand" })
         {
             var button = Bound(optional, "Command", command);
             Assert.Contains(optional, button.Ancestors());
-            Assert.DoesNotContain(bar, button.Ancestors());
             Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
             Assert.Null(button.Attribute("IsDefault"));
         }
         Assert.Contains("с замером", (string?)Bound(optional, "Command", "MeasureBeforeCommand").Attribute("AutomationProperties.Name"));
-        Before(Bound(bar, "Text", "PlanNotice"), primary);
-        Bound(bar, "Command", "CopyCardCommand");
-        Bound(bar, "Command", "ExportReportCommand");
+        Before(Bound(Report, "Text", "PlanNotice"), primary);
+        Bound(Details, "Command", "CopyCardCommand");
+        Bound(Details, "Command", "ExportReportCommand");
     }
 
 }

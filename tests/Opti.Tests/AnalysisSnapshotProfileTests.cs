@@ -10,7 +10,8 @@ public sealed class AnalysisSnapshotProfileTests
 {
     private static readonly XElement Page = Load();
     private static readonly XElement Lines = Find("ItemsSource", "{Binding ProfileLines}");
-    private static readonly XElement Card = Assert.Single(Lines.Ancestors(), e => e.Name.LocalName == "Expander");
+    private static readonly XElement Card = Assert.Single(Lines.Ancestors(), e => (string?)e.Attribute("AutomationProperties.Name") == "Снимок ПК и цель отчёта");
+    private static readonly XElement Details = Assert.Single(Card.Ancestors(), e => e.Name.LocalName == "Expander");
 
     private static XElement Load()
     {
@@ -31,15 +32,14 @@ public sealed class AnalysisSnapshotProfileTests
     [Fact]
     public void HeaderNamesTheSnapshotAndNextGoalWithoutHidingWarningsOrCommands()
     {
-        var header = Assert.Single(Card.Elements(), e => e.Name.LocalName == "Expander.Header");
         var device = Find("Text", "{Binding DeviceText}");
         var rule = Find("Text", "«Повторить анализ» использует цель с главной.");
-        Assert.Equal("False", (string?)Card.Attribute("IsExpanded"));
+        Assert.Equal("False", (string?)Details.Attribute("IsExpanded"));
+        Assert.Equal("AnalysisDetails", (string?)Details.Attribute("AutomationProperties.AutomationId"));
         Assert.Equal("Снимок ПК и цель отчёта", (string?)Card.Attribute("AutomationProperties.Name"));
         Assert.Equal("{Binding DeviceText}", (string?)Card.Attribute("AutomationProperties.ItemStatus"));
-        Assert.Contains(header, device.Ancestors());
+        Assert.Contains(Card, device.Ancestors());
         Assert.Contains(Card, rule.Ancestors());
-        Assert.DoesNotContain(header, rule.Ancestors());
         foreach (var text in new[] { device, rule })
         {
             Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping"));
@@ -47,21 +47,19 @@ public sealed class AnalysisSnapshotProfileTests
         }
         Before(device, rule);
         Before(rule, Lines);
-        Assert.DoesNotContain(header, Lines.Ancestors());
         var summary = Find("Text", "{Binding Summary}");
         var full = Assert.Single(summary.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisFullSummary");
         Assert.Same(Card.Parent, full.Parent);
-        foreach (var node in new[] { summary, Find("ItemsSource", "{Binding Errors}") })
-        {
-            Assert.DoesNotContain(Card, node.Ancestors());
-            Before(node, Card);
-        }
-        foreach (var node in new[] { Find("ItemsSource", "{Binding Findings}"), Find("Text", "{Binding PlanNotice}"),
+        foreach (var node in new[] { summary, Find("ItemsSource", "{Binding Errors}"), Find("ItemsSource", "{Binding Findings}"),
                      Find("Command", "{Binding ReanalyzeCommand}") })
         {
             Assert.DoesNotContain(Card, node.Ancestors());
-            Before(Lines, node);
+            Assert.Contains(Details, node.Ancestors());
+            Before(node, Card);
         }
+        var notice = Find("Text", "{Binding PlanNotice}");
+        Assert.DoesNotContain(Details, notice.Ancestors());
+        Before(notice, Details);
     }
 
     [Fact]

@@ -43,8 +43,15 @@ public sealed class HomeVisualHierarchyTests
                 or "AutomationProperties.HeadingLevel" or "TextWrapping");
         }
 
-        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Home, "Text", "Opti Brain").Attribute("Style"));
-        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)By(Analysis, "Text", "Результаты анализа").Attribute("Style"));
+        Assert.Equal("Главная", (string?)Home.Attribute("AutomationProperties.Name"));
+        Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("Text") == "Opti Brain");
+        var heading=By(Home,"Text","{Binding Heading}");
+        Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)heading.Attribute("Style"));
+        Assert.Equal("Level1", (string?)heading.Attribute("AutomationProperties.HeadingLevel"));
+        var analysisHeading=By(Analysis,"AutomationProperties.AutomationId","AnalysisHeading");
+        var analysisStyle=Assert.Single(analysisHeading.Descendants(), e=>e.Name.LocalName=="Style");
+        Assert.Equal("{StaticResource WorkspacePageTitle}",(string?)analysisStyle.Attribute("BasedOn"));
+        Assert.Equal("Результаты анализа",Setter(analysisStyle,"Text"));
         Assert.Equal("{StaticResource WorkspaceCardTitle}", (string?)By(Analysis, "Text", "Снимок ПК и цель отчёта").Attribute("Style"));
     }
 
@@ -59,6 +66,10 @@ public sealed class HomeVisualHierarchyTests
         Assert.Equal("{Binding}", (string?)primary.Attribute("CommandParameter"));
         Assert.Equal("{StaticResource HomePrimaryButton}", (string?)primary.Attribute("Style"));
         Assert.Equal("48", Setter(By(Home, X + "Key", "HomePrimaryButton"), "MinHeight"));
+        Assert.Equal("680",(string?)launch.Attribute("MaxWidth"));
+        Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}",(string?)launch.Attribute("Background"));
+        var glyph=By(launch,"Text","{Binding StateGlyph}");
+        Assert.Contains("StrToVis",(string?)glyph.Attribute("Visibility"));
         Assert.DoesNotContain(launch.Descendants(), e => e.Name.LocalName is "Canvas" or "Viewbox" or "LinearGradientBrush");
         Assert.Equal("{Binding Hint}", (string?)By(launch, "AutomationProperties.AutomationId", "HomePrimaryHint").Attribute("Text"));
         Assert.Equal("{Binding Hint}", (string?)primary.Attribute("AutomationProperties.HelpText"));
@@ -78,23 +89,25 @@ public sealed class HomeVisualHierarchyTests
         var primary = By(launch, "AutomationProperties.AutomationId", "HomePrimaryAction");
         // The current immutable hint is kept in reading order before the CTA;
         // the complete optional result remains reachable, not above the fold.
-        var summary = By(launch, "AutomationProperties.AutomationId", "HomeResultSummary");
         var hint = By(launch, "AutomationProperties.AutomationId", "HomePrimaryHint");
-        Assert.Equal("Следующий шаг", (string?)summary.Attribute("Text"));
-        Assert.Equal("Level2", (string?)summary.Attribute("AutomationProperties.HeadingLevel"));
-        Assert.Equal("{Binding DataContext.Main.QuickMonitor.HasResult, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)summary.Attribute("Visibility"));
         Assert.Equal("{Binding Hint}", (string?)hint.Attribute("Text"));
-        Assert.True(XNode.DocumentOrderComparer.Compare(summary, hint) < 0);
+        Assert.DoesNotContain(launch.Descendants(), e => (string?)e.Attribute("Text") == "Следующий шаг");
         Assert.True(XNode.DocumentOrderComparer.Compare(hint, primary) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(launch, result) < 0);
         Assert.Same(launch.Parent, result.Parent);
         foreach (var id in new[]
         {
             "ClosedLoopTrialApproval", "ClosedLoopTrialReceipt", "MonitorPlanStatus",
-            "MonitorActionResult", "BrainAdaptiveRecheck", "MonitorResultActions",
-            "BrainResolvedChoices", "BrainEvidenceLinks", "MonitorDetails"
+            "MonitorActionResult", "BrainAdaptiveRecheck", "BrainResolvedChoices"
         })
             Assert.True(XNode.DocumentOrderComparer.Compare(primary, By(result, "AutomationProperties.AutomationId", id)) < 0);
+        var disclosure = By(Home, "AutomationProperties.AutomationId", "MonitorDetails");
+        Assert.True(XNode.DocumentOrderComparer.Compare(result, disclosure) < 0);
+        Assert.Equal("Подробнее", (string?)disclosure.Attribute("Header"));
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        foreach (var id in new[] { "MonitorResultActions", "BrainEvidenceLinks", "FullMonitorResult", "HomeStaticCheck", "HomeResultLinks", "HomeSecondaryRoutes" })
+            Assert.Contains(disclosure, By(Home, "AutomationProperties.AutomationId", id).Ancestors());
+        Assert.DoesNotContain(disclosure, primary.Ancestors());
         // Long, real recovery guidance and cancellation stay available first;
         // this visual reordering never bypasses recovery to offer new work.
         foreach (var id in new[] { "OpenHistoryRecovery", "ResumeSession", "CancelAnalysis" })
@@ -124,7 +137,7 @@ public sealed class HomeVisualHierarchyTests
         Assert.Equal("{Binding AnalyzeCommand}", (string?)inspect.Attribute("Command"));
         Assert.Equal("{Binding MaximumCommand}", (string?)apply.Attribute("Command"));
         Assert.Same(By(Home, "AutomationProperties.AutomationId", "HomeOptionalParameters"),
-            Assert.Single(inspect.Ancestors(), e => e.Name.LocalName == "Expander"));
+            inspect.Ancestors().First(e => e.Name.LocalName == "Expander"));
         Assert.Null(apply.Attribute("Style"));
         Assert.Equal("{StaticResource LinkButton}", (string?)inspect.Attribute("Style"));
         foreach (var button in new[] { apply, inspect })
@@ -138,34 +151,52 @@ public sealed class HomeVisualHierarchyTests
     }
 
     [Fact]
-    public void LastObservationLabelAndOneCompactDisclosurePerCardRetainEveryExactField()
+    public void LastObservationUsesFlatBoundedRowsAndOneDisclosureKeepsEveryExactField()
     {
         var result = By(Home, "AutomationProperties.AutomationId", "MonitorResult");
-        var heading = result.Elements().First();
-        Assert.Equal("Последняя проверка", (string?)heading.Attribute("Text"));
-        var list = By(result, X + "Name", "BrainResolutionList");
-        var card = Assert.Single(list.Descendants(), e => e.Name.LocalName == "Expander");
-        Assert.Equal("False", (string?)card.Attribute("IsExpanded"));
-        Assert.Equal("{Binding}", (string?)card.Attribute("Header"));
-        var header = Assert.Single(card.Elements(), e => e.Name.LocalName == "Expander.HeaderTemplate");
-        Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Text") == "Подробнее");
-        var title = By(header, "Text", "{Binding Title}");
-        var shortStep = By(header, "Text", "{Binding CompactNextStep}");
-        Assert.Equal("{Binding CompactNextStep, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)shortStep.Attribute("Visibility"));
-        Assert.True(XNode.DocumentOrderComparer.Compare(title, shortStep) < 0);
+        var status=By(result,X+"Name","MonitorResultReading");
+        Assert.Null(status.Attribute("AutomationProperties.HeadingLevel"));
+        Assert.Equal("{StaticResource Secondary}",(string?)Assert.Single(status.Descendants(),e=>e.Name.LocalName=="Style").Attribute("BasedOn"));
+        var brief = By(result, X + "Name", "BrainResolutionList");
+        Assert.Equal("{Binding Main.QuickMonitor.HomeBriefCards}", (string?)brief.Attribute("ItemsSource"));
+        Assert.Equal("{Binding RelativeSource={RelativeSource Self}, Path=HasItems, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)brief.Attribute("Visibility"));
+        Assert.DoesNotContain(brief.Descendants(), e => e.Name.LocalName is "Expander" or "Button");
+        var separator=Assert.Single(brief.Descendants(),e=>e.Name.LocalName=="Border");
+        Assert.Equal("0,0,0,1",(string?)separator.Attribute("BorderThickness"));
+        Assert.Null(separator.Attribute("Background"));
+        var row = By(brief, "Text", "{Binding Title}");
+        Assert.Equal("{Binding CompactNextStep}", (string?)row.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("Wrap", (string?)row.Attribute("TextWrapping"));
+        var metric = By(brief, "Text", "{Binding BriefObserved}");
+        Assert.Equal("{Binding BriefObserved, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)metric.Attribute("Visibility"));
+        Assert.Equal("{StaticResource Secondary}", (string?)metric.Attribute("Style"));
+        Assert.Equal("Wrap", (string?)metric.Attribute("TextWrapping"));
+        Assert.Equal("Right", (string?)metric.Attribute("TextAlignment"));
+        Assert.Equal("0", (string?)row.Attribute("Grid.Column"));
+        Assert.Equal("1", (string?)metric.Attribute("Grid.Column"));
+        Assert.Same(row.Parent, metric.Parent);
+        Assert.Equal(new[]{"2*","*"}, row.Parent!.Descendants().Where(e => e.Name.LocalName == "ColumnDefinition").Select(e => (string?)e.Attribute("Width")).ToArray());
+        Assert.Null(metric.Attribute("TextTrimming"));
+        var full = By(Home, "AutomationProperties.AutomationId", "MonitorDetails");
+        Assert.Equal("False", (string?)full.Attribute("IsExpanded"));
+        Assert.DoesNotContain(full, brief.Ancestors());
+        var all = By(full, "AutomationProperties.AutomationId", "BrainFullResolutionList");
+        Assert.Equal("{Binding Main.QuickMonitor.BrainResolutionCards}", (string?)all.Attribute("ItemsSource"));
         foreach (var field in new[] {"Observed", "NextTest", "CheckResult", "Tradeoff"})
         {
-            var detail = By(card, "Text", "{Binding " + field + "}");
-            Assert.DoesNotContain(header, detail.Ancestors());
+            var detail = By(all, "Text", "{Binding " + field + "}");
             Assert.Equal("True", (string?)detail.Attribute("Focusable"));
             Assert.Equal("True", (string?)detail.Attribute("KeyboardNavigation.IsTabStop"));
             Assert.Equal("{StaticResource FocusRing}", (string?)detail.Attribute("FocusVisualStyle"));
             Assert.Equal("Wrap", (string?)detail.Attribute("TextWrapping"));
         }
-        Assert.DoesNotContain(list.Descendants(), e => e.Attribute("MaxHeight") is not null || e.Attribute("TextTrimming") is not null || e.Attribute("Command") is not null);
-        var full = By(result, "AutomationProperties.AutomationId", "MonitorDetails");
+        Assert.DoesNotContain(all.Descendants(), e => e.Name.LocalName == "Expander" || e.Attribute("MaxHeight") is not null || e.Attribute("TextTrimming") is not null || e.Attribute("Command") is not null);
         Assert.Contains(full.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
-        Assert.Contains(result.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.OpenHtmlCommand}");
+        Assert.Contains(full.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.OpenHtmlCommand}");
+        // No other disclosure on the initial surface. All nested option controls remain reachable inside this one expander.
+        Assert.All(Home.Descendants().Where(e => e.Name.LocalName == "Expander" && e != full), e => Assert.Contains(full, e.Ancestors()));
+        foreach (var id in new[] { "ClosedLoopTrialApproval", "ClosedLoopTrialReceipt", "MonitorPlanStatus", "MonitorActionResult", "BrainAdaptiveRecheck" })
+            Assert.DoesNotContain(full, By(result, "AutomationProperties.AutomationId", id).Ancestors());
     }
 
 }

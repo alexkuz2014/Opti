@@ -111,8 +111,12 @@ public sealed class HomeUniversalLayoutTests
         var gate = disk.Ancestors().First(e => e.Name.LocalName == "Border");
         Assert.Equal("{Binding Text, ElementName=" + disk.Attribute(X + "Name")!.Value + ", Converter={StaticResource StrToVis}, FallbackValue=Collapsed}",
             (string?)gate.Attribute("Visibility"));
-        var warning = Assert.Single(gate.Descendants(), e => (string?)e.Attribute("Visibility") ==
+        var disclosure=ById("MonitorDetails");
+        Assert.Contains(disclosure, gate.Ancestors());
+        var warning = Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Visibility") ==
             "{Binding DiskLow, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}");
+        Assert.DoesNotContain(disclosure,warning.Ancestors());
+        Assert.Contains(warning.Ancestors(),e => (string?)e.Attribute("Visibility") == "{Binding DiskText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}");
         Assert.Contains("Очистку", (string?)warning.Attribute("Text"));
         Assert.Equal("Wrap", (string?)warning.Attribute("TextWrapping"));
         Assert.DoesNotContain(ById("HomeLaunch").Descendants(), e => e.Name.LocalName is "Viewbox" or "Canvas" or "LinearGradientBrush");
