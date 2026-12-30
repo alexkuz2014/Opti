@@ -37,9 +37,11 @@ public sealed class AnalysisSnapshotProfileTests
         Assert.Equal("False", (string?)Card.Attribute("IsExpanded"));
         Assert.Equal("Снимок ПК и цель отчёта", (string?)Card.Attribute("AutomationProperties.Name"));
         Assert.Equal("{Binding DeviceText}", (string?)Card.Attribute("AutomationProperties.ItemStatus"));
+        Assert.Contains(header, device.Ancestors());
+        Assert.Contains(Card, rule.Ancestors());
+        Assert.DoesNotContain(header, rule.Ancestors());
         foreach (var text in new[] { device, rule })
         {
-            Assert.Contains(header, text.Ancestors());
             Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping"));
             Assert.DoesNotContain(text.AncestorsAndSelf(), e => e.Attribute("Visibility") != null || e.Attribute("IsEnabled") != null);
         }
@@ -47,9 +49,15 @@ public sealed class AnalysisSnapshotProfileTests
         Before(rule, Lines);
         Assert.DoesNotContain(header, Lines.Ancestors());
         var summary = Find("Text", "{Binding Summary}");
-        Assert.Same(Card.Parent, summary.Parent);
-        foreach (var node in new[] { summary, Find("ItemsSource", "{Binding Errors}"), Find("ItemsSource", "{Binding Findings}"),
-                     Find("Text", "{Binding PlanNotice}"), Find("Command", "{Binding ReanalyzeCommand}") })
+        var full = Assert.Single(summary.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisFullSummary");
+        Assert.Same(Card.Parent, full.Parent);
+        foreach (var node in new[] { summary, Find("ItemsSource", "{Binding Errors}") })
+        {
+            Assert.DoesNotContain(Card, node.Ancestors());
+            Before(node, Card);
+        }
+        foreach (var node in new[] { Find("ItemsSource", "{Binding Findings}"), Find("Text", "{Binding PlanNotice}"),
+                     Find("Command", "{Binding ReanalyzeCommand}") })
         {
             Assert.DoesNotContain(Card, node.Ancestors());
             Before(Lines, node);
@@ -106,7 +114,16 @@ public sealed class AnalysisSnapshotProfileTests
             Assert.Equal(canRepeat, page.ReanalyzeCommand.CanExecute(null));
             Assert.Equal(canRepeat, page.ShowPlanActions);
             Assert.Equal(canRepeat, page.MeasureBeforeCommand.CanExecute(null));
-            Assert.Equal(canRepeat, page.SkipToStrategyCommand.CanExecute(null));
+            // This restored snapshot has no findings/plan rows. A current report
+            // remains usable, but the old empty Strategy navigation is not a primary.
+            Assert.False(page.SkipToStrategyCommand.CanExecute(null));
+            if (canRepeat)
+            {
+                var primary = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(page.AnalysisPrimaryAction);
+                Assert.False(primary.IsReview);
+                Assert.True(page.ExecuteAnalysisPrimaryCommand.CanExecute(primary));
+            }
+            else Assert.Null(page.AnalysisPrimaryAction);
             if (!canRepeat)
             {
                 Assert.Contains("перезагрузка", page.PlanNotice);

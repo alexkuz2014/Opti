@@ -59,7 +59,25 @@ public sealed class AnalysisFinding
 
 public sealed partial class AnalysisViewModel : PageViewModel
 {
-    public AnalysisViewModel(MainViewModel main) : base(main) { }
+    public AnalysisViewModel(MainViewModel main) : base(main)
+    {
+        main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.Session) or nameof(MainViewModel.CurrentPage) || string.IsNullOrEmpty(e.PropertyName))
+                InvalidateAnalysisPrimary();
+            if (e.PropertyName == nameof(MainViewModel.Session) || string.IsNullOrEmpty(e.PropertyName))
+                InvalidateCompactAnalysisSummaryOwner();
+            if (e.PropertyName == nameof(MainViewModel.CurrentPage) || string.IsNullOrEmpty(e.PropertyName))
+                RefreshCompactAnalysisSummary();
+        };
+        main.Home.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(HomeViewModel.IsAnalyzing) && !main.Home.IsAnalyzing && ReferenceEquals(main.CurrentPage, this))
+                RefreshAnalysisPrimary();
+            else if (e.PropertyName is nameof(HomeViewModel.HistoryIssue) or nameof(HomeViewModel.HasDriftChanges))
+                InvalidateAnalysisPrimary();
+        };
+    }
     public override string Title => "Отчёт анализа";
 
     public ObservableCollection<AnalysisFinding> Findings { get; } = new();
@@ -211,9 +229,11 @@ public sealed partial class AnalysisViewModel : PageViewModel
     public override void OnShown()
     {
         Main.Resources.ResetSnapshotFacts();
-        if (Main.Session is not { Profile: not null } s) return;
+        EnsureAnalysisPrimarySubscriptions();
+        if (Main.Session is not { Profile: not null } s) { InvalidateAnalysisPrimary(); return; }
         if (!Matches(s)) Load(s, ReferenceEquals(s, _session) ? Errors.ToList() : []);
-        else UpdateActions(s);
+        else { UpdateActions(s); RefreshAnalysisPrimary(); }
+        RefreshCompactAnalysisSummary();
     }
 
     private bool Matches(TuneSession s) => ReferenceEquals(_session, s) && s.Goal == _goal
@@ -257,6 +277,21 @@ public sealed partial class AnalysisViewModel : PageViewModel
 
     public void Load(TuneSession s, List<string> collectorErrors)
     {
+        // Retire the action before any reentrant report notification. A nested
+        // page-entry/refresh must not republish a current card mid-load.
+        _analysisPrimaryLoadDepth++;
+        try
+        {
+            InvalidateAnalysisPrimary();
+            LoadCore(s, collectorErrors);
+        }
+        finally { _analysisPrimaryLoadDepth--; }
+        if (_analysisPrimaryLoadDepth == 0 && ReferenceEquals(Main.CurrentPage, this)) RefreshAnalysisPrimary();
+    }
+
+    private void LoadCore(TuneSession s, List<string> collectorErrors)
+    {
+        var compactSummaryGeneration = BeginCompactAnalysisSummaryLoad();
         if (!ReferenceEquals(_session, s)) SetProperty(ref _shareCopyPath, null, nameof(RevealShareCopyText));
         _session = s;
         _goal = s.Goal;
@@ -313,6 +348,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
                   "Фильтры не меняют план. У одной находки могут быть и автоматические, и ручные шаги.");
         if (UniversalOptimizationReview.From(s) is { } review)
             Summary += Environment.NewLine + review.Summary;
+        PublishCompactAnalysisSummary(compactSummaryGeneration, s, p);
     }
 
     private static IEnumerable<string> MissingInputs(SystemProfile p)
@@ -385,12 +421,15 @@ public sealed partial class AnalysisViewModel : PageViewModel
         if (CanStartPlan()) Main.Navigate(MeasureViewModel.ForBefore(Main));
     }
 
-    [RelayCommand(CanExecute = nameof(CanStartPlan))]
+    private bool CanSkipToStrategy() => AnalysisPrimaryAction is { IsReview: true } card && CanExecuteAnalysisPrimary(card);
+
+    [RelayCommand(CanExecute = nameof(CanSkipToStrategy))]
     private void SkipToStrategy()
     {
-        if (!CanStartPlan()) return;
-        Main.Strategy.Load(Main.Session!);
-        Main.Navigate(Main.Strategy);
+        // Existing callers have no displayed token. Only the exact current review
+        // projection can reach Strategy; a known-empty or stale route cannot switch
+        // into the report command (or silently navigate to an empty review).
+        if (AnalysisPrimaryAction is { IsReview: true } card) ExecuteAnalysisPrimary(card);
     }
 
     private bool CanExportReport() => Main.CurrentPage == this && _session is { Profile: not null } &&

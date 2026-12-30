@@ -73,28 +73,46 @@ public sealed class AnalysisActionLayoutTests
         var notice = Bound("Text", "PlanNotice");
         var tools = Action("Reanalyze").Parent!;
         Assert.Equal("WrapPanel", tools.Name.LocalName);
-        Assert.Same(notice.Parent, tools.Parent);
+        var actionGrid = Assert.Single(tools.Ancestors(), e => e.Name.LocalName == "Grid" && e.Parent == notice.Parent);
+        Assert.Same(notice.Parent, actionGrid.Parent);
+        Assert.Equal(new[] { "2*", "*" }, actionGrid.Elements().Single(e => e.Name.LocalName == "Grid.ColumnDefinitions").Elements().Select(c => (string?)c.Attribute("Width")));
         Assert.Equal("Wrap", (string?)notice.Attribute("TextWrapping"));
         Assert.Equal("Polite", (string?)notice.Attribute("AutomationProperties.LiveSetting"));
         Assert.Equal("{Binding PlanNotice, Converter={StaticResource StrToVis}}", (string?)notice.Attribute("Visibility"));
         Before(notice, tools);
-        foreach (var command in new[] { "Reanalyze", "CopyCard", "ExportReport" })
+        Assert.DoesNotContain(Action("Reanalyze").AncestorsAndSelf(), e => e.Attribute("Visibility") != null || e.Attribute("IsEnabled") != null);
+        var exports = Assert.Single(Footer.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisReportTools");
+        Assert.Equal("False", (string?)exports.Attribute("IsExpanded"));
+        Assert.Equal("Continue", (string?)exports.Attribute("KeyboardNavigation.TabNavigation"));
+        Before(notice, exports);
+        Assert.Same(actionGrid, exports.Parent);
+        Assert.Equal("1", (string?)exports.Attribute("Grid.Column"));
+        Assert.Equal("Top", (string?)exports.Attribute("VerticalAlignment"));
+        foreach (var command in new[] { "CopyCard", "ExportReport", "ExportShareHtml" })
         {
             var button = Action(command);
-            Assert.Same(tools, button.Parent);
+            Assert.Contains(exports, button.Ancestors());
             Assert.DoesNotContain(button.AncestorsAndSelf(), e => e.Attribute("Visibility") != null || e.Attribute("IsEnabled") != null);
         }
+        var reveal = Action("RevealShareCopy");
+        Assert.DoesNotContain(exports, reveal.Ancestors());
+        Assert.Contains(Footer, reveal.Ancestors());
+        Before(reveal, exports);
+        Assert.Equal("{StaticResource FocusRing}", (string?)reveal.Attribute("FocusVisualStyle"));
+        Assert.Equal("{Binding RevealShareCopyText, Converter={StaticResource StrToVis}}", (string?)reveal.Attribute("Visibility"));
         Assert.NotNull(Action("Reanalyze").Attribute("FocusVisualStyle"));
         Assert.Contains("буфер", (string?)Action("CopyCard").Attribute("AutomationProperties.HelpText"));
         Assert.Contains("HTML", (string?)Action("ExportReport").Attribute("AutomationProperties.Name"));
-        Assert.Contains(tools.Elements(), e => e.Attribute("Text")?.Value.Contains("перед отправкой") == true);
+        var privacy = Assert.Single(exports.Descendants(), e => e.Attribute("Text")?.Value.Contains("перед отправкой") == true);
+        Before(privacy, Action("ExportShareHtml"));
+        Assert.Contains("Ничего не отправляет", (string?)Action("ExportShareHtml").Attribute("ToolTip"));
     }
 
     [Fact]
     public void MainReviewIsPinnedAndOptionalRoutesKeepMeasurementAndSeparateStartConsequences()
     {
         var manual = Action("MeasureBefore");
-        var skip = Action("SkipToStrategy");
+        var skip = Action("ExecuteAnalysisPrimary");
         var review = Action("AutoFix");
         var summary = Bound("Text", "AutoFixText");
         var optional = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisOptionalReviewRoutes");
@@ -102,9 +120,11 @@ public sealed class AnalysisActionLayoutTests
         Assert.Equal("Continue", (string?)optional.Attribute("KeyboardNavigation.TabNavigation"));
         Assert.Contains(Footer, skip.Ancestors());
         Assert.DoesNotContain(optional, skip.Ancestors());
-        Assert.Equal("Посмотреть исправления", (string?)skip.Attribute("Content"));
-        Assert.Contains("Замер необязателен", (string?)skip.Attribute("ToolTip"));
-        Assert.Contains("Без исходного замера нельзя оценить разницу", (string?)skip.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{Binding AnalysisPrimaryAction.Title}", (string?)skip.Attribute("Content"));
+        Assert.Equal("{Binding AnalysisPrimaryAction}", (string?)skip.Attribute("CommandParameter"));
+        Assert.Equal("{Binding AnalysisPrimaryAction.Hint}", (string?)skip.Attribute("ToolTip"));
+        Assert.Equal("{Binding AnalysisPrimaryAction.Hint}", (string?)skip.Attribute("AutomationProperties.HelpText"));
+        Assert.DoesNotContain(Footer.Descendants(), e => (string?)e.Attribute("Command") == "{Binding SkipToStrategyCommand}");
         Before(skip, Action("Reanalyze"));
         foreach (var action in new[] { manual, review })
         {

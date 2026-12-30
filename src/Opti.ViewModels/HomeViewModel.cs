@@ -53,6 +53,7 @@ public sealed partial class HomeViewModel : PageViewModel
     private IReadOnlyList<Opti.Fixes.Services.DriftItem> _drift = Array.Empty<Opti.Fixes.Services.DriftItem>();
     private bool _driftReviewIncomplete;
     public bool HasDriftChanges => _drift.Count != 0;
+    internal bool HasUnresolvedDriftReview => HasDriftChanges || _driftReviewIncomplete;
     /// <summary>«Анализ этой сессии: 1 критичная, 2 важные, 3 совета» — реальные находки вместо абстрактной оценки; null, если анализа ещё не было.</summary>
     [ObservableProperty] private string? _lastAnalysisText;
     [ObservableProperty] private string? _lastAnalysisHint;

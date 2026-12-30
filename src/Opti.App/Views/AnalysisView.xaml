@@ -37,6 +37,49 @@
                       KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Результаты анализа">
             <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="Результаты анализа" Style="{StaticResource WorkspacePageTitle}"/>
+                <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                           AutomationProperties.AutomationId="AnalysisCurrentSummary">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                            <Setter Property="Text" Value="{Binding CompactAnalysisSummary}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CompactAnalysisSummary, FallbackValue={x:Null}}" Value="{x:Null}">
+                                    <Setter Property="Text" Value="{Binding Summary}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Text="Снимок на момент анализа. «В автоплане» не значит «применено»."
+                           Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
+                <!-- Сначала ограничения анализа, затем счётчики. Нули не подтверждают исправность ПК. -->
+                <Expander Margin="0,12,0,0" Visibility="{Binding Errors.Count, Converter={StaticResource CountToVis}}"
+                          AutomationProperties.Name="Что не удалось проверить" AutomationProperties.HelpText="Откройте список недоступных проверок и причин.">
+                    <Expander.Header>
+                        <DockPanel>
+                            <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" Margin="0,0,10,0"
+                                       Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
+                            <TextBlock Text="{Binding Errors.Count, StringFormat='Что не удалось проверить ({0})'}" Style="{StaticResource Strong}"/>
+                        </DockPanel>
+                    </Expander.Header>
+                    <ItemsControl ItemsSource="{Binding Errors}" Margin="0,2,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,3"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Expander>
+
+                <!-- Полные причины и технический контекст остаются доступны. Без компактного
+                     достоверного вывода исходная сводка уже показана выше и не дублируется. -->
+                <Expander Header="Подробности проверки" IsExpanded="False" Margin="0,8,0,0"
+                          KeyboardNavigation.TabNavigation="Continue" AutomationProperties.AutomationId="AnalysisFullSummary"
+                          Visibility="{Binding CompactAnalysisSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                    <TextBlock Text="{Binding Summary}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                </Expander>
+
                 <!-- В отчёте остаётся цель этой сессии, даже если для нового запуска выбрана другая. -->
                 <Expander Margin="0,8,0,0" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
                           AutomationProperties.Name="Снимок ПК и цель отчёта" AutomationProperties.ItemStatus="{Binding DeviceText}"
@@ -45,10 +88,10 @@
                         <StackPanel>
                             <TextBlock Text="Снимок ПК и цель отчёта" Style="{StaticResource WorkspaceCardTitle}" Margin="0,0,0,4"/>
                             <TextBlock Text="{Binding DeviceText}" Style="{StaticResource Body}" TextWrapping="Wrap"/>
-                            <TextBlock Text="«Повторить анализ» использует цель с главной." Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Expander.Header>
                     <StackPanel>
+                        <TextBlock Text="«Повторить анализ» использует цель с главной." Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
                         <TextBlock Text="Компьютер" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
                         <TextBlock Text="Здесь «сейчас» означает «на момент анализа»." Style="{StaticResource Body}" Margin="0,2,0,6"/>
                         <ItemsControl ItemsSource="{Binding ProfileLines}" KeyboardNavigation.TabNavigation="Continue">
@@ -72,29 +115,6 @@
                         <TextBlock Text="CPU и память" Style="{StaticResource WorkspaceCardTitle}"/>
                     </Expander.Header>
                     <v:ResourceFactsView DataContext="{Binding Main.Resources}"/>
-                </Expander>
-
-                <TextBlock Text="{Binding Summary}" Style="{StaticResource Body}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
-                <TextBlock Text="Снимок на момент анализа. «В автоплане» не значит «применено»."
-                           Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
-
-                <!-- Сначала ограничения анализа, затем счётчики. Нули не подтверждают исправность ПК. -->
-                <Expander Margin="0,12,0,0" Visibility="{Binding Errors.Count, Converter={StaticResource CountToVis}}"
-                          AutomationProperties.Name="Что не удалось проверить" AutomationProperties.HelpText="Откройте список недоступных проверок и причин.">
-                    <Expander.Header>
-                        <DockPanel>
-                            <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" Margin="0,0,10,0"
-                                       Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
-                            <TextBlock Text="{Binding Errors.Count, StringFormat='Что не удалось проверить ({0})'}" Style="{StaticResource Strong}"/>
-                        </DockPanel>
-                    </Expander.Header>
-                    <ItemsControl ItemsSource="{Binding Errors}" Margin="0,2,0,0">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,3"/>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
                 </Expander>
 
                 <Expander Margin="0,10,0,0" AutomationProperties.Name="Проверка сети" AutomationProperties.HelpText="{Binding NetworkSummary}">
@@ -316,33 +336,51 @@
             <StackPanel MaxWidth="{StaticResource ContentMaxWidth}">
                 <TextBlock Text="{Binding PlanNotice}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"
                            TextWrapping="Wrap" Margin="0,0,0,8" Visibility="{Binding PlanNotice, Converter={StaticResource StrToVis}}"/>
-                <WrapPanel AutomationProperties.Name="Действия с отчётом">
-                    <Button Style="{StaticResource AccentButton}" Content="Посмотреть исправления" Command="{Binding SkipToStrategyCommand}"
-                            Margin="0,2,16,2" MinHeight="38" VerticalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.AutomationId="AnalysisPrimaryReview" AutomationProperties.Name="К исправлениям без замера"
-                            AutomationProperties.HelpText="Открыть список исправлений без обязательного замера. Без исходного замера нельзя оценить разницу. Применение только после подтверждения."
-                            ToolTip="Замер необязателен. Сначала просмотр исправлений, применение отдельно."
-                            Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}"/>
-                    <Button Content="Повторить анализ" Command="{Binding ReanalyzeCommand}" VerticalAlignment="Center"
-                            FocusVisualStyle="{StaticResource FocusRing}" Margin="0,2,16,2"
-                            AutomationProperties.HelpText="Собрать новый снимок ПК. Сетевые проверки зависят от настроек."
-                            ToolTip="Запустить анализ заново — например, после установки драйверов или обновлений"/>
-                    <Button Style="{StaticResource LinkButton}" Content="Копировать сводку" Command="{Binding CopyCardCommand}"
-                            Margin="0,6,16,6" VerticalAlignment="Center" AutomationProperties.HelpText="Короткая сводка в буфер обмена."
-                            ToolTip="Короткая сводка о ПК без текстов находок. Проверьте модели и замеры перед отправкой."/>
-                    <Button Style="{StaticResource LinkButton}" Content="Открыть подробный HTML" Command="{Binding ExportReportCommand}"
-                            Margin="0,6,8,6" VerticalAlignment="Center" AutomationProperties.Name="Сохранить и открыть отчёт в HTML"
-                            AutomationProperties.HelpText="В HTML больше данных о ПК. Проверьте файл перед отправкой."
-                            ToolTip="Сохранить и открыть отчёт в HTML"/>
-                    <Button Style="{StaticResource LinkButton}" Content="Сохранить сокращённый HTML" Command="{Binding ExportShareHtmlCommand}"
-                            Margin="0,6,8,6" VerticalAlignment="Center"
-                            AutomationProperties.HelpText="Сохранить локально без идентификатора сессии, путей и ссылок. Модели устройств и замеры остаются."
-                            ToolTip="Ничего не отправляет. Проверьте оставшиеся данные перед передачей."/>
-                    <Button Style="{StaticResource LinkButton}" Content="{Binding RevealShareCopyText}" Command="{Binding RevealShareCopyCommand}"
-                            Margin="0,6,8,6" VerticalAlignment="Center"
-                            Visibility="{Binding RevealShareCopyText, Converter={StaticResource StrToVis}}"/>
-                    <TextBlock Text="Проверьте HTML перед отправкой." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                </WrapPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,12,0">
+                        <WrapPanel AutomationProperties.Name="Действия с отчётом">
+                            <Button Style="{StaticResource AccentButton}" Content="{Binding AnalysisPrimaryAction.Title}"
+                                    Command="{Binding ExecuteAnalysisPrimaryCommand}" CommandParameter="{Binding AnalysisPrimaryAction}"
+                                    Margin="0,2,16,2" MinHeight="38" VerticalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.AutomationId="AnalysisPrimaryAction" AutomationProperties.Name="{Binding AnalysisPrimaryAction.Title}"
+                                    AutomationProperties.HelpText="{Binding AnalysisPrimaryAction.Hint}" ToolTip="{Binding AnalysisPrimaryAction.Hint}"
+                                    Visibility="{Binding AnalysisPrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                            <Button Content="Повторить анализ" Command="{Binding ReanalyzeCommand}" VerticalAlignment="Center"
+                                    FocusVisualStyle="{StaticResource FocusRing}" Margin="0,2,16,2"
+                                    AutomationProperties.HelpText="Собрать новый снимок ПК. Сетевые проверки зависят от настроек."
+                                    ToolTip="Запустить анализ заново — например, после установки драйверов или обновлений"/>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding AnalysisPrimaryAction.Hint}" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                   TextWrapping="Wrap" Visibility="{Binding AnalysisPrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                        <Button Style="{StaticResource LinkButton}" Content="{Binding RevealShareCopyText}" Command="{Binding RevealShareCopyCommand}"
+                                Margin="0,6,0,0" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                Visibility="{Binding RevealShareCopyText, Converter={StaticResource StrToVis}}"/>
+                    </StackPanel>
+                    <Expander Header="Отчёты и экспорт" IsExpanded="False" Grid.Column="1" VerticalAlignment="Top" Margin="0,2,0,0"
+                              KeyboardNavigation.TabNavigation="Continue" AutomationProperties.AutomationId="AnalysisReportTools"
+                              AutomationProperties.HelpText="Копирование сводки и сохранение HTML. Проверьте файл перед отправкой.">
+                        <StackPanel>
+                            <TextBlock Text="Проверьте HTML перед отправкой." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <WrapPanel AutomationProperties.Name="Экспорт отчёта">
+                                <Button Style="{StaticResource LinkButton}" Content="Копировать сводку" Command="{Binding CopyCardCommand}"
+                                        Margin="0,6,16,6" VerticalAlignment="Center" AutomationProperties.HelpText="Короткая сводка в буфер обмена."
+                                        ToolTip="Короткая сводка о ПК без текстов находок. Проверьте модели и замеры перед отправкой."/>
+                                <Button Style="{StaticResource LinkButton}" Content="Открыть подробный HTML" Command="{Binding ExportReportCommand}"
+                                        Margin="0,6,8,6" VerticalAlignment="Center" AutomationProperties.Name="Сохранить и открыть отчёт в HTML"
+                                        AutomationProperties.HelpText="В HTML больше данных о ПК. Проверьте файл перед отправкой."
+                                        ToolTip="Сохранить и открыть отчёт в HTML"/>
+                                <Button Style="{StaticResource LinkButton}" Content="Сохранить сокращённый HTML" Command="{Binding ExportShareHtmlCommand}"
+                                        Margin="0,6,8,6" VerticalAlignment="Center"
+                                        AutomationProperties.HelpText="Сохранить локально без идентификатора сессии, путей и ссылок. Модели устройств и замеры остаются."
+                                        ToolTip="Ничего не отправляет. Проверьте оставшиеся данные перед передачей."/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Expander>
+                </Grid>
             </StackPanel>
         </Border>
     </Grid>

@@ -28,14 +28,30 @@ public sealed class AnalysisReadingOrderTests
     public void PartialCoverageAndReasonsComeBeforeCounts_EmptyStateIsStillContextual()
     {
         Assert.Equal("Disabled", (string?)Report.Attribute("HorizontalScrollBarVisibility"));
-        var summary = Bound(Report, "Text", "Summary");
+        var summary = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisCurrentSummary");
+        var initial = Assert.Single(summary.Descendants(), e => (string?)e.Attribute("Property") == "Text" && (string?)e.Attribute("Value") == "{Binding CompactAnalysisSummary}");
+        var fallback = Assert.Single(summary.Descendants(), e => e.Name.LocalName == "DataTrigger");
+        Assert.Equal("{Binding CompactAnalysisSummary, FallbackValue={x:Null}}", (string?)fallback.Attribute("Binding"));
+        Assert.Equal("{x:Null}", (string?)fallback.Attribute("Value"));
+        Assert.Contains(fallback.Elements(), e => (string?)e.Attribute("Property") == "Text" && (string?)e.Attribute("Value") == "{Binding Summary}");
+        Assert.NotNull(initial);
+        var detail = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisFullSummary");
+        Assert.Equal("False", (string?)detail.Attribute("IsExpanded"));
+        Assert.Equal("{Binding CompactAnalysisSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)detail.Attribute("Visibility"));
+        var full = Bound(detail, "Text", "Summary");
+        Assert.Equal("True", (string?)full.Attribute("Focusable"));
+        Assert.Equal("True", (string?)full.Attribute("KeyboardNavigation.IsTabStop"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)full.Attribute("FocusVisualStyle"));
+        Assert.Equal("Wrap", (string?)full.Attribute("TextWrapping"));
+        Assert.Null(full.Attribute("TextTrimming"));
         var errors = Bound(Report, "ItemsSource", "Errors");
         var caveat = Assert.Single(errors.Ancestors(), e => e.Name.LocalName == "Expander");
         Assert.StartsWith("{Binding Errors.Count,", (string?)caveat.Attribute("Visibility"));
         Assert.Contains(caveat.Descendants(), e => ((string?)e.Attribute("Text"))?.StartsWith("{Binding Errors.Count,") is true);
         Assert.Equal("Polite", (string?)summary.Attribute("AutomationProperties.LiveSetting"));
         Before(summary, caveat);
-        Before(caveat, Bound(Report, "IsChecked", "FilterCritical"));
+        Before(caveat, detail);
+        Before(detail, Bound(Report, "IsChecked", "FilterCritical"));
         var empty = Bound(Report, "Text", "EmptyText");
         Assert.Contains("ConverterParameter=invert", (string?)empty.Parent!.Attribute("Visibility"));
         Before(empty, Bound(Report, "ItemsSource", "Findings"));
@@ -100,13 +116,17 @@ public sealed class AnalysisReadingOrderTests
         var bar = Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource ActionBar}"
             && (string?)e.Attribute("Grid.Row") == "1");
         Assert.DoesNotContain(Report, bar.Ancestors());
-        var primary = Bound(bar, "Command", "SkipToStrategyCommand");
-        Assert.Equal("Посмотреть исправления", (string?)primary.Attribute("Content"));
-        Assert.Equal("AnalysisPrimaryReview", (string?)primary.Attribute("AutomationProperties.AutomationId"));
+        var primary = Bound(bar, "Command", "ExecuteAnalysisPrimaryCommand");
+        Assert.Equal("{Binding AnalysisPrimaryAction.Title}", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding AnalysisPrimaryAction}", (string?)primary.Attribute("CommandParameter"));
+        Assert.Equal("AnalysisPrimaryAction", (string?)primary.Attribute("AutomationProperties.AutomationId"));
         Assert.Equal("{StaticResource AccentButton}", (string?)primary.Attribute("Style"));
-        Assert.Equal("{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}", (string?)primary.Attribute("Visibility"));
-        Assert.Contains("без замера", (string?)primary.Attribute("AutomationProperties.Name"));
-        Assert.Contains("Применение только после подтверждения", (string?)primary.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{Binding AnalysisPrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)primary.Attribute("Visibility"));
+        Assert.Equal("{Binding AnalysisPrimaryAction.Title}", (string?)primary.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding AnalysisPrimaryAction.Hint}", (string?)primary.Attribute("AutomationProperties.HelpText"));
+        var hint = Bound(bar, "Text", "AnalysisPrimaryAction.Hint");
+        Assert.Equal((string?)primary.Attribute("Visibility"), (string?)hint.Attribute("Visibility"));
+        Before(primary, hint);
         Assert.Equal("{StaticResource FocusRing}", (string?)primary.Attribute("FocusVisualStyle"));
         Assert.Same(primary, Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource AccentButton}"));
         var optional = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisOptionalReviewRoutes");

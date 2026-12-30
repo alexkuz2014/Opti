@@ -121,17 +121,16 @@ public sealed partial class StrategyViewModel : PageViewModel
             // The one-button Brain review is a coherent, explicitly confirmed group.
             // Separate manual settings are reached from a new ordinary analysis, not
             // appended to this evidence-bound batch via optional checkboxes.
-            if (brainBatch && _reviewDefaults?.Contains(p.Fix.Id) != true) continue;
-            if (p.ApplySeparately) { AbFixes.Add(new FixItem(p)); continue; }
-            if (p.Fix.Id == FixIds.StartupDisable && StartupChoices.Count == 0) continue;
-            bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
-            var rules = registryGroup ? ReviewRegistryRules(profile, p.Fix.Id) : [];
-            if (registryGroup && rules.Count == 0)
+            var row = ProjectReviewRow(p, profile, brainBatch, _reviewDefaults, StartupChoices.Count > 0);
+            if (row.Kind == ReviewRowKind.Excluded) continue;
+            if (row.Kind == ReviewRowKind.SeparateAb) { AbFixes.Add(new FixItem(p)); continue; }
+            if (row.Kind == ReviewRowKind.RegistryUnverified)
             {
                 Excluded.Add($"{p.Fix.Title}: нет подтверждённых в снимке числовых значений. Повторите анализ, настройки не изменены.");
                 continue;
             }
-            bool automatic = !registryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
+            var rules = row.Rules;
+            bool automatic = !row.RegistryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
             var item = new FixItem(p, rules)
             {
                 IsSelected = automatic,
@@ -164,6 +163,45 @@ public sealed partial class StrategyViewModel : PageViewModel
         foreach (var a in Plan.AdviceOnly) Advice.Add(new FindingItem(a));
         UpdateExtras();
     }
+
+    // Pure row projection shared with Analysis; does not load a Strategy VM, select
+    // actions, read current OS settings or authorize any change. Keep the same
+    // order of guards as the actual Strategy list, including separate A/B rows.
+    private enum ReviewRowKind { Excluded, SeparateAb, RegistryUnverified, Batch }
+    private sealed record ProjectedReviewRow(ReviewRowKind Kind, bool RegistryGroup, IReadOnlyList<RegistryRuleChoice> Rules);
+    private static ProjectedReviewRow ProjectReviewRow(PlannedFix p, SystemProfile profile, bool brainBatch,
+        IReadOnlySet<string>? reviewDefaults, bool selectableStartup)
+    {
+        if (brainBatch && reviewDefaults?.Contains(p.Fix.Id) != true)
+            return new(ReviewRowKind.Excluded, false, []);
+        if (p.ApplySeparately) return new(ReviewRowKind.SeparateAb, false, []);
+        if (p.Fix.Id == FixIds.StartupDisable && !selectableStartup)
+            return new(ReviewRowKind.Excluded, false, []);
+        bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
+        var rules = registryGroup ? ReviewRegistryRules(profile, p.Fix.Id) : [];
+        return new(registryGroup && rules.Count == 0 ? ReviewRowKind.RegistryUnverified : ReviewRowKind.Batch, registryGroup, rules);
+    }
+
+    internal static string[] ProjectReviewRowKeys(StrategyPlan plan, SystemProfile profile, bool brainBatch,
+        IReadOnlySet<string>? reviewDefaults)
+    {
+        bool selectableStartup = !brainBatch && plan.Fixes.Any(p => p.Fix.Id == FixIds.StartupDisable) &&
+            StartupDisableFix.SelectableStartupItems(profile.Background.StartupItems).Any();
+        var keys = new List<string>();
+        foreach (var p in plan.Fixes)
+        {
+            var row = ProjectReviewRow(p, profile, brainBatch, reviewDefaults, selectableStartup);
+            if (row.Kind == ReviewRowKind.SeparateAb) keys.Add("AB:" + p.Fix.Id);
+            else if (row.Kind == ReviewRowKind.Batch) keys.Add(ReviewRowKey(p.Fix.Id, row.Rules));
+        }
+        return keys.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string ReviewRowKey(string id, IReadOnlyList<RegistryRuleChoice> rules) =>
+        "Batch:" + id + ":" + string.Join("|", rules.Select(r => r.Id).Order(StringComparer.Ordinal));
+
+    internal string[] DisplayedReviewRowKeys() => Fixes.Select(f => ReviewRowKey(f.Id, f.RegistryChoices))
+        .Concat(AbFixes.Select(f => "AB:" + f.Id)).Order(StringComparer.Ordinal).ToArray();
 
     private static IReadOnlyList<RegistryRuleChoice> ReviewRegistryRules(SystemProfile profile, string fixId)
     {
