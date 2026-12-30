@@ -19,6 +19,7 @@ jobs:
     env:
       OPTI_VARIANT: ${{ matrix.variant }}
       OPTI_EXPECTED_PRODUCT_PARENT: 'ef3e1e09fbdf6d0dd3d479e12e1f7778fc58aca7'
+      OPTI_EXPECTED_FIXTURE_PARENT: '50e4582da2758e9bc20768b75dacf946d9843ab6'
       OPTI_BRAIN_WINDOWS_FULL: '0'
       OPTI_MONITORING_WINDOWS_FULL: '0'
       OPTI_MONITORING_WINDOWS_SMOKE: '0'
@@ -30,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 6
           persist-credentials: false
       - name: Bind exact push head and reviewed product tree
         shell: pwsh
@@ -44,7 +45,29 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $actual -cne $env:GITHUB_SHA) { throw 'Checkout is not exact push head.' }
           $failedParent = '23f3f66acebb520938e8c2293431abd648f84309'
           $parents = (git rev-list --parents -n 1 HEAD) -split ' '
-          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $failedParent) { throw 'Unexpected retry workflow ancestry.' }
+          $fixtureParent = $env:OPTI_EXPECTED_FIXTURE_PARENT
+          $retryParent = 'd6f6685c8c7e838c013944bb057e9d9b03cb6f79'
+          if ($fixtureParent -cnotmatch '\A[0-9a-f]{40}\z' -or $LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $fixtureParent) { throw 'Unexpected fixture-corrected workflow ancestry.' }
+          $fixtureTree = git rev-parse "${fixtureParent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $fixtureTree -cne '5b485aaa784d170e6b3bcb2357f825cbc5cc16af') { throw 'Unexpected exact fixture-only parent tree.' }
+          $fixtureParents = (git rev-list --parents -n 1 $fixtureParent) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $fixtureParents.Count -ne 2 -or $fixtureParents[0] -cne $fixtureParent -or $fixtureParents[1] -cne $retryParent) { throw 'Unexpected fixture-only parent ancestry.' }
+          $retryTree = git rev-parse "${retryParent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $retryTree -cne '4c3c41d8f17031281526325f8bc2342679080720') { throw 'Unexpected immutable TRX retry tree.' }
+          $retryParents = (git rev-list --parents -n 1 $retryParent) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $retryParents.Count -ne 2 -or $retryParents[0] -cne $retryParent -or $retryParents[1] -cne $failedParent) { throw 'Unexpected immutable TRX retry ancestry.' }
+          $retryWorkflow = git rev-parse "${retryParent}:.github/workflows/opti-next-dual-verification.yml"
+          if ($LASTEXITCODE -ne 0 -or $retryWorkflow -cne '17dee869250d2e8e4316d184e795859676499da0') { throw 'Unexpected immutable TRX retry workflow.' }
+          $fixtureChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $retryParent $fixtureParent)
+          $expectedFixtureChanges = @(
+            "A`ttests/Opti.HomeViewportFixture/FixtureResourceProjection.cs"
+            "M`ttests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj"
+            "M`ttests/Opti.HomeViewportFixture/Program.cs"
+            "M`ttests/Opti.SidebarViewportFixture/Opti.SidebarViewportFixture.csproj"
+            "M`ttests/Opti.SidebarViewportFixture/Program.cs"
+          )
+          if ($LASTEXITCODE -ne 0 -or $fixtureChanges.Count -ne $expectedFixtureChanges.Count) { throw 'Unexpected fixture-only change count.' }
+          foreach ($change in $expectedFixtureChanges) { if ($fixtureChanges -cnotcontains $change) { throw 'Unexpected fixture-only change path.' } }
           $failedTree = git rev-parse "${failedParent}^{tree}"
           if ($LASTEXITCODE -ne 0 -or $failedTree -cne 'e695d5962f44664a2a3b0901a7fd12c9d9435bcd') { throw 'Unexpected immutable failed workflow tree.' }
           $failedParents = (git rev-list --parents -n 1 $failedParent) -split ' '
@@ -53,8 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $failedWorkflow -cne '51f6e906495171a5b8291af9d43c26aae6312986') { throw 'Unexpected immutable failed workflow blob.' }
           $failedChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $parent $failedParent)
           if ($LASTEXITCODE -ne 0 -or $failedChanges.Count -ne 1 -or $failedChanges[0] -cne "A`t.github/workflows/opti-next-dual-verification.yml") { throw 'Failed parent must be sole workflow addition.' }
-          $retryChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $failedParent HEAD)
-          if ($LASTEXITCODE -ne 0 -or $retryChanges.Count -ne 1 -or $retryChanges[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Retry must only correct the verification workflow.' }
+          $retryChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $failedParent $retryParent)
+          if ($LASTEXITCODE -ne 0 -or $retryChanges.Count -ne 1 -or $retryChanges[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Prior retry must only have corrected the verification workflow.' }
           $parentTree = git rev-parse "${parent}^{tree}"
           if ($LASTEXITCODE -ne 0 -or $parentTree -cne 'efe97163b44c9239e70590bbf288ecf8d3895f34') { throw 'Unexpected product parent tree.' }
           $sourceParents = (git rev-list --parents -n 1 $parent) -split ' '
@@ -68,8 +91,8 @@ jobs:
           $newWorkflowLeaves = @(git ls-tree -r HEAD -- .github)
           if ($LASTEXITCODE -ne 0 -or $newWorkflowLeaves.Count -ne 20) { throw 'Expected historical .github leaves plus one.' }
           foreach ($leaf in $oldWorkflowLeaves) { if ($newWorkflowLeaves -cnotcontains $leaf) { throw 'Historical workflow/config changed.' } }
-          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $parent HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "A`t.github/workflows/opti-next-dual-verification.yml") { throw 'Expected only the new verification workflow.' }
+          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $fixtureParent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Expected only the fixture-bound workflow correction.' }
           $roots = [ordered]@{
             '.gitignore' = 'bc98d7deb312db5e468b12a9533f0cfbdcf7cdbe'
             'CHANGELOG.md' = '6bf2ee5f5ea77e152794f1e830a62f26b99fd2eb'
@@ -84,7 +107,7 @@ jobs:
             'experiments' = 'f70a6b3a0fb65b413a6f25987d516e441ca34253'
             'global.json' = '98c719fef109b8dd18346627aacd12ca625f7253'
             'src' = '65a5d18b414aec4aa6508f58bc79f3e203847c53'
-            'tests' = '5f26e41e195dbfff6755959a2b6da8fae2073d22'
+            'tests' = 'b1414842cbdb134729a730aa79470c0d363edf52'
           }
           $actualNames = @(git ls-tree --name-only HEAD)
           if ($LASTEXITCODE -ne 0 -or $actualNames.Count -ne ($roots.Count + 1) -or $actualNames -cnotcontains '.github') { throw 'Unexpected root entries.' }
@@ -94,12 +117,14 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $oid -cne $roots[$path]) { throw "Unexpected reviewed root: $path" }
           }
           $fixtureLeaves = [ordered]@{
-            'tests/Opti.HomeViewportFixture/Program.cs' = '46f3d934e5460a734f9efe409822092478402555'
-            'tests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj' = '93d80fc4e2681dacecba1114cd3d3492a96f8dd2'
+            'src/Opti.App/App.xaml' = '235776a8bc4b6cb76c45f7b2eb56049da151de1f'
+            'tests/Opti.HomeViewportFixture/FixtureResourceProjection.cs' = '978342a5ca46efeea825663347706aa41a6dd124'
+            'tests/Opti.HomeViewportFixture/Program.cs' = '133e217429475ebbb849a3771cae48ecde452613'
+            'tests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj' = '0398f19cb32962462713a689f4b18baa3e63a848'
             'tests/Opti.Tests/HomeViewportOwnedScenario.cs' = '3ef5f6e1e9f45110208d01dd0f5873c06a20e12f'
             'tests/Opti.HomeViewportFixture/README.md' = '84034340545c0983e2af0b94be09fd58b5cf2c9c'
-            'tests/Opti.SidebarViewportFixture/Program.cs' = '692a1eddb36a197d24d548ed7ca18c8508541b4a'
-            'tests/Opti.SidebarViewportFixture/Opti.SidebarViewportFixture.csproj' = '86597f50069a7b0f7627f04ff172b64ff6c0d042'
+            'tests/Opti.SidebarViewportFixture/Program.cs' = '022effd5f887c44557d9052c3318a267cbf64bb5'
+            'tests/Opti.SidebarViewportFixture/Opti.SidebarViewportFixture.csproj' = '69bea7c840814c9c66d3fb82de4206d0c0b896af'
             'tests/Opti.SidebarViewportFixture/README.md' = 'c2c2e044413864b49c3610e87e616d669bea29cd'
             'src/Opti.Analysis/Collectors/RuntimeInventory.cs' = '820e5f78b6b8764b9ff4e650b6df691d8a2726f8'
             'tests/Opti.Tests/RuntimeInventoryTests.cs' = '0c3a856b1a4edbd351a6364f979066c037e78e71'
@@ -124,7 +149,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Checkout not clean.' }
           $headTree = git rev-parse 'HEAD^{tree}'
           if ($LASTEXITCODE -ne 0 -or $headTree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing checkout tree.' }
-          @("### $env:OPTI_VARIANT", "- Exact checkout: ``$actual``", "- Checkout tree: ``$headTree``", "- Reviewed product parent: ``$parent``", '- FULL-only exact 2267 candidate; only bounded validated synthetic visual artifact transport, no package publication.') >> $env:GITHUB_STEP_SUMMARY
+          @("### $env:OPTI_VARIANT", "- Exact checkout: ``$actual``", "- Checkout tree: ``$headTree``", "- Reviewed product parent: ``$parent``", "- Reviewed fixture-only correction parent: ``$fixtureParent``", '- FULL-only exact 2267 candidate; only bounded validated synthetic visual artifact transport, no package publication.') >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.405
@@ -462,12 +487,14 @@ jobs:
               $epsilon = 0.75
               return ($inner.X -ge ($outer.X-$epsilon) -and $inner.Y -ge ($outer.Y-$epsilon) -and ($inner.X+$inner.W) -le ($outer.X+$outer.W+$epsilon) -and ($inner.Y+$inner.H) -le ($outer.Y+$outer.H+$epsilon))
             }
-            Require-Keys $receipt (@('schema','syntheticOnly','productionStartupInvoked','interceptedFixtureStartupEvents','realWindowsSettingsWritten','gameFramesMeasured','keyboardUiAutomationTested','layout','themeMode','captures') + @($actualHashes.Keys))
+            Require-Keys $receipt (@('schema','syntheticOnly','productionStartupInvoked','interceptedFixtureStartupEvents','realWindowsSettingsWritten','gameFramesMeasured','keyboardUiAutomationTested','layout','themeMode','resourceProjectionSha256','resourceProjectionCount','resourceProjectionMode','captures') + @($actualHashes.Keys))
             if ($receipt.schema -cne 'opti.home-populated-wpf-fixture.v1' -or $receipt.syntheticOnly -isnot [bool] -or -not $receipt.syntheticOnly -or
                 $receipt.productionStartupInvoked -isnot [bool] -or $receipt.productionStartupInvoked -or -not (Is-Integer $receipt.interceptedFixtureStartupEvents) -or $receipt.interceptedFixtureStartupEvents -ne 1 -or
                 $receipt.realWindowsSettingsWritten -isnot [bool] -or $receipt.realWindowsSettingsWritten -or $receipt.gameFramesMeasured -isnot [bool] -or $receipt.gameFramesMeasured -or
                 $receipt.keyboardUiAutomationTested -isnot [bool] -or $receipt.keyboardUiAutomationTested -or
                 $receipt.layout -cne 'Actual shown WPF content root, client DIPs, RenderTargetBitmap output at 96dpi; not desktop capture.' -or
+                $receipt.resourceProjectionSha256 -cne 'f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1' -or -not (Is-Integer $receipt.resourceProjectionCount) -or $receipt.resourceProjectionCount -ne 69 -or
+                $receipt.resourceProjectionMode -cne 'Exact hash-pinned App.xaml resource dictionary projection; not compiled App startup BAML.' -or
                 $receipt.themeMode -cne 'Explicit WPF Light/Dark plus exact source palette; no OS theme changes.') { throw 'Unexpected fixture receipt scope.' }
             foreach ($key in $actualHashes.Keys) {
               if ($receipt[$key] -cne $actualHashes[$key]) { throw 'Fixture receipt assembly digest mismatch.' }
@@ -601,11 +628,13 @@ jobs:
               $epsilon = 0.75
               return ($inner.X -ge ($outer.X-$epsilon) -and $inner.Y -ge ($outer.Y-$epsilon) -and ($inner.X+$inner.W) -le ($outer.X+$outer.W+$epsilon) -and ($inner.Y+$inner.H) -le ($outer.Y+$outer.H+$epsilon))
             }
-            Require-Keys $receipt (@('schema','syntheticOnly','productionStartupInvoked','interceptedFixtureStartupEvents','realWindowsSettingsWritten','gameFramesMeasured','keyboardFocusChecked','nativeKeyInjectionOrFullUiAutomationTested','devFooterTested','physicalHighDpiMatrixTested','initialPreselectedCases','nestedResourceRouteCases','nestedResourceViewportQualified','layout','captures') + @($actualHashes.Keys))
+            Require-Keys $receipt (@('schema','syntheticOnly','productionStartupInvoked','interceptedFixtureStartupEvents','realWindowsSettingsWritten','gameFramesMeasured','keyboardFocusChecked','nativeKeyInjectionOrFullUiAutomationTested','devFooterTested','physicalHighDpiMatrixTested','initialPreselectedCases','nestedResourceRouteCases','nestedResourceViewportQualified','layout','resourceProjectionSha256','resourceProjectionCount','resourceProjectionMode','captures') + @($actualHashes.Keys))
             if ($receipt.schema -cne 'opti.sidebar-populated-wpf-fixture.v1' -or
                 -not (Is-Integer $receipt.interceptedFixtureStartupEvents) -or $receipt.interceptedFixtureStartupEvents -ne 1 -or
                 -not (Is-Integer $receipt.initialPreselectedCases) -or $receipt.initialPreselectedCases -ne 2 -or
                 -not (Is-Integer $receipt.nestedResourceRouteCases) -or $receipt.nestedResourceRouteCases -ne 4 -or
+                $receipt.resourceProjectionSha256 -cne 'f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1' -or -not (Is-Integer $receipt.resourceProjectionCount) -or $receipt.resourceProjectionCount -ne 69 -or
+                $receipt.resourceProjectionMode -cne 'Exact hash-pinned App.xaml resource dictionary projection; not compiled App startup BAML.' -or
                 $receipt.layout -cne 'Actual shown/activated WPF client at stated DIPs; RenderTargetBitmap 96dpi, not desktop capture.') { throw 'Unexpected sidebar receipt scope.' }
             foreach ($key in @('syntheticOnly','keyboardFocusChecked','nestedResourceViewportQualified')) {
               if ($receipt[$key] -isnot [bool] -or -not $receipt[$key]) { throw 'Required sidebar scope flag absent.' }
@@ -719,7 +748,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected visual artifact runner scope.' }
-          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_PRODUCT_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') { throw 'Missing exact visual run identity.' }
+          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_PRODUCT_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_FIXTURE_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') { throw 'Missing exact visual run identity.' }
           $actualHead = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $actualHead -cne $env:GITHUB_SHA) { throw 'Visual artifact checkout drift.' }
           $actualTree = git rev-parse 'HEAD^{tree}'
@@ -803,6 +832,9 @@ jobs:
             schema='opti.synthetic-wpf-visual-verification.v1'; syntheticOnly=$true
             variant=$env:OPTI_VARIANT; runId=$env:GITHUB_RUN_ID; runAttempt=$env:GITHUB_RUN_ATTEMPT
             head=$actualHead; tree=$actualTree; reviewedProductParent=$env:OPTI_EXPECTED_PRODUCT_PARENT
+            reviewedFixtureParent=$env:OPTI_EXPECTED_FIXTURE_PARENT
+            resourceProjectionSha256='f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1'; resourceProjectionCount=69
+            resourceProjectionMode='Exact hash-pinned App.xaml resource dictionary projection; not compiled App startup BAML.'
             homeMarker='OPTI_POPULATED_HOME_WPF_V1=PASS;captures=8;syntheticOnly=true'
             sidebarMarker='OPTI_POPULATED_SIDEBAR_WPF_V1=PASS;captures=4;compactClipped=2;syntheticOnly=true'
             homeReceiptSha256=$rawReceiptHashes['Home']; sidebarReceiptSha256=$rawReceiptHashes['Sidebar']
