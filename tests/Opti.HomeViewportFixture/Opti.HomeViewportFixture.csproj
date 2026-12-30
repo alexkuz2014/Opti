@@ -20,6 +20,7 @@
     <Resource Include="..\..\src\Opti.App\Assets\opti.png" Link="Assets\opti.png" />
     <!-- Source-of-truth literal palette; test forces both branches without touching
          Windows's theme settings. This stays in the test executable only. -->
+    <EmbeddedResource Include="..\..\src\Opti.App\App.xaml" LogicalName="Opti.ViewportFixture.AppResourceSource" />
     <EmbeddedResource Include="..\..\src\Opti.App\App.xaml.cs" LogicalName="Opti.HomeViewportFixture.BrandThemeSource" />
   </ItemGroup>
 </Project>

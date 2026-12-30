@@ -8,6 +8,8 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Markup;
+using Opti.ViewportFixture;
 using System.Windows.Threading;
 using Opti.App;
 using OptiApplication = Opti.App.App;
@@ -25,29 +27,45 @@ public static class Program
     public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows() || args is not ["--synthetic-sidebar-fixture-only"]) return 2;
+        FixtureStage stage = FixtureStage.Output;
         try
         {
             var output = Path.Combine(AppContext.BaseDirectory, "sidebar-viewport-results");
             Require(!Directory.Exists(output), "Use a fresh build output for this test-only capture.");
             Directory.CreateDirectory(output);
+            stage = FixtureStage.StartupShell;
             var app = new FixtureApplication();
-            app.InitializeComponent();
+            stage = FixtureStage.ResourceProjection;
+            string projection = FixtureResourceProjection.Read(typeof(Program).Assembly);
+            stage = FixtureStage.ResourceLoad;
+            app.Resources = XamlReader.Parse(projection, new ParserContext
+            {
+                BaseUri = new Uri(FixtureResourceProjection.PackBase, UriKind.Absolute)
+            }) as ResourceDictionary ?? throw new FixtureInvariantException("Projected resource dictionary missing.");
+            Require(app.Resources.Count == FixtureResourceProjection.ResourceCount && app.Resources.Contains("AccentButton") &&
+                app.Resources.Contains("StrToVis") && app.Resources.Contains("OptiWorkspaceBrush"), "Projected resource dictionary incomplete.");
+            stage = FixtureStage.StartupGuard;
             Require(app.StartupUri is null, "Fixture must not inherit automatic StartupUri navigation.");
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             // Two independent synthetic, accepted owners are prepared before any callback cancellation case.
+            stage = FixtureStage.SyntheticOwner;
             using var scenario = WaitOnSta(HomeViewportOwnedScenario.CreateAsync().WaitAsync(TimeSpan.FromSeconds(20)));
             using var replacement = WaitOnSta(HomeViewportOwnedScenario.CreateAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+            stage = FixtureStage.StartupWitness;
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
             app.VerifyProductionStartupNotEntered();
             var captures = new List<Capture>();
             foreach (bool dark in new[] { false, true })
             {
+                stage = FixtureStage.Theme;
                 ApplyTheme(app, dark);
                 foreach ((int width, int height) in new[] { (860, 600), (1164, 709) })
-                    captures.Add(Render(scenario, replacement, output, dark, width, height));
+                    captures.Add(Render(scenario, replacement, output, dark, width, height, ref stage));
+                stage = FixtureStage.SidebarPreselected;
                 VerifyInitiallySelectedTool(scenario, 860, 600);
             }
+            stage = FixtureStage.FinalWitness;
             scenario.VerifyReadOnlyAndPopulated();
             replacement.VerifyReadOnlyAndPopulated();
             app.VerifyProductionStartupNotEntered();
@@ -56,6 +74,7 @@ public static class Program
             foreach (var light in captures.Where(c => !c.Dark))
                 Require(light.Sha256 != captures.Single(c => c.Dark && c.Width == light.Width).Sha256,
                     "Light/dark fixture pixels did not differ.");
+            stage = FixtureStage.Receipt;
             using (var file = new FileStream(Path.Combine(output, "receipt.json"), FileMode.CreateNew, FileAccess.Write))
                 JsonSerializer.Serialize(file, new
                 {
@@ -66,6 +85,9 @@ public static class Program
                     devFooterTested = false, physicalHighDpiMatrixTested = false,
                     initialPreselectedCases = 2, nestedResourceRouteCases = 4, nestedResourceViewportQualified = true,
                     layout = "Actual shown/activated WPF client at stated DIPs; RenderTargetBitmap 96dpi, not desktop capture.",
+                    resourceProjectionSha256 = FixtureResourceProjection.SourceSha256,
+                    resourceProjectionCount = FixtureResourceProjection.ResourceCount,
+                    resourceProjectionMode = FixtureResourceProjection.Mode,
                     productAssemblySha256 = HashFile(typeof(MainWindow).Assembly.Location),
                     viewModelsAssemblySha256 = HashFile(typeof(MainViewModel).Assembly.Location),
                     scenarioAssemblySha256 = HashFile(typeof(HomeViewportOwnedScenario).Assembly.Location),
@@ -76,8 +98,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("OPTI_POPULATED_SIDEBAR_WPF_V1=FAIL;" + ex.GetType().Name);
-            if (ex is FixtureInvariantException) Console.Error.WriteLine(ex.Message);
+            Console.Error.WriteLine("OPTI_POPULATED_SIDEBAR_WPF_V1=FAIL;" + FixtureResourceProjection.Kind(ex) + ";stage=" + stage);
             return 1;
         }
     }
@@ -270,14 +291,18 @@ public static class Program
     }
 
     private static Capture Render(HomeViewportOwnedScenario scenario, HomeViewportOwnedScenario replacement,
-        string output, bool dark, int width, int height)
+        string output, bool dark, int width, int height, ref FixtureStage stage)
     {
+        stage = FixtureStage.SidebarOwner;
         scenario.VerifyReadOnlyAndPopulated(); replacement.VerifyReadOnlyAndPopulated();
         var main = scenario.Main;
+        stage = FixtureStage.SidebarWindow;
         var window = NewWindow(main, width, height);
         try
         {
+            stage = FixtureStage.SidebarShow;
             window.Show();
+            stage = FixtureStage.SidebarLayout;
             var root = Root(window, main, width, height);
             var expander = One<Expander>(root, "ToolsMenu");
             expander.IsExpanded = true;
@@ -296,6 +321,7 @@ public static class Program
             Require(beforeOffset <= Epsilon, "Fixture failed to scroll rail to initial top.");
             if (width == 860) Require(clipped && rail.ScrollableHeight > Epsilon,
                 "Compact late tool was not clipped; no actual overflow qualification can be claimed.");
+            stage = FixtureStage.SidebarFocus;
             var footer = Footer(main, root, rail);
             Require(window.Activate() && ReferenceEquals(Keyboard.Focus(footer.history), footer.history)
                 && ReferenceEquals(Keyboard.FocusedElement, footer.history) && window.IsKeyboardFocusWithin,
@@ -309,6 +335,7 @@ public static class Program
             rail.AddHandler(FrameworkElement.RequestBringIntoViewEvent, handler, true);
             try
             {
+                stage = FixtureStage.SidebarReveal;
                 RouteSoftware(main, root); Layout(window);
                 container = ToolContainer(tools, selected);
                 Require(requests.Count(i => ReferenceEquals(i, selected)) == 1, "Expected one direct selected-tool reveal request.");
@@ -322,16 +349,20 @@ public static class Program
                     "Invalid actual visual DPI.");
                 Footer(main, root, rail);
                 var name = $"sidebar-{(dark ? "dark" : "light")}-{width}x{height}.png";
+                stage = FixtureStage.SidebarCapture;
                 string png = SavePng(root, width, height, output, name);
                 // Footer command route is real and read-only; only fake services exist.
+                stage = FixtureStage.SidebarFooter;
                 footer.history.Command.Execute(footer.history.CommandParameter); Layout(window);
                 Require(ReferenceEquals(main.CurrentPage, main.History), "History footer did not navigate.");
                 footer.settings.Command.Execute(footer.settings.CommandParameter); Layout(window);
                 Require(ReferenceEquals(main.CurrentPage, main.SettingsPage), "Settings footer did not navigate.");
                 GoHome(main); Layout(window);
+                stage = FixtureStage.SidebarResources;
                 VerifyResourceAlias(main, root, window, tools, viewport, footer.history, requests);
                 rail.ScrollToTop(); Layout(window); requests.Clear();
 
+                stage = FixtureStage.SidebarStale;
                 RouteSoftware(main, root); GoHome(main); Layout(window);
                 Require(ReferenceEquals(main.CurrentPage, main.Home) && rail.VerticalOffset <= Epsilon
                     && !requests.Any(i => ReferenceEquals(i, selected)), "Rapid Home navigation revealed stale tool.");

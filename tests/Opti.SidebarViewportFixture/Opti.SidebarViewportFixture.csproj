@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" />
+    <Compile Include="..\Opti.HomeViewportFixture\FixtureResourceProjection.cs" Link="FixtureResourceProjection.cs" />
     <None Include="..\Opti.Tests\Profiles\desktop-rtx.json" Link="Profiles\desktop-rtx.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\Opti.App\Opti.App.csproj" />
     <ProjectReference Include="..\Opti.Tests\Opti.Tests.csproj" />
@@ -20,6 +21,7 @@
     <Resource Include="..\..\src\Opti.App\Assets\opti.png" Link="Assets\opti.png" />
     <!-- Source-of-truth literal palette; test forces both branches without touching
          Windows's theme settings. This stays in the test executable only. -->
+    <EmbeddedResource Include="..\..\src\Opti.App\App.xaml" LogicalName="Opti.ViewportFixture.AppResourceSource" />
     <EmbeddedResource Include="..\..\src\Opti.App\App.xaml.cs" LogicalName="Opti.SidebarViewportFixture.BrandThemeSource" />
   </ItemGroup>
 </Project>
