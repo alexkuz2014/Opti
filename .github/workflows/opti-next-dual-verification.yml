@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Bind exact push head and reviewed product tree
         shell: pwsh
@@ -42,8 +42,19 @@ jobs:
           if ($parent -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing bound source identity.' }
           $actual = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $actual -cne $env:GITHUB_SHA) { throw 'Checkout is not exact push head.' }
+          $failedParent = '23f3f66acebb520938e8c2293431abd648f84309'
           $parents = (git rev-list --parents -n 1 HEAD) -split ' '
-          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $parent) { throw 'Unexpected workflow commit ancestry.' }
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $failedParent) { throw 'Unexpected retry workflow ancestry.' }
+          $failedTree = git rev-parse "${failedParent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $failedTree -cne 'e695d5962f44664a2a3b0901a7fd12c9d9435bcd') { throw 'Unexpected immutable failed workflow tree.' }
+          $failedParents = (git rev-list --parents -n 1 $failedParent) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $failedParents.Count -ne 2 -or $failedParents[0] -cne $failedParent -or $failedParents[1] -cne $parent) { throw 'Failed workflow is not exact product child.' }
+          $failedWorkflow = git rev-parse "${failedParent}:.github/workflows/opti-next-dual-verification.yml"
+          if ($LASTEXITCODE -ne 0 -or $failedWorkflow -cne '51f6e906495171a5b8291af9d43c26aae6312986') { throw 'Unexpected immutable failed workflow blob.' }
+          $failedChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $parent $failedParent)
+          if ($LASTEXITCODE -ne 0 -or $failedChanges.Count -ne 1 -or $failedChanges[0] -cne "A`t.github/workflows/opti-next-dual-verification.yml") { throw 'Failed parent must be sole workflow addition.' }
+          $retryChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $failedParent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $retryChanges.Count -ne 1 -or $retryChanges[0] -cne "M`t.github/workflows/opti-next-dual-verification.yml") { throw 'Retry must only correct the verification workflow.' }
           $parentTree = git rev-parse "${parent}^{tree}"
           if ($LASTEXITCODE -ne 0 -or $parentTree -cne 'efe97163b44c9239e70590bbf288ecf8d3895f34') { throw 'Unexpected product parent tree.' }
           $sourceParents = (git rev-list --parents -n 1 $parent) -split ' '
@@ -285,16 +296,21 @@ jobs:
           $null = New-Item -ItemType Directory -Path $base
           function Read-ActualTrx([string]$path) {
             [xml]$result = Get-Content -Raw -LiteralPath $path
-            $nodes = @($result.SelectNodes("//*[local-name()='ResultSummary']/*[local-name()='Counters']"))
+            $summaries = @($result.SelectNodes("//*[local-name()='ResultSummary']"))
+            if ($summaries.Count -ne 1 -or $summaries[0].GetAttribute('outcome') -cne 'Completed') { throw 'Missing unique completed TRX summary.' }
+            $nodes = @($summaries[0].SelectNodes("*[local-name()='Counters']"))
             if ($nodes.Count -ne 1) { throw 'Missing unique TRX counters.' }
             $counts = @{}
-            foreach ($key in @('total','executed','passed','failed','notExecuted')) {
+            # VSTest 17.14.1 reports zero notExecuted even for explicit NotExecuted rows.
+            # Count those rows below, while rejecting all other summary error states.
+            $nonPassingCounters = @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','disconnected','warning','completed','inProgress','pending')
+            foreach ($key in (@('total','executed','passed','notExecuted') + $nonPassingCounters)) {
               $n = 0
               if (-not [int]::TryParse($nodes[0].GetAttribute($key), [ref]$n) -or $n -lt 0) { throw "Invalid TRX counter: $key" }
               $counts[$key] = $n
             }
-            if ($counts.total -lt 1 -or $counts.passed -lt 1 -or $counts.failed -ne 0 -or
-                $counts.executed -ne $counts.passed -or $counts.total -ne ($counts.executed + $counts.notExecuted)) { throw 'Invalid/non-passing TRX coverage.' }
+            foreach ($key in $nonPassingCounters) { if ($counts[$key] -ne 0) { throw "Non-passing TRX counter: $key" } }
+            if ($counts.total -lt 1 -or $counts.passed -lt 1 -or $counts.executed -ne $counts.passed -or $counts.total -lt $counts.passed) { throw 'Invalid/non-passing TRX coverage.' }
             $definitions = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
             foreach ($def in $result.SelectNodes("//*[local-name()='TestDefinitions']/*[local-name()='UnitTest']")) {
               $method = $def.SelectSingleNode("*[local-name()='TestMethod']")
@@ -328,7 +344,8 @@ jobs:
               } elseif ($outcome -cin @('NotExecuted','Skipped')) { $skips.Add($method) }
               else { throw 'Unexpected non-passing test result.' }
             }
-            if ($passed -ne $counts.passed -or $skips.Count -ne $counts.notExecuted) { throw 'TRX per-test outcomes disagree with counters.' }
+            if ($passed -ne $counts.passed -or $counts.total -ne ($passed + $skips.Count) -or
+                ($counts.notExecuted -ne 0 -and $counts.notExecuted -ne $skips.Count)) { throw 'TRX per-test outcomes disagree with counters.' }
             return @{ Counts = $counts; Cases = $cases; Methods = $methods; Skips = $skips }
           }
           function Require-FocusedMethods($actual) {
@@ -375,7 +392,7 @@ jobs:
             "$key=$digest" >> $env:GITHUB_ENV
           }
           if ((Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash -cne $testSha) { throw 'Managed test assembly changed during verification.' }
-          @("- FULL managed tests: $($full.Counts.passed) passed, $($full.Counts.failed) failed, $($full.Counts.notExecuted) allowlisted platform skips, total $($full.Counts.total).", '- Native opt-in witnesses remain disabled; managed pass is not optimization/FPS or physical device proof.') >> $env:GITHUB_STEP_SUMMARY
+          @("- FULL managed tests: $($full.Counts.passed) passed, $($full.Counts.failed) failed, $($full.Skips.Count) allowlisted platform skips, total $($full.Counts.total).", '- Native opt-in witnesses remain disabled; managed pass is not optimization/FPS or physical device proof.') >> $env:GITHUB_STEP_SUMMARY
       - name: Populated WPF Home private synthetic viewport
         shell: pwsh
         run: |
