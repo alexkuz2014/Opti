@@ -7,6 +7,8 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Markup;
+using Opti.ViewportFixture;
 using System.Windows.Threading;
 using Opti.App;
 using OptiApplication = Opti.App.App;
@@ -27,6 +29,7 @@ public static class Program
     {
         if (!OperatingSystem.IsWindows() || args is not ["--synthetic-fixture-only"])
             return 2;
+        FixtureStage stage = FixtureStage.Output;
         try
         {
             var output = Path.Combine(AppContext.BaseDirectory, "home-viewport-results");
@@ -37,21 +40,35 @@ public static class Program
             // WPF's Application constructor schedules virtual OnStartup on the Dispatcher
             // even without Application.Run. Use a test-only derived application that
             // deliberately intercepts startup and exit, never production service startup.
+            stage = FixtureStage.StartupShell;
             var app = new FixtureApplication();
-            app.InitializeComponent();
+            stage = FixtureStage.ResourceProjection;
+            string projection = FixtureResourceProjection.Read(typeof(Program).Assembly);
+            stage = FixtureStage.ResourceLoad;
+            app.Resources = XamlReader.Parse(projection, new ParserContext
+            {
+                BaseUri = new Uri(FixtureResourceProjection.PackBase, UriKind.Absolute)
+            }) as ResourceDictionary ?? throw new FixtureInvariantException("Projected resource dictionary missing.");
+            Require(app.Resources.Count == FixtureResourceProjection.ResourceCount && app.Resources.Contains("AccentButton") &&
+                app.Resources.Contains("StrToVis") && app.Resources.Contains("OptiWorkspaceBrush"), "Projected resource dictionary incomplete.");
+            stage = FixtureStage.StartupGuard;
             Require(app.StartupUri is null, "Fixture must not inherit automatic StartupUri navigation.");
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            stage = FixtureStage.SyntheticOwner;
             using var scenario = WaitOnSta(HomeViewportOwnedScenario.CreateAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+            stage = FixtureStage.StartupWitness;
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
             app.VerifyProductionStartupNotEntered();
             var captures = new List<Capture>();
             foreach (bool dark in new[] { false, true })
             {
+                stage = FixtureStage.Theme;
                 ApplyTheme(app, dark);
                 foreach ((int width, int height) in new[] { (1164, 709), (1366, 768) })
-                    captures.AddRange(Render(scenario, output, dark, width, height));
+                    captures.AddRange(Render(scenario, output, dark, width, height, ref stage));
             }
+            stage = FixtureStage.FinalWitness;
             scenario.VerifyReadOnlyAndPopulated();
             app.VerifyProductionStartupNotEntered();
             Require(captures.Count == 8, "Incomplete viewport/theme/state matrix.");
@@ -62,6 +79,7 @@ public static class Program
                 Require(dark.Sha256 != light.Sha256 && dark.PrimaryBackground != light.PrimaryBackground,
                     "Light/dark fixture rendering failed to produce distinct actual theme pixels and CTA brush.");
             }
+            stage = FixtureStage.Receipt;
             var receipt = new
             {
                 schema = "opti.home-populated-wpf-fixture.v1",
@@ -73,6 +91,9 @@ public static class Program
                 keyboardUiAutomationTested = false,
                 layout = "Actual shown WPF content root, client DIPs, RenderTargetBitmap output at 96dpi; not desktop capture.",
                 themeMode = "Explicit WPF Light/Dark plus exact source palette; no OS theme changes.",
+                resourceProjectionSha256 = FixtureResourceProjection.SourceSha256,
+                resourceProjectionCount = FixtureResourceProjection.ResourceCount,
+                resourceProjectionMode = FixtureResourceProjection.Mode,
                 productAssemblySha256 = HashFile(typeof(MainWindow).Assembly.Location),
                 viewModelsAssemblySha256 = HashFile(typeof(MainViewModel).Assembly.Location),
                 scenarioAssemblySha256 = HashFile(typeof(HomeViewportOwnedScenario).Assembly.Location),
@@ -87,9 +108,7 @@ public static class Program
         catch (Exception ex)
         {
             // Fixed synthetic test data only. Do not copy exception paths or host usernames to public output.
-            Console.Error.WriteLine("OPTI_POPULATED_HOME_WPF_V1=FAIL;" + ex.GetType().Name);
-            // Detailed local test exception permits identifying the failed invariant under CI's isolated checkout.
-            if (ex is FixtureInvariantException) Console.Error.WriteLine(ex.Message);
+            Console.Error.WriteLine("OPTI_POPULATED_HOME_WPF_V1=FAIL;" + FixtureResourceProjection.Kind(ex) + ";stage=" + stage);
             return 1;
         }
     }
@@ -165,9 +184,11 @@ public static class Program
     }
 
     private static List<Capture> Render(HomeViewportOwnedScenario scenario, string output,
-        bool dark, int width, int height)
+        bool dark, int width, int height, ref FixtureStage stage)
     {
+        stage = FixtureStage.HomeOwner;
         scenario.VerifyReadOnlyAndPopulated();
+        stage = FixtureStage.HomeWindow;
         var window = new MainWindow
         {
             DataContext = scenario.Main,
@@ -182,16 +203,20 @@ public static class Program
         {
             // Fixture intentionally uses client-area dimensions without OS chrome.
             // This is a real shown WPF view on the isolated Windows runner, not a hidden empty DataContext measure.
+            stage = FixtureStage.HomeShow;
             window.Show();
             Require(window.Content is FrameworkElement, "WPF root missing.");
             var root = (FrameworkElement)window.Content;
+            stage = FixtureStage.HomeLayout;
             Layout(window);
             Require(Math.Abs(root.ActualWidth - width) <= 1 && Math.Abs(root.ActualHeight - height) <= 1,
                 "Requested actual client DIP dimensions unavailable on this Windows runner.");
             Require(root.IsLoaded && root.IsVisible, "Actual WPF client root not loaded/visible.");
             Require(ReferenceEquals(root.DataContext, scenario.Main), "Actual MainWindow DataContext was replaced.");
 
+            stage = FixtureStage.HomeResult;
             var normal = Inspect(scenario, root, dark, width, height, output, "result");
+            stage = FixtureStage.HomeExpand;
             var list = One<ItemsControl>(root, "BrainResolvedChoices", descendantOfId: true);
             var expanders = Descendants(list).OfType<Expander>().ToArray();
             Require(expanders.Length >= 3, "Real practical card templates and disclosures were not instantiated.");
@@ -199,6 +224,7 @@ public static class Program
             var detail = One<Expander>(root, "MonitorDetails");
             detail.IsExpanded = true; // presentation-only; never invokes a product action or scroll command
             Layout(window);
+            stage = FixtureStage.HomeExpanded;
             var expanded = Inspect(scenario, root, dark, width, height, output, "expanded");
             Require(expanders.All(e => e.IsExpanded) && detail.IsExpanded &&
                 expanded.ScrollExtent > normal.ScrollExtent + Epsilon,
