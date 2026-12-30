@@ -18,11 +18,16 @@ public sealed partial class ApplyViewModel : PageViewModel
 {
     private readonly bool _abMode;
     private readonly TuneSession? _session;
+    private readonly object? _reviewedApplyToken;
+    private readonly bool _exactSingleGameGpuReceipt;
+    private readonly bool _guidedContinueOffered;
 
     public ApplyViewModel(MainViewModel main, ApplyReport? report, bool abMode = false) : base(main)
     {
         _abMode = abMode;
         _session = abMode || report is null || report.SessionId == main.Session?.Id ? main.Session : null;
+        _reviewedApplyToken = abMode ? null : main.QuickMonitor.ExactReviewedApplyToken(_session,report);
+        _exactSingleGameGpuReceipt = main.QuickMonitor.IsExactBrainSingleGameReceipt(_session,_reviewedApplyToken);
         if (report is null)
         {
             // После «Позже» и перезапуска исходного ApplyReport уже нет. Проверка
@@ -34,6 +39,8 @@ public sealed partial class ApplyViewModel : PageViewModel
         }
         RestorePoint = report.RestorePoint is not null ? $"Точка восстановления создана: {report.RestorePoint}" : report.RestorePointWarning;
         RebootRequired = report.RebootRequired;
+        _guidedContinueOffered = !abMode && !RebootRequired && _session is { } owner && HistoryOnly &&
+            main.QuickMonitor.CanContinueAfterConfirmedBrainApply(owner,_reviewedApplyToken);
         // An unavailable journal marker is separate from the observed setting and from rollback.
         ReadbackEvidenceNotice = !_abMode && _session is not null ? report.ReadbackEvidenceWarning : null;
         foreach (var r in report.Results)
@@ -52,7 +59,7 @@ public sealed partial class ApplyViewModel : PageViewModel
             };
             Log.Add(new LogItem
             {
-                Title = fix?.Title ?? r.FixId,
+                Title = PresentedFixTitle(r.FixId,fix?.Title ?? r.FixId),
                 Status = status,
                 Color = color,
                 Details = (r.Error is not null ? new[] { "Причина: " + r.Error } : Array.Empty<string>())
@@ -70,6 +77,7 @@ public sealed partial class ApplyViewModel : PageViewModel
             ? "Этот отчёт относится к другой сессии. Найдите её в «Истории» перед продолжением или откатом."
             : RebootRequired && _abMode ? "Вариант B записан, но ещё не подтверждён. После перезагрузки повторите тот же тест. Оценки эффекта пока нет. Если не хотите продолжать, выберите «Позже» и проверьте откат в «Истории»."
             : RebootRequired ? "Для части изменений нужна перезагрузка. Сохраните работу. Перезагрузить компьютер можно сейчас или позже."
+            : _guidedContinueOffered ? "Настройки подтверждены повторным чтением. Прирост FPS не измерен. Дальше — анализ только для чтения; история доступна отдельно."
             : HistoryOnly ? "Сравнения не будет. Эффект изменений не проверен. Отчёт доступен в «Истории»."
             : _abMode ? "Теперь замер варианта B в тех же условиях." : "Теперь замер «после» в тех же условиях.";
     }
@@ -118,7 +126,11 @@ public sealed partial class ApplyViewModel : PageViewModel
     private bool IsCurrent => Main.CurrentPage == this && _session is not null && ReferenceEquals(Main.Session, _session);
     private bool HistoryOnly => !_abMode && (_session is { SkipMeasure: true } or { Before.Count: 0 }
         || PostReboot is { Healthy: true, Verified: 0 });
-    public string ContinueText => HistoryOnly ? "Открыть историю" : "Продолжить";
+    internal bool GuidedContinueOffered => _guidedContinueOffered;
+    public string ContinueText => _guidedContinueOffered && !RebootRequired ? "Продолжить оптимизацию" : HistoryOnly ? "Открыть историю" : "Продолжить";
+
+    private string PresentedFixTitle(string id,string catalogTitle) => QuickMonitorViewModel.ReceiptFixTitle(id,catalogTitle,
+        !_abMode && _session?.BrainReviewOnly==true,_exactSingleGameGpuReceipt);
 
     // Рекомендация откатить и возможность отката — разные вещи. Даже без замера
     // у сессии могут оставаться записи, в том числе после отложенной перезагрузки.
@@ -146,13 +158,13 @@ public sealed partial class ApplyViewModel : PageViewModel
         {
             var ids = pending.Where(r => r.SessionId == s.Id).Select(r => r.FixId).ToHashSet();
             var recorded = Main.Services.Workflow.Catalog.Where(f => ids.Contains(f.Id)).ToList();
-            var immediate = recorded.Where(f => !f.RequiresReboot && s.AppliedFixIds.Contains(f.Id)).Select(f => f.Title);
+            var immediate = recorded.Where(f => !f.RequiresReboot && s.AppliedFixIds.Contains(f.Id)).Select(f => PresentedFixTitle(f.Id,f.Title));
             if (s is { Maximum: true, MaxSteps: [{ Tone: Palette.Good }] })
                 immediate = immediate.Concat(TweakCatalog.All.Where(t => ids.Contains(t.FixId) &&
                     t.ApplyMode == TweakApplyMode.Immediate && t.Category == TweakCategory.Gaming).Select(t => t.Title));
             AddOverview("Без перезагрузки", immediate, catalogTitles: true);
             if (RebootRequired)
-                AddOverview("Проверим после перезагрузки", recorded.Where(f => f.RequiresReboot).Select(f => f.Title), catalogTitles: true);
+                AddOverview("Проверим после перезагрузки", recorded.Where(f => f.RequiresReboot).Select(f => PresentedFixTitle(f.Id,f.Title)), catalogTitles: true);
         }
         AddOverview("Только вручную", s.Findings.Where(f => f.FixIds.Count == 0 && f.ManualSteps.Count > 0)
             .OrderByDescending(f => f.Severity).Select(f => f.Title), " Шаги — в отчёте.");
@@ -220,12 +232,32 @@ public sealed partial class ApplyViewModel : PageViewModel
     }
 
     [RelayCommand]
-    private void Continue()
+    private async Task ContinueAsync()
     {
         if (!IsCurrent || !IsIdle) return;
         var s = _session!;
         if (_abMode) { Main.Navigate(MeasureViewModel.ForAbB(Main)); return; }
         if (RebootRequired) return;
+        if (_guidedContinueOffered)
+        {
+            // Preserve the intent of the displayed successful-receipt action. If
+            // its context changed, do not close, reapply or start a stale scan.
+            if (Main.History.IsBusy || !Main.CanBeginMonitoring() || Main.QuickMonitor.IsTrialActive)
+            {
+                Main.ShowMessage("Сначала завершите текущую операцию. Настройки не изменены.");
+                return;
+            }
+            bool live = Main.QuickMonitor.CanContinueAfterConfirmedBrainApply(s,_reviewedApplyToken);
+            Main.Navigate(Main.Home);
+            if (live && ReferenceEquals(Main.Session,s) && Main.Home.PrimaryAction is
+                { Kind:HomeViewModel.PrimaryKind.ContinueAnalyze, Owner:var owner, Receipt:var token } next &&
+                ReferenceEquals(owner,s) && ReferenceEquals(token,_reviewedApplyToken) &&
+                Main.QuickMonitor.CanContinueAfterConfirmedBrainApply(s,token) &&
+                Main.Home.ExecutePrimaryCommand.CanExecute(next))
+                await Main.Home.ExecutePrimaryCommand.ExecuteAsync(next);
+            else Main.ShowMessage("Состояние результата изменилось. Посмотрите обновлённый следующий шаг; настройки не изменены.");
+            return;
+        }
         if (HistoryOnly)
         {
             // Close ставит Closed до сохранения. При конфликте не скрываем незавершённую проверку.

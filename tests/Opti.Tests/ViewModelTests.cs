@@ -66,12 +66,12 @@ public sealed class ViewModelTests : IDisposable
             => DevMonitoringReceipts.Add((result, reliability, analysis, brain));
 #endif
         public FakeServices(string dir, string profile, Func<int, double> frameMs, IBackendRegistry? workflowBackends = null,
-            IResumeScheduler? scheduler = null)
+            IResumeScheduler? scheduler = null, IChangeJournal? journal = null)
         {
             Profile = TestProfiles.Load(profile);
             var reg = ProfileSeeder.CreateEmulation(Profile, out var map);
             Map = map;
-            Journal = new InMemoryChangeJournal();
+            Journal = journal ?? new InMemoryChangeJournal();
             Settings = new OptiSettings { MeasureRuns = 2, CheckForUpdates = false };
             Workflow = new TuneWorkflow(Settings, new SessionStore(Path.Combine(dir, "sessions")), workflowBackends ?? reg, Journal, scheduler: scheduler);
             Runner = new FakeRunner(frameMs);
@@ -110,6 +110,14 @@ public sealed class ViewModelTests : IDisposable
             if (uri is not ("ms-settings:display" or "ms-settings:powersleep")) return LocalReportOpenResult.NotAccepted;
             if (BrainSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add(uri);
             return BrainSettingsOpenResult;
+        }
+        public LocalReportOpenResult GameDvrSettingsOpenResult { get; set; } = LocalReportOpenResult.Requested;
+        public int GameDvrSettingsRequests { get; private set; }
+        public LocalReportOpenResult RequestOpenGameDvrSettings()
+        {
+            GameDvrSettingsRequests++;
+            if (GameDvrSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add("ms-settings:gaming-gamedvr");
+            return GameDvrSettingsOpenResult;
         }
         public LocalReportOpenResult MonitoringReportOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public LocalReportOpenResult RequestOpenMonitoringReport(string path)

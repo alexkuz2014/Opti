@@ -162,9 +162,6 @@ public sealed class StrategyEngine
                     ? "Ноутбук работает от батареи. Игры на дискретной видеокарте могут быстрее разряжать её."
                     : "Источник питания ноутбука неизвестен. Привязка к дискретной видеокарте действует и при работе от батареи.");
                 break;
-            case FixIds.GameDvrOff when goal == UserGoal.Streaming:
-                p.Notes.Add("Фоновая запись Xbox Game Bar дублирует OBS; если вы пользуетесь именно Game Bar для записи — снимите галочку.");
-                break;
             case FixIds.TimerResGlobal when goal is not (UserGoal.LowLatency or UserGoal.Smoothness):
                 p.Selected = false;
                 p.Notes.Add("Имеет смысл в основном для задержки и плавности.");

@@ -106,7 +106,7 @@ public sealed class CpuInfo
         (Threads > 0 ? $"{Threads} потоков" : "потоки: нет данных");
     public int MaxClockMhz { get; set; }
     public int? CurrentClockMhz { get; set; }
-    /// <summary>% от номинальной частоты (счётчик Processor Information/% Processor Performance).</summary>
+    /// <summary>% от номинальной производительности (Processor Information/% Processor Performance), не физическая частота в МГц.</summary>
     public double? PerformancePercent { get; set; }
 }
 
@@ -433,7 +433,25 @@ public sealed class GraphicsSettingsInfo
     public bool? WindowedOptimizationsEnabled { get; set; }
     public bool? VrrOptimizationsEnabled { get; set; }
     public bool? GameModeEnabled { get; set; }
-    public bool? GameDvrEnabled { get; set; }
+    /// <summary>Saved historical-capture configuration hint only; never active encoding or measured load.</summary>
+    public bool? GameDvrEnabled
+    {
+        get => _gameDvrEnabled;
+        set { _gameDvrEnabled = value; _localGameDvrConfiguredHint = false; }
+    }
+    private bool? _gameDvrEnabled;
+    private bool _localGameDvrConfiguredHint;
+    [JsonIgnore]
+    public bool HasLocalGameDvrConfiguredHint => _localGameDvrConfiguredHint && GameDvrEnabled == true;
+
+    /// <summary>Only the local collector (or a deliberate fixture) supplies exact DWORD observations.
+    /// A persisted/imported bool is never authority for a fresh local Settings action.</summary>
+    public void CaptureLocalGameDvrSettings(int? dvr, int? appCapture, int? historical)
+    {
+        GameDvrEnabled = dvr is 0 or 1 && appCapture is 0 or 1 && historical is 0 or 1
+            ? dvr == 1 && appCapture == 1 && historical == 1 : null;
+        _localGameDvrConfiguredHint = GameDvrEnabled == true;
+    }
 }
 
 public enum StartupImpact { Unknown, None, Low, Medium, High }

@@ -150,6 +150,7 @@ public partial class App : Application
                 && Layout(new Views.GameView(), viewport)
                 && Layout(new Views.StutterView(), viewport)
                 && Layout(new Views.ResourcesView(), viewport)
+                && Layout(new Views.ResourceFactsView(), viewport)
                 && Layout(new Views.WindowsSetupView(), viewport)
                 && Layout(new Views.AutoSetupView(), viewport)
                 && Layout(new Views.DriversView(), viewport)

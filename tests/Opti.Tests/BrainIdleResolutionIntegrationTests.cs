@@ -45,9 +45,12 @@ public sealed class BrainIdleResolutionIntegrationTests
         var cards=BrainIdleResolution.Project(assessment);
         Assert.Equal(3,cards.Count);
         Assert.Equal(new[]{"Давление памяти в простое","Задержка накопителей в простое","Фоновая загрузка процессора"},cards.Select(c=>c.Title));
-        Assert.Contains("Commit ≥90% в 60 соседних опросах",cards[0].Observed);
-        Assert.Contains("736 МиБ",cards[0].Observed);
-        Assert.Contains("Commit — обязательства по памяти, не объём занятой ОЗУ",cards[0].CheckResult);
+        Assert.Contains("Не менее 90% лимита выделенной памяти в 60 соседних опросах без недавнего локального ввода Windows",cards[0].Observed);
+        Assert.Contains("736 МиБ (60/60)",cards[0].Observed);
+        Assert.Contains("Лимит учитывает ОЗУ и файл подкачки; это не процент занятой ОЗУ",cards[0].CheckResult);
+        Assert.Contains("Причина и активность подкачки не установлены",cards[0].CheckResult);
+        Assert.Contains("Диспетчер задач → Подробности",cards[0].NextTest);
+        Assert.Contains("Commit size",cards[0].NextTest);
         Assert.Contains("Файл подкачки и приложения не менялись",cards[0].Tradeoff);
         Assert.Contains("конкретный SSD и процесс ещё не установлены",cards[1].CheckResult);
         Assert.Contains("не доказательство вируса",cards[2].CheckResult);

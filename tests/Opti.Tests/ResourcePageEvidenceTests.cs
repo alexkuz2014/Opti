@@ -9,6 +9,16 @@ public sealed class ResourcePageEvidenceTests : IDisposable
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("opti-resource-page-");
     public void Dispose() => _dir.Delete(recursive: true);
 
+    private static void OpenAnalysis(MainViewModel main) =>
+        main.NavigateToCommand.Execute(main.Nav.Single(n => ReferenceEquals(n.Page(), main.Analysis)));
+
+    private static void OpenResourceControls(MainViewModel main)
+    {
+        main.NavigateToCommand.Execute(main.Nav.Single(n => ReferenceEquals(n.Page(), main.Tweaks)));
+        main.Tweaks.OpenResourceControlsCommand.Execute(null);
+        Assert.Same(main.Resources, main.CurrentPage);
+    }
+
     [Fact]
     public void OpeningUsesExistingSnapshotWithoutActionsOrNewReads()
     {
@@ -23,9 +33,11 @@ public sealed class ResourcePageEvidenceTests : IDisposable
                 Memory = new() { TotalMb = 16000, AvailableMb = 4000 },
             },
         };
-        var nav = Assert.Single(main.Nav, row => row.Title == "Ресурсы");
-        main.NavigateToCommand.Execute(nav);
-        var page = Assert.IsType<ResourcesViewModel>(main.CurrentPage);
+        Assert.DoesNotContain(main.Nav, row => ReferenceEquals(row.Page(), main.Resources));
+        OpenAnalysis(main);
+        Assert.Same(main.Analysis, main.CurrentPage);
+        var page = main.Resources;
+        Assert.False(page.ShowColdResourceFacts);
         Assert.Contains("8 ядер", page.CpuSummary);
         Assert.Contains("16 потоков", page.CpuSummary);
         Assert.Contains("25 %", page.MemorySummary);
@@ -40,7 +52,7 @@ public sealed class ResourcePageEvidenceTests : IDisposable
     {
         var main = new MainViewModel(new ViewModelTests.FakeServices(_dir.FullName, "fresh-install",
             _ => throw new InvalidOperationException()));
-        main.Navigate(main.Resources);
+        OpenResourceControls(main);
         Assert.Contains("неизвестно", main.Resources.CpuSummary);
         Assert.Contains("нет данных", main.Resources.MemorySummary);
         main.Session = new TuneSession { Profile = new()
@@ -48,7 +60,8 @@ public sealed class ResourcePageEvidenceTests : IDisposable
             Cpu = new() { Cores = 8, Threads = 4 },
             Memory = new() { TotalMb = 100, AvailableMb = 110 },
         } };
-        main.Resources.OnShown();
+        Assert.False(main.Resources.ShowColdResourceFacts);
+        OpenAnalysis(main);
         Assert.Contains("противоречат", main.Resources.CpuSummary);
         Assert.Contains("нет данных", main.Resources.MemorySummary);
     }
@@ -71,7 +84,10 @@ public sealed class ResourcePageEvidenceTests : IDisposable
         } };
         main.Resources.RefreshMemoryCommand.Execute(null);
         Assert.Equal(0, reads);
-        main.Navigate(main.Resources);
+        OpenResourceControls(main);
+        main.Resources.RefreshMemoryCommand.Execute(null);
+        Assert.Equal(0, reads);
+        OpenAnalysis(main);
         Assert.Equal(0, reads);
         Assert.Contains("50 %", main.Resources.MemorySummary);
         main.Resources.RefreshMemoryCommand.Execute(null);
@@ -112,7 +128,10 @@ public sealed class ResourcePageEvidenceTests : IDisposable
         } };
         main.Resources.RefreshCpuTopologyCommand.Execute(null);
         Assert.Equal(0, reads);
-        main.Navigate(main.Resources);
+        OpenResourceControls(main);
+        main.Resources.RefreshCpuTopologyCommand.Execute(null);
+        Assert.Equal(0, reads);
+        OpenAnalysis(main);
         Assert.Equal(0, reads);
         Assert.Contains("8 ядер", main.Resources.CpuSummary);
         main.Resources.RefreshCpuTopologyCommand.Execute(null);
@@ -130,13 +149,163 @@ public sealed class ResourcePageEvidenceTests : IDisposable
     }
 
     [Fact]
+    public void ColdReadIsReachableAndOwnerReplacementInvalidatesWithoutNewReads()
+    {
+        const long mib = 1048576;
+        int reads = 0;
+        var svc = new ViewModelTests.FakeServices(_dir.FullName, "fresh-install", _ => throw new InvalidOperationException())
+        {
+            ReadMemoryFixture = () => { ++reads; return new(DateTimeOffset.Now, 16000*mib, 4000*mib, 24000*mib, 32000*mib); },
+        };
+        var main = new MainViewModel(svc);
+        Assert.True(main.Resources.ShowColdResourceFacts);
+        Assert.False(main.Nav.Single(n => ReferenceEquals(n.Page(), main.Analysis)).IsEnabled);
+        OpenResourceControls(main);
+        Assert.Equal(0, reads);
+        main.Resources.RefreshMemoryCommand.Execute(null);
+        Assert.Equal(1, reads);
+        Assert.Contains("25 %", main.Resources.MemorySummary);
+        var replacement = new TuneSession { Profile = new() { Memory = new() { TotalMb = 16000, AvailableMb = 8000 } } };
+        main.Session = replacement;
+        Assert.False(main.Resources.ShowColdResourceFacts);
+        Assert.Contains("50 %", main.Resources.MemorySummary);
+        main.Resources.RefreshMemoryCommand.Execute(null);
+        Assert.Equal(1, reads);
+        OpenAnalysis(main);
+        Assert.Same(main.Analysis, main.CurrentPage);
+        Assert.Equal(1, reads);
+        main.Session = null;
+        Assert.True(main.Resources.ShowColdResourceFacts);
+        Assert.Contains("нет данных", main.Resources.MemorySummary);
+        main.Resources.RefreshMemoryCommand.Execute(null);
+        Assert.Equal(1, reads);
+        Assert.Empty(svc.Journal.GetAll());
+    }
+
+    [Theory]
+    [InlineData(0)] // navigation away and back to the same VM/owner
+    [InlineData(1)] // different owner
+    [InlineData(2)] // different profile inside the same owner
+    public void ContextChangedDuringReadCannotPublishIntoNewOwnerOrReopenedPage(int change)
+    {
+        const long mib = 1048576;
+        var svc = new ViewModelTests.FakeServices(_dir.FullName, "fresh-install", _ => throw new InvalidOperationException());
+        var main = new MainViewModel(svc) { Session = new TuneSession
+        {
+            Profile = new() { Memory = new() { TotalMb = 16000, AvailableMb = 8000 } },
+        } };
+        OpenAnalysis(main);
+        int reads = 0;
+        svc.ReadMemoryFixture = () =>
+        {
+            ++reads;
+            if (change == 1) main.Session = new TuneSession
+            {
+                Profile = new() { Memory = new() { TotalMb = 16000, AvailableMb = 12000 } },
+            };
+            else if (change == 2) main.Session!.Profile = new() { Memory = new() { TotalMb = 16000, AvailableMb = 12000 } };
+            else
+            {
+                main.NavigateToCommand.Execute(main.Nav.Single(n => n.IsEnabled && ReferenceEquals(n.Page(), main.Home)));
+                OpenAnalysis(main);
+            }
+            return new(DateTimeOffset.Now, 16000*mib, 4000*mib, 24000*mib, 32000*mib);
+        };
+        main.Resources.RefreshMemoryCommand.Execute(null);
+        Assert.Equal(1, reads);
+        Assert.Same(main.Analysis, main.CurrentPage);
+        Assert.Contains(change == 0 ? "50 %" : "75 %", main.Resources.MemorySummary);
+        Assert.DoesNotContain("25 %", main.Resources.MemorySummary);
+        Assert.DoesNotContain("Память не очищалась", main.Resources.MemoryObservation);
+        Assert.Empty(svc.Journal.GetAll());
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void OwnerReplacementFromReadNotificationCannotLeaveMixedFacts(bool cpu, bool successfulRead)
+    {
+        const long mib = 1048576;
+        var svc = new ViewModelTests.FakeServices(_dir.FullName, "fresh-install", _ => throw new InvalidOperationException());
+        var main = new MainViewModel(svc) { Session = new TuneSession
+        {
+            Profile = new() { Cpu = new() { Cores = 8, Threads = 16 }, Memory = new() { TotalMb = 16000, AvailableMb = 8000 } },
+        } };
+        var data = new byte[32]; data[0] = 32; data[8] = 1;
+        var topology = Opti.Native.CpuSetTopologyNative.Decode(data, [1u]);
+        Assert.NotNull(topology);
+        int reads = 0;
+        svc.ReadCpuSetsFixture = () => { ++reads; return successfulRead ? topology : null; };
+        svc.ReadMemoryFixture = () => { ++reads; return successfulRead ? new(DateTimeOffset.Now, 16000*mib, 4000*mib, 24000*mib, 32000*mib) : null; };
+        OpenAnalysis(main);
+        bool swapped = false;
+        int changing = 0;
+        main.Resources.PropertyChanging += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ResourcesViewModel.CpuObservation) or nameof(ResourcesViewModel.CpuSummary)
+                or nameof(ResourcesViewModel.MemoryObservation) or nameof(ResourcesViewModel.MemorySummary))
+                ++changing; // No generated pre-assignment callback for read-only projection fields.
+        };
+        main.Resources.PropertyChanged += (_, e) =>
+        {
+            if (swapped || e.PropertyName != (cpu ? nameof(ResourcesViewModel.CpuObservation) : nameof(ResourcesViewModel.MemorySummary))) return;
+            swapped = true;
+            main.Session = new TuneSession { Profile = new()
+            {
+                Cpu = new() { Cores = 12, Threads = 24 }, Memory = new() { TotalMb = 16000, AvailableMb = 12000 },
+            } };
+        };
+        if (cpu) main.Resources.RefreshCpuTopologyCommand.Execute(null);
+        else main.Resources.RefreshMemoryCommand.Execute(null);
+        Assert.True(swapped);
+        Assert.Equal(0, changing);
+        Assert.Equal(1, reads);
+        Assert.Contains("12 ядер", main.Resources.CpuSummary);
+        Assert.Contains("75 %", main.Resources.MemorySummary);
+        Assert.Equal("Топология CPU Sets не запрашивалась.", main.Resources.CpuObservation);
+        Assert.Equal("Текущий замер ОЗУ не запрашивался.", main.Resources.MemoryObservation);
+        Assert.Empty(svc.Journal.GetAll());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NestedResetCannotOverwriteNewOwnerOrProfile(bool sameOwner)
+    {
+        var svc = new ViewModelTests.FakeServices(_dir.FullName, "fresh-install", _ => throw new InvalidOperationException());
+        var main = new MainViewModel(svc);
+        var newer = new SystemProfile
+        { CollectedAt = default, Cpu = new() { Cores = 12, Threads = 24 }, Memory = new() { TotalMb = 16000, AvailableMb = 12000 } };
+        bool swapped = false;
+        main.Resources.PropertyChanged += (_, e) =>
+        {
+            if (swapped || e.PropertyName != nameof(ResourcesViewModel.SnapshotSummary)) return;
+            swapped = true;
+            if (sameOwner) main.Session!.Profile = newer;
+            else main.Session = new TuneSession { Profile = newer };
+        };
+        main.Session = new TuneSession { Profile = new()
+        {
+            CollectedAt = DateTimeOffset.UtcNow, Cpu = new() { Cores = 8, Threads = 16 }, Memory = new() { TotalMb = 16000, AvailableMb = 8000 },
+        } };
+        Assert.True(swapped);
+        Assert.Same(newer, main.Session!.Profile);
+        Assert.Contains("12 ядер", main.Resources.CpuSummary);
+        Assert.Contains("75 %", main.Resources.MemorySummary);
+        Assert.Equal("Нет снимка с датой. Запустите проверку на главной.", main.Resources.SnapshotSummary);
+        Assert.Empty(svc.Journal.GetAll());
+    }
+
+    [Fact]
     public void GameLinkUsesExistingSidebarGuardAndNeverNavigatesFromAStalePage()
     {
         var main = new MainViewModel(new ViewModelTests.FakeServices(_dir.FullName, "fresh-install",
             _ => throw new InvalidOperationException()));
         main.Resources.OpenGameSettingsCommand.Execute(null);
         Assert.Same(main.Home, main.CurrentPage);
-        main.Navigate(main.Resources);
+        OpenResourceControls(main);
         var game = Assert.Single(main.Nav, row => ReferenceEquals(row.Page(), main.Game));
         game.IsEnabled = false;
         main.Resources.OpenGameSettingsCommand.Execute(null);

@@ -71,12 +71,34 @@ public sealed class HomeVisualHierarchyTests
         (string?)Assert.Single(scope.Elements(), e => (string?)e.Attribute("Property") == property).Attribute("Value");
 
     [Fact]
-    public void PreparedResultTakesPriorityAndRepeatCannotLookLikeAnotherPrimaryAction()
+    public void CurrentSummaryAndPrimaryPrecedeVariableResultsWithoutNewActions()
     {
         var result = By(Home, "AutomationProperties.AutomationId", "MonitorResult");
         var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
         var primary = By(launch, "AutomationProperties.AutomationId", "HomePrimaryAction");
-        Assert.True(XNode.DocumentOrderComparer.Compare(result, launch) < 0);
+        // The current immutable hint is kept in reading order before the CTA;
+        // the complete optional result remains reachable, not above the fold.
+        var summary = By(launch, "AutomationProperties.AutomationId", "HomeResultSummary");
+        var hint = By(launch, "AutomationProperties.AutomationId", "HomePrimaryHint");
+        Assert.Equal("Следующий шаг", (string?)summary.Attribute("Text"));
+        Assert.Equal("Level2", (string?)summary.Attribute("AutomationProperties.HeadingLevel"));
+        Assert.Equal("{Binding DataContext.Main.QuickMonitor.HasResult, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)summary.Attribute("Visibility"));
+        Assert.Equal("{Binding Hint}", (string?)hint.Attribute("Text"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(summary, hint) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(hint, primary) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(launch, result) < 0);
+        Assert.Same(launch.Parent, result.Parent);
+        foreach (var id in new[]
+        {
+            "ClosedLoopTrialApproval", "ClosedLoopTrialReceipt", "MonitorPlanStatus",
+            "MonitorActionResult", "BrainAdaptiveRecheck", "MonitorResultActions",
+            "BrainResolvedChoices", "BrainEvidenceLinks", "MonitorDetails"
+        })
+            Assert.True(XNode.DocumentOrderComparer.Compare(primary, By(result, "AutomationProperties.AutomationId", id)) < 0);
+        // Long, real recovery guidance and cancellation stay available first;
+        // this visual reordering never bypasses recovery to offer new work.
+        foreach (var id in new[] { "OpenHistoryRecovery", "ResumeSession", "CancelAnalysis" })
+            Assert.True(XNode.DocumentOrderComparer.Compare(By(Home, "AutomationProperties.AutomationId", id), primary) < 0);
         Assert.Single(Home.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource HomePrimaryButton}");
         Assert.Equal("{Binding PrimaryAction}", (string?)Assert.Single(primary.Ancestors(), e => e.Name.LocalName == "ContentControl").Attribute("Content"));
         Assert.Equal("{Binding}", (string?)primary.Attribute("CommandParameter"));

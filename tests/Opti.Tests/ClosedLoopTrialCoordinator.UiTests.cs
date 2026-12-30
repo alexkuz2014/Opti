@@ -313,7 +313,7 @@ public sealed partial class ClosedLoopTrialCoordinatorTests
             Assert.False(vm.OpenHtmlCommand.CanExecute(null));
             Assert.False(c.Main.Home.AnalyzeCommand.CanExecute(null));
             Assert.False(c.Main.Home.MaximumCommand.CanExecute(null));
-            c.Main.NavigateToCommand.Execute(c.Main.Nav[12]);
+            c.Main.NavigateToCommand.Execute(Assert.Single(c.Main.Nav, item => ReferenceEquals(item.Page(), c.Main.SettingsPage)));
             Assert.Same(c.Main.Home, c.Main.CurrentPage);
             Assert.True(vm.StopClosedLoopTrialCommand.CanExecute(null));
             await vm.StopClosedLoopTrialCommand.ExecuteAsync(null).WaitAsync(UiDeadline);
@@ -442,7 +442,7 @@ public sealed partial class ClosedLoopTrialCoordinatorTests
             Assert.Contains("Возврат исходного значения не подтверждён", vm.TrialReceiptText);
             Assert.Contains("возврат не подтверждён", vm.TrialStatusText);
             Assert.NotNull(vm.LastTrialReceipt);
-            c.Main.NavigateToCommand.Execute(c.Main.Nav[12]);
+            c.Main.NavigateToCommand.Execute(Assert.Single(c.Main.Nav, item => ReferenceEquals(item.Page(), c.Main.SettingsPage)));
             Assert.Same(c.Main.SettingsPage, c.Main.CurrentPage);
             Assert.True(vm.HasTrialRecoveryAttention && vm.ShowGlobalTrialStatus);
             Assert.False(vm.StopClosedLoopTrialCommand.CanExecute(null)); // terminal attention, not a dead Stop

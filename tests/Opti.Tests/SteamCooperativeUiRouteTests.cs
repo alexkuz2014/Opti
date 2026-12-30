@@ -22,7 +22,19 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         private static readonly DateTimeOffset Epoch=new(2031,5,6,9,0,0,TimeSpan.Zero);
         public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
         public override long GetTimestamp()=>Interlocked.Read(ref ticks);
-        public override DateTimeOffset GetUtcNow()=>Epoch.AddTicks(GetTimestamp());
+        private int utcReadsBeforeCallback;
+        private Action? utcCallback;
+        public override DateTimeOffset GetUtcNow()
+        {
+            if(utcCallback is not null && Interlocked.Decrement(ref utcReadsBeforeCallback)==0)
+                Interlocked.Exchange(ref utcCallback,null)?.Invoke();
+            return Epoch.AddTicks(GetTimestamp());
+        }
+        internal void OnUtcRead(int count,Action callback)
+        {
+            utcReadsBeforeCallback=count;
+            utcCallback=callback;
+        }
         internal void Advance(TimeSpan by)=>Interlocked.Add(ref ticks,by.Ticks);
         internal Task Delay(TimeSpan by,CancellationToken token)
         {token.ThrowIfCancellationRequested();Advance(by);return Task.CompletedTask;}
@@ -180,6 +192,160 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
             Assert.Equal(1,provider.Calls);
         }
         finally{provider.Release.TrySetResult();main.QuickMonitor.Shutdown();}
+    }
+
+    private const string ResumeReminder="После игры, если загрузка ещё на паузе, возобновите её вручную в Steam.";
+    // The production route stays internal; invoke that exact existing entry in
+    // this synthetic fixture without widening its public visibility.
+    private static void AcceptExactSteamWindow(QuickMonitorViewModel vm,IMonitoringService source,TuneSession? owner,MonitoringResult result)
+    {
+        var entry=typeof(QuickMonitorViewModel).GetMethod("AcceptSteamCooperativeWindow",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic,
+            binder:null,types:new[]{typeof(IMonitoringService),typeof(TuneSession),typeof(MonitoringResult)},modifiers:null);
+        Assert.NotNull(entry);Assert.Equal(typeof(void),entry.ReturnType);
+        entry.Invoke(vm,new object?[]{source,owner,result});
+    }
+    private static async Task<MonitoringResult> OwnedWindow(WindowsMonitoringService source,Clock clock,int elevated)
+    {
+        var probe=new Probe(clock,elevated);
+        var released=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker=new MonitoringWorker(probe,()=>released.TrySetResult(),clock);
+        try
+        {
+            var result=await source.RunOrdinaryCoreAsync(worker,MonitoringDuration.Minutes5,null,CancellationToken.None,clock.Delay);
+            Assert.Equal(60,probe.Calls);
+            return result;
+        }
+        finally { worker.Finish();await released.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Theory]
+    [InlineData("success",12)]
+    [InlineData("no-clear-change",40)]
+    [InlineData("worse",60)]
+    [InlineData("timeout",0)]
+    [InlineData("dismiss",0)]
+    [InlineData("foreign-owner",0)]
+    [InlineData("reentrant-owner-change",0)]
+    [InlineData("stamp-owner-change",0)]
+    [InlineData("unconfirmed-dismiss",0)]
+    [InlineData("unconfirmed-timeout",0)]
+    public async Task CurrentAttestedPauseHasOneManualResumeReminderOnTerminalRoute(string scenario,int afterElevated)
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;
+            q.StartStartupObservation();
+            // Keep the synthetic startup worker blocked. Its source is not the
+            // stamped source and is never released into a production acceptance.
+            // Exercise the existing internal VM acceptance with a real exact
+            // source-stamped disposable managed window; no native probe is started.
+            await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;
+            host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48);
+            AcceptExactSteamWindow(q,source,main.Session,before);
+            Assert.True(q.HasSteamCooperativeCard);Assert.True(q.CanConfirmSteamDownloading);
+            Assert.DoesNotContain(ResumeReminder,q.SteamCooperativeText);
+            q.ConfirmSteamDownloadingCommand.Execute(null);
+            Assert.True(q.CanConfirmSteamPaused);Assert.Equal(new[]{Official},host.Opened);
+            bool unconfirmed=scenario.StartsWith("unconfirmed-",StringComparison.Ordinal);
+            if(scenario=="stamp-owner-change")
+            {
+                var oldOwner=main.Session;
+                bool changed=false;
+                // Third UTC read: the final VM pause stamp, after CanConfirm and workflow attestation.
+                clock.OnUtcRead(3,()=>
+                {
+                    changed=true;
+                    main.Session=new TuneSession { Id="fixture-stamp-owner",CreatedAt=clock.GetUtcNow() };
+                    main.Session=oldOwner;
+                });
+                q.ConfirmSteamPausedCommand.Execute(null);
+                Assert.True(changed);Assert.False(q.HasSteamCooperativeCard);Assert.Null(q.SteamCooperativeText);
+                Assert.NotEqual(ResumeReminder,main.Toast);
+                Assert.Empty(host.Journal.GetAll());
+                Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+                return;
+            }
+            if(!unconfirmed)
+            {
+                q.ConfirmSteamPausedCommand.Execute(null);
+                Assert.Contains(ResumeReminder,q.SteamCooperativeText);
+                Assert.False(q.CanConfirmSteamPaused);
+            }
+            switch(scenario)
+            {
+                case "timeout":
+                case "unconfirmed-timeout":
+                    clock.Advance(TimeSpan.FromMinutes(16));
+                    AcceptExactSteamWindow(q,source,main.Session,before);
+                    Assert.Contains(unconfirmed ? "Подтверждение Steam истекло" : "срок наблюдения истёк",q.SteamCooperativeText);
+                    if(unconfirmed) Assert.DoesNotContain(ResumeReminder,q.SteamCooperativeText);
+                    else Assert.Contains(ResumeReminder,q.SteamCooperativeText);
+                    break;
+                case "dismiss":
+                case "unconfirmed-dismiss":
+                    q.DismissSteamCooperativeCommand.Execute(null);
+                    Assert.False(q.HasSteamCooperativeCard);Assert.Null(q.SteamCooperativeText);
+                    if(!unconfirmed) Assert.Equal(ResumeReminder,main.Toast);
+                    else Assert.NotEqual(ResumeReminder,main.Toast);
+                    main.ShowMessage("fixture-next-message");
+                    q.DismissSteamCooperativeCommand.Execute(null);
+                    Assert.Equal("fixture-next-message",main.Toast); // no repeated reminder
+                    break;
+                case "foreign-owner":
+                    main.Session=new TuneSession { Id="different-owner",CreatedAt=clock.GetUtcNow() };
+                    q.DismissSteamCooperativeCommand.Execute(null);
+                    Assert.False(q.HasSteamCooperativeCard);Assert.Null(q.SteamCooperativeText);
+                    Assert.NotEqual(ResumeReminder,main.Toast);
+                    break;
+                case "reentrant-owner-change":
+                    var original=main.Session;
+                    bool switched=false;
+                    void SwitchOwner(object? _,System.ComponentModel.PropertyChangedEventArgs args)
+                    {
+                        if(switched || args.PropertyName!=nameof(q.SteamCooperativeText) || q.SteamCooperativeText is not null) return;
+                        switched=true;
+                        main.Session=new TuneSession { Id="fixture-reentrant-owner",CreatedAt=clock.GetUtcNow() };
+                        main.Session=original;
+                    }
+                    q.PropertyChanged+=SwitchOwner;
+                    try { q.DismissSteamCooperativeCommand.Execute(null); }
+                    finally { q.PropertyChanged-=SwitchOwner; }
+                    Assert.True(switched);Assert.False(q.HasSteamCooperativeCard);Assert.Null(q.SteamCooperativeText);
+                    Assert.NotEqual(ResumeReminder,main.Toast);
+                    break;
+                default:
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    var after=await OwnedWindow(source,clock,afterElevated);
+                    AcceptExactSteamWindow(q,source,main.Session,after);
+                    Assert.Contains($"48/60 → {afterElevated}/60",q.SteamCooperativeText);
+                    Assert.Contains("не доказаны",q.SteamCooperativeText);
+                    Assert.Contains(scenario switch
+                    {
+                        "success"=>"доля таких опросов меньше",
+                        "worse"=>"доля таких опросов больше",
+                        _=>"выраженного изменения доли нет"
+                    },q.SteamCooperativeText);
+                    Assert.Contains(ResumeReminder,q.SteamCooperativeText);
+                    Assert.Equal(1,System.Text.RegularExpressions.Regex.Matches(q.SteamCooperativeText!,System.Text.RegularExpressions.Regex.Escape(ResumeReminder)).Count);
+                    q.DismissSteamCooperativeCommand.Execute(null);
+                    Assert.False(q.HasSteamCooperativeCard);Assert.NotEqual(ResumeReminder,main.Toast); // no redundant toast
+                    break;
+            }
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.False(host.Restarted);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(1,blocked.Calls);
+        }
+        finally
+        {
+            // Cancel before releasing the held wrapper so no replacement native
+            // source acquisition can run even if a test assertion fails.
+            main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();
+            await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     private sealed class QuietForeground : IQuietForegroundSource

@@ -148,6 +148,39 @@
                         AutomationProperties.HelpText="{Binding ProgressText}"/>
             </DockPanel>
             </Grid>
+            <Border AutomationProperties.AutomationId="HomeLaunch" Padding="0,12,0,12"
+                    Visibility="{Binding PrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                <ContentControl Content="{Binding PrimaryAction}" Focusable="False">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <!-- The immutable PrimaryAction hint is the concise, current-state summary.
+                                     Only a completed Brain result gets this next-step heading; detailed
+                                     findings and independent trial advice follow the primary action. -->
+                                <TextBlock Text="Следующий шаг" Style="{StaticResource HomeSectionTitle}" Margin="0,0,0,4"
+                                           AutomationProperties.AutomationId="HomeResultSummary"
+                                           AutomationProperties.HeadingLevel="Level2"
+                                           Visibility="{Binding DataContext.Main.QuickMonitor.HasResult, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                                <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,0,0,8"
+                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="HomePrimaryHint"/>
+                                <Button Content="{Binding Title}" Style="{StaticResource HomePrimaryButton}" MinWidth="168"
+                                        Command="{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                        AutomationProperties.AutomationId="HomePrimaryAction"
+                                        AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Hint}"/>
+                                <Button Content="Посмотреть изменения" Style="{StaticResource LinkButton}" Margin="0,6,0,0"
+                                        Command="{Binding DataContext.OpenPrimaryDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                        Visibility="{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                        AutomationProperties.AutomationId="HomeAppliedDetails"
+                                        AutomationProperties.HelpText="Открыть доступный исходный отчёт применения или сохранённую историю. Настройки не меняются."/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </Border>
+
             <!-- Только фактически завершённый мониторинг. Не выдаём системные счётчики за FPS. -->
             <StackPanel x:Name="MonitorResultPanel" Margin="0,8,0,12" AutomationProperties.AutomationId="MonitorResult"
                         Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
@@ -287,6 +320,12 @@
                     <StackPanel>
                         <TextBlock Text="{Binding Main.QuickMonitor.ResultText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                        <Button Content="Проверить фоновую запись Windows" Style="{StaticResource LinkButton}"
+                                Command="{Binding Main.QuickMonitor.OpenGameDvrSettingsCommand}"
+                                Visibility="{Binding Main.QuickMonitor.HasGameDvrSettings, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                MinHeight="32" HorizontalAlignment="Left" Margin="0,0,0,4" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="OpenGameDvrSettings"
+                                AutomationProperties.HelpText="Только после вашего подтверждения открыть параметры записи Windows. Opti ничего не выключает и не меняет OBS."/>
                         <TextBlock Text="{Binding Main.QuickMonitor.PostActionText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
                                    Visibility="{Binding Main.QuickMonitor.PostActionText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
@@ -300,32 +339,6 @@
                     </StackPanel>
                 </Expander>
             </StackPanel>
-
-            <Border AutomationProperties.AutomationId="HomeLaunch" Padding="0,12,0,12"
-                    Visibility="{Binding PrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
-                <ContentControl Content="{Binding PrimaryAction}" Focusable="False">
-                    <ContentControl.ContentTemplate>
-                        <DataTemplate>
-                            <StackPanel>
-                                <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,0,0,8"
-                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
-                                           AutomationProperties.AutomationId="HomePrimaryHint"/>
-                                <Button Content="{Binding Title}" Style="{StaticResource HomePrimaryButton}" MinWidth="168"
-                                        Command="{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
-                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
-                                        AutomationProperties.AutomationId="HomePrimaryAction"
-                                        AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Hint}"/>
-                                <Button Content="Посмотреть изменения" Style="{StaticResource LinkButton}" Margin="0,6,0,0"
-                                        Command="{Binding DataContext.OpenPrimaryDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
-                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
-                                        Visibility="{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                        AutomationProperties.AutomationId="HomeAppliedDetails"
-                                        AutomationProperties.HelpText="Открыть доступный исходный отчёт применения или сохранённую историю. Настройки не меняются."/>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ContentControl.ContentTemplate>
-                </ContentControl>
-            </Border>
 
             <Border AutomationProperties.AutomationId="HomeStaticCheck" Visibility="{Binding CanStartNewSession, Converter={StaticResource BoolToVis}}"
                     Padding="0" Margin="0,4,0,0">

@@ -24,7 +24,8 @@ public sealed class ThrottleProbeEvidenceTests
         probe.SampleCpuOnly(() => [(45, 85)]);
         Assert.Null(probe.GpuThermalObserved);
         Assert.False(probe.Throttled);
-        Assert.Contains("ЦП", probe.Reason);
+        Assert.Equal("Windows: в двух замерах подряд производительность ЦП ниже 60 % номинала, полезная работа ЦП выше 70 % номинальной мощности (% Processor Utility, не доля занятого времени). Причина не установлена", probe.Reason);
+        Assert.DoesNotContain("троттлинг", probe.Reason);
     }
 
     [Theory]

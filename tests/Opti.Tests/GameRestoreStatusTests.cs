@@ -132,7 +132,7 @@ public sealed class GameRestoreStatusTests : IDisposable
     {
         Start();
         var resources = _main.Resources;
-        _main.Navigate(resources);
+        ResourceNavigationTests.Open(_main);
         resources.ReviewFocusCommand.Execute(null);
         Assert.Empty(resources.FocusChoices);
         Assert.False(resources.StartFocusCommand.CanExecute(null));

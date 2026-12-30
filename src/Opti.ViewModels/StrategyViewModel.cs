@@ -10,6 +10,7 @@ using Opti.Core.Profile;
 using Opti.Core.Registry;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
+using Opti.Workflow;
 using Opti.Workflow.Sessions;
 using Opti.Workflow.Adaptive;
 
@@ -389,11 +390,34 @@ public sealed partial class StrategyViewModel : PageViewModel
         finally { _confirming = false; UpdateExtras(); }
     }
 
+    private void ExplainBrainPreflightRejection(TuneSession session, int selectedCount, BrainSettingPreflight check)
+    {
+        var explanation = check switch
+        {
+            BrainSettingPreflight.GameModeUnavailable => "Игровой режим: выключенное исходное значение не подтверждено.",
+            BrainSettingPreflight.GpuPreferenceUnavailable => "Предпочтение видеокарты: отсутствие заданной настройки не подтверждено.",
+            BrainSettingPreflight.BothUnavailable => "Исходные значения обеих настроек не подтверждены.",
+            _ => "Проверка выбранных настроек больше не подтверждена."
+        };
+        bool anotherRow = selectedCount == 2 && check is
+            (BrainSettingPreflight.GameModeUnavailable or BrainSettingPreflight.GpuPreferenceUnavailable);
+        bool showFreshHome = !anotherRow && Main.QuickMonitor.InvalidateBrainPreflightReview(session);
+        if (showFreshHome && ReferenceEquals(Main.Session, session) && ReferenceEquals(Main.CurrentPage, this))
+            Main.Navigate(Main.Home);
+        Main.ShowMessage(explanation + " Ничего не изменено." + (anotherRow
+            ? " Снимите отметку с этой настройки и заново подтвердите оставшуюся."
+            : " Повторите анализ, если хотите проверить настройки снова."));
+    }
+
     [RelayCommand(CanExecute = nameof(CanApply))]
     private async Task ApplyAsync()
     {
         if (!CanApply()) return;
         var s = _session!;
+        int brainContextChanged = 0;
+        System.ComponentModel.PropertyChangedEventHandler? observeMain = null, observeFix = null;
+        FixItem[] observedRows = [];
+        bool BrainContextCurrent() => Volatile.Read(ref brainContextChanged) == 0;
         try
         {
             if (CaptureManualApproval(s) is not { } approval)
@@ -401,8 +425,42 @@ public sealed partial class StrategyViewModel : PageViewModel
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
+            if (s.BrainReviewOnly)
+            {
+                // A navigation or selection round trip deliberately retains the
+                // same StrategyPlan when inputs are unchanged. During this explicit
+                // review, observed departure/change invalidates the consent even if
+                // the same page or selected set returns before the reply.
+                observeMain = (_,change) =>
+                {
+                    if (string.IsNullOrEmpty(change.PropertyName) ||
+                        change.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                        Interlocked.Exchange(ref brainContextChanged,1);
+                };
+                observeFix = (_,change) =>
+                {
+                    if (string.IsNullOrEmpty(change.PropertyName) || change.PropertyName == nameof(FixItem.IsSelected))
+                        Interlocked.Exchange(ref brainContextChanged,1);
+                };
+                observedRows = Fixes.ToArray();
+                Main.PropertyChanged += observeMain;
+                foreach (var row in observedRows) row.PropertyChanged += observeFix;
+                var selection = approval.Fixes.Select(f => f.Fix).ToArray();
+                var check = Main.Services.Workflow.CheckBrainSelectionBeforeConsent(s, selection,
+                    Main.QuickMonitor.ReviewedDefaultFixIdsFor(s), Main.Services.MonitoringClock.GetUtcNow());
+                if (!BrainContextCurrent() || !CanApply() || !StillOwnsManualApproval(approval))
+                {
+                    Main.ShowMessage(ManualApprovalChangeNotice(s));
+                    return;
+                }
+                if (check != BrainSettingPreflight.Current)
+                {
+                    ExplainBrainPreflightRejection(s, selection.Length, check);
+                    return;
+                }
+            }
             if (!await ConfirmAsync("Применить выбранное?", approval.ConfirmationText())) return;
-            if (!CanApply() || !StillOwnsManualApproval(approval))
+            if (!BrainContextCurrent() || !CanApply() || !StillOwnsManualApproval(approval))
             {
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
@@ -411,7 +469,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             IsApplying = true;
             UpdateExtras();
             // Даже синхронные обновления привязок от IsApplying не меняют уже одобренный набор.
-            if (!StillOwnsManualApproval(approval))
+            if (!BrainContextCurrent() || !StillOwnsManualApproval(approval))
             {
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
@@ -420,7 +478,29 @@ public sealed partial class StrategyViewModel : PageViewModel
             var adaptiveApproval = Main.QuickMonitor.CaptureAdaptiveApproval(s, fixes);
             if (Main.QuickMonitor.IsBrainReviewOwner(s) && adaptiveApproval is null)
             {
+                // Capture has already refused this exact approved group. A bounded
+                // read-only recheck is solely to explain which row is now unavailable;
+                // it does not retry application, create approval, or shrink the group.
+                if (BrainContextCurrent() && StillOwnsManualApproval(approval))
+                {
+                    var check = Main.Services.Workflow.CheckBrainSelectionBeforeConsent(s, fixes,
+                        Main.QuickMonitor.ReviewedDefaultFixIdsFor(s), Main.Services.MonitoringClock.GetUtcNow());
+                    if (BrainContextCurrent() && StillOwnsManualApproval(approval))
+                    {
+                        ExplainBrainPreflightRejection(s, fixes.Length, check == BrainSettingPreflight.Current
+                            ? BrainSettingPreflight.ReviewUnavailable : check);
+                        return;
+                    }
+                }
                 Main.ShowMessage("Пакет Brain уже не подтверждён. Повторите анализ, настройки не изменены.");
+                return;
+            }
+            // The approval capture performs independent live backend reads.
+            // A reentrant change to the actual page/owner/selected rows during
+            // those reads cannot dispatch the earlier confirmation.
+            if (s.BrainReviewOnly && (!BrainContextCurrent() || !StillOwnsManualApproval(approval)))
+            {
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
             approval.InstallOptions();
@@ -428,11 +508,23 @@ public sealed partial class StrategyViewModel : PageViewModel
 #if DEV
             var resumeCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
 #endif
-            var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath, brainApproval: adaptiveApproval));
+            Opti.Fixes.Services.ApplyReport report;
+            try
+            {
+                report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath, brainApproval: adaptiveApproval));
+            }
+            catch (BrainDispatchRejectedException)
+            {
+                // Only this typed rejection proves the workflow stopped before any
+                // settings or journal writes. Do not retry or attribute a new owner.
+                if (BrainContextCurrent() && ReferenceEquals(Main.Session,s) && ReferenceEquals(Main.CurrentPage,this))
+                    ExplainBrainPreflightRejection(s, fixes.Length, BrainSettingPreflight.ReviewUnavailable);
+                return;
+            }
 #if DEV
             var resumeTasks = resumeCapture.Complete(ReferenceEquals(Main.Session, s) ? s : null);
 #endif
-            Main.QuickMonitor.CaptureReviewedApply(s, report);
+            Main.QuickMonitor.CaptureReviewedApply(s, report, adaptiveApproval);
             await Main.QuickMonitor.CompleteAdaptiveRecheckAsync(s, adaptiveApproval, report);
 #if DEV
             DevCompletion.Action(Main.Services, report,
@@ -441,12 +533,22 @@ public sealed partial class StrategyViewModel : PageViewModel
 #endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);
-            if (!page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))
+            if (!page.GuidedContinueOffered && !page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))
                 page.NextText = "Сравнение не выполнялось. Отчёт доступен в «Истории».";
             Main.Navigate(page);
         }
         catch (Exception ex) { Main.ShowMessage("Не удалось применить: " + ex.Message, error: true); }
-        finally { IsApplying = false; UpdateExtras(); }
+        finally
+        {
+            if (observeMain is not null) Main.PropertyChanged -= observeMain;
+            if (observeFix is not null)
+                foreach (var row in observedRows) row.PropertyChanged -= observeFix;
+            IsApplying = false;
+            UpdateExtras();
+            // The all/sole stale route can return Home while the apply hold is
+            // still unwinding. Re-evaluate the idle primary only after it ends.
+            if (ReferenceEquals(Main.CurrentPage, Main.Home)) Main.Home.RefreshPrimaryAction();
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanStartAb))]

@@ -48,6 +48,31 @@ public sealed class HardwareBehaviorSnapshotTests
         Assert.Equal(HardwareSnapshotCoverage.LimitReached,ProjectDisk(Enumerable.Range(0,17).Select(i=>Disk(i.ToString(),null)).ToArray()).State);
     }
     [Fact]
+    public void UncorrectedCounterUsesUInt64WithoutSignedTruncationOrSentinel()
+    {
+        Assert.Equal(0UL,NormalizeUncorrectedErrorCounter(0UL));
+        Assert.Equal((ulong)long.MaxValue+1,NormalizeUncorrectedErrorCounter((ulong)long.MaxValue+1));
+        Assert.Null(NormalizeUncorrectedErrorCounter(ulong.MaxValue));Assert.Null(NormalizeUncorrectedErrorCounter(-1L));
+        Assert.Null(NormalizeUncorrectedErrorCounter("0"));Assert.Null(NormalizeUncorrectedErrorCounter(null));
+        var r=ProjectDisk([Disk("private-A",[new("private-A",48,70,0,0,(ulong)long.MaxValue+1)]),
+            Disk("private-B",[new("private-B",48,70,0,null,0)]),Disk("private-C",[new("private-C",48,70,0,ulong.MaxValue,null)])]);
+        Assert.Equal(HardwareSnapshotCoverage.Available,r.State); // existing inventory coverage is independent
+        var a=r.Data![0].UncorrectedErrors!;var b=r.Data[1].UncorrectedErrors!;var c=r.Data[2].UncorrectedErrors!;
+        Assert.Equal(HardwareSnapshotCoverage.Available,a.Coverage);Assert.Equal(0UL,a.Reads);Assert.Equal((ulong)long.MaxValue+1,a.Writes);
+        Assert.Equal(HardwareSnapshotCoverage.Partial,b.Coverage);Assert.Null(b.Reads);Assert.Equal(0UL,b.Writes);
+        Assert.Equal(HardwareSnapshotCoverage.Unavailable,c.Coverage);Assert.Null(c.Reads);Assert.Null(c.Writes);
+        Assert.DoesNotContain("private-",JsonSerializer.Serialize(r.Data));
+    }
+    [Fact]
+    public void UncorrectedErrorsRequireExactAssociationAndCountersAloneArePartialInventory()
+    {
+        var r=ProjectDisk([Disk("private-A",[new("private-B",48,70,0,9,10)]),
+            Disk("private-B",[new("private-B",48,70,0,9,10),new("private-B",48,70,0,11,12)])]);
+        Assert.All(r.Data!,x=>{Assert.Equal(HardwareSnapshotCoverage.Failed,x.UncorrectedErrors!.Coverage);Assert.Null(x.UncorrectedErrors.Reads);Assert.Null(x.UncorrectedErrors.Writes);});
+        var only=ProjectDisk([new("private-A",null,null,null,null,HardwareSnapshotCoverage.Available,[new("private-A",null,null,null,1,null)])]);
+        Assert.Equal(HardwareSnapshotCoverage.Partial,only.State);Assert.Equal(HardwareSnapshotCoverage.Partial,Assert.Single(only.Data!).UncorrectedErrors!.Coverage);
+    }
+    [Fact]
     public void MemoryAndPowerPreserveTrueZeroAndMissingReadingsSeparately()
     {
         var memory=ProjectMemory(new MemoryPerformanceReading(1000,0,2000,3000));

@@ -258,6 +258,10 @@
                             <Style TargetType="Border">
                                 <Setter Property="Visibility" Value="{Binding QuickMonitor.StatusText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
                                 <Style.Triggers>
+                                    <!-- The same accepted result is already visible on Home. Active/recovery/independent notices remain. -->
+                                    <DataTrigger Binding="{Binding QuickMonitor.HideDuplicateCompletedStatusOnHome}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding QuickMonitor.IsAdaptiveRechecking}" Value="True">
                                         <Setter Property="Visibility" Value="Visible"/>
                                     </DataTrigger>

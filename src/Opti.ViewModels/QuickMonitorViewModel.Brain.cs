@@ -18,6 +18,8 @@ public sealed partial class QuickMonitorViewModel
     private GameReserveReview? _brainReserveReview;
     private BrainAdviceReceipt? _brainAdviceReceipt;
     private CancellationTokenSource? _brainAdviceExpiry;
+    private bool _gameDvrConsentPending;
+    private BrainAdviceReceipt? _gameDvrRequestedReceipt;
     private sealed record BrainAdviceReceipt(TuneSession Owner, SystemProfile Profile, TimeProvider Clock,
         DateTimeOffset AcceptedAtUtc, long Timestamp);
 
@@ -154,6 +156,7 @@ public sealed partial class QuickMonitorViewModel
         CancelPendingWorkloadFollowup();
         CancelPendingGpuFollowup();
         _brainAdviceReceipt = null;
+        _gameDvrRequestedReceipt = null;
         _brainReserveReview = null;
         _brainHardwareReview = null;
         var timer = Interlocked.Exchange(ref _brainAdviceExpiry, null);
@@ -216,6 +219,57 @@ public sealed partial class QuickMonitorViewModel
             main.ShowMessage("Не удалось открыть параметры Windows. Совет остаётся в подробностях проверки.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
     }
 
+    private BrainAdviceReceipt? CurrentGameDvrAdvice()
+    {
+        if (_brainAdviceReceipt is not { } receipt || ReferenceEquals(_gameDvrRequestedReceipt, receipt) ||
+            CurrentBrainHardwareAdvice() is null || !receipt.Profile.Graphics.HasLocalGameDvrConfiguredHint ||
+            !main.CanPrepareMonitoringPlan(receipt.Owner) || _lastDecision?.StabilityStop != false ||
+            _brainOverallReliability?.HasEarlierStabilityCue == true ||
+            _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid) return null;
+        return receipt;
+    }
+    private bool CanOpenGameDvrSettings() => !_gameDvrConsentPending && CurrentGameDvrAdvice() is not null;
+    public bool HasGameDvrSettings => CanOpenGameDvrSettings();
+
+    [RelayCommand(CanExecute = nameof(CanOpenGameDvrSettings))]
+    private async Task OpenGameDvrSettingsAsync()
+    {
+        if (!CanOpenGameDvrSettings() || CurrentGameDvrAdvice() is not { } receipt) { NotifyBrainOutcome(); return; }
+        _gameDvrConsentPending = true;
+        int contextChanged = 0;
+        // A modal can allow a navigation/owner round trip before the reply. A
+        // later matching page/session must not revive the command's consent.
+        System.ComponentModel.PropertyChangedEventHandler observeContext = (_, change) =>
+        {
+            if (string.IsNullOrEmpty(change.PropertyName) || change.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                Interlocked.Exchange(ref contextChanged, 1);
+        };
+        main.PropertyChanged += observeContext;
+        try
+        {
+            NotifyBrainOutcome();
+            if (Volatile.Read(ref contextChanged) != 0 || !ReferenceEquals(CurrentGameDvrAdvice(), receipt)) return;
+            bool agreed = await main.Services.ConfirmAsync("Проверить фоновую запись Windows?",
+                "Если вам нужны недавние игровые клипы, нажмите «Нет». Если запись последних моментов не нужна и текущая запись Windows завершена и сохранена, нажмите «Да». Несохранённый буфер может исчезнуть при ручном отключении. Opti только откроет параметры Windows; OBS и настройки записи не меняются автоматически.");
+            if (!agreed || Volatile.Read(ref contextChanged) != 0 || !ReferenceEquals(CurrentGameDvrAdvice(), receipt)) return;
+            // Single request for the current accepted receipt, including failure. No setter or apply receipt.
+            _gameDvrRequestedReceipt = receipt;
+            LocalReportOpenResult opened = main.Services.RequestOpenGameDvrSettings();
+            if (opened != LocalReportOpenResult.Requested)
+                main.ShowMessage("Не удалось открыть параметры записи Windows. Настройки не изменены.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
+        }
+        catch (Exception)
+        {
+            if (!_shutdown) main.ShowMessage("Не удалось подтвердить или открыть параметры записи Windows. Настройки не изменены.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
+        }
+        finally
+        {
+            main.PropertyChanged -= observeContext;
+            _gameDvrConsentPending = false;
+            NotifyBrainOutcome();
+        }
+    }
+
     private void RefreshBrainAdviceOwnership()
     {
         if (_brainAdviceReceipt is { } receipt && (_shutdown || !ReferenceEquals(main.Session, receipt.Owner) ||
@@ -225,7 +279,7 @@ public sealed partial class QuickMonitorViewModel
 
     private void StartBrainAdviceExpiry()
     {
-        if ((!HasBrainHardwareSettings && !HasBrainDriverSupport) || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
+        if ((!HasBrainHardwareSettings && !HasBrainDriverSupport && !HasGameDvrSettings) || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
         var cts = new CancellationTokenSource();
         _brainAdviceExpiry = cts;
         _ = ExpireBrainAdviceAsync(receipt, cts);
@@ -239,7 +293,7 @@ public sealed partial class QuickMonitorViewModel
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
                 if (_shutdown || !ReferenceEquals(_brainAdviceExpiry, cts)) return;
-                if (!HasBrainHardwareSettings && !HasBrainDriverSupport) { NotifyBrainOutcome(); return; }
+                if (!HasBrainHardwareSettings && !HasBrainDriverSupport && !HasGameDvrSettings && !_gameDvrConsentPending) { NotifyBrainOutcome(); return; }
             }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
@@ -359,6 +413,8 @@ public sealed partial class QuickMonitorViewModel
         OpenBrainHardwareSettingsCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(HasBrainDriverSupport));
         OpenBrainDriverSupportCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(HasGameDvrSettings));
+        OpenGameDvrSettingsCommand.NotifyCanExecuteChanged();
     }
 
     private DiagnosticDecisionResult BrainRestrictedDecision(AdaptiveCandidateEvaluation evaluation,

@@ -13,6 +13,15 @@ public enum Recommendation { Keep, MarkNoEffect, SuggestRollback, NeedMoreData }
 
 public sealed record CompareOutcome(ComparisonResult Result, Recommendation Recommendation, string Message);
 
+/// <summary>Brain selection was rejected at the initial dispatch gate, before
+/// the workflow creates a restore point, publishes a pending session or writes
+/// any setting/journal row. Not used for errors after dispatch.</summary>
+public sealed class BrainDispatchRejectedException : InvalidOperationException
+{
+    internal BrainDispatchRejectedException() :
+        base("Пакет Brain не подтверждён в текущей проверке. Выполните новый анализ. Настройки не изменены.") { }
+}
+
 /// <summary>
 /// Сценарий из §2 ТЗ: анализ → замер «до» → стратегия → применение (+ точка восстановления, журнал) →
 /// перезагрузка с продолжением → самопроверка → замер «после» → честное сравнение → решение.
@@ -87,8 +96,17 @@ public sealed partial class TuneWorkflow
     public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume",
         AdaptiveSettingApproval? brainApproval = null)
     {
-        if (s.BrainReviewOnly && !ValidateBrainDispatch(s, fixes, brainApproval))
-            throw new InvalidOperationException("Пакет Brain не подтверждён в текущей проверке. Выполните новый анализ. Настройки не изменены.");
+        if (s.BrainReviewOnly)
+        {
+            if (fixes is not { Count: > 0 and <= 2 })
+                throw new BrainDispatchRejectedException();
+            var exact = fixes.ToArray();
+            if (!ValidateBrainDispatch(s, fixes, exact, brainApproval))
+                throw new BrainDispatchRejectedException();
+            // Execute the private validated ordering only, never re-enumerate a
+            // caller's mutable collection after the final dispatch check.
+            fixes = Array.AsReadOnly(exact);
+        }
         bool automatic = s.AutoMode;
         if (s.MonitoringReviewOnly && automatic)
             throw new InvalidOperationException("После наблюдения разрешён только явный просмотр и подтверждение исправлений.");

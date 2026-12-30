@@ -56,6 +56,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         RefreshSteamCooperativeContext();
         RefreshChromeCooperativeContext();
         RefreshPassportOwnership();
+        ObserveReviewRunContext();
         RefreshAdaptiveRecheckOwnership();
         CancelPressureIfOwnerChanged();
         _ = OwnProcessScopeCurrent();
@@ -224,8 +225,10 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             return;
         }
 
+        var reviewRun = new ReviewRunBinding(service, main.Services.MonitoringClock);
         using var cts = new CancellationTokenSource();
         _active = cts;
+        _reviewRun = reviewRun;
         var originalSession = main.Session;
         BeginPassportRun(originalSession, cts, service);
         BeginClosedLoopTrialObservation();
@@ -311,7 +314,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 }
                 else observed = await Task.Run(() => service is IBrainMonitoringService adaptive
                     ? adaptive.RunBrainAsync(brain, brainProgress, cts.Token)
-                    : BrainObservationFallback.RunSingleAsync(service, main.Services.MonitoringClock, brainProgress, cts.Token));
+                    : BrainObservationFallback.RunSingleAsync(service, reviewRun.Clock, brainProgress, cts.Token));
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 if (!OwnProcessScopeCurrent()) observed = observed.DiscardOwnProcessOverhead().DiscardGameEligibility();
                 _brainObservation = observed;
@@ -401,7 +404,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 }
             }
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
-            if (!stopped && brainAllowsReview && main.CanPrepareMonitoringPlan(originalSession))
+            if (!stopped && brainAllowsReview && ReviewRunCurrent(reviewRun) && main.CanPrepareMonitoringPlan(originalSession))
             {
                 StatusText = "Проверяю текущие настройки ПК…";
                 RemainingText = "";
@@ -430,7 +433,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
 
             var brainPrior = _brainObservation?.PriorWindows ?? [];
             var prior = _priorWindows.Concat(brainPrior).OrderBy(w => w.EndedUtc).TakeLast(3).ToArray();
-            _lastDecision = PrepareDecision(result, reliability, _planSession, acceptedAnalysis, stopped, prior);
+            _lastDecision = PrepareDecision(result, reliability, _planSession, acceptedAnalysis, stopped, prior, reviewRun);
             if (!stopped && TryCreateWorkloadRequest(workload, result, acceptedAnalysis, cts) is { } request)
             {
                 bool ownerAccepted = await ReadWorkloadFollowupAsync(request, cts);
@@ -442,7 +445,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                     _lastBrowserMemory = null;
                     _lastFindings = null;
                     ClearReviewReceipt();
-                    _lastDecision = PrepareDecision(result, reliability, null, null, stopped: true, prior);
+                    _lastDecision = PrepareDecision(result, reliability, null, null, stopped: true, prior, reviewRun);
                 }
             }
             if (!stopped && TryCreateGpuRequest(gpu, result, acceptedAnalysis, cts) is { } gpuRequest)
@@ -461,7 +464,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                     _lastBrowserMemory = null;
                     _lastFindings = null;
                     ClearReviewReceipt();
-                    _lastDecision = PrepareDecision(result, reliability, null, null, stopped: true, prior);
+                    _lastDecision = PrepareDecision(result, reliability, null, null, stopped: true, prior, reviewRun);
                 }
                 else if (receipt is not null && _lastBrainReport is { } acceptedReport)
                     _lastBrainReport = acceptedReport.WithGpuResources(receipt);
@@ -573,7 +576,8 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
         finally
         {
-            if (_shutdown || cts.IsCancellationRequested || !HasResult) ClearReviewReceipt();
+            if (_shutdown || cts.IsCancellationRequested || !HasResult || !ReviewRunCurrent(reviewRun)) ClearReviewReceipt();
+            if (ReferenceEquals(_reviewRun,reviewRun)) _reviewRun = null;
             EndPassportRun();
             _ownProcessOwner = null;
             _active = null;

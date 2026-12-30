@@ -5,7 +5,9 @@ using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Fixes.Backends;
+using Opti.Fixes.Services;
 using Opti.ViewModels;
+using Opti.Workflow;
 using Opti.Workflow.Monitoring;
 using Opti.Workflow.Sessions;
 
@@ -91,10 +93,29 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             InstallDir = @"D:\Games\PRIVATE-FIXTURE-GAME", Executables = [OneGameExe] }];
     }
 
-    private (MainViewModel Main, ViewModelTests.FakeServices Host) Setup()
+    private sealed class ReadCallbackRegistry : IBackendRegistry
     {
-        var host = new ViewModelTests.FakeServices(_root, "desktop-rtx", _ => 16)
+        public Dictionary<ChangeType,InMemoryBackend> Map { get; set; } = null!;
+        public Action<string>? OnRead { get; set; }
+        public IStateBackend Get(ChangeType type) => type == ChangeType.Registry ? new CallbackBackend(this) : Map[type];
+
+        private sealed class CallbackBackend(ReadCallbackRegistry owner) : IStateBackend
+        {
+            public ChangeType Type => ChangeType.Registry;
+            public StateValue Read(string target)
+            {
+                owner.OnRead?.Invoke(target);
+                return owner.Map[Type].Read(target);
+            }
+            public void Write(string target, StateValue value) => owner.Map[Type].Write(target,value);
+        }
+    }
+
+    private (MainViewModel Main, ViewModelTests.FakeServices Host) Setup(ReadCallbackRegistry? readCallback = null)
+    {
+        var host = new ViewModelTests.FakeServices(_root, "desktop-rtx", _ => 16, workflowBackends: readCallback)
         { SystemMonitoring = new SyntheticMonitor(), ReliabilityEvidence = new SyntheticReliability() };
+        if (readCallback is not null) readCallback.Map = host.Map;
         host.Profile.Os.Build = 22621;
         host.Profile.CollectorErrors.Clear();
         host.Profile.Graphics.GameModeEnabled = false;
@@ -144,9 +165,11 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         }
     }
 
-    private async Task<(MainViewModel Main, ViewModelTests.FakeServices Host, TuneSession Owner)> ReviewBrain(bool gpuCandidate = false, UserGoal gpuGoal = UserGoal.Smoothness)
+    private async Task<(MainViewModel Main, ViewModelTests.FakeServices Host, TuneSession Owner)> ReviewBrain(bool gpuCandidate = false,
+        UserGoal gpuGoal = UserGoal.Smoothness, bool guidedHome = false, bool leaveHomeDuringConsent = false,
+        ReadCallbackRegistry? readCallback = null)
     {
-        var (main, host) = Setup();
+        var (main, host) = Setup(readCallback);
         var clock = new BrainClock(DateTimeOffset.UtcNow.AddMinutes(-5));
         host.MonitoringClock = clock;
         host.SystemMonitoring = new LegacyBrainMonitor(clock);
@@ -168,14 +191,48 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             profile.CollectedAt = clock.GetUtcNow();
             return Task.FromResult<AnalysisResult?>(Analyze(profile));
         };
-        await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+        if (guidedHome)
+        {
+            int observationConsents = 0;
+            host.Confirm = (title, _) =>
+            {
+                observationConsents++;
+                Assert.Contains("умную проверку", title, StringComparison.OrdinalIgnoreCase);
+                Assert.Empty(host.Journal.GetAll());
+                if (leaveHomeDuringConsent)
+                {
+                    main.NavigateToCommand.Execute(main.Nav.Last());
+                    Assert.Same(main.SettingsPage, main.CurrentPage);
+                    main.NavigateToCommand.Execute(main.Nav[0]);
+                    Assert.Same(main.Home, main.CurrentPage);
+                }
+                return Task.FromResult(true);
+            };
+            var cold = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Ускорить", cold.Title);
+            await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(1, observationConsents);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            host.Confirm = null;
+            Assert.Same(leaveHomeDuringConsent ? (PageViewModel)main.Home : main.Strategy, main.CurrentPage);
+        }
+        else await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
         var owner = Assert.IsType<TuneSession>(main.Session);
         Assert.True(owner.MonitoringReviewOnly);
         Assert.True(main.QuickMonitor.HasReviewPlan);
         Assert.True(owner.BrainReviewOnly);
-        if (!gpuCandidate) Assert.Contains("Игровой режим Windows выключен", main.QuickMonitor.PlanText);
+        if (!gpuCandidate) Assert.Contains("В параметрах Windows игровой режим выключен", main.QuickMonitor.PlanText);
         Assert.Contains("ничего не изменено", main.QuickMonitor.PlanText, StringComparison.OrdinalIgnoreCase);
-        main.QuickMonitor.ReviewPlanCommand.Execute(null);
+        if (!guidedHome) main.QuickMonitor.ReviewPlanCommand.Execute(null);
+        else if (leaveHomeDuringConsent)
+        {
+            // The navigation round-trip cancels the automatic handoff, not the
+            // explicitly consented passive run. The review remains available.
+            var review = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Улучшить ПК", review.Title);
+            await main.Home.ExecutePrimaryCommand.ExecuteAsync(review);
+        }
         Assert.Same(main.Strategy, main.CurrentPage);
         Assert.Contains("FPS игры не измерен", main.Strategy.MeasurementText);
         Assert.Contains("A/B-проверка необязательна", main.Strategy.MeasurementText);
@@ -215,6 +272,11 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         Assert.Equal(catalog.Title, row.Title);
         Assert.Equal(catalog.Explanation, row.Explanation);
         Assert.Equal("Привязать игры к дискретной видеокарте", row.Title);
+        main.Session = ordinary;
+        var ordinaryReceipt = new ApplyReport { SessionId=ordinary.Id };
+        ordinaryReceipt.Results.Add(new(FixIds.GpuPrefDgpu,FixOutcome.NothingToChange,[]));
+        var ordinaryPage = new ApplyViewModel(main,ordinaryReceipt);
+        Assert.Equal(catalog.Title,Assert.Single(ordinaryPage.Log).Title);
         Assert.Empty(host.Journal.GetAll());
         main.QuickMonitor.Shutdown();
     }
@@ -233,7 +295,12 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             return Task.FromResult(true);
         };
         await main.Strategy.ApplyCommand.ExecuteAsync(null);
-        Assert.IsType<ApplyViewModel>(main.CurrentPage);
+        var page = Assert.IsType<ApplyViewModel>(main.CurrentPage);
+        const string singleTitle = "Предпочтение видеокарты для одной игры";
+        Assert.Equal("применено",Assert.Single(page.Log,r=>r.Title==singleTitle).Status);
+        Assert.DoesNotContain(page.Log,r=>r.Title=="Привязать игры к дискретной видеокарте");
+        Assert.Contains(page.Overview,r=>r.Summary.Contains(singleTitle,StringComparison.Ordinal));
+        Assert.False(page.RebootRequired);
         Assert.Equal(2, host.Journal.GetAll().Count);
         Assert.Equal(StateValue.Str("GpuPreference=2;"), host.Map[ChangeType.Registry].Read(GpuTarget));
         Assert.Equal(StateValue.DWord(1), host.Map[ChangeType.Registry].Read(GameModeTarget));
@@ -249,8 +316,43 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         var feedback = Opti.Workflow.Reports.AdaptiveFeedbackReport.Capture(receipt)!;
         Assert.True(feedback.ReceiptAccepted);
         Assert.DoesNotContain("PRIVATE-FIXTURE", System.Text.Json.JsonSerializer.Serialize(feedback));
+        // Even a report with a matching ID and known fix is not the exact live receipt.
+        var sameId = new ApplyReport { SessionId=owner.Id, RebootRequired=true };
+        sameId.Results.Add(new(FixIds.GpuPrefDgpu,FixOutcome.Failed,[]));
+        var forged = new ApplyViewModel(main,sameId);
+        Assert.Equal("Предпочтение видеокарты",Assert.Single(forged.Log).Title);
+        Assert.Equal("не применилось",Assert.Single(forged.Log).Status);
+        Assert.True(forged.RebootRequired);
+        Assert.Equal("Открыть историю",forged.ContinueText);
+        main.Navigate(forged);
+        await forged.ContinueCommand.ExecuteAsync(null);
+        Assert.Same(forged,main.CurrentPage);
+        Assert.Same(owner,main.Session);
+        Assert.Equal(2,host.Journal.GetAll().Count);
+        Assert.False(host.Restarted);
+        var foreign = new ApplyReport { SessionId="other-owner" };
+        foreign.Results.Add(new(FixIds.GpuPrefDgpu,FixOutcome.Skipped,[]));
+        var wrongOwner = new ApplyViewModel(main,foreign);
+        Assert.DoesNotContain(wrongOwner.Log,r=>r.Title==singleTitle);
+        Assert.Contains("другой сессии",wrongOwner.NextText);
+        main.Navigate(wrongOwner);
+        await wrongOwner.ContinueCommand.ExecuteAsync(null);
+        Assert.Same(wrongOwner,main.CurrentPage);
+        Assert.Same(owner,main.Session);
+        Assert.Equal(2,host.Journal.GetAll().Count);
+        main.NavigateToCommand.Execute(main.Nav[0]);
+        var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+        Assert.Contains(singleTitle + " — подтверждено при применении",card.Hint);
+        Assert.DoesNotContain("Привязать игры",card.Hint);
+        Assert.DoesNotContain(OneGameExe,card.Hint);
+        Assert.True(main.Home.OpenPrimaryDetailsCommand.CanExecute(card));
+        main.Home.OpenPrimaryDetailsCommand.Execute(card);
+        var reopened = Assert.IsType<ApplyViewModel>(main.CurrentPage);
+        Assert.Equal("применено",Assert.Single(reopened.Log,r=>r.Title==singleTitle).Status);
+        Assert.Contains(reopened.Overview,r=>r.Summary.Contains(singleTitle,StringComparison.Ordinal));
+        Assert.Equal(2,host.Journal.GetAll().Count);
         host.Confirm = (_, _) => Task.FromResult(true);
-        await ((ApplyViewModel)main.CurrentPage).RollbackCommand.ExecuteAsync(null);
+        await reopened.RollbackCommand.ExecuteAsync(null);
         Assert.Equal(StateValue.Missing, host.Map[ChangeType.Registry].Read(GpuTarget));
         Assert.Equal(StateValue.DWord(0), host.Map[ChangeType.Registry].Read(GameModeTarget));
         Assert.Equal(StateValue.Str("GpuPreference=1;AutoHDREnable=1;"), host.Map[ChangeType.Registry].Read(OtherGpuTarget));
@@ -275,6 +377,303 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         Assert.Equal(StateValue.Str(existing), host.Map[ChangeType.Registry].Read(GpuTarget));
         Assert.Empty(owner.SelectedFixIds);
         main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData("wrong-kind")]
+    [InlineData("absent")]
+    [InlineData("already-on")]
+    [InlineData("opaque-gpu")]
+    public async Task BrainBeforeConsentRejectsStaleGroupAndExplicitNewSelectionCanApplyRemainingRow(string issue)
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate:true);
+        try
+        {
+            bool gpuInvalid = issue == "opaque-gpu";
+            var invalid = issue switch
+            {
+                "wrong-kind" => StateValue.Str("0"), "absent" => StateValue.Missing,
+                "already-on" => StateValue.DWord(1), _ => StateValue.Str("AutoHDREnable=1;")
+            };
+            var invalidTarget = gpuInvalid ? GpuTarget : GameModeTarget;
+            var validTarget = gpuInvalid ? GameModeTarget : GpuTarget;
+            host.Map[ChangeType.Registry].Seed(invalidTarget,invalid);
+            int confirmations = 0;
+            host.Confirm = (_, text) =>
+            {
+                confirmations++;
+                Assert.Contains("Исправления (1)",text);
+                if (gpuInvalid) Assert.Contains("выключен → включён",text);
+                else Assert.Contains(OneGameExe,text);
+                return Task.FromResult(true);
+            };
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(0,confirmations);
+            Assert.Same(main.Strategy,main.CurrentPage);
+            Assert.Equal(2,main.Strategy.SelectedFixes().Count); // never silently shrink
+            Assert.Contains(gpuInvalid ? "Предпочтение видеокарты" : "Игровой режим",main.Toast);
+            Assert.Contains("Снимите отметку",main.Toast);
+            Assert.Empty(owner.SelectedFixIds);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+            // A new explicit selection/review, not an unattended fallback.
+            main.Strategy.Fixes.Single(r=>r.Id==(gpuInvalid ? FixIds.GpuPrefDgpu : FixIds.GameModeOn)).IsSelected=false;
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            var page=Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.Equal(1,confirmations);
+            Assert.Equal(validTarget,Assert.Single(host.Map[ChangeType.Registry].Writes).Target);
+            Assert.Equal(validTarget,Assert.Single(host.Journal.GetAll()).Target);
+            Assert.Equal(invalid,host.Map[ChangeType.Registry].Read(invalidTarget));
+            Assert.Equal(StateValue.Str("GpuPreference=1;AutoHDREnable=1;"),host.Map[ChangeType.Registry].Read(OtherGpuTarget));
+            var receipt=Assert.IsType<AdaptiveRecheckReceipt>(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Equal(AdaptiveRecheckState.VerifiedSettingsOnly,receipt.State);
+            Assert.Single(receipt.Settings); Assert.False(receipt.CanClaimPerformanceEffect);
+            host.Confirm=(_,_)=>Task.FromResult(true);
+            await page.RollbackCommand.ExecuteAsync(null);
+            Assert.Equal(gpuInvalid ? StateValue.DWord(0) : StateValue.Missing,host.Map[ChangeType.Registry].Read(validTarget));
+            Assert.Equal(invalid,host.Map[ChangeType.Registry].Read(invalidTarget));
+            Assert.All(host.Map[ChangeType.Registry].Writes,w=>Assert.Equal(validTarget,w.Target));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData("wrong-kind")]
+    [InlineData("absent")]
+    [InlineData("already-on")]
+    public async Task BrainGameModeDriftDuringConsentAbortsEntireSelectionBeforeJournal(string issue)
+    {
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:true);
+        try
+        {
+            var invalid=issue switch { "wrong-kind"=>StateValue.Str("0"),"absent"=>StateValue.Missing,_=>StateValue.DWord(1) };
+            int confirmations=0;
+            host.Confirm=(_,_)=>{ confirmations++; host.Map[ChangeType.Registry].Seed(GameModeTarget,invalid); return Task.FromResult(true); };
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(1,confirmations); Assert.Same(main.Strategy,main.CurrentPage);
+            Assert.Contains("Игровой режим",main.Toast);
+            Assert.Contains("Снимите отметку",main.Toast);
+            Assert.Equal(2,main.Strategy.SelectedFixes().Count);
+            Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(invalid,host.Map[ChangeType.Registry].Read(GameModeTarget));
+            Assert.Equal(StateValue.Missing,host.Map[ChangeType.Registry].Read(GpuTarget));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(true,true)]
+    public async Task BrainAllOrSoleStaleSelectionRetiresOnlyCurrentReviewAndReturnsToFreshAnalysisWithoutRunningIt(bool both,bool afterConsent)
+    {
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:both);
+        try
+        {
+            void ExternalChange()
+            {
+                host.Map[ChangeType.Registry].Seed(GameModeTarget,StateValue.DWord(1));
+                if(both) host.Map[ChangeType.Registry].Seed(GpuTarget,StateValue.Str("GpuPreference=1;"));
+            }
+            if(!afterConsent) ExternalChange();
+            int confirmations=0;
+            host.Confirm=(_,_)=>{ confirmations++; if(afterConsent) ExternalChange(); return Task.FromResult(true); };
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(afterConsent ? 1 : 0,confirmations); Assert.Same(main.Home,main.CurrentPage);
+            Assert.Same(owner,main.Session); Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+            Assert.Equal(1,host.MonitoringAnalyses);
+            Assert.Contains("Ничего не изменено",main.Toast);
+            Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+            // A stale Home review action cannot reopen the rejected plan after a value restores.
+            host.Map[ChangeType.Registry].Seed(GameModeTarget,StateValue.DWord(0));
+            if(both) host.Map[ChangeType.Registry].Seed(GpuTarget,StateValue.Missing);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
+            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrainLiveBaselineDriftAfterApprovalBeforeWorkflowDispatchDoesNotWriteEitherRow(bool gpuDrift)
+    {
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:true);
+        try
+        {
+            var selected=main.Strategy.SelectedFixes().ToArray();
+            var approval=Assert.IsType<AdaptiveSettingApproval>(host.Workflow.PrepareAdaptiveSettingRecheck(owner,selected,
+                main.QuickMonitor.ReviewedDefaultFixIdsFor(owner),host.MonitoringClock.GetUtcNow()));
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            host.Map[ChangeType.Registry].Seed(gpuDrift ? GpuTarget : GameModeTarget,
+                gpuDrift ? StateValue.Str("GpuPreference=1;") : StateValue.DWord(1));
+            Assert.Throws<BrainDispatchRejectedException>(()=>host.Workflow.Apply(owner,selected,brainApproval:approval));
+            Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
+            Assert.False(owner.AutomaticApplyPending);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData("page")]
+    [InlineData("selection")]
+    [InlineData("page-roundtrip")]
+    [InlineData("selection-roundtrip")]
+    public async Task BrainPostConsentLiveReadCannotDispatchAfterReentrantPageOrSelectionChange(string scenario)
+    {
+        var callback=new ReadCallbackRegistry();
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:true,readCallback:callback);
+        try
+        {
+            int readChanges=0;
+            host.Confirm=(_,_) =>
+            {
+                callback.OnRead=target=>
+                {
+                    if(target!=GameModeTarget) return;
+                    callback.OnRead=null;
+                    readChanges++;
+                    if(scenario.StartsWith("page",StringComparison.Ordinal))
+                    {
+                        main.Navigate(main.Home);
+                        if(scenario=="page-roundtrip") main.Navigate(main.Strategy);
+                    }
+                    else
+                    {
+                        var row=main.Strategy.Fixes.Single(r=>r.Id==FixIds.GameModeOn);
+                        row.IsSelected=false;
+                        if(scenario=="selection-roundtrip") row.IsSelected=true;
+                    }
+                };
+                return Task.FromResult(true);
+            };
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(1,readChanges);
+            Assert.Same(owner,main.Session);
+            Assert.Same(scenario=="page" ? (PageViewModel)main.Home : main.Strategy,main.CurrentPage);
+            Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { callback.OnRead=null;main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BrainConfirmationRoundtripDoesNotReviveExactEarlierConsent(bool pageRoundtrip)
+    {
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:true);
+        try
+        {
+            var originalPlan=main.Strategy.Plan;
+            int confirmations=0;
+            host.Confirm=(_,_) =>
+            {
+                confirmations++;
+                if(pageRoundtrip) { main.Navigate(main.Home);main.Navigate(main.Strategy); }
+                else
+                {
+                    var row=main.Strategy.Fixes.Single(r=>r.Id==FixIds.GameModeOn);
+                    row.IsSelected=false;row.IsSelected=true;
+                }
+                Assert.Same(originalPlan,main.Strategy.Plan);
+                Assert.Equal(2,main.Strategy.SelectedFixes().Count);
+                return Task.FromResult(true);
+            };
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(1,confirmations);Assert.Same(owner,main.Session);Assert.Same(main.Strategy,main.CurrentPage);
+            Assert.Empty(host.Journal.GetAll());Assert.Empty(owner.SelectedFixIds);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task BrainDirectMutableSelectionReorderedDuringFinalReadCannotDispatch()
+    {
+        var callback=new ReadCallbackRegistry();
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:true,readCallback:callback);
+        try
+        {
+            var selected=main.Strategy.SelectedFixes().ToList();
+            var approval=Assert.IsType<AdaptiveSettingApproval>(host.Workflow.PrepareAdaptiveSettingRecheck(owner,selected,
+                main.QuickMonitor.ReviewedDefaultFixIdsFor(owner),host.MonitoringClock.GetUtcNow()));
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            int changes=0;
+            callback.OnRead=target=>
+            {
+                if(target!=GameModeTarget) return;
+                callback.OnRead=null;changes++;selected.Reverse();
+            };
+            Assert.Throws<BrainDispatchRejectedException>(()=>host.Workflow.Apply(owner,selected,brainApproval:approval));
+            Assert.Equal(1,changes);Assert.Empty(host.Journal.GetAll());
+            Assert.Empty(owner.SelectedFixIds);Assert.False(owner.AutomaticApplyPending);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { callback.OnRead=null;main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrainActualFinalDispatchDriftRetiresOnlyCurrentReviewBeforeAnyWrite(bool gpuDrift)
+    {
+        var callback=new ReadCallbackRegistry();
+        var (main,host,owner)=await ReviewBrain(gpuCandidate:true,readCallback:callback);
+        try
+        {
+            string target=gpuDrift ? GpuTarget : GameModeTarget;
+            var external=gpuDrift ? StateValue.Str("GpuPreference=1;") : StateValue.DWord(1);
+            int confirmations=0,liveReadsAfterConsent=0;
+            host.Confirm=(_,_) =>
+            {
+                confirmations++;
+                callback.OnRead=readTarget=>
+                {
+                    if(readTarget!=target || ++liveReadsAfterConsent!=2) return;
+                    // First read is the successful approval capture, second is
+                    // the workflow's final live pre-dispatch gate.
+                    callback.OnRead=null;
+                    host.Map[ChangeType.Registry].Seed(target,external);
+                };
+                return Task.FromResult(true);
+            };
+            byte[] originalFile=File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(1,confirmations); Assert.Equal(2,liveReadsAfterConsent);
+            Assert.Same(owner,main.Session); Assert.Same(main.Home,main.CurrentPage);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+            Assert.Contains("Ничего не изменено",main.Toast);
+            Assert.Equal(1,host.MonitoringAnalyses);
+            Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
+            Assert.False(owner.AutomaticApplyPending);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.Equal(originalFile,File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+            Assert.Equal(external,host.Map[ChangeType.Registry].Read(target));
+            // Restoring the original state cannot resurrect the rejected review.
+            host.Map[ChangeType.Registry].Seed(target,gpuDrift ? StateValue.Missing : StateValue.DWord(0));
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
+            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+        }
+        finally { callback.OnRead=null;main.QuickMonitor.Shutdown(); }
     }
 
     [Fact]
@@ -304,6 +703,189 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         Assert.False(host.Restarted);
         Assert.NotNull(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
         main.QuickMonitor.Shutdown();
+    }
+
+    [Fact]
+    public async Task GuidedHomePresentsCompatibleBatchWithoutIntermediateClickAndUsesOneApplyConsent()
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate: true, guidedHome: true);
+        try
+        {
+            Assert.Same(main.Strategy, main.CurrentPage);
+            Assert.Equal(1, host.MonitoringAnalyses);
+            Assert.Equal(2, main.Strategy.SelectedFixes().Count);
+            int applyConsents = 0;
+            host.Confirm = (title, text) =>
+            {
+                applyConsents++;
+                Assert.Equal("Применить выбранное?", title);
+                Assert.Contains("Исправления (2)", text);
+                Assert.Contains("выключен → включён", text);
+                Assert.Contains(OneGameExe, text);
+                Assert.Contains("только при отсутствии явной настройки", text);
+                Assert.Contains("Перезапустите игру вручную", text);
+                Assert.Contains("прирост FPS не гарантированы", text);
+                Assert.Empty(host.Journal.GetAll());
+                return Task.FromResult(true);
+            };
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            var applyPage = Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.Equal(1, applyConsents);
+            Assert.Equal(2, host.Journal.GetAll().Count);
+            Assert.Equal(2, host.Map[ChangeType.Registry].Writes.Count);
+            Assert.Equal(StateValue.DWord(1),host.Map[ChangeType.Registry].Read(GameModeTarget));
+            Assert.Equal(StateValue.Str("GpuPreference=2;"),host.Map[ChangeType.Registry].Read(GpuTarget));
+            Assert.Equal(StateValue.Str("GpuPreference=1;AutoHDREnable=1;"),host.Map[ChangeType.Registry].Read(OtherGpuTarget));
+            Assert.Empty(host.Map[ChangeType.Display].Writes);
+            Assert.Equal(2,host.MonitoringAnalyses); // automatic independent readback, not a second monitoring window/A/B
+            var receipt = Assert.IsType<AdaptiveRecheckReceipt>(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Equal(AdaptiveRecheckState.VerifiedSettingsOnly,receipt.State);
+            Assert.Equal(2,receipt.Settings.Count);
+            Assert.False(receipt.CanClaimPerformanceEffect);
+            Assert.Empty(owner.Before);
+            Assert.Empty(owner.After);
+            Assert.False(host.Restarted);
+            Assert.Equal("Продолжить оптимизацию",applyPage.ContinueText);
+            Assert.Contains("Настройки подтверждены повторным чтением",applyPage.NextText);
+            Assert.Contains("Прирост FPS не измерен",applyPage.NextText);
+            string previousSessionFile=host.Workflow.Store.PathOf(owner.Id);
+            byte[] previousReceipt=File.ReadAllBytes(previousSessionFile);
+            await applyPage.ContinueCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Same(main.Analysis,main.CurrentPage);
+            Assert.NotSame(owner,main.Session);
+            Assert.Equal(previousReceipt,File.ReadAllBytes(previousSessionFile));
+#if DEV
+            Assert.Equal(1,host.DevStandaloneAnalyses);
+#endif
+            Assert.Equal(1,applyConsents);
+            Assert.Equal(2,host.Journal.GetAll().Count);
+            Assert.Equal(2,host.Map[ChangeType.Registry].Writes.Count);
+            Assert.False(host.Restarted);
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task BrainGpuFailedReceiptDoesNotTurnHistoryIntoSuccessContinuation()
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate:true);
+        try
+        {
+            host.Map[ChangeType.Registry].FailWriteWhen = target=>target==GpuTarget;
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            var page = Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            var gpu = Assert.Single(page.Log,r=>r.Title=="Предпочтение видеокарты для одной игры");
+            Assert.Contains(gpu.Status,new[]{"не применилось","откат не завершён"});
+            Assert.Equal(StateValue.Missing,host.Map[ChangeType.Registry].Read(GpuTarget));
+            Assert.False(page.RebootRequired);
+            Assert.Equal("Открыть историю",page.ContinueText);
+            Assert.DoesNotContain("Настройки подтверждены повторным чтением",page.NextText);
+            Assert.NotEmpty(owner.FailedFixes);
+            var writes = host.Map[ChangeType.Registry].Writes.Count;
+            await page.ContinueCommand.ExecuteAsync(null);
+            Assert.Same(main.History,main.CurrentPage);
+            Assert.Equal(writes,host.Map[ChangeType.Registry].Writes.Count);
+            Assert.False(host.Restarted);
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task PersistedBrainGpuResultWithoutLiveReceiptUsesNeutralHistoricalTitle()
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate:true);
+        MainViewModel? reopened = null;
+        try
+        {
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.Contains(FixIds.GpuPrefDgpu,owner.AppliedFixIds);
+            var writes = host.Map[ChangeType.Registry].Writes.Count;
+            var records = host.Journal.GetAll().Count;
+            main.QuickMonitor.Shutdown();
+            reopened = new MainViewModel(host);
+            await reopened.InitializeAsync();
+            var stored = Assert.IsType<TuneSession>(reopened.Session);
+            Assert.NotSame(owner,stored);
+            Assert.Equal(owner.Id,stored.Id);
+            Assert.True(stored.BrainReviewOnly);
+            Assert.Null(reopened.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(reopened.Home.PrimaryAction);
+            Assert.Contains("Предпочтение видеокарты",card.Hint);
+            Assert.DoesNotContain("для одной игры",card.Hint);
+            Assert.DoesNotContain("Привязать игры",card.Hint);
+            Assert.DoesNotContain(OneGameExe,card.Hint);
+            Assert.Contains("не подтверждение текущего состояния или выигрыша FPS",card.Hint);
+            Assert.Equal(records,host.Journal.GetAll().Count);
+            Assert.Equal(writes,host.Map[ChangeType.Registry].Writes.Count);
+        }
+        finally { reopened?.QuickMonitor.Shutdown(); main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task BrainSuccessfulPresentedContinuationDoesNotReuseStaleReadback()
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate:true);
+        var original=host.SystemMonitoring;
+        try
+        {
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            var page = Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.Equal("Продолжить оптимизацию",page.ContinueText);
+            var count=host.Journal.GetAll().Count;
+            var writes=host.Map[ChangeType.Registry].Writes.Count;
+            host.SystemMonitoring = new SyntheticMonitor();
+            Assert.Null(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            host.SystemMonitoring=original; // observed drift cannot resurrect readback or continue permission
+            await page.ContinueCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Same(main.Home,main.CurrentPage);
+            Assert.Same(owner,main.Session);
+            Assert.Equal(SessionStage.Applied,owner.Stage);
+            Assert.Equal(count,host.Journal.GetAll().Count);
+            Assert.Equal(writes,host.Map[ChangeType.Registry].Writes.Count);
+            Assert.Equal(2,host.MonitoringAnalyses);
+#if DEV
+            Assert.Equal(0,host.DevStandaloneAnalyses);
+#endif
+            Assert.False(host.Restarted);
+        }
+        finally { host.SystemMonitoring=original; main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task GuidedHomeNavigationRoundTripDoesNotHijackUserPageOrApply()
+    {
+        var (main, host, owner) = await ReviewBrain(guidedHome: true, leaveHomeDuringConsent: true);
+        try
+        {
+            Assert.Same(main.Strategy,main.CurrentPage); // reached only after explicit later review in helper
+            Assert.Empty(owner.SelectedFixIds);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task GuidedHomeDeclinedObservationDoesNotNavigateOrApply()
+    {
+        var (main, host) = Setup();
+        int consents = 0;
+        host.Confirm = (_,_) => { consents++; return Task.FromResult(false); };
+        try
+        {
+            var cold = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Ускорить",cold.Title);
+            await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
+            Assert.Equal(1,consents);
+            Assert.Same(main.Home,main.CurrentPage);
+            Assert.Null(main.Session);
+            Assert.False(main.QuickMonitor.HasResult);
+            Assert.Equal(0,host.MonitoringAnalyses);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
     }
 
     [Fact]
@@ -339,6 +921,98 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         Assert.Empty(owner.SelectedFixIds);
         Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
         main.QuickMonitor.Shutdown();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrainReviewProviderReplacementDuringConsentCannotWriteOrResurrect(bool restoreInsideConsent)
+    {
+        var (main, host, owner) = await ReviewBrain();
+        var original = host.SystemMonitoring;
+        try
+        {
+            Assert.NotNull(original);
+            Assert.True(main.Strategy.ApplyCommand.CanExecute(null));
+            int approvals = 0;
+            host.Confirm = (_,_) =>
+            {
+                approvals++;
+                host.SystemMonitoring = new SyntheticMonitor();
+                if (restoreInsideConsent)
+                {
+                    // Observe the actual replacement before reverting the reference.
+                    Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+                    host.SystemMonitoring = original;
+                }
+                return Task.FromResult(true);
+            };
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(1,approvals);
+            Assert.Same(main.Strategy,main.CurrentPage);
+            Assert.Empty(owner.SelectedFixIds);
+            Assert.Empty(owner.AppliedFixIds);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+            Assert.Equal(1,host.MonitoringAnalyses);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            host.SystemMonitoring = original;
+            Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.False(main.Strategy.ApplyCommand.CanExecute(null));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(1,approvals);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+        }
+        finally { host.SystemMonitoring = original; main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrainProviderReplacementDuringStaticReadCannotMintCurrentReview(bool restoreDuringRead)
+    {
+        var (main, host) = Setup();
+        var clock = new BrainClock(DateTimeOffset.UtcNow.AddMinutes(-5));
+        var original = new LegacyBrainMonitor(clock);
+        host.MonitoringClock = clock;
+        host.SystemMonitoring = original;
+        host.Profile.Os.PendingReboot = false;
+        host.Profile.Thermals.ThrottleObserved = false;
+        host.Profile.Device.IsLaptop = false;
+        host.Profile.Device.FormFactorUnverified = false;
+        host.Profile.Power.OnAcPower = true;
+        host.MonitoringAnalysisFixture = _ =>
+        {
+            host.Profile.CollectedAt = clock.GetUtcNow();
+            var actual = Analyze(host.Profile);
+            host.SystemMonitoring = new SyntheticMonitor();
+            if (restoreDuringRead)
+            {
+                Assert.Null(main.QuickMonitor.ReviewedDefaultFixIds); // observe drift before any review exists
+                host.SystemMonitoring = original;
+            }
+            return Task.FromResult<AnalysisResult?>(actual);
+        };
+        try
+        {
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(main.QuickMonitor.HasResult);
+            var owner = Assert.IsType<TuneSession>(main.Session);
+            Assert.True(owner.BrainReviewOnly);
+            Assert.Equal(1,host.MonitoringAnalyses);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+            host.SystemMonitoring = original;
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.Empty(main.QuickMonitor.ReviewedDefaultFixIds!);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+            Assert.Empty(owner.SelectedFixIds);
+            Assert.Empty(owner.AppliedFixIds);
+        }
+        finally { host.SystemMonitoring = original; main.QuickMonitor.Shutdown(); }
     }
 
     [Fact]
@@ -380,7 +1054,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         var game = host.Workflow.Catalog.Single(f => f.Id == FixIds.GameModeOn);
         Assert.Null(host.Workflow.PrepareAdaptiveSettingRecheck(restored, [game],
             new HashSet<string> { game.Id }, host.MonitoringClock.GetUtcNow()));
-        Assert.Throws<InvalidOperationException>(() => host.Workflow.Apply(restored, [game]));
+        Assert.Throws<BrainDispatchRejectedException>(() => host.Workflow.Apply(restored, [game]));
         Assert.Throws<InvalidOperationException>(() => host.Workflow.StartAb(restored, FixIds.HagsAb));
         Assert.Throws<InvalidOperationException>(() => host.Workflow.ApplyAbB(restored));
         Assert.Empty(host.Journal.GetAll());

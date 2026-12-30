@@ -32,7 +32,12 @@ public sealed class GuidedOptimizeTests : IDisposable
         Assert.Equal("{Binding Offer}", (string?)approval.Attribute("CommandParameter"));
         Assert.Contains(approval.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasTrialApproval") == true);
         Assert.Null(approval.Attribute("IsDefault"));
-        Assert.True(XNode.DocumentOrderComparer.Compare(approval, primary) < 0);
+        // Variable trial evidence follows the single current-state CTA.
+        Assert.True(XNode.DocumentOrderComparer.Compare(primary, approval) < 0);
+        var trialDescription = Assert.Single(approval.Ancestors().First(e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "ClosedLoopTrialApproval")
+            .Descendants(), e => (string?)e.Attribute("Text") == "{Binding Description}");
+        Assert.True(XNode.DocumentOrderComparer.Compare(trialDescription, approval) < 0);
         var staticCheck = Assert.Single(buttons, b => (string?)b.Attribute("Command") == "{Binding AnalyzeCommand}");
         Assert.Equal("Проверить настройки", (string?)staticCheck.Attribute("Content"));
         var optional = Assert.Single(view.Descendants(), e =>

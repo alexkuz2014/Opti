@@ -10,8 +10,80 @@ using Opti.Workflow.Adaptive;
 
 namespace Opti.Workflow;
 
+/// <summary>Only fixed known Brain setting rows. This preflight is a best-effort
+/// observation, not a permission, an apply receipt, or an atomic compare/exchange.</summary>
+public enum BrainSettingPreflight { Current, ReviewUnavailable, GameModeUnavailable, GpuPreferenceUnavailable, BothUnavailable }
+
 public sealed partial class TuneWorkflow
 {
+    private static readonly string BrainGameModeTarget = Targets.Reg(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled");
+
+    private bool CurrentBrainSelection(TuneSession session, IReadOnlyList<IFix> selected,
+        IReadOnlySet<string>? reviewedIds, DateTimeOffset now)
+    {
+        if (!session.BrainReviewOnly || !IsLiveBrainSession(session) || !session.MonitoringReviewOnly ||
+            session.Stage >= SessionStage.Applied || session.Outcome == SessionOutcome.RolledBack ||
+            session.AutomaticApplyPending || session.AutoMode || session.Maximum ||
+            session.FailedFixes.Count != 0 || session.AppliedFixIds.Count != 0 ||
+            session.Profile is not { } profile || !AdaptiveSettingRecheck.Fresh(profile.CollectedAt, now) ||
+            selected is not { Count: > 0 and <= 2 } || selected.Any(f => f is not (GameModeOnFix or GpuPreferenceDgpuFix)) ||
+            selected.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != selected.Count || reviewedIds is null)
+            return false;
+        var plan = BuildPlan(session);
+        return selected.All(f => reviewedIds.Contains(f.Id) &&
+            plan.Fixes.Any(p => ReferenceEquals(p.Fix, f) && AutoFixPolicy.IsUnattended(p)));
+    }
+
+    private bool MatchesBrainBaseline(string target, StateValue expected)
+    {
+        // The per-game backend distinguishes a readable existing parent with no
+        // value from an unavailable/opaque preference. Every error is unavailable.
+        try { return _backends.Get(ChangeType.Registry).Read(target) == expected; }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>Called only for an explicit local selection (not a binding getter).
+    /// Inspect at most the two existing qualified registry targets without creating
+    /// any approval token, journal record, or setting write. A partial result is
+    /// not a reduced batch: only a new explicit selection may proceed.</summary>
+    public BrainSettingPreflight CheckBrainSelectionBeforeConsent(TuneSession session, IReadOnlyList<IFix> selected,
+        IReadOnlySet<string>? reviewedIds, DateTimeOffset now)
+    {
+        try
+        {
+            if (!CurrentBrainSelection(session, selected, reviewedIds, now)) return BrainSettingPreflight.ReviewUnavailable;
+            Store.AssertCanApply(session);
+            var profile = session.Profile!;
+            var digest = AdaptiveSettingApproval.DispatchDigest(session);
+            var exact = selected.ToArray();
+            bool gameModeUnavailable = false, gpuUnavailable = false;
+            foreach (var fix in exact)
+            {
+                if (fix is GameModeOnFix)
+                    gameModeUnavailable = profile.Graphics.GameModeEnabled != false ||
+                        !MatchesBrainBaseline(BrainGameModeTarget, StateValue.DWord(0));
+                else if (fix is GpuPreferenceDgpuFix)
+                    gpuUnavailable = BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is not { } path ||
+                        !MatchesBrainBaseline(Targets.Reg(GpuPreferenceDgpuFix.Key, path), StateValue.Missing);
+            }
+            // Revalidate the exact owner/profile, saved bytes, selection and policy
+            // after the live reads. No claim of atomicity if an unobserved change/revert occurs.
+            if (!ReferenceEquals(profile, session.Profile) || selected.Count != exact.Length ||
+                exact.Where((fix,index) => !ReferenceEquals(fix,selected[index])).Any() ||
+                !digest.AsSpan().SequenceEqual(AdaptiveSettingApproval.DispatchDigest(session)) ||
+                !CurrentBrainSelection(session, exact, reviewedIds, now)) return BrainSettingPreflight.ReviewUnavailable;
+            Store.AssertCanApply(session);
+            return (gameModeUnavailable, gpuUnavailable) switch
+            {
+                (true,true) => BrainSettingPreflight.BothUnavailable,
+                (true,false) => BrainSettingPreflight.GameModeUnavailable,
+                (false,true) => BrainSettingPreflight.GpuPreferenceUnavailable,
+                _ => BrainSettingPreflight.Current
+            };
+        }
+        catch (Exception) { return BrainSettingPreflight.ReviewUnavailable; }
+    }
+
     /// <summary>Capture the same exact, explicitly selected catalog group before applying. This does not
     /// authorize or perform changes and does not change the existing Strategy confirmation path.</summary>
     public AdaptiveSettingApproval? PrepareAdaptiveSettingRecheck(TuneSession session, IReadOnlyList<IFix> approved,
@@ -45,15 +117,14 @@ public sealed partial class TuneWorkflow
                 }
                 else if (fix is GameModeOnFix && profile.Graphics.GameModeEnabled == false)
                     rows.Add(new(AdaptiveSettingKind.GameMode, FixIds.GameModeOn, ChangeType.Registry,
-                        Targets.Reg(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled"),
+                        BrainGameModeTarget,
                         new(GameModeEnabled: false), new(GameModeEnabled: true), "Графические настройки Windows"));
                 else if (session.BrainReviewOnly && fix is GpuPreferenceDgpuFix &&
                     BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is { } exe)
                 {
                     var target = Targets.Reg(GpuPreferenceDgpuFix.Key, exe);
-                    // The launcher scan cannot attest absence: an opaque preference is
-                    // deliberately preserved. Require an actual exact read before approval is issued.
-                    if (_backends.Get(ChangeType.Registry).Read(target) != StateValue.Missing) return null;
+                    // The exact missing setting is also checked with Game Mode
+                    // immediately before this approval is issued (below).
                     rows.Add(new(AdaptiveSettingKind.SingleGameGpuPreference, FixIds.GpuPrefDgpu,
                         ChangeType.Registry, target, new(GameGpuPreference: AdaptiveGameGpuPreference.Missing),
                         new(GameGpuPreference: AdaptiveGameGpuPreference.HighPerformance), "Игры", GamePath: exe));
@@ -66,6 +137,9 @@ public sealed partial class TuneWorkflow
                         new(WindowedOptimizationsEnabled: true, VrrOptimizationsEnabled: true), "Графические настройки Windows"));
                 else return null;
             }
+            if (session.BrainReviewOnly &&
+                (CheckBrainSelectionBeforeConsent(session, approved, reviewedIds, now) != BrainSettingPreflight.Current ||
+                 !ReferenceEquals(profile, session.Profile))) return null;
             return new(session, now, profile.CollectedAt, Array.AsReadOnly(rows.ToArray()), topology ?? []);
         }
         catch (Exception) { return null; } // Existing manual flow remains responsible for authorization and reporting.
@@ -74,9 +148,14 @@ public sealed partial class TuneWorkflow
     // This guard only narrows the existing explicit review path; it does not confer
     // permission or perform a write. Rehydrated sessions have no live custody, and the
     // existing setting recheck receipt is consumed independently after the actual Apply.
-    private bool ValidateBrainDispatch(TuneSession session, IReadOnlyList<IFix> fixes, AdaptiveSettingApproval? approval)
+    private static bool SameFixOrder(IReadOnlyList<IFix> current, IReadOnlyList<IFix> exact) =>
+        current.Count == exact.Count &&
+        !exact.Where((fix,index) => !ReferenceEquals(fix,current[index])).Any();
+
+    private bool ValidateBrainDispatch(TuneSession session, IReadOnlyList<IFix> callerFixes,
+        IReadOnlyList<IFix> fixes, AdaptiveSettingApproval? approval)
     {
-        if (!IsLiveBrainSession(session) || !session.MonitoringReviewOnly || session.AutoMode || session.Maximum ||
+        if (!SameFixOrder(callerFixes, fixes) || !IsLiveBrainSession(session) || !session.MonitoringReviewOnly || session.AutoMode || session.Maximum ||
             session.Stage >= SessionStage.Applied || session.AutomaticApplyPending || session.Outcome == SessionOutcome.RolledBack ||
             session.FailedFixes.Count != 0 || session.AppliedFixIds.Count != 0 ||
             session.Profile is not { } profile || approval is null || !ReferenceEquals(approval.Owner, session) ||
@@ -98,15 +177,25 @@ public sealed partial class TuneWorkflow
                 if (!plan.Fixes.Any(p => ReferenceEquals(p.Fix, fix) && AutoFixPolicy.IsUnattended(p)) ||
                     setting.FixId != fix.Id) return false;
                 if (fix is GameModeOnFix && setting.Kind == AdaptiveSettingKind.GameMode &&
-                    profile.Graphics.GameModeEnabled == false) continue;
+                    setting.Target == BrainGameModeTarget && profile.Graphics.GameModeEnabled == false &&
+                    MatchesBrainBaseline(setting.Target, StateValue.DWord(0))) continue;
                 if (fix is GpuPreferenceDgpuFix && setting.Kind == AdaptiveSettingKind.SingleGameGpuPreference &&
                     BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is { } target &&
                     string.Equals(target, setting.GamePath, StringComparison.Ordinal) &&
                     setting.Target == Targets.Reg(GpuPreferenceDgpuFix.Key, target) &&
-                    _backends.Get(ChangeType.Registry).Read(setting.Target) == StateValue.Missing) continue;
+                    MatchesBrainBaseline(setting.Target, StateValue.Missing)) continue;
                 return false;
             }
             Store.AssertCanApply(session);
+            if (!ReferenceEquals(profile, session.Profile) ||
+                !digest.AsSpan().SequenceEqual(AdaptiveSettingApproval.DispatchDigest(session))) return false;
+            // Do not admit a newly excluded row, changed stage or expired owner
+            // during the final reads. A setting is still checked again by its setter.
+            if (!CurrentBrainSelection(session, fixes,
+                approval.Settings.Select(s => s.FixId).ToHashSet(StringComparer.Ordinal), DateTimeOffset.UtcNow) ||
+                !AdaptiveSettingRecheck.Fresh(approval.ApprovedAtUtc, DateTimeOffset.UtcNow) ||
+                !SameFixOrder(callerFixes, fixes) ||
+                !fixes.Select(f=>f.Id).SequenceEqual(approval.Settings.Select(s=>s.FixId),StringComparer.Ordinal)) return false;
             return approval.TryBeginBrainDispatch();
         }
         catch (Exception) { return false; }

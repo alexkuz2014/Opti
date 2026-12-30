@@ -13,9 +13,9 @@ public static class BrainIdleResolution
         {
             var available = Weighted(trend, MonitoringMetric.MemoryAvailableMiB);
             string headroom = available is { } a ? $" Среднее доступное ОЗУ в учтённом простое: {a.Value:0} МиБ ({a.Count}/{trend.IdleSlots})." : " Доступное ОЗУ: данных нет.";
-            cards.Add(new("Давление памяти в простое", $"Commit ≥90% в {trend.LongestIdleCommitPressureRun} соседних опросах.{headroom}",
-                "В «Диспетчере задач» проверьте приложения с большим commit и частной памятью.",
-                "Commit — обязательства по памяти, не объём занятой ОЗУ. Сравните с чтением страниц.", "Файл подкачки и приложения не менялись."));
+            cards.Add(new("Давление памяти в простое", $"Не менее 90% лимита выделенной памяти в {trend.LongestIdleCommitPressureRun} соседних опросах без недавнего локального ввода Windows.{headroom}",
+                "Диспетчер задач → Подробности: добавьте столбец выделенной памяти (Commit size), отсортируйте по нему.",
+                "Лимит учитывает ОЗУ и файл подкачки; это не процент занятой ОЗУ. Причина и активность подкачки не установлены.", "Файл подкачки и приложения не менялись."));
         }
         if (assessment.HasSustainedIdleDiskPressure)
             cards.Add(new("Задержка накопителей в простое", $"В {trend.LongestIdleDiskPressureRun} соседних опросах: очередь ≥1, задержка активного чтения или записи ≥20 мс.",

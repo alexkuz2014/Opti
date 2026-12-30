@@ -45,13 +45,14 @@ public sealed class StartupPassiveObservationTests : IDisposable
         public async Task<Window> NextAsync() => await Started.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
     }
 
-    private (MainViewModel Main, ViewModelTests.FakeServices Host, ControlledProvider Provider) Make()
+    private (MainViewModel Main, ViewModelTests.FakeServices Host, ControlledProvider Provider) Make(bool startupEnabled = true)
     {
         var provider = new ControlledProvider();
         var host = new ViewModelTests.FakeServices(_dir, "desktop-rtx", _ => 16)
         {
             SystemMonitoring = provider, Confirm = (_, _) => throw new InvalidOperationException("Passive startup is not an action or consented capture."),
         };
+        host.Settings.StartupPassiveObservation = startupEnabled;
         return (new MainViewModel(host), host, provider);
     }
 
@@ -68,10 +69,15 @@ public sealed class StartupPassiveObservationTests : IDisposable
         try
         {
             Assert.Equal(0, provider.Calls);
+            Assert.Equal("Фон: не запущен.", main.QuickMonitor.StartupObservationStatus);
+            Assert.False(main.QuickMonitor.StartupObservationControlsAvailable);
+            Assert.False(main.QuickMonitor.IsStartupObservationRunning);
             main.QuickMonitor.StartStartupObservation();
             main.QuickMonitor.StartStartupObservation();
             var first = await provider.NextAsync();
             Assert.True(main.QuickMonitor.IsStartupObservationRunning);
+            Assert.True(main.QuickMonitor.StartupObservationControlsAvailable);
+            Assert.Equal("Фон: системные счётчики (без кадров и изменений).", main.QuickMonitor.StartupObservationStatus);
             Assert.True(main.QuickMonitor.StartBrainCommand.CanExecute(null));
             Assert.Equal(1, provider.Calls);
             Assert.Null(main.Session);
@@ -83,13 +89,16 @@ public sealed class StartupPassiveObservationTests : IDisposable
             await UntilAsync(() => !main.QuickMonitor.IsStartupObservationRunning);
             Assert.True(first.Token.IsCancellationRequested);
             Assert.False(main.QuickMonitor.StartupObservationEnabled);
+            Assert.Equal("Фон: пауза.", main.QuickMonitor.StartupObservationStatus);
             Assert.False(OptiSettings.Load(Path.Combine(_dir, "settings.json")).StartupPassiveObservation);
             Assert.Null(main.QuickMonitor.StartupObservationSummary);
             Assert.Null(main.Session);
             main.QuickMonitor.ResumeStartupObservationCommand.Execute(null);
             var second = await provider.NextAsync();
             Assert.True(main.QuickMonitor.StartupObservationEnabled);
+            Assert.Equal("Фон: системные счётчики (без кадров и изменений).", main.QuickMonitor.StartupObservationStatus);
             main.QuickMonitor.Shutdown();
+            Assert.Equal("Фон остановлен.", main.QuickMonitor.StartupObservationStatus);
             await second.Ended.Task.WaitAsync(TimeSpan.FromSeconds(4));
             Assert.True(second.Token.IsCancellationRequested);
             Assert.Equal(1, provider.Peak);
@@ -245,11 +254,15 @@ public sealed class StartupPassiveObservationTests : IDisposable
     [Fact]
     public void DisabledPreferenceNeverStartsProviderOnOpen()
     {
-        var (main, host, provider) = Make();
-        host.Settings.StartupPassiveObservation = false;
+        var (main, host, provider) = Make(startupEnabled: false);
+        Assert.False(host.Settings.StartupPassiveObservation);
+        Assert.Equal("Фон: отключён.", main.QuickMonitor.StartupObservationStatus);
+        Assert.False(main.QuickMonitor.StartupObservationControlsAvailable);
         main.QuickMonitor.StartStartupObservation();
         Assert.Equal(0, provider.Calls);
         Assert.False(main.QuickMonitor.IsStartupObservationRunning);
+        Assert.Equal("Фон: отключён.", main.QuickMonitor.StartupObservationStatus);
+        Assert.True(main.QuickMonitor.StartupObservationControlsAvailable);
         Assert.True(main.QuickMonitor.ResumeStartupObservationCommand.CanExecute(null));
         main.QuickMonitor.Shutdown();
         main.QuickMonitor.StartStartupObservation();

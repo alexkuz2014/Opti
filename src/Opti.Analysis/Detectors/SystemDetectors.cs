@@ -226,9 +226,9 @@ public sealed class GameSettingsDetector : DetectorBase
             yield return new Finding
             {
                 Id = "GAME_MODE_OFF",
-                Title = "Игровой режим Windows выключен",
+                Title = "В параметрах Windows игровой режим выключен",
                 Severity = Severity.Advice,
-                Explanation = "Игровой режим откладывает установку обновлений и фоновое обслуживание во время игры и отдаёт игре приоритет.",
+                Explanation = "В снимке сохранено выключенное значение настройки. Игровой режим может уменьшать фоновые помехи; фактическое состояние игры и влияние на плавность не измерены.",
                 Evidence = { @"HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled = 0" },
                 FixIds = { FixIds.GameModeOn },
             };
@@ -236,11 +236,11 @@ public sealed class GameSettingsDetector : DetectorBase
             yield return new Finding
             {
                 Id = "GAME_DVR_ON",
-                Title = "Включена фоновая запись Xbox Game Bar",
+                Title = "Настройка фоновой записи Xbox Game Bar",
                 Severity = Severity.Advice,
-                Explanation = "Фоновая запись игрового процесса постоянно кодирует видео, нагружая GPU и диск. Если вы не пользуетесь «Записать последние 30 секунд», её стоит выключить.",
-                Evidence = { @"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\HistoricalCaptureEnabled = 1" },
-                FixIds = { FixIds.GameDvrOff },
+                Explanation = "В снимке сохранён признак включённой записи недавних моментов. Фактическая запись, нагрузка и влияние на плавность не измерены. Если вам нужны клипы, ничего не меняйте.",
+                Evidence = { "Сохранённый признак настройки, не активность записи." },
+                ManualSteps = { "Если недавние моменты не нужны, завершите и сохраните текущую запись Windows, затем проверьте только фоновую запись в Параметры → Игры → Записи. OBS и ручную запись не отключайте." },
             };
         var windowed = g.WindowedOptimizationsEnabled;
         var vrr = g.VrrOptimizationsEnabled;

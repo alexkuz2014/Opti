@@ -63,7 +63,7 @@ public sealed class ThrottleProbe
         1 => false, 2 => true, _ => null,
     };
     public string? Reason => Throttled ? "тепловой троттлинг GPU (nvidia-smi)"
-        : _cpuLowObserved ? "Windows: в двух замерах подряд производительность ЦП ниже 60 % от номинала при показателе нагрузки выше 70 %. Причина не установлена"
+        : _cpuLowObserved ? "Windows: в двух замерах подряд производительность ЦП ниже 60 % номинала, полезная работа ЦП выше 70 % номинальной мощности (% Processor Utility, не доля занятого времени). Причина не установлена"
         : null;
 
     public void Sample() => SampleCpuOnly(CpuReadings);

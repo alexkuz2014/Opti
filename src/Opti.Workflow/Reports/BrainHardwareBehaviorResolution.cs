@@ -94,10 +94,19 @@ public sealed class BrainHardwareBehaviorResolution
                 }
                 int valid=(r.TemperatureC.HasValue?1:0)+(r.ReportedTemperatureLimitC.HasValue?1:0)+(r.WearPercent.HasValue?1:0);
                 if(valid>0&&r.ReliabilityCoverage!=Cover(valid,3)||valid==0&&HasData(r.ReliabilityCoverage))return false;
-                output.Add(r with {OperationalStatus=ops});
+                HardwareDiskUncorrectedErrors? errors=null;
+                if(r.UncorrectedErrors is { } e)
+                {
+                    if(!Enum.IsDefined(e.Coverage)||e.Reads==ulong.MaxValue||e.Writes==ulong.MaxValue)return false;
+                    int errorCount=(e.Reads.HasValue?1:0)+(e.Writes.HasValue?1:0);
+                    if(errorCount>0&&e.Coverage!=Cover(errorCount,2)||errorCount==0&&HasData(e.Coverage))return false;
+                    errors=e with {};
+                }
+                output.Add(r with {OperationalStatus=ops,UncorrectedErrors=errors});
             }
             int validRows=output.Count(r=>r.MediaType!=DiskMediaType.Unknown||r.Bus!=HardwareDiskBus.Unknown||r.Health is not null||
-                r.OperationalStatus?.Any(x=>x!=HardwareDiskOperation.Unknown)==true||HasData(r.ReliabilityCoverage));
+                r.OperationalStatus?.Any(x=>x!=HardwareDiskOperation.Unknown)==true||HasData(r.ReliabilityCoverage)||
+                r.UncorrectedErrors is { } errors&&HasData(errors.Coverage));
             bool full=output.All(r=>r.MediaType!=DiskMediaType.Unknown&&r.Bus!=HardwareDiskBus.Unknown&&r.Health is not null&&
                 r.OperationalStatus is {Count:>0}&&r.OperationalStatus.All(x=>x!=HardwareDiskOperation.Unknown)&&r.ReliabilityCoverage==HardwareSnapshotCoverage.Available);
             var expected=validRows==0?HardwareSnapshotCoverage.Unavailable:full?HardwareSnapshotCoverage.Available:HardwareSnapshotCoverage.Partial;
@@ -155,6 +164,7 @@ public sealed class BrainHardwareBehaviorResolution
     private static string Status(HardwareSnapshotCoverage value)=>value switch {HardwareSnapshotCoverage.Available=>"прочитано",HardwareSnapshotCoverage.Partial=>"частично",HardwareSnapshotCoverage.Failed=>"ошибка чтения",HardwareSnapshotCoverage.LimitReached=>"ограничение объёма",HardwareSnapshotCoverage.BudgetElapsed=>"время чтения истекло",HardwareSnapshotCoverage.Busy=>"источник занят",_=>"данных нет"};
     private static string Operation(HardwareDiskOperation s)=>s switch {HardwareDiskOperation.Ok=>"OK",HardwareDiskOperation.Degraded=>"снижение функциональности",HardwareDiskOperation.PredictiveFailure=>"прогноз отказа",HardwareDiskOperation.Error=>"ошибка",HardwareDiskOperation.NonRecoverableError=>"неустранимая ошибка",HardwareDiskOperation.NoContact=>"нет связи",HardwareDiskOperation.LostCommunication=>"связь потеряна",_=>"неизвестно"};
     private static string Value(int? v,string unit)=>v is int n?$"{n} {unit}":"нет данных";
+    private static string Counter(ulong? n)=>n is ulong v?v.ToString("0",Ru):"нет данных";
     private static string Bytes(long? b)=>b is long n?$"{(n/(double)(1L<<30)).ToString("0.##",Ru)} ГиБ":"нет данных";
     public IEnumerable<string> DetailLines()
     {
@@ -167,6 +177,8 @@ public sealed class BrainHardwareBehaviorResolution
         {
             yield return $"Накопитель №{d.Ordinal}: тип {d.MediaType}, шина {d.Bus}, состояние Windows: {Health(d.Health)}; рабочие состояния: {(d.OperationalStatus is { } ops?string.Join(", ",ops.Select(Operation)):"нет данных")}.";
             yield return $"Накопитель №{d.Ordinal}, счётчики надёжности: {Status(d.ReliabilityCoverage)}; температура {Value(d.TemperatureC,"°C")}; сообщённая граница нормальной работы {Value(d.ReportedTemperatureLimitC,"°C")}; износ {Value(d.WearPercent,"%")} (не свободное место).";
+            if(d.UncorrectedErrors is { } errors)
+                yield return $"Накопитель №{d.Ordinal}, накопленные неисправленные ошибки (сообщены устройством): {Status(errors.Coverage)}; чтение {Counter(errors.Reads)}, запись {Counter(errors.Writes)}. Между снимками устройство не сопоставлено; это не новые ошибки, не причина задержек и не прогноз отказа.";
         }
         yield return $"ОЗУ и commit: {Status(s.MemoryCoverage)}. Commit — обязательства по памяти, не занятая физическая ОЗУ.";
         if(s.Memory is { } m)yield return $"Физическая ОЗУ: доступно {Bytes(m.PhysicalAvailableBytes)}, всего {Bytes(m.PhysicalTotalBytes)}; commit: {Bytes(m.CommitTotalBytes)} из лимита {Bytes(m.CommitLimitBytes)}. Это отдельный снимок, не доказанная причина фризов.";

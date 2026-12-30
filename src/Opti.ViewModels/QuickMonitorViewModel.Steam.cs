@@ -61,10 +61,15 @@ public sealed partial class QuickMonitorViewModel
         _steamContext?.Review.Retire();_steamContext=null;_steamCandidate=null;_steamStamp=default;_steamApprovedStamp=default;
         PublishSteamState(SteamStage.None,null);
     }
-    private void EndSteamCooperative(string text)
+    private const string SteamResumeReminder = "После игры, если загрузка ещё на паузе, возобновите её вручную в Steam.";
+    private void EndSteamCooperative(string text, bool justConfirmedPause = false)
     {
+        if(!SteamContextCurrent()) { RetireSteamCooperative();return; }
+        // WaitingWindow is reached only after the explicit pause attestation. Do
+        // not claim Steam is still paused, or restore a foreign/expired context.
+        bool remind = justConfirmedPause || _steamStage == SteamStage.WaitingWindow;
         _steamContext?.Review.Retire();_steamCandidate=null;
-        PublishSteamState(SteamStage.Comparison,text);
+        PublishSteamState(SteamStage.Comparison,remind ? text + " " + SteamResumeReminder : text);
     }
     private void RefreshSteamCooperativeContext()
     {
@@ -74,7 +79,7 @@ public sealed partial class QuickMonitorViewModel
         // 60-slot evidence revalidation here and no timer/provider is created.
         if(_steamStage==SteamStage.Offer && !CanConfirmSteamDownloading) RetireSteamCooperative();
         else if(_steamStage==SteamStage.AwaitingPause && !CanConfirmSteamPaused)
-            EndSteamCooperative("Подтверждение Steam истекло. Opti ничего не менял. При желании возобновите вручную эту загрузку в Steam.");
+            EndSteamCooperative("Подтверждение Steam истекло. Opti ничего не менял.");
         else if(_steamStage==SteamStage.WaitingWindow && (!SteamWithin(_steamStamp,TimeSpan.FromMinutes(15),out _) ||
             !SteamWithin(_steamApprovedStamp,TimeSpan.FromMinutes(15),out _)))
             EndSteamCooperative("Сравнение Steam не подтверждено: срок наблюдения истёк. Неизвестное не означает нулевую задержку.");
@@ -106,8 +111,8 @@ public sealed partial class QuickMonitorViewModel
             string conclusion=comparison.Outcome switch
             {
                 SteamCooperativeOutcome.FewerElevatedReadPolls=>"В следующем окне доля таких опросов меньше.",
-                SteamCooperativeOutcome.MoreElevatedReadPolls=>"В следующем окне доля таких опросов больше. При желании возобновите вручную эту загрузку в Steam.",
-                _=>"В следующем окне выраженного изменения доли нет. При желании возобновите вручную эту загрузку в Steam.",
+                SteamCooperativeOutcome.MoreElevatedReadPolls=>"В следующем окне доля таких опросов больше.",
+                _=>"В следующем окне выраженного изменения доли нет.",
             };
             EndSteamCooperative($"Повышенная задержка активного чтения по ПК: {be}/{bm} → {ae}/{am} опросов. {conclusion} Причина в Steam, влияние паузы, конкуренция за один физический диск и прирост FPS не доказаны.");
             return;
@@ -148,14 +153,30 @@ public sealed partial class QuickMonitorViewModel
     private void ConfirmSteamPaused()
     {
         if(!CanConfirmSteamPaused || _steamContext is not { } c) { RefreshSteamCooperativeContext();return; }
-        if(!c.Review.ConfirmPaused(c.Owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,userConfirmedSameWorkloadAndProtectedApps:true) || !TrySteamStamp(c.Clock,out _steamStamp))
+        bool confirmed=c.Review.ConfirmPaused(c.Owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,userConfirmedSameWorkloadAndProtectedApps:true);
+        // Keep the new stamp local until the exact owner and awaiting state survive the reads.
+        if(!ReferenceEquals(_steamContext,c) || _steamStage!=SteamStage.AwaitingPause) return;
+        if(!SteamContextCurrent()) { RetireSteamCooperative();return; }
+        if(!confirmed)
         { EndSteamCooperative("Пауза Steam не подтверждена. Opti ничего не менял.");return; }
-        PublishSteamState(SteamStage.WaitingWindow,"По вашей отметке, вы вручную приостановили ту же незавершённую загрузку, игра и нужные программы продолжаются. Opti сравнит следующее подходящее фоновое окно; дополнительная проверка не запускается.");
+        bool stamped=TrySteamStamp(c.Clock,out var pauseStamp);
+        if(!ReferenceEquals(_steamContext,c) || _steamStage!=SteamStage.AwaitingPause) return;
+        if(!SteamContextCurrent()) { RetireSteamCooperative();return; }
+        if(!stamped)
+        { EndSteamCooperative("Время наблюдения не подтверждено. Opti ничего не менял.",justConfirmedPause:true);return; }
+        _steamStamp=pauseStamp;
+        PublishSteamState(SteamStage.WaitingWindow,"По вашей отметке, вы вручную приостановили ту же незавершённую загрузку, игра и нужные программы продолжаются. Opti сравнит следующее подходящее фоновое окно; дополнительная проверка не запускается. " + SteamResumeReminder);
     }
     [RelayCommand]
     private void DismissSteamCooperative()
     {
         if(!HasSteamCooperativeCard) { RefreshSteamCooperativeContext();return; }
+        var context = _steamContext;
+        bool remind = _steamStage == SteamStage.WaitingWindow;
         _steamContext?.Review.Retire();_steamCandidate=null;PublishSteamState(SteamStage.Dismissed,null);
+        // One transient message only for explicit dismissal of a confirmed pause.
+        // Do not resurrect the card or disclose an old owner's state after reentrant navigation.
+        if(remind && ReferenceEquals(_steamContext,context) && SteamContextCurrent() && _steamStage==SteamStage.Dismissed)
+            main.ShowMessage(SteamResumeReminder);
     }
 }

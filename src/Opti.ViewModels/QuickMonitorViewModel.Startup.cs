@@ -20,7 +20,10 @@ public sealed partial class QuickMonitorViewModel
     public bool StartupObservationControlsAvailable => _startupOpened && !_startupInitializationFailed && !_shutdown;
     public bool StartupObservationEnabled => main.Services.Settings.StartupPassiveObservation;
     [ObservableProperty] private bool _isStartupObservationRunning;
-    [ObservableProperty] private string _startupObservationStatus = "Фон: подготовка Opti.";
+    // Constructing the VM does not start a passive observer. Keep the initial label
+    // truthful even if a manual Brain run completes before application startup.
+    [ObservableProperty] private string _startupObservationStatus =
+        main.Services.Settings.StartupPassiveObservation ? "Фон: не запущен." : "Фон: отключён.";
     [ObservableProperty] private string? _startupObservationSummary;
     [ObservableProperty] private double _startupObservationProgress;
 
@@ -30,7 +33,7 @@ public sealed partial class QuickMonitorViewModel
         if (_shutdown || _startupOpened || _startupInitializationFailed) return;
         _startupOpened = true;
         NotifyStartupObservationControls();
-        if (!StartupObservationEnabled) StartupObservationStatus = "Фон: пауза.";
+        if (!StartupObservationEnabled) StartupObservationStatus = "Фон: отключён.";
         else EnsureStartupObservation();
     }
 

@@ -60,7 +60,27 @@ public sealed class WindowsBrainHardwareSecurityReadOnlyTests(ITestOutputHelper 
         Assert.InRange(cpuFields, 0, 16);
         Assert.InRange(diskFields, 0, 112);
         Assert.Equal(r.CpuCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial, cpuFields > 0);
-        Assert.Equal(r.DiskCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial, diskFields > 0);
+        // The V1 hardware marker retains its original seven inventory fields per disk.
+        // New cumulative counters provide independent optional coverage, not cross-snapshot identity.
+        var counterRows=r.Disks?.Select(d=>Assert.IsType<HardwareDiskUncorrectedErrors>(d.UncorrectedErrors)).ToArray()??[];
+        int counterFields=0,zeros=0;
+        foreach(var e in counterRows)
+        {
+            Assert.True(Enum.IsDefined(e.Coverage));
+            Assert.NotEqual(ulong.MaxValue,e.Reads);Assert.NotEqual(ulong.MaxValue,e.Writes);
+            int fields=(e.Reads.HasValue?1:0)+(e.Writes.HasValue?1:0);
+            if(fields>0)Assert.Equal(fields==2?HardwareSnapshotCoverage.Available:HardwareSnapshotCoverage.Partial,e.Coverage);
+            else Assert.False(e.Coverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial);
+            counterFields+=fields;zeros+=(e.Reads==0?1:0)+(e.Writes==0?1:0);
+        }
+        Assert.InRange(counterRows.Length,0,16);Assert.InRange(counterFields,0,32);Assert.InRange(zeros,0,counterFields);
+        Assert.Equal(r.DiskCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial, diskFields+counterFields > 0);
+        var legacyDiskCoverage=diskFields==0&&counterFields>0?HardwareSnapshotCoverage.Unavailable:r.DiskCoverage;
+        Assert.Equal(legacyDiskCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial,diskFields>0);
+        int available=counterRows.Count(e=>e.Coverage==HardwareSnapshotCoverage.Available),partial=counterRows.Count(e=>e.Coverage==HardwareSnapshotCoverage.Partial),
+            unavailable=counterRows.Count(e=>e.Coverage==HardwareSnapshotCoverage.Unavailable),failed=counterRows.Count(e=>e.Coverage==HardwareSnapshotCoverage.Failed);
+        int other=counterRows.Length-available-partial-unavailable-failed;
+        Assert.InRange(other,0,counterRows.Length); Assert.Equal(2*available+partial,counterFields);
         var powerFields = (r.Power?.OnAcPower.HasValue == true ? 1 : 0) +
             (r.Power?.BatteryPresentReported.HasValue == true ? 1 : 0) +
             (r.Power?.BatteryChargePercent.HasValue == true ? 1 : 0);
@@ -69,7 +89,9 @@ public sealed class WindowsBrainHardwareSecurityReadOnlyTests(ITestOutputHelper 
         Assert.True(r.WarmestAcpiZoneC is null or (>0 and <120));
         Assert.Equal(r.AcpiCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial, r.WarmestAcpiZoneC.HasValue);
         // Marker uses only enums and bounded counts, no machine values.
-        output.WriteLine($"OPTI_HOSTED_RO_HARDWARE_V1=memory:4;cpu:{r.CpuCoverage},{cpuFields};disk:{r.DiskCoverage},{diskFields};power:{r.PowerCoverage},{powerFields};acpi:{r.AcpiCoverage},{(r.WarmestAcpiZoneC.HasValue ? 1 : 0)};unsupported:4");
+        output.WriteLine($"OPTI_HOSTED_RO_HARDWARE_V1=memory:4;cpu:{r.CpuCoverage},{cpuFields};disk:{legacyDiskCoverage},{diskFields};power:{r.PowerCoverage},{powerFields};acpi:{r.AcpiCoverage},{(r.WarmestAcpiZoneC.HasValue ? 1 : 0)};unsupported:4");
+        // Only counts/coverage. No raw device identities, absolute error counts, or sensor readings.
+        output.WriteLine($"OPTI_HOSTED_RO_STORAGE_COUNTER_V1=disks:{counterRows.Length};available:{available};partial:{partial};unavailable:{unavailable};failed:{failed};other:{other};fields:{counterFields};zero:{zeros};crossSnapshot:0");
     }
 
     [Fact]

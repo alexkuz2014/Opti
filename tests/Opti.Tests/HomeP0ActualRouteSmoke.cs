@@ -66,13 +66,17 @@ public sealed class HomeP0ActualRouteSmoke
         Assert.Equal("Улучшить ПК",current.Title);
         main.QuickMonitor.Shutdown();
     }
-    [Fact]
-    public async Task OrdinaryNoEligibleFixPrimaryOpensExistingReportWithNoNewAnalysisOrWrites()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrdinaryNoEligibleFixPrimaryOpensExistingReportWithNoNewAnalysisOrWrites(bool partial)
     {
         using var root = new FixtureDirectory();
         int measures = 0;
         var svc = new ViewModelTests.FakeServices(root.Path,"desktop-rtx",_=> { measures++; return 16; });
         svc.Profile.CollectorErrors.Clear();
+        const string unavailable = "Аппаратные датчики: нет доступных показаний.";
+        if (partial) svc.Profile.CollectorErrors.Add(unavailable);
         svc.Settings.ExcludedFixIds = svc.Workflow.Catalog.Select(f=>f.Id).ToList();
         svc.Confirm = (_,_) => throw new InvalidOperationException("Read-only primary must not request apply consent.");
         var main = new MainViewModel(svc);
@@ -92,13 +96,24 @@ public sealed class HomeP0ActualRouteSmoke
             main.NavigateToCommand.Execute(main.Nav[0]);
             var report = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
             Assert.Equal("Посмотреть отчёт",report.Title);
-            Assert.Contains("нет доступных обычных исправлений",report.Hint);
+            Assert.Contains("нет доступных обычных исправлений",report.Hint,StringComparison.OrdinalIgnoreCase);
+            if (partial)
+            {
+                Assert.Contains("Часть проверок недоступна",report.Hint);
+                Assert.True(main.Home.ShowSecondaryAnalyze);
+                Assert.True(main.Home.AnalyzeCommand.CanExecute(null));
+            }
             Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(report));
             await main.Home.ExecutePrimaryCommand.ExecuteAsync(report);
             Assert.Same(main.Analysis,main.CurrentPage);
             Assert.Same(owner,main.Session);
             Assert.False(main.Analysis.CanAutoFix);
             Assert.Equal(0,main.Analysis.RecommendedCount);
+            if (partial)
+            {
+                Assert.Contains(unavailable,main.Analysis.Errors);
+                Assert.Contains("Проверка неполная",main.Analysis.Summary);
+            }
             Assert.Equal(original,File.ReadAllBytes(sessionFile));
             Assert.Equal(sessionFile,Assert.Single(Directory.GetFiles(Path.Combine(svc.DataDir,"sessions"),"*.json")));
 #if DEV
