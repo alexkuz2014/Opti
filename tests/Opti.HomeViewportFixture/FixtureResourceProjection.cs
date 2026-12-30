@@ -7,7 +7,7 @@ using System.Xml.Linq;
 
 namespace Opti.ViewportFixture;
 
-internal enum FixtureStage { FinalWitness, HomeExpand, HomeExpanded, HomeLayout, HomeOwner, HomeResult, HomeShow, HomeWindow, Output, Receipt, ResourceLoad, ResourceProjection, SidebarCapture, SidebarFocus, SidebarFooter, SidebarLayout, SidebarOwner, SidebarPreselected, SidebarResources, SidebarReveal, SidebarShow, SidebarStale, SidebarWindow, StartupGuard, StartupShell, StartupWitness, SyntheticOwner, Theme }
+internal enum FixtureStage { FinalWitness, HomeExpand, HomeExpanded, HomeLayout, HomeClientDimensions, HomeRootLoadedVisible, HomeRootOwner, HomeOwner, HomeResult, HomeShow, HomeWindow, Output, Receipt, ResourceLoad, ResourceProjection, SidebarCapture, SidebarFocus, SidebarFooter, SidebarLayout, SidebarOwner, SidebarPreselected, SidebarResources, SidebarReveal, SidebarShow, SidebarStale, SidebarWindow, StartupGuard, StartupShell, StartupWitness, SyntheticOwner, Theme }
 
 // Only the independently reviewed, exact product App.xaml resource graph is accepted.
 // This is a fixture-only projection, not a general XAML loader or production startup.
@@ -86,4 +86,24 @@ internal static class FixtureResourceProjection
         "COMException" => "COMException", "Win32Exception" => "Win32Exception",
         _ => "Other"
     };
+}
+
+// Pure bounded facts shared by the failure-only diagnostic and its portable checks.
+internal readonly record struct HomeLayoutFacts(int RequestedWidth, int RequestedHeight,
+    double? RootWidth, double? RootHeight, double? WindowWidth, double? WindowHeight,
+    double? DpiScaleX, double? DpiScaleY, bool DimensionsMatch, bool RootLoaded, bool RootVisible,
+    bool RootSameOwner, bool WindowSameOwner, bool RootSameContent)
+{
+    internal static HomeLayoutFacts From(int width, int height, double rw, double rh, double ww, double wh,
+        double dx, double dy, bool loaded, bool visible, bool rootOwner, bool windowOwner, bool sameContent) =>
+        new(width, height, Length(rw), Length(rh), Length(ww), Length(wh), Dpi(dx), Dpi(dy),
+            Math.Abs(rw - width) <= 1 && Math.Abs(rh - height) <= 1, loaded, visible, rootOwner, windowOwner, sameContent);
+    private static double? Length(double n) => double.IsFinite(n) && n >= 0 && n <= 4096 ? n : null;
+    private static double? Dpi(double n) => double.IsFinite(n) && n > 0 && n <= 8 ? n : null;
+    internal FixtureStage? FailureStage => !DimensionsMatch ? FixtureStage.HomeClientDimensions :
+        !RootLoaded || !RootVisible ? FixtureStage.HomeRootLoadedVisible :
+        !RootSameOwner ? FixtureStage.HomeRootOwner : null;
+    internal bool IsOwnedVisibleRoot => RootLoaded && RootVisible && RootSameOwner && WindowSameOwner && RootSameContent;
+    internal bool CanCapture => IsOwnedVisibleRoot && RootWidth is > 0 and <= 1600 && RootHeight is > 0 and <= 1200 &&
+        DpiScaleX.HasValue && DpiScaleY.HasValue;
 }

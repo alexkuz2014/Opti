@@ -209,10 +209,21 @@ public static class Program
             var root = (FrameworkElement)window.Content;
             stage = FixtureStage.HomeLayout;
             Layout(window);
-            Require(Math.Abs(root.ActualWidth - width) <= 1 && Math.Abs(root.ActualHeight - height) <= 1,
-                "Requested actual client DIP dimensions unavailable on this Windows runner.");
-            Require(root.IsLoaded && root.IsVisible, "Actual WPF client root not loaded/visible.");
-            Require(ReferenceEquals(root.DataContext, scenario.Main), "Actual MainWindow DataContext was replaced.");
+            var actualDpi = VisualTreeHelper.GetDpi(root);
+            var facts = HomeLayoutFacts.From(width, height, root.ActualWidth, root.ActualHeight,
+                window.ActualWidth, window.ActualHeight, actualDpi.DpiScaleX, actualDpi.DpiScaleY,
+                root.IsLoaded, root.IsVisible, ReferenceEquals(root.DataContext, scenario.Main),
+                ReferenceEquals(window.DataContext, scenario.Main), ReferenceEquals(window.Content, root));
+            if (facts.FailureStage is { } failure)
+            {
+                stage = failure;
+                TryWriteHomeLayoutDiagnostic(scenario, window, root, dark, facts, failure);
+            }
+            // Same original predicates, frozen before the diagnostic render so a failed
+            // invariant cannot become PASS as a consequence of collecting evidence.
+            Require(facts.DimensionsMatch, "Requested actual client DIP dimensions unavailable on this Windows runner.");
+            Require(facts.RootLoaded && facts.RootVisible, "Actual WPF client root not loaded/visible.");
+            Require(facts.RootSameOwner, "Actual MainWindow DataContext was replaced.");
 
             stage = FixtureStage.HomeResult;
             var normal = Inspect(scenario, root, dark, width, height, output, "result");
@@ -233,6 +244,126 @@ public static class Program
             return [normal, expanded];
         }
         finally { window.Close(); }
+    }
+
+    // Only the three original HomeLayout failures can request this diagnostic.
+    // Never capture the desktop, a different owner, hidden root or arbitrary event text.
+    private static void TryWriteHomeLayoutDiagnostic(HomeViewportOwnedScenario scenario, MainWindow window,
+        FrameworkElement root, bool dark, HomeLayoutFacts facts, FixtureStage failure)
+    {
+        try
+        {
+            if (facts.FailureStage != failure || Application.Current is not FixtureApplication app ||
+                !facts.WindowSameOwner || !facts.RootSameContent || !ReferenceEquals(window.Content, root) ||
+                !ReferenceEquals(window.DataContext, scenario.Main)) return;
+            scenario.VerifyReadOnlyAndPopulated();
+            app.VerifyProductionStartupNotEntered();
+            var destination = Path.Combine(AppContext.BaseDirectory, "home-layout-diagnostic");
+            if (Directory.Exists(destination)) return;
+            Box? ctaBounds = null;
+            Button? observedCta = null;
+            HomeViewModel.PrimaryActionCard? observedCard = null;
+            byte[]? png = null;
+            int? pngWidth = null, pngHeight = null;
+            string? pngSha256 = null;
+            // Revalidate live exact root/owner/visibility immediately before rendering.
+            // No new UI route, no focus change and no user/environment/desktop capture.
+            bool safeRoot = facts.IsOwnedVisibleRoot && root.IsLoaded && root.IsVisible &&
+                ReferenceEquals(window.Content, root) && ReferenceEquals(root.DataContext, scenario.Main) &&
+                ReferenceEquals(window.DataContext, scenario.Main);
+            if (safeRoot && facts.CanCapture && root.ActualWidth == facts.RootWidth && root.ActualHeight == facts.RootHeight)
+            {
+                try
+                {
+                    var matches = Descendants(root).OfType<Button>().Where(b => b.IsLoaded && b.IsVisible &&
+                        AutomationProperties.GetAutomationId(b) == PrimaryId).ToArray();
+                    var currentCard = scenario.Main.Home.PrimaryAction;
+                    if (matches.Length == 1 && currentCard is not null &&
+                        ReferenceEquals(matches[0].Command, scenario.Main.Home.ExecutePrimaryCommand) &&
+                        ReferenceEquals(matches[0].CommandParameter, currentCard) && Equals(matches[0].Content, currentCard.Title))
+                    {
+                        var candidate = Bounds(matches[0], root);
+                        if (!candidate.IsEmpty && double.IsFinite(candidate.X) && double.IsFinite(candidate.Y) &&
+                            double.IsFinite(candidate.Width) && double.IsFinite(candidate.Height) &&
+                            Math.Abs(candidate.X) <= 4096 && Math.Abs(candidate.Y) <= 4096 &&
+                            candidate.Width is > 0 and <= 4096 && candidate.Height is > 0 and <= 4096)
+                        {
+                            ctaBounds = Box.Of(candidate); observedCta = matches[0]; observedCard = currentCard;
+                        }
+                    }
+                    int w = checked((int)Math.Ceiling(facts.RootWidth!.Value));
+                    int h = checked((int)Math.Ceiling(facts.RootHeight!.Value));
+                    var image = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+                    image.Render(root);
+                    var pixels = new byte[checked(w * h * 4)];
+                    image.CopyPixels(pixels, checked(w * 4), 0);
+                    var colors = new HashSet<uint>();
+                    for (int i = 0; i < pixels.Length && colors.Count < 32; i += 4)
+                        colors.Add(BitConverter.ToUInt32(pixels, i));
+                    if (colors.Count >= 32)
+                    {
+                        var encoder = new PngBitmapEncoder();
+                        encoder.Frames.Add(BitmapFrame.Create(image));
+                        using var memory = new MemoryStream();
+                        encoder.Save(memory);
+                        if (memory.Length is > 4096 and <= 16777216)
+                        {
+                            memory.Position = 0;
+                            var decoded = new PngBitmapDecoder(memory, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                            if (decoded.Frames.Count == 1 && decoded.Frames[0].PixelWidth == w && decoded.Frames[0].PixelHeight == h)
+                            {
+                                scenario.VerifyReadOnlyAndPopulated();
+                                app.VerifyProductionStartupNotEntered();
+                                if (ReferenceEquals(window.Content, root) && ReferenceEquals(root.DataContext, scenario.Main) &&
+                                    ReferenceEquals(window.DataContext, scenario.Main) && root.IsLoaded && root.IsVisible)
+                                {
+                                    var candidatePng = memory.ToArray();
+                                    string candidateSha = Convert.ToHexString(SHA256.HashData(candidatePng)).ToLowerInvariant();
+                                    png = candidatePng; pngWidth = w; pngHeight = h; pngSha256 = candidateSha;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { /* Optional image unavailable. The fixed numeric failure still matters. */ }
+            }
+            // Independently ensure errors during the optional capture cannot leak a receipt
+            // after loss of synthetic-only lifecycle/ownership proof.
+            scenario.VerifyReadOnlyAndPopulated();
+            app.VerifyProductionStartupNotEntered();
+            if (!ReferenceEquals(window.Content, root) || !ReferenceEquals(window.DataContext, scenario.Main) ||
+                ReferenceEquals(root.DataContext, scenario.Main) != facts.RootSameOwner ||
+                root.IsLoaded != facts.RootLoaded || root.IsVisible != facts.RootVisible) return;
+            if (!facts.IsOwnedVisibleRoot || root.ActualWidth != facts.RootWidth || root.ActualHeight != facts.RootHeight)
+            { png = null; pngWidth = null; pngHeight = null; pngSha256 = null; ctaBounds = null; }
+            if (ctaBounds is not null && (observedCta is null || observedCard is null ||
+                !ReferenceEquals(scenario.Main.Home.PrimaryAction, observedCard) || !observedCta.IsLoaded || !observedCta.IsVisible ||
+                !IsWithin(observedCta, root) || !ReferenceEquals(observedCta.Command, scenario.Main.Home.ExecutePrimaryCommand) ||
+                !ReferenceEquals(observedCta.CommandParameter, observedCard) || !Equals(observedCta.Content, observedCard.Title)))
+                ctaBounds = null;
+            var diagnostic = new
+            {
+                schema = "opti.home-layout-diagnostic.v1", syntheticOnly = true,
+                productionStartupInvoked = false, realWindowsSettingsWritten = false, gameFramesMeasured = false,
+                desktopCapture = false, failureStage = failure.ToString(), dark,
+                requestedWidth = facts.RequestedWidth, requestedHeight = facts.RequestedHeight,
+                rootWidth = facts.RootWidth, rootHeight = facts.RootHeight,
+                windowWidth = facts.WindowWidth, windowHeight = facts.WindowHeight,
+                dpiScaleX = facts.DpiScaleX, dpiScaleY = facts.DpiScaleY,
+                dimensionsMatch = facts.DimensionsMatch, rootLoaded = facts.RootLoaded, rootVisible = facts.RootVisible,
+                rootSameOwner = facts.RootSameOwner, windowSameOwner = facts.WindowSameOwner, rootSameContent = facts.RootSameContent,
+                ctaBounds, pngWidth, pngHeight, pngSha256
+            };
+            Directory.CreateDirectory(destination);
+            if (png is not null)
+            {
+                using var imageFile = new FileStream(Path.Combine(destination, "diagnostic.png"), FileMode.CreateNew, FileAccess.Write);
+                imageFile.Write(png);
+            }
+            using var receiptFile = new FileStream(Path.Combine(destination, "diagnostic.json"), FileMode.CreateNew, FileAccess.Write);
+            JsonSerializer.Serialize(receiptFile, diagnostic);
+        }
+        catch { /* Diagnostic failure never replaces or downgrades the original failing invariant. */ }
     }
 
     private static void Layout(Window window)
