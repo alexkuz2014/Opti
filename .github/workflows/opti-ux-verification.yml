@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Bind exact push head and reviewed product tree
         shell: pwsh
@@ -46,7 +46,16 @@ jobs:
           $fixtureParent = $env:OPTI_EXPECTED_FIXTURE_PARENT
           if ($fixtureParent -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing bound fixture identity.' }
           $parents = (git rev-list --parents -n 1 HEAD) -split ' '
-          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $fixtureParent) { throw 'Unexpected UX workflow ancestry.' }
+          $priorWorkflow = '337285b56a741898ea0d2cacd88fb9f150ed8105'
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $priorWorkflow) { throw 'Unexpected UX workflow retry ancestry.' }
+          $priorTree = git rev-parse "${priorWorkflow}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $priorTree -cne 'c534e95071d44849d934cd19a1e5787c06ceb2de') { throw 'Unexpected immutable UX workflow tree.' }
+          $priorParents = (git rev-list --parents -n 1 $priorWorkflow) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $priorParents.Count -ne 2 -or $priorParents[0] -cne $priorWorkflow -or $priorParents[1] -cne $fixtureParent) { throw 'Unexpected prior UX workflow ancestry.' }
+          $priorBlob = git rev-parse "${priorWorkflow}:.github/workflows/opti-ux-verification.yml"
+          if ($LASTEXITCODE -ne 0 -or $priorBlob -cne '7a54711cf4dae3fe9e9aaa836f3385ca9015aea4') { throw 'Unexpected immutable prior UX workflow blob.' }
+          $priorChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $fixtureParent $priorWorkflow)
+          if ($LASTEXITCODE -ne 0 -or $priorChanges.Count -ne 1 -or $priorChanges[0] -cne "A`t.github/workflows/opti-ux-verification.yml") { throw 'Prior UX verification workflow must be sole addition.' }
           $fixtureTree = git rev-parse "${fixtureParent}^{tree}"
           if ($LASTEXITCODE -ne 0 -or $fixtureTree -cne '3f0977c80df54be5ff853625d06d624a566539b4') { throw 'Unexpected exact UX fixture parent tree.' }
           $fp = (git rev-list --parents -n 1 $fixtureParent) -split ' '
@@ -74,8 +83,8 @@ jobs:
           $newWorkflowLeaves = @(git ls-tree -r HEAD -- .github)
           if ($LASTEXITCODE -ne 0 -or $newWorkflowLeaves.Count -ne 20) { throw 'Expected historical .github leaves plus one.' }
           foreach ($leaf in $oldWorkflowLeaves) { if ($newWorkflowLeaves -cnotcontains $leaf) { throw 'Historical workflow/config changed.' } }
-          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $fixtureParent HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "A`t.github/workflows/opti-ux-verification.yml") { throw 'Expected only the distinct UX verification workflow.' }
+          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $priorWorkflow HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "M`t.github/workflows/opti-ux-verification.yml") { throw 'Expected only the UX preflight wrapper correction.' }
           $roots = [ordered]@{
             '.gitignore' = 'bc98d7deb312db5e468b12a9533f0cfbdcf7cdbe'
             'CHANGELOG.md' = '6bf2ee5f5ea77e152794f1e830a62f26b99fd2eb'
@@ -537,6 +546,10 @@ jobs:
           Write-Host $expectedMarker
           @("fullAvailable=$fullText","lowerAvailable=$lowerText","sidebarFeasible=$sidebarText") >> $env:GITHUB_OUTPUT
           @("- Original Home 1164/1366 capability available: $fullText; NOT a visual PASS.","- Separate exact 1044 capability available: $lowerText; NOT a visual PASS.","- Sidebar 860/1164 size prerequisite: $sidebarText; only separate actual Sidebar test can qualify.") >> $env:GITHUB_STEP_SUMMARY
+          # Actions appends an exit of LASTEXITCODE to pwsh scripts. Only after the exact
+          # marker, bounded receipt, per-row geometry, native exit and outputs all agree,
+          # normalize a completed capability observation; false capabilities remain false.
+          exit 0
       - name: Separate exact 1044x709 Home visual matrix (not full)
         id: lower_home
         if: ${{ success() && steps.preflight.outputs.lowerAvailable == 'true' }}
