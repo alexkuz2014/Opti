@@ -91,25 +91,38 @@ public sealed class AnalysisActionLayoutTests
     }
 
     [Fact]
-    public void ManualAndAutomaticReviewHaveIndependentRowsAndVisibleConsequences()
+    public void MainReviewIsPinnedAndOptionalRoutesKeepMeasurementAndSeparateStartConsequences()
     {
         var manual = Action("MeasureBefore");
         var skip = Action("SkipToStrategy");
         var review = Action("AutoFix");
         var summary = Bound("Text", "AutoFixText");
-        Before(Action("ExportReport"), manual);
-        Before(manual, skip);
-        Before(skip, summary);
-        Before(summary, review);
-        Assert.Same(manual.Parent, skip.Parent);
+        var optional = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisOptionalReviewRoutes");
+        Assert.Equal("False", (string?)optional.Attribute("IsExpanded"));
+        Assert.Equal("Continue", (string?)optional.Attribute("KeyboardNavigation.TabNavigation"));
+        Assert.Contains(Footer, skip.Ancestors());
+        Assert.DoesNotContain(optional, skip.Ancestors());
+        Assert.Equal("Посмотреть исправления", (string?)skip.Attribute("Content"));
+        Assert.Contains("Замер необязателен", (string?)skip.Attribute("ToolTip"));
+        Assert.Contains("Без исходного замера нельзя оценить разницу", (string?)skip.Attribute("AutomationProperties.HelpText"));
+        Before(skip, Action("Reanalyze"));
+        foreach (var action in new[] { manual, review })
+        {
+            Assert.Contains(optional, action.Ancestors());
+            Assert.DoesNotContain(Footer, action.Ancestors());
+            Assert.Equal("{StaticResource LinkButton}", (string?)action.Attribute("Style"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)action.Attribute("FocusVisualStyle"));
+        }
         Assert.Contains("необязательно", (string?)manual.Attribute("Content"));
         Assert.Contains("Дополнительный", (string?)review.Attribute("Content"));
-        Assert.NotSame(manual.Parent, review.Parent);
-        Assert.Contains(skip.ElementsAfterSelf(), e => e.Attribute("Text")?.Value.Contains("не будет сравнения") == true);
-        Assert.Equal("Top", (string?)summary.Attribute("DockPanel.Dock"));
-        Assert.Same(summary.Parent, review.Parent?.Parent);
+        Assert.Contains(optional.Descendants(), e => e.Attribute("Text")?.Value.Contains("не будет сравнения") == true);
+        Assert.Contains(optional, summary.Ancestors());
+        Before(summary, review);
         Assert.Equal("ReviewAutoPlan", (string?)review.Attribute("AutomationProperties.AutomationId"));
         Assert.Contains(review.ElementsAfterSelf(), e => e.Attribute("Text")?.Value.Contains("Запуск отдельно") == true);
-        Assert.Same(review, Footer.Descendants().Last(e => e.Name.LocalName == "Button"));
+        Assert.Contains("Изменения начнутся только после отдельного запуска", (string?)review.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains(Footer, Action("ExportShareHtml").Ancestors());
+        Assert.Contains(Footer, Action("RevealShareCopy").Ancestors());
     }
+
 }

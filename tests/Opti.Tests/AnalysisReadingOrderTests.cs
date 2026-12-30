@@ -95,22 +95,38 @@ public sealed class AnalysisReadingOrderTests
     }
 
     [Fact]
-    public void PinnedManualChoicesDistinguishMeasurement_AndStillRespectSavedReportGuard()
+    public void PinnedReviewIsPrimaryAndOptionalRoutesStayGuardedReachableWithoutMeasurement()
     {
         var bar = Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource ActionBar}"
             && (string?)e.Attribute("Grid.Row") == "1");
         Assert.DoesNotContain(Report, bar.Ancestors());
-        foreach (var command in new[] { "AutoFixCommand", "MeasureBeforeCommand", "SkipToStrategyCommand" })
+        var primary = Bound(bar, "Command", "SkipToStrategyCommand");
+        Assert.Equal("Посмотреть исправления", (string?)primary.Attribute("Content"));
+        Assert.Equal("AnalysisPrimaryReview", (string?)primary.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{StaticResource AccentButton}", (string?)primary.Attribute("Style"));
+        Assert.Equal("{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}", (string?)primary.Attribute("Visibility"));
+        Assert.Contains("без замера", (string?)primary.Attribute("AutomationProperties.Name"));
+        Assert.Contains("Применение только после подтверждения", (string?)primary.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)primary.Attribute("FocusVisualStyle"));
+        Assert.Same(primary, Assert.Single(Page.Descendants(), e => (string?)e.Attribute("Style") == "{StaticResource AccentButton}"));
+        var optional = Assert.Single(Report.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisOptionalReviewRoutes");
+        Assert.Equal("False", (string?)optional.Attribute("IsExpanded"));
+        Assert.Equal("Continue", (string?)optional.Attribute("KeyboardNavigation.TabNavigation"));
+        Assert.Equal("{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}", (string?)optional.Attribute("Visibility"));
+        Before(optional, Bound(Report, "ItemsSource", "Findings"));
+        foreach (var command in new[] { "AutoFixCommand", "MeasureBeforeCommand" })
         {
-            var button = Bound(bar, "Command", command);
-            Assert.Contains(button.AncestorsAndSelf(), e => ((string?)e.Attribute("Visibility"))?.StartsWith("{Binding ShowPlanActions,") is true);
-            if (command == "AutoFixCommand") continue;
-            Assert.Contains(button.Ancestors(), e => e.Name.LocalName == "WrapPanel");
-            var wording = command == "MeasureBeforeCommand" ? "с замером" : "без замера";
-            Assert.Contains(wording, (string?)button.Attribute("AutomationProperties.Name"));
+            var button = Bound(optional, "Command", command);
+            Assert.Contains(optional, button.Ancestors());
+            Assert.DoesNotContain(bar, button.Ancestors());
+            Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
+            Assert.Null(button.Attribute("IsDefault"));
         }
-        Bound(bar, "Text", "PlanNotice");
+        Assert.Contains("с замером", (string?)Bound(optional, "Command", "MeasureBeforeCommand").Attribute("AutomationProperties.Name"));
+        Before(Bound(bar, "Text", "PlanNotice"), primary);
         Bound(bar, "Command", "CopyCardCommand");
         Bound(bar, "Command", "ExportReportCommand");
     }
+
 }

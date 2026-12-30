@@ -136,4 +136,36 @@ public sealed class HomeVisualHierarchyTests
         Assert.True(XNode.DocumentOrderComparer.Compare(consent, apply) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(inspect, consent) < 0);
     }
+
+    [Fact]
+    public void LastObservationLabelAndOneCompactDisclosurePerCardRetainEveryExactField()
+    {
+        var result = By(Home, "AutomationProperties.AutomationId", "MonitorResult");
+        var heading = result.Elements().First();
+        Assert.Equal("Последняя проверка", (string?)heading.Attribute("Text"));
+        var list = By(result, X + "Name", "BrainResolutionList");
+        var card = Assert.Single(list.Descendants(), e => e.Name.LocalName == "Expander");
+        Assert.Equal("False", (string?)card.Attribute("IsExpanded"));
+        Assert.Equal("{Binding}", (string?)card.Attribute("Header"));
+        var header = Assert.Single(card.Elements(), e => e.Name.LocalName == "Expander.HeaderTemplate");
+        Assert.Contains(header.Descendants(), e => (string?)e.Attribute("Text") == "Подробнее");
+        var title = By(header, "Text", "{Binding Title}");
+        var shortStep = By(header, "Text", "{Binding CompactNextStep}");
+        Assert.Equal("{Binding CompactNextStep, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)shortStep.Attribute("Visibility"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(title, shortStep) < 0);
+        foreach (var field in new[] {"Observed", "NextTest", "CheckResult", "Tradeoff"})
+        {
+            var detail = By(card, "Text", "{Binding " + field + "}");
+            Assert.DoesNotContain(header, detail.Ancestors());
+            Assert.Equal("True", (string?)detail.Attribute("Focusable"));
+            Assert.Equal("True", (string?)detail.Attribute("KeyboardNavigation.IsTabStop"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)detail.Attribute("FocusVisualStyle"));
+            Assert.Equal("Wrap", (string?)detail.Attribute("TextWrapping"));
+        }
+        Assert.DoesNotContain(list.Descendants(), e => e.Attribute("MaxHeight") is not null || e.Attribute("TextTrimming") is not null || e.Attribute("Command") is not null);
+        var full = By(result, "AutomationProperties.AutomationId", "MonitorDetails");
+        Assert.Contains(full.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
+        Assert.Contains(result.Descendants(), e => (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.OpenHtmlCommand}");
+    }
+
 }

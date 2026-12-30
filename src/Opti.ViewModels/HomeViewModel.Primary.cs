@@ -158,7 +158,7 @@ public sealed partial class HomeViewModel
         // The existing monitoring receipt remains the only source of a Brain batch.
         if (s is { MonitoringReviewOnly:true } && q.HasReviewPlan && q.ReviewPlanCommand.CanExecute(null) &&
             q.ReviewedDefaultFixIdsFor(s) is { Count:>0 } ids)
-            return Card(PrimaryKind.BrainReview,"Улучшить ПК","Просмотрите подтверждённые исправления. Настройки меняются только после вашего явного подтверждения.",
+            return Card(PrimaryKind.BrainReview,"Улучшить ПК","Посмотрите исправления перед применением.",
                 string.Join("|",ids.Order(StringComparer.Ordinal)));
         if (s is not null && OrdinaryPlanKey(s) is { } ordinary)
         {
@@ -211,7 +211,7 @@ public sealed partial class HomeViewModel
             return CanAnalyze()?Card(PrimaryKind.Analyze,"Проверить настройки",hint):null;
         }
         return q.CanStart && q.StartBrainCommand.CanExecute(null)
-            ?Card(PrimaryKind.Brain,"Ускорить","5 минут; до 60 — только с разрешения в начале, если доступно. Без сетевых тестов и обязательного A/B. Настройки меняются только после подтверждения.")
+            ?Card(PrimaryKind.Brain,"Ускорить","Проверка от 5 минут. Без изменения настроек.")
             :null;
     }
 

@@ -38,7 +38,8 @@ public sealed partial class QuickMonitorViewModel
             if (_brainOverallReliability?.HasEarlierStabilityCue == true)
                 return [new("Сначала стабильность", "До начала последнего окна есть записи Windows об оборудовании или накопителе.",
                     "Сверьте время рывка с записью в журнале. Проверьте соответствующее оборудование и накопитель до смены настроек.",
-                    "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")];
+                    "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")
+                    { CompactNextStep="Проверьте журнал и оборудование до изменения настроек." }];
             var workloadCard = WorkloadCard();
             var basic = PracticalMonitoringResolution.Project(observation, _lastReliability, includeGenericResourceChoices: workloadCard is null);
             if (_lastDecision.StabilityStop || _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid)
@@ -70,7 +71,7 @@ public sealed partial class QuickMonitorViewModel
                     else
                     {
                         cards.Add(item with { Observed=item.Observed+" "+process.Card.Observed, NextTest=process.Card.NextTest,
-                            CheckResult=process.Card.CheckResult, Tradeoff=process.Card.Tradeoff });
+                            CheckResult=process.Card.CheckResult, Tradeoff=process.Card.Tradeoff, CompactNextStep=process.Card.CompactNextStep });
                     }
                 }
             foreach(var process in measuredProcesses)
@@ -81,7 +82,8 @@ public sealed partial class QuickMonitorViewModel
             if (hardware?.DriverSupport is { } driver && cards.Count < 4)
                 cards.Add(new("Проверить графический драйвер", driver.Observation, driver.Instruction,
                     "После проверки повторите ту же сцену. Сравните записи Display отдельно от FPS.",
-                    "Пакет не выбран и не устанавливается автоматически. Причина рывка ещё не установлена."));
+                    "Пакет не выбран и не устанавливается автоматически. Причина рывка ещё не установлена.")
+                    { CompactNextStep="Сверьте время сбоя и откройте официальный источник поддержки драйвера." });
             if (workloadCard is not null && cards.Count < 4 && measuredProcesses.Count == 0) cards.Add(workloadCard);
             if (_lastBrainReport?.GpuResources is { } gpu && cards.Count < 4) cards.Add(gpu.CompactCard());
             // App-specific guidance is conditional on a recognized name *and* current covered system evidence,

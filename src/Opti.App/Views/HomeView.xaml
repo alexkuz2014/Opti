@@ -184,15 +184,15 @@
             <!-- Только фактически завершённый мониторинг. Не выдаём системные счётчики за FPS. -->
             <StackPanel x:Name="MonitorResultPanel" Margin="0,8,0,12" AutomationProperties.AutomationId="MonitorResult"
                         Visibility="{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                <TextBlock Text="Результат проверки" Style="{StaticResource HomeSectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
-                <!-- The completed Brain outcome is already in ResultText. Show it once; the full observation is on demand. -->
+                <TextBlock Text="Последняя проверка" Style="{StaticResource HomeSectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                <!-- Qualified accepted observations use a short factual label; the original outcome remains in the full ResultText below. -->
                 <TextBlock x:Name="MonitorResultReading" TextWrapping="Wrap"
                            Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
-                            <Setter Property="Text" Value="{Binding Main.QuickMonitor.BrainObservationText}"/>
+                            <Setter Property="Text" Value="{Binding Main.QuickMonitor.HomeObservationSummary}"/>
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding Main.QuickMonitor.BrainObservationText}" Value="{x:Null}">
+                                <DataTrigger Binding="{Binding Main.QuickMonitor.HomeObservationSummary}" Value="{x:Null}">
                                     <Setter Property="Text" Value="{Binding Main.QuickMonitor.ResultText}"/>
                                 </DataTrigger>
                                 <!-- With no qualified practical card, preserve the actual result's next step instead of hiding it. -->
@@ -272,31 +272,47 @@
                      No example cards, new commands, or claims inferred by the view. -->
                 <StackPanel Margin="0,8,0,8" AutomationProperties.AutomationId="BrainResolvedChoices"
                             Visibility="{Binding ElementName=BrainResolutionList, Path=HasItems, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                    <TextBlock Text="Наблюдения и шаги" Style="{StaticResource HomeSectionTitle}" Margin="0,4,0,4"
+                    <TextBlock Text="Что проверить" Style="{StaticResource HomeSectionTitle}" Margin="0,4,0,4"
                                AutomationProperties.HeadingLevel="Level2"/>
                     <ItemsControl x:Name="BrainResolutionList" ItemsSource="{Binding Main.QuickMonitor.BrainResolutionCards}"
                                   AutomationProperties.Name="Практические шаги по итогам Opti Brain">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="0,6,0,8">
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"
-                                                   AutomationProperties.HeadingLevel="Level3" Margin="0,0,0,4"/>
-                                        <TextBlock Text="{Binding Observed}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                <!-- A single expandable card: only a short typed next step is shown by default.
+                                     All exact supplied facts/actions/limits remain readable in its details. -->
+                                <Expander Header="{Binding}" IsExpanded="False" Margin="0,4,0,4"
+                                          KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="{Binding Title}"
+                                          AutomationProperties.ItemStatus="{Binding CompactNextStep}"
+                                          AutomationProperties.HelpText="Подробнее: наблюдение, следующий шаг, проверка и ограничения.">
+                                    <Expander.HeaderTemplate>
+                                        <DataTemplate>
+                                            <DockPanel LastChildFill="True">
+                                                <TextBlock DockPanel.Dock="Right" Text="Подробнее" Style="{StaticResource Caption}"
+                                                           Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                                               AutomationProperties.HeadingLevel="Level3"/>
+                                                    <TextBlock Text="{Binding CompactNextStep}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                               Visibility="{Binding CompactNextStep, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </Expander.HeaderTemplate>
+                                    <StackPanel Margin="0,4,0,0">
+                                        <TextBlock Text="Что заметили" Style="{StaticResource Strong}" Margin="0,0,0,2"/>
+                                        <TextBlock Text="{Binding Observed}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"
                                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                        <TextBlock Text="{Binding NextTest}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                        <TextBlock Text="Что сделать" Style="{StaticResource Strong}" Margin="0,0,0,2"/>
+                                        <TextBlock Text="{Binding NextTest}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"
                                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                        <Expander Header="Как проверить и ограничения" IsExpanded="False" Margin="0,4,0,0"
-                                                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Как проверить и ограничения" AutomationProperties.ItemStatus="{Binding Title}">
-                                            <StackPanel Margin="0,4,0,0">
-                                                <TextBlock Text="{Binding CheckResult}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,4"
-                                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                                <TextBlock Text="{Binding Tradeoff}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
-                                                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                            </StackPanel>
-                                        </Expander>
+                                        <TextBlock Text="Как проверить" Style="{StaticResource Strong}" Margin="0,0,0,2"/>
+                                        <TextBlock Text="{Binding CheckResult}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                        <TextBlock Text="Ограничения" Style="{StaticResource Strong}" Margin="0,0,0,2"/>
+                                        <TextBlock Text="{Binding Tradeoff}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
                                     </StackPanel>
-                                </Border>
+                                </Expander>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>

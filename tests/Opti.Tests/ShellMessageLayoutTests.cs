@@ -182,11 +182,15 @@ public sealed class ShellMessageLayoutTests
         Assert.Equal("{Binding Main.QuickMonitor.HasResult, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)result.Attribute("Visibility"));
         var reading = result.Descendants().Single(e => (string?)e.Attribute(X + "Name") == "MonitorResultReading");
         Assert.Contains(reading.Descendants(), e => (string?)e.Attribute("Property") == "Text" &&
-            (string?)e.Attribute("Value") == "{Binding Main.QuickMonitor.BrainObservationText}");
+            (string?)e.Attribute("Value") == "{Binding Main.QuickMonitor.HomeObservationSummary}");
         Assert.Equal(2, reading.Descendants().Count(e => (string?)e.Attribute("Property") == "Text" &&
             (string?)e.Attribute("Value") == "{Binding Main.QuickMonitor.ResultText}"));
         Assert.Contains(reading.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding ElementName=BrainResolutionList, Path=HasItems}" &&
             (string?)e.Attribute("Value") == "False");
+        Assert.Contains(reading.Descendants(), e => (string?)e.Attribute("Binding") == "{Binding Main.QuickMonitor.HomeObservationSummary}" &&
+            (string?)e.Attribute("Value") == "{x:Null}");
+        var details = result.Descendants().Single(e => (string?)e.Attribute("AutomationProperties.AutomationId") == "MonitorDetails");
+        Assert.Contains(details.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Main.QuickMonitor.ResultText}");
     }
 
 }

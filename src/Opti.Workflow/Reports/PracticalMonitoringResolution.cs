@@ -6,7 +6,13 @@ using Opti.Workflow.Monitoring;
 namespace Opti.Workflow.Reports;
 
 /// <summary>One actionable user-choice card from validated evidence, never a diagnosis of a process or automatic fix.</summary>
-public sealed record PracticalResolutionCard(string Title,string Observed,string NextTest,string CheckResult,string Tradeoff);
+public sealed record PracticalResolutionCard(string Title,string Observed,string NextTest,string CheckResult,string Tradeoff)
+{
+    // Optional, explicit Home presentation only; never inferred from an arbitrary title or cut from the detailed text.
+    // Omitting it preserves the original card and report semantics. It is not approval/action authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CompactNextStep { get; init; }
+}
 
 /// <summary>Practical guidance for an active game + browser/remote/audio/recording workload. Fixed text,
 /// no detection of those applications and no action execution. Source is the existing validated read-only decision.</summary>
@@ -119,6 +125,17 @@ public static class PracticalMonitoringResolution
             {
                 var details=evidence.Where(Covered).Select(Reading).Where(x=>x is not null).Distinct().Take(2).ToArray();
                 if(details.Length>0)card=card with { Observed=card.Observed+" Показания: "+string.Join("; ",details)+"." };
+                // Only already qualified typed steps get a short, conditional next step.
+                card=card with { CompactNextStep=step.Step switch
+                {
+                    DiagnosticDecisionStep.ReviewStabilityFirst=>"Проверьте журнал и оборудование до изменения настроек.",
+                    DiagnosticDecisionStep.CheckMemoryAndCommit=>"Если используете Chrome: экономия памяти только для неактивных вкладок.",
+                    DiagnosticDecisionStep.CheckCpuAndBackground=>"Если работает OBS: откройте статистику рендера и кодирования.",
+                    DiagnosticDecisionStep.CheckActiveStorageIo=>"При той же нагрузке проверьте накопитель записи и свободное место.",
+                    DiagnosticDecisionStep.MeasureInterruptDurations=>"Отметьте время сбоя; проверьте официальные драйверы устройства.",
+                    DiagnosticDecisionStep.ReviewDisplayReset=>"Сверьте время сбоя и проверьте официальный драйвер.",
+                    _=>null,
+                }};
                 result.Add(card);
             }
         }

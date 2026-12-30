@@ -13,6 +13,9 @@ public sealed class GlobalMonitorPresentationTests
         Assert.True(monitor.HideDuplicateCompletedStatusOnHome);
         Assert.Equal(monitor.BrainObservationText, monitor.StatusText);
         Assert.NotEmpty(monitor.BrainResolutionCards);
+        Assert.Equal(Opti.Workflow.Monitoring.BrainObservationReason.QualifiedSystemEvidence, monitor.BrainObservation!.Reason);
+        Assert.Equal("Данных достаточно для следующего шага.", monitor.HomeObservationSummary);
+        Assert.Contains(monitor.BrainObservationText!, monitor.ResultText!);
         var states = new List<bool>();
         monitor.PropertyChanged += (_, e) =>
         {
@@ -66,6 +69,7 @@ public sealed class GlobalMonitorPresentationTests
         main.Session = null;
         Assert.True(monitor.HasResult); // Historical text is not an owned current result.
         Assert.False(monitor.HideDuplicateCompletedStatusOnHome);
+        Assert.Equal(monitor.BrainObservationText, monitor.HomeObservationSummary);
         Assert.NotEmpty(states); Assert.False(states[^1]); states.Clear();
         main.Session = owner;
         Assert.False(monitor.HideDuplicateCompletedStatusOnHome);

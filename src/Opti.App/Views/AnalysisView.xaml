@@ -140,6 +140,27 @@
                     </StackPanel>
                 </Expander>
 
+                <!-- Additional review routes are optional. Keep them out of the pinned action bar,
+                     but reachable before a potentially long list of findings. No command semantics change. -->
+                <Expander Header="Дополнительно: замер и автоплан" IsExpanded="False" Margin="0,10,0,0"
+                          KeyboardNavigation.TabNavigation="Continue" AutomationProperties.AutomationId="AnalysisOptionalReviewRoutes"
+                          AutomationProperties.HelpText="Необязательный исходный замер или дополнительный автоплан. Основной путь — просмотр исправлений."
+                          Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="Ручной замер необязателен. Без замера «до» не будет сравнения." Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                        <Button Style="{StaticResource LinkButton}" Content="С замером (необязательно)" Command="{Binding MeasureBeforeCommand}"
+                                HorizontalAlignment="Left" Margin="0,4,0,8" AutomationProperties.Name="Выбрать вручную с замером"
+                                FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.HelpText="Сначала исходный замер, затем выбор исправлений."
+                                ToolTip="Замер «до», затем список исправлений с галочками"/>
+                        <TextBlock Text="{Binding AutoFixText}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+                        <Button Style="{StaticResource LinkButton}" Content="Дополнительный автоплан" Margin="0,4,0,2" MinHeight="38"
+                                Command="{Binding AutoFixCommand}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="ReviewAutoPlan"
+                                AutomationProperties.HelpText="Проверить выбор настроек и теста. Изменения начнутся только после отдельного запуска."/>
+                        <TextBlock Text="Сначала проверка плана. Запуск отдельно." Style="{StaticResource Secondary}"/>
+                    </StackPanel>
+                </Expander>
+
                 <!-- У одной находки возможны оба вида действий. Не складываем эти счётчики с уровнями важности. -->
                 <Grid Margin="0,18,-8,0" AutomationProperties.Name="Фильтры отчёта">
                     <Grid.ColumnDefinitions>
@@ -296,6 +317,12 @@
                 <TextBlock Text="{Binding PlanNotice}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"
                            TextWrapping="Wrap" Margin="0,0,0,8" Visibility="{Binding PlanNotice, Converter={StaticResource StrToVis}}"/>
                 <WrapPanel AutomationProperties.Name="Действия с отчётом">
+                    <Button Style="{StaticResource AccentButton}" Content="Посмотреть исправления" Command="{Binding SkipToStrategyCommand}"
+                            Margin="0,2,16,2" MinHeight="38" VerticalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="AnalysisPrimaryReview" AutomationProperties.Name="К исправлениям без замера"
+                            AutomationProperties.HelpText="Открыть список исправлений без обязательного замера. Без исходного замера нельзя оценить разницу. Применение только после подтверждения."
+                            ToolTip="Замер необязателен. Сначала просмотр исправлений, применение отдельно."
+                            Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}"/>
                     <Button Content="Повторить анализ" Command="{Binding ReanalyzeCommand}" VerticalAlignment="Center"
                             FocusVisualStyle="{StaticResource FocusRing}" Margin="0,2,16,2"
                             AutomationProperties.HelpText="Собрать новый снимок ПК. Сетевые проверки зависят от настроек."
@@ -316,27 +343,6 @@
                             Visibility="{Binding RevealShareCopyText, Converter={StaticResource StrToVis}}"/>
                     <TextBlock Text="Проверьте HTML перед отправкой." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
                 </WrapPanel>
-                <WrapPanel Margin="0,6,0,0" Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="Дополнительно — ручной выбор:" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <Button Style="{StaticResource LinkButton}" Content="С замером (необязательно)" Command="{Binding MeasureBeforeCommand}"
-                            Margin="0,4,16,4" VerticalAlignment="Center" AutomationProperties.Name="Выбрать вручную с замером"
-                            AutomationProperties.HelpText="Сначала исходный замер, затем выбор исправлений."
-                            ToolTip="Замер «до», затем список исправлений с галочками"/>
-                    <Button Style="{StaticResource LinkButton}" Content="Без замера" Command="{Binding SkipToStrategyCommand}"
-                            Margin="0,4,12,4" VerticalAlignment="Center" AutomationProperties.Name="Выбрать вручную без замера"
-                            AutomationProperties.HelpText="Сразу к выбору. Без исходного замера нельзя оценить разницу."
-                            ToolTip="Сразу к списку исправлений. Без исходного замера нельзя оценить разницу."/>
-                    <TextBlock Text="Ручной замер необязателен. Без замера «до» не будет сравнения." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                </WrapPanel>
-                <DockPanel Margin="0,6,0,0" Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding AutoFixText}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"/>
-                    <WrapPanel Margin="0,4,0,0">
-                        <Button Style="{StaticResource AccentButton}" Content="Дополнительный автоплан" Margin="0,0,14,0" MinHeight="38"
-                                Command="{Binding AutoFixCommand}" VerticalAlignment="Center" AutomationProperties.AutomationId="ReviewAutoPlan"
-                                AutomationProperties.HelpText="Проверить выбор настроек и теста. Изменения начнутся только после отдельного запуска."/>
-                        <TextBlock Text="Сначала проверка плана. Запуск отдельно." Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
-                    </WrapPanel>
-                </DockPanel>
             </StackPanel>
         </Border>
     </Grid>
