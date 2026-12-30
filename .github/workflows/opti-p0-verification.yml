@@ -1,0 +1,192 @@
+name: Opti P0 exact Windows verification (no release)
+
+on:
+  push:
+    branches: ['dots/opti-p0-verification-20261230']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name == 'push' && github.repository_id == '1449877776' && github.ref == 'refs/heads/dots/opti-p0-verification-20261230'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [ordinary, dev]
+    env:
+      OPTI_VARIANT: ${{ matrix.variant }}
+      OPTI_EXPECTED_PRODUCT_PARENT: '823530dc51cb51e2ae539f8c55c9ac654e1a1457'
+      OPTI_BRAIN_WINDOWS_FULL: '0'
+      OPTI_MONITORING_WINDOWS_FULL: '0'
+      OPTI_MONITORING_WINDOWS_SMOKE: '0'
+      OPTI_RESUME_TASK_WINDOWS_SMOKE: '0'
+      OPTI_WORKLOAD_RESOURCE_WINDOWS_SMOKE: '0'
+      OPTI_BRAIN_HOSTED_READONLY_QUALIFICATION: '0'
+      OPTI_BRAIN_HOSTED_GPU_PREFERENCE_WITNESS: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind exact push head and reviewed product tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires hosted Windows x64.' }
+          if ($env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cne 'refs/heads/dots/opti-p0-verification-20261230') { throw 'Unexpected trigger.' }
+          $parent = $env:OPTI_EXPECTED_PRODUCT_PARENT
+          if ($parent -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing bound source identity.' }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:GITHUB_SHA) { throw 'Checkout is not exact push head.' }
+          $parents = (git rev-list --parents -n 1 HEAD) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $parent) { throw 'Unexpected workflow commit ancestry.' }
+          $parentTree = git rev-parse "${parent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $parentTree -cne '0272dd5a7832c0eb75ace29435117a48bcbbe60d') { throw 'Unexpected product parent tree.' }
+          $beforeWorkflows = git rev-parse "${parent}:.github"
+          if ($LASTEXITCODE -ne 0 -or $beforeWorkflows -cne '6acd361fbaa6b2971330acaca116bc0569c33c85') { throw 'Historical workflows do not match review.' }
+          $changes = @(git diff-tree --no-commit-id --name-status -r $parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "A`t.github/workflows/opti-p0-verification.yml") { throw 'Expected only the new verification workflow.' }
+          $roots = [ordered]@{
+            '.gitignore' = 'bc98d7deb312db5e468b12a9533f0cfbdcf7cdbe'
+            'CHANGELOG.md' = '6bf2ee5f5ea77e152794f1e830a62f26b99fd2eb'
+            'CLAUDE.md' = '8c3dec5eee07a46ebd0293b500bb93b71cad696e'
+            'Directory.Build.props' = 'dcd6691c5498c54a52ac4d8b500c403dabd53a84'
+            'Directory.Build.targets' = '400f1365e9cb38188b34a05ecfa637d32685423f'
+            'Opti.sln' = 'e674583e821c5a8f04f3c639bffa93f280ce253f'
+            'README.md' = '9c1a0ba7a67d8d692f14407ab5c028082f003c58'
+            'THIRD-PARTY-NOTICES.md' = '780419a72cf2d44dfdddc03e049fcd9c3bde868c'
+            'build' = '966b5dbc21dd592b756f88fc0fafab5b19087cdb'
+            'docs' = '48d7279eb6a962bc84c54158e1112fc7c49ff12f'
+            'experiments' = 'f70a6b3a0fb65b413a6f25987d516e441ca34253'
+            'global.json' = '98c719fef109b8dd18346627aacd12ca625f7253'
+            'src' = 'aea58c789e40b658d305f5b23be6c49a8a8a1817'
+            'tests' = 'acd3a6068edd8c2394c3d55a9a6f234fda7ac6b4'
+          }
+          $actualNames = @(git ls-tree --name-only HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actualNames.Count -ne ($roots.Count + 1) -or $actualNames -cnotcontains '.github') { throw 'Unexpected root entries.' }
+          foreach ($path in $roots.Keys) {
+            if ($actualNames -cnotcontains $path) { throw "Missing reviewed root: $path" }
+            $oid = git rev-parse "HEAD:$path"
+            if ($LASTEXITCODE -ne 0 -or $oid -cne $roots[$path]) { throw "Unexpected reviewed root: $path" }
+          }
+          $dirty = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Checkout not clean.' }
+          $headTree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $headTree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing checkout tree.' }
+          @("### $env:OPTI_VARIANT", "- Exact checkout: ``$actual``", "- Checkout tree: ``$headTree``", "- Reviewed product parent: ``$parent``", '- No package publication or artifact retention.') >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Focused and complete managed test suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -cne '10.0.405') { throw 'Unexpected SDK.' }
+          if ($env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected build variant.' }
+          $dev = if ($env:OPTI_VARIANT -ceq 'dev') { 'true' } else { 'false' }
+          $flags = @("-p:DevBuild=$dev", '-p:OptiIncludeExperimentalCapture=false', '-p:OptiBlockUnsafeLegacyEtw=true', '-p:OptiPublicUpdateChannel=false')
+          $classes = @('HomeP0ActualRouteSmoke','AdaptiveSettingRecheckRouteTests','TechnicalPassportHomeRouteTests','TechnicalPassportInventoryTests','TechnicalPassportPrivacyRegressionTests','TechnicalPassportMeasurementsTests','TechnicalPassportNamedActionTests','TechnicalPassportNamedActionsHtmlTests','HomeBenefitAndRecoveryTests','ChromeCooperativeUiRouteTests','SteamCooperativeUiRouteTests','HookBrainEvidenceTests','LinkBrainMonitoringTests','MonitoringHtmlReportTests','GamingAndNetworkTests')
+          $requiredMethods = @(
+            'HomeP0ActualRouteSmoke.OrdinaryAnalyzeReviewApplyAndContinueUseActualCommandsWithOwnedMemoryBackends',
+            'HomeP0ActualRouteSmoke.StaleDisplayedActionNeverFallsThroughToNewCommand',
+            'HomeP0ActualRouteSmoke.OrdinaryNoEligibleFixPrimaryOpensExistingReportWithNoNewAnalysisOrWrites',
+            'TechnicalPassportHomeRouteTests.BrainWithoutReviewCandidatesPrimaryStartsOnlySeparateReadOnlyAnalysis',
+            'TechnicalPassportHomeRouteTests.DisplayedPrimaryReviewAndExplicitApplyAppearAsNamedReceiptInSameHtml',
+            'TechnicalPassportInventoryTests.ActualTypedProfileProjectsKnownModelsUnitsAndQualifiedFields',
+            'TechnicalPassportPrivacyRegressionTests.KnownHardwareFamiliesAndTypedFactsRemainWithoutLeakingPrivateFields'
+          )
+          $filter = ($classes | ForEach-Object { "FullyQualifiedName~Opti.Tests.$_" }) -join '|'
+          $base = Join-Path $env:RUNNER_TEMP "opti-p0-$env:OPTI_VARIANT"
+          if (Test-Path -LiteralPath $base) { throw 'Test directory already exists.' }
+          $null = New-Item -ItemType Directory -Path $base
+          function Read-Counters([xml]$result) {
+            $nodes = @($result.SelectNodes("//*[local-name()='ResultSummary']/*[local-name()='Counters']"))
+            if ($nodes.Count -ne 1) { throw 'Missing unique TRX counters.' }
+            $counts = @{}
+            foreach ($key in @('total','executed','passed','failed','notExecuted')) {
+              $n = 0
+              if (-not [int]::TryParse($nodes[0].GetAttribute($key), [ref]$n) -or $n -lt 0) { throw "Invalid TRX counter: $key" }
+              $counts[$key] = $n
+            }
+            if ($counts.total -lt 1 -or $counts.passed -lt 1 -or $counts.failed -ne 0) { throw 'No passing tests or tests failed.' }
+            return $counts
+          }
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --nologo -m:1 @flags --filter $filter --results-directory $base --logger 'trx;LogFileName=focused.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'Focused managed tests failed.' }
+          [xml]$focused = Get-Content -Raw -LiteralPath (Join-Path $base 'focused.trx')
+          $fc = Read-Counters $focused
+          if ($fc.total -ne $fc.executed -or $fc.total -ne $fc.passed -or $fc.notExecuted -ne 0) { throw 'Focused managed tests must all execute and pass.' }
+          $resultNodes = @($focused.SelectNodes("//*[local-name()='Results']/*[local-name()='UnitTestResult']"))
+          if ($resultNodes.Count -ne $fc.total) { throw 'Focused TRX result count mismatch.' }
+          $passedIds = @{}
+          foreach ($result in $resultNodes) {
+            if ($result.GetAttribute('outcome') -cne 'Passed') { throw 'Non-passing focused result.' }
+            $passedIds[$result.GetAttribute('testId')] = $true
+          }
+          $coveredClasses = @{}
+          $coveredMethods = @{}
+          foreach ($def in $focused.SelectNodes("//*[local-name()='TestDefinitions']/*[local-name()='UnitTest']")) {
+            if (-not $passedIds.ContainsKey($def.GetAttribute('id'))) { continue }
+            $method = $def.SelectSingleNode("*[local-name()='TestMethod']")
+            if ($null -eq $method) { continue }
+            $class = ($method.GetAttribute('className') -split ',', 2)[0]
+            if (-not $class.StartsWith('Opti.Tests.', [System.StringComparison]::Ordinal)) { continue }
+            $type = $class.Substring('Opti.Tests.'.Length)
+            $coveredClasses[$type] = $true
+            $coveredMethods["$type.$($method.GetAttribute('name'))"] = $true
+          }
+          foreach ($class in $classes) { if (-not $coveredClasses.ContainsKey($class)) { throw "Required focused class not executed: $class" } }
+          foreach ($method in $requiredMethods) { if (-not $coveredMethods.ContainsKey($method)) { throw "Required focused test not executed: $method" } }
+          "- Focused managed tests: $($fc.passed)/$($fc.total) passed; required no-fix, report, readback/benefit and privacy routes covered (owned fixtures)." >> $env:GITHUB_STEP_SUMMARY
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo -m:1 @flags --results-directory $base --logger 'trx;LogFileName=full.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'Complete managed tests failed.' }
+          [xml]$full = Get-Content -Raw -LiteralPath (Join-Path $base 'full.trx')
+          $all = Read-Counters $full
+          if ($all.total -lt $fc.total -or $all.executed -lt $fc.executed) { throw 'Complete test coverage smaller than focused.' }
+          @("- Complete tests: $($all.passed) passed, $($all.failed) failed, $($all.notExecuted) not executed, total $($all.total).", '- Windows native opt-in witnesses remain disabled; a passing managed suite is not real GPU, FPS or optimization-effect evidence.') >> $env:GITHUB_STEP_SUMMARY
+      - name: Actual Windows WPF and CLI entry points (no native capture)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dev = if ($env:OPTI_VARIANT -ceq 'dev') { 'true' } else { 'false' }
+          $flags = @("-p:DevBuild=$dev", '-p:OptiIncludeExperimentalCapture=false', '-p:OptiBlockUnsafeLegacyEtw=true', '-p:OptiPublicUpdateChannel=false', "-p:SourceRevisionId=$env:GITHUB_SHA", '-p:ContinuousIntegrationBuild=true', '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=false', '-p:IncludeAllContentForSelfExtract=true', '-p:DebugType=none', '-p:DebugSymbols=false')
+          $root = Join-Path $env:RUNNER_TEMP "opti-p0-exe-$env:OPTI_VARIANT"
+          if (Test-Path -LiteralPath $root) { throw 'Executable directory already exists.' }
+          $null = New-Item -ItemType Directory -Path $root
+          $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $root 'bundle-extract'
+          $appDir = Join-Path $root 'app'
+          $cliDir = Join-Path $root 'cli'
+          dotnet publish src/Opti.App/Opti.App.csproj -c Release -r win-x64 --self-contained false --nologo -m:1 -o $appDir @flags
+          if ($LASTEXITCODE -ne 0) { throw 'WPF publish failed.' }
+          $app = Join-Path $appDir 'Opti.exe'
+          $appSha = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          try {
+            ./build/windows-ui-smoke.ps1 -Executable $app -ExpectedSha256 $appSha -VerifyOnly
+            if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $appSha) { throw 'WPF candidate changed before startup smoke.' }
+            ./build/windows-ui-smoke.ps1 -Executable $app
+            if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $appSha) { throw 'WPF candidate changed after startup smoke.' }
+            "- WPF hidden startup and XAML layout: PASS (SHA-256 $appSha)." >> $env:GITHUB_STEP_SUMMARY
+          } catch {
+            '- WPF native startup/layout: NOT VERIFIED (failed or unavailable on this hosted runner).' >> $env:GITHUB_STEP_SUMMARY
+            throw
+          }
+          dotnet publish src/Opti.Cli/Opti.Cli.csproj -c Release -r win-x64 --self-contained false --nologo -m:1 -o $cliDir @flags
+          if ($LASTEXITCODE -ne 0) { throw 'CLI publish failed.' }
+          $cli = Join-Path $cliDir 'opti-cli.exe'
+          $cliSha = (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash
+          $version = @(& $cli version --offline)
+          if ($LASTEXITCODE -ne 0 -or $version.Count -ne 1 -or $version[0] -cne 'Opti 2.4.0') { throw 'CLI offline version failed.' }
+          $demoJson = @(& $cli stutter-demo game)
+          if ($LASTEXITCODE -ne 0 -or $demoJson.Count -ne 1) { throw 'CLI synthetic demo failed.' }
+          $demo = $demoJson[0] | ConvertFrom-Json
+          if ($demo.mode -cne 'game' -or $demo.synthetic -isnot [bool] -or -not $demo.synthetic -or
+              $demo.nativeCaptureAvailable -isnot [bool] -or $demo.nativeCaptureAvailable -or
+              $demo.experimentalNativeControlCompiledIn -isnot [bool] -or $demo.experimentalNativeControlCompiledIn -or
+              $demo.hasNativeEvidence -isnot [bool] -or $demo.hasNativeEvidence) { throw 'Unexpected CLI synthetic/capture identity.' }
+          if ((Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash -cne $cliSha) { throw 'CLI changed during smoke.' }
+          @("- Actual CLI offline version and explicitly synthetic stutter demo: PASS (SHA-256 $cliSha).", '- FDD local smoke binaries only; no upload, release, signing, user-PC changes, native frame or FPS claim.') >> $env:GITHUB_STEP_SUMMARY
