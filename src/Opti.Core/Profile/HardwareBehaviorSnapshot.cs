@@ -7,9 +7,12 @@ public enum HardwareDiskOperation { Unknown, Ok, Degraded, PredictiveFailure, Er
 
 /// <summary>SMBIOS/WMI reported speed, not measured per-core frequency, maximum boost or throttling.</summary>
 public sealed record HardwareCpuClock(int Ordinal, int? ReportedCurrentMhz, int? ReportedMaximumMhz);
+/// <summary>Device-reported cumulative errors from one qualified relation only; not a counter delta or stable cross-snapshot identity.</summary>
+public sealed record HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage Coverage, ulong? Reads, ulong? Writes);
 public sealed record HardwareDiskBehavior(int Ordinal, DiskMediaType MediaType, HardwareDiskBus Bus,
     HardwareDiskHealth? Health, IReadOnlyList<HardwareDiskOperation>? OperationalStatus,
-    HardwareSnapshotCoverage ReliabilityCoverage, int? TemperatureC, int? ReportedTemperatureLimitC, int? WearPercent);
+    HardwareSnapshotCoverage ReliabilityCoverage, int? TemperatureC, int? ReportedTemperatureLimitC, int? WearPercent,
+    HardwareDiskUncorrectedErrors? UncorrectedErrors = null);
 public sealed record HardwareMemoryBehavior(long? PhysicalTotalBytes, long? PhysicalAvailableBytes,
     long? CommitTotalBytes, long? CommitLimitBytes);
 public sealed record HardwarePowerBehavior(bool? OnAcPower, bool? BatteryPresentReported, int? BatteryChargePercent);

@@ -132,8 +132,9 @@ public sealed partial class HomeViewModel
     private string NamedStoredActions(TuneSession s)
     {
         // Persisted summary only; no raw failed messages, values or identifiers.
-        var titles=s.AppliedFixIds.Take(128).Select(id=>Main.Services.Workflow.Catalog.FirstOrDefault(f=>f.Id==id)?.Title)
-            .OfType<string>().Distinct().Take(3).ToArray();
+        var titles=s.AppliedFixIds.Take(128).Select(id=>Main.Services.Workflow.Catalog.FirstOrDefault(f=>f.Id==id))
+            .OfType<IFix>().Select(f=>QuickMonitorViewModel.ReceiptFixTitle(f.Id,f.Title,s.BrainReviewOnly,exactSingleGame:false))
+            .Distinct().Take(3).ToArray();
         return (titles.Length==0?"Подробности сохранённых действий доступны в истории.":"В сессии отмечены применёнными: "+string.Join("; ",titles)+".")+
             " Это не подтверждение текущего состояния или выигрыша FPS.";
     }
@@ -163,8 +164,11 @@ public sealed partial class HomeViewModel
         {
             if (ordinary.Length>0)
                 return Card(PrimaryKind.OrdinaryReview,"Улучшить ПК","Анализ завершён. Посмотрите подходящие исправления; обязательного A/B нет, применение подтверждается отдельно.",ordinary);
-            if (s.Profile?.CollectorErrors.Count==0)
-                return Card(PrimaryKind.Report,"Посмотреть отчёт",s.Findings.Count==0
+            // The exact accepted report may be incomplete but is still useful.
+            // Do not turn unavailable collectors into an endless re-scan loop.
+            return Card(PrimaryKind.Report,"Посмотреть отчёт",s.Profile?.CollectorErrors.Count>0
+                ? "Часть проверок недоступна. Нет доступных обычных исправлений; посмотрите собранные сведения и причины неполноты. Повторный анализ доступен отдельно."
+                : s.Findings.Count==0
                     ? "В завершённом анализе нет записанных находок. Это не доказательство отсутствия всех проблем."
                     : "По этому анализу нет доступных обычных исправлений. Посмотрите наблюдения и рекомендации без повторного запуска.");
         }
@@ -252,9 +256,44 @@ public sealed partial class HomeViewModel
                 if(AnalyzeCommand.CanExecute(null))await AnalyzeCommand.ExecuteAsync(null);
                 break;
             case PrimaryKind.Brain:
-                if(Main.QuickMonitor.StartBrainCommand.CanExecute(null))await Main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+                await RunGuidedBrainAsync(displayed!);
                 break;
         }
+    }
+
+    // Only the explicit Home start can guide the user straight to the existing
+    // review. A background observer, cancelled/stale run or user navigation never
+    // changes pages; no application command or write authority is acquired here.
+    private async Task RunGuidedBrainAsync(PrimaryActionCard displayed)
+    {
+        var q = Main.QuickMonitor;
+        if (!q.StartBrainCommand.CanExecute(null)) return;
+        var source = Main.Services.SystemMonitoring;
+        var clock = Main.Services.MonitoringClock;
+        int leftHome = 0;
+        System.ComponentModel.PropertyChangedEventHandler observeNavigation = (_, e) =>
+        {
+            if ((e.PropertyName == nameof(MainViewModel.CurrentPage) || string.IsNullOrEmpty(e.PropertyName)) &&
+                !ReferenceEquals(Main.CurrentPage, this))
+                Interlocked.Exchange(ref leftHome, 1);
+        };
+        Main.PropertyChanged += observeNavigation;
+        try
+        {
+            await q.StartBrainCommand.ExecuteAsync(null);
+            if (Volatile.Read(ref leftHome) != 0 || !ReferenceEquals(Main.CurrentPage, this) ||
+                !ReferenceEquals(source, Main.Services.SystemMonitoring) ||
+                !ReferenceEquals(clock, Main.Services.MonitoringClock)) return;
+            CheckPendingHistory();
+            // Re-evaluate the exact new live owner, fresh batch and recovery state.
+            // Opening Strategy only presents preselected compatible settings. Its
+            // own immutable explicit confirmation and guarded readback still apply.
+            if (Volatile.Read(ref leftHome) == 0 && ChoosePrimary() is { Kind: PrimaryKind.BrainReview,
+                Owner: { BrainReviewOnly: true } owner } && !ReferenceEquals(owner, displayed.Owner) &&
+                ReferenceEquals(owner, Main.Session) && q.ReviewPlanCommand.CanExecute(null))
+                q.ReviewPlanCommand.Execute(null);
+        }
+        finally { Main.PropertyChanged -= observeNavigation; }
     }
 
     private bool CanOpenPrimaryDetails(PrimaryActionCard? displayed) =>

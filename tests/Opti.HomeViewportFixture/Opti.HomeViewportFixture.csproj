@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>Opti.HomeViewportFixture</AssemblyName>
+    <StartupObject>Opti.HomeViewportFixture.Program</StartupObject>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <None Include="..\Opti.Tests\Profiles\desktop-rtx.json" Link="Profiles\desktop-rtx.json" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="..\..\src\Opti.App\Opti.App.csproj" />
+    <ProjectReference Include="..\Opti.Tests\Opti.Tests.csproj" />
+    <!-- MainWindow uses absolute application pack URIs. The separate test host
+         bundles the same two immutable product assets, not replacements. -->
+    <Resource Include="..\..\src\Opti.App\Assets\opti.ico" Link="Assets\opti.ico" />
+    <Resource Include="..\..\src\Opti.App\Assets\opti.png" Link="Assets\opti.png" />
+    <!-- Source-of-truth literal palette; test forces both branches without touching
+         Windows's theme settings. This stays in the test executable only. -->
+    <EmbeddedResource Include="..\..\src\Opti.App\App.xaml.cs" LogicalName="Opti.HomeViewportFixture.BrandThemeSource" />
+  </ItemGroup>
+</Project>

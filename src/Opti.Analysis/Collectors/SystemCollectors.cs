@@ -387,10 +387,25 @@ public sealed class GraphicsSettingsCollector : ICollector
             ParseWindowedFlags(Reg.Str(UserGpuPrefs, "DirectXUserGlobalSettings"));
 
         g.GameModeEnabled = Reg.Int(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled") is { } gm ? gm != 0 : true; // по умолчанию включён
-        int? dvr = Reg.Int(@"HKCU\System\GameConfigStore", "GameDVR_Enabled");
-        int? appCapture = Reg.Int(@"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled");
-        int? historical = Reg.Int(@"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled");
-        g.GameDvrEnabled = dvr != 0 && appCapture != 0 && historical == 1;
+        g.CaptureLocalGameDvrSettings(GameDvrDword(@"System\GameConfigStore", "GameDVR_Enabled"),
+            GameDvrDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
+            GameDvrDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled"));
+    }
+
+    // Fixed read-only hint, not a supported global capture authority. Do not materialize wrong-kind data.
+    private static int? GameDvrDword(string path, string name)
+    {
+        try
+        {
+            using var root = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.CurrentUser,
+                Microsoft.Win32.RegistryView.Registry64);
+            using var key = root.OpenSubKey(path, writable: false);
+            if (key is null || key.GetValueKind(name) != Microsoft.Win32.RegistryValueKind.DWord) return null;
+            var value = key.GetValue(name, null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+            return key.GetValueKind(name) == Microsoft.Win32.RegistryValueKind.DWord && value is int v && v is 0 or 1 ? v : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return null; }
     }
 
     // Для каждого глобального флага нужна одна однозначная запись 0 или 1.

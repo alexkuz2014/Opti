@@ -75,6 +75,17 @@ public sealed class BrainHardwareBehaviorResolutionTests
         var result=Capture(s);Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,result.State);Assert.Null(result.Snapshot);Assert.Null(result.CompactCard());
     }
     [Fact]
+    public void UncorrectedCountsAreFrozenCumulativeFactsNotActionOrCrossSnapshotEvidence()
+    {
+        var s=Snapshot() with {Disks=[Disk() with {UncorrectedErrors=new(HardwareSnapshotCoverage.Partial,(ulong)long.MaxValue+1,null)}]};
+        var result=Capture(s);Assert.NotNull(result.Snapshot);Assert.Null(result.CompactCard());Assert.False(result.CanEstablishCause);
+        var row=Assert.Single(result.Snapshot!.Disks!).UncorrectedErrors!;Assert.Equal((ulong)long.MaxValue+1,row.Reads);Assert.Null(row.Writes);
+        var lines=string.Join("\n",result.DetailLines());Assert.Contains("9223372036854775808",lines);Assert.Contains("запись нет данных",lines);Assert.Contains("Между снимками устройство не сопоставлено",lines);
+        foreach(var bad in new[]{new HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage.Available,1,null),
+            new HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage.Unavailable,1,1),new HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage.Available,ulong.MaxValue,1)})
+            Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,Capture(s with {Disks=[Disk() with {UncorrectedErrors=bad}]}).State);
+    }
+    [Fact]
     public void ClockBudgetAndWindowLedgerAreIndependentPrerequisites()
     {
         var w=Window();var s=Snapshot();

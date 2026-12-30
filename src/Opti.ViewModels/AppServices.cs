@@ -35,6 +35,8 @@ public interface IAppServices
     LocalReportOpenResult RequestOpenMonitoringReport(string path) => LocalReportOpenResult.Unavailable;
     LocalReportOpenResult RequestOpenFullReport(string path, FullHtmlReportKind kind, string sessionId) => LocalReportOpenResult.Unavailable;
     LocalReportOpenResult RequestOpenBrainSettings(string uri) => LocalReportOpenResult.Unavailable;
+    // Fixed manual navigation only; no URI input or setting mutation.
+    LocalReportOpenResult RequestOpenGameDvrSettings() => LocalReportOpenResult.Unavailable;
     /// <summary>Показать файл в Проводнике (выделенным).</summary>
     void RevealFile(string path) => OpenPath(Path.GetDirectoryName(path) ?? path);
     Task<bool> ConfirmAsync(string title, string message);

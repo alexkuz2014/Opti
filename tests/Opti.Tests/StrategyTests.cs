@@ -105,7 +105,10 @@ public class StrategyTests
         var plan = Plan("laptop-optimus", UserGoal.Streaming);
         Assert.Contains(plan.Fixes, f => f.Fix.Id == FixIds.ObsGameCapture && f.Selected);
         Assert.Contains(plan.Fixes, f => f.Fix.Id == FixIds.ObsNoAdmin && f.Selected);
-        Assert.Contains(plan.Fixes.Single(f => f.Fix.Id == FixIds.GameDvrOff).Notes, n => n.Contains("Game Bar"));
+        Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.GameDvrOff);
+        var capture = Assert.Single(plan.AdviceOnly, f => f.Id == "GAME_DVR_ON");
+        Assert.Empty(capture.FixIds);
+        Assert.Contains("не измерены", capture.Explanation);
     }
 
     [Fact]

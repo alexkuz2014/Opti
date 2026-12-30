@@ -257,41 +257,21 @@ public sealed class GameModeOnFix : FixBase
     }
 }
 
+// Keep the historical ID for journal/report compatibility. The supported current route is
+// manual Windows Settings; no new registry writes, even from a stale or direct apply request.
 public sealed class GameDvrOffFix : FixBase
 {
-    private const string Key = @"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR";
     public override string Id => FixIds.GameDvrOff;
-    public override string Title => "Выключить фоновую запись Xbox Game Bar";
-    public override string Explanation => "Отключает запись последних секунд игры в фоне. Если вы сохраняете недавние моменты, не выбирайте этот пункт. " +
-                                          "Общие настройки захвата и ручной записи Opti не меняет.";
+    public override string Title => "Фоновая запись Xbox Game Bar";
+    public override string Explanation => "Проверьте фоновую запись вручную в параметрах Windows. Opti не отключает запись и не трогает OBS.";
     public override FixCategory Category => FixCategory.GameSettings;
-    public override RiskLevel Risk => RiskLevel.Moderate; // Не отключать выбранную пользователем запись в автоплане.
+    public override RiskLevel Risk => RiskLevel.Moderate;
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
-    public override bool IsApplicable(SystemProfile p) => p.Graphics.GameDvrEnabled == true;
-    public override bool IsAlreadyApplied(SystemProfile p) => p.Graphics.GameDvrEnabled == false;
-
-    protected override void Execute(ChangeContext ctx)
-    {
-        if (IsAlreadyApplied(ctx.Profile)) return;
-        if (!IsApplicable(ctx.Profile))
-            throw new ChangeAbortedException("Анализ не подтвердил фоновую запись Game Bar. Повторите анализ.");
-
-        // Снимок хранит общий признак. Перед изменением требуем подтверждения всех трёх флагов.
-        // Общие переключатели захвата проверяем, но не записываем даже при отсутствии значения.
-        var history = Targets.Reg(Key, "HistoricalCaptureEnabled");
-        var capture = Targets.Reg(Key, "AppCaptureEnabled");
-        var dvr = Targets.Reg(@"HKCU\System\GameConfigStore", "GameDVR_Enabled");
-        var on = StateValue.DWord(1);
-        var off = StateValue.DWord(0);
-        foreach (var target in new[] { history, capture, dvr })
-        {
-            var current = ctx.Read(ChangeType.Registry, target);
-            if (current == off) return;
-            if (current != on)
-                throw new ChangeAbortedException("Не удалось проверить настройки Game Bar. Проверьте фоновую запись в параметрах Windows.");
-        }
-        ctx.SetIfCurrent(ChangeType.Registry, history, on, off);
-    }
+    public override bool NeedsUserChoice => true;
+    public override bool IsApplicable(SystemProfile p) => false;
+    public override bool IsAlreadyApplied(SystemProfile p) => false;
+    protected override void Execute(ChangeContext ctx) =>
+        throw new ChangeAbortedException("Фоновая запись проверяется только вручную в параметрах Windows. Настройки не изменены.");
 }
 
 public sealed class MpoResetFix : FixBase

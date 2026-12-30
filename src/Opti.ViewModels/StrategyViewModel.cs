@@ -432,7 +432,7 @@ public sealed partial class StrategyViewModel : PageViewModel
 #if DEV
             var resumeTasks = resumeCapture.Complete(ReferenceEquals(Main.Session, s) ? s : null);
 #endif
-            Main.QuickMonitor.CaptureReviewedApply(s, report);
+            Main.QuickMonitor.CaptureReviewedApply(s, report, adaptiveApproval);
             await Main.QuickMonitor.CompleteAdaptiveRecheckAsync(s, adaptiveApproval, report);
 #if DEV
             DevCompletion.Action(Main.Services, report,
@@ -441,7 +441,7 @@ public sealed partial class StrategyViewModel : PageViewModel
 #endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);
-            if (!page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))
+            if (!page.GuidedContinueOffered && !page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))
                 page.NextText = "Сравнение не выполнялось. Отчёт доступен в «Истории».";
             Main.Navigate(page);
         }

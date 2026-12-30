@@ -3,6 +3,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Fixes;
 using Opti.Core.Strategy;
+using Opti.Fixes.Catalog;
+using Opti.Fixes.Journal;
 using Opti.Fixes.Services;
 using Opti.Workflow;
 using Opti.Workflow.Reports;
@@ -11,8 +13,20 @@ using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
 
+/// <summary>History-only facts. No raw target, value, custom ID or current-state claim.</summary>
+public sealed record HistoryActionFact(string Title, int JournalRows, int RetiredRows,
+    int VerifiedAtOriginalWriteRows, bool SavedAppliedClaim)
+{
+    public string Summary => Title + (JournalRows==0 ? " — отмечено в сессии; записей журнала нет."
+        : $" — записей: {JournalRows}, снято: {RetiredRows}; отметок чтения при применении: {VerifiedAtOriginalWriteRows}."
+            + (SavedAppliedClaim ? " Применение отмечено в сессии." : ""));
+}
+
 public sealed class SessionItem
 {
+    private static readonly IReadOnlyDictionary<string,string> KnownTitles = FixCatalog.All()
+        .ToDictionary(f=>f.Id,f=>f.Title,StringComparer.Ordinal);
+    private static bool KnownTitleId(string? id) => id is not null && KnownTitles.ContainsKey(id);
     public required TuneSession Session { get; init; }
     public string Title => $"{Session.CreatedAt.LocalDateTime:dd.MM.yyyy HH:mm:ss} · {Session.Goal.Ru()}";
     public string PhaseText => Session.Stage switch
@@ -42,6 +56,34 @@ public sealed class SessionItem
     public string ReportLabel => $"Отчёт за {Title}";
     public string RollbackLabel => $"Откатить изменения за {Title}";
 
+    public IReadOnlyList<HistoryActionFact> HistoricalActions { get; init; } = [];
+    public int HistoricalVerifiedAtOriginalWriteRows { get; init; }
+    public int HistoricalUnlabelledRows { get; init; }
+    public int HistoricalUnlabelledClaims { get; init; }
+    public string? HistoricalActionsText
+    {
+        get
+        {
+            if (IsUnresolved) return null;
+            var lines = HistoricalActions.Take(3).Select(a=>a.Summary).ToList();
+            if (HistoricalActions.Count>3) lines.Add($"Ещё известных действий: {HistoricalActions.Count-3}.");
+            if (HistoricalUnlabelledRows>0 || HistoricalUnlabelledClaims>0)
+                lines.Add($"Без распознанных названий: записей {HistoricalUnlabelledRows}, отметок в сессии {HistoricalUnlabelledClaims}.");
+            return lines.Count==0 ? null : string.Join(Environment.NewLine,lines);
+        }
+    }
+    public string? HistoricalReadbackText
+    {
+        get
+        {
+            if (IsUnresolved) return null;
+            int total = PendingCount+RemovedCount;
+            if (total==0) return HistoricalActions.Count>0 || HistoricalUnlabelledClaims>0
+                ? "Записей журнала нет; повторное чтение неизвестно. Текущее состояние и эффект не проверены." : null;
+            return $"Отметки чтения при применении: {HistoricalVerifiedAtOriginalWriteRows} из {total}; без отметки (неизвестно): {total-HistoricalVerifiedAtOriginalWriteRows}. Текущее состояние и эффект не проверены.";
+        }
+    }
+
     // В старых заметках могут встречаться локальные пути и сообщения Windows.
     // Показываем только числовой итог; исходная запись остаётся в полном локальном отчёте.
     private static string? RollbackSummary(string? note, int records)
@@ -59,10 +101,28 @@ public sealed class SessionItem
         return "Сведения о предыдущем откате есть в локальном отчёте.";
     }
 
-    public static SessionItem From(TuneSession s, IReadOnlyList<ChangeRecord> journal, bool unresolved = false)
+    public static SessionItem From(TuneSession s, IReadOnlyList<ChangeRecord> journal, bool unresolved = false) =>
+        FromHistoricalSnapshot(s,journal.Select(r=>new HistoricalJournalRow(r,HistoricalReadbackMark.Unknown)).ToArray(),unresolved);
+
+    internal static SessionItem FromHistoricalSnapshot(TuneSession s, IReadOnlyList<HistoricalJournalRow> journal, bool unresolved = false)
     {
-        var records = journal.Where(r => TuneWorkflow.OwnsChange(s, r)).ToList();
+        var rows = journal.Where(r => TuneWorkflow.OwnsChange(s,r.Record)).ToArray();
+        var records = rows.Select(r=>r.Record).ToList();
         int pending = records.Count(r => !r.RolledBack);
+        // A saved AppliedFixIds claim is not the missing ApplyReport. Recognize
+        // only fixed catalog labels and separately count exactly paired journal rows.
+        var claims = new HashSet<string>(s.AppliedFixIds ?? [],StringComparer.Ordinal);
+        var groups = rows.Where(r=>KnownTitleId(r.Record.FixId))
+            .GroupBy(r=>r.Record.FixId,StringComparer.Ordinal).ToDictionary(g=>g.Key,g=>g.ToArray(),StringComparer.Ordinal);
+        var known = groups.Keys.Concat(claims.Where(KnownTitleId)).Distinct(StringComparer.Ordinal);
+        HistoryActionFact[] facts = unresolved ? [] : known.Select(id=>
+        {
+            var matching = groups.GetValueOrDefault(id) ?? [];
+            // Restored Brain history has no live approval; use the neutral GPU label.
+            var title = QuickMonitorViewModel.ReceiptFixTitle(id,KnownTitles[id],s.BrainReviewOnly,exactSingleGame:false);
+            return new HistoryActionFact(title,matching.Length,matching.Count(r=>r.Record.RolledBack),
+                matching.Count(r=>r.Readback==HistoricalReadbackMark.VerifiedAtOriginalWrite),claims.Contains(id));
+        }).OrderByDescending(a=>a.JournalRows>0).ThenBy(a=>a.Title,StringComparer.Ordinal).ToArray();
         var rollbackNote = s.Notes.LastOrDefault(n => n.StartsWith("Откат ", StringComparison.Ordinal));
         // Старые версии помечали все сессии как отменённые даже при конфликтах и пустом журнале.
         var (text, color) = s.Outcome switch
@@ -85,6 +145,10 @@ public sealed class SessionItem
             Session = s, OutcomeText = text, Color = color,
             PendingCount = pending, RemovedCount = records.Count - pending, IsUnresolved = unresolved,
             RollbackNote = unresolved ? null : RollbackSummary(rollbackNote, records.Count),
+            HistoricalActions = facts,
+            HistoricalVerifiedAtOriginalWriteRows = unresolved ? 0 : rows.Count(r=>r.Readback==HistoricalReadbackMark.VerifiedAtOriginalWrite),
+            HistoricalUnlabelledRows = unresolved ? 0 : rows.Count(r=>!KnownTitleId(r.Record.FixId)),
+            HistoricalUnlabelledClaims = unresolved ? 0 : claims.Count(id=>!KnownTitleId(id)),
         };
     }
 }
@@ -158,12 +222,12 @@ public sealed partial class HistoryViewModel : PageViewModel
         if (IsBusy) return;
         try
         {
-            var journal = Main.Services.Journal.GetAll();
+            var journal = ReadHistoricalSnapshot();
             var history = Inspect(Main.Services.Workflow.Store);
             RecoveryNotice = history.Notice;
-            _all = history.Sessions.Select(s => SessionItem.From(s, journal, history.Unfinished.Contains(s.Id))).ToList();
+            _all = history.Sessions.Select(s => SessionItem.FromHistoricalSnapshot(s, journal, history.Unfinished.Contains(s.Id))).ToList();
             // В журнал попадают в том числе ручные твики без сессии оптимизации.
-            PendingCount = journal.Count(r => !r.RolledBack);
+            PendingCount = journal.Count(r => !r.Record.RolledBack);
             ApplyFilter();
         }
         catch
@@ -177,6 +241,12 @@ public sealed partial class HistoryViewModel : PageViewModel
             Main.ShowMessage(EmptyText, error: true);
         }
     }
+
+    // SQLite carries the original readback marker on the same saved row;
+    // all other journal implementations honestly supply unknown evidence.
+    private IReadOnlyList<HistoricalJournalRow> ReadHistoricalSnapshot() =>
+        Main.Services.Journal is SqliteChangeJournal sqlite ? sqlite.GetAllWithHistoricalReadback()
+            : Main.Services.Journal.GetAll().Select(r=>new HistoricalJournalRow(r,HistoricalReadbackMark.Unknown)).ToArray();
 
     private void ApplyFilter()
     {
@@ -217,11 +287,37 @@ public sealed partial class HistoryViewModel : PageViewModel
         try
         {
             var s = Current(item);
+            IReadOnlyList<ChangeRecord> changes;
+            HistoricalActionReport? historical = null;
+            if (s.BrainReviewOnly)
+            {
+                // Fresh selected-owner snapshot, not the previously displayed card.
+                // The raw count list and optional safe named facts share these exact rows.
+                var owned = ReadHistoricalSnapshot().Where(r=>TuneWorkflow.OwnsChange(s,r.Record)).ToArray();
+                changes = Array.AsReadOnly(owned.Select(r=>r.Record).ToArray());
+                // No persisted marker authority from a non-SQLite/unsupported journal.
+                // Its existing redacted aggregate counts remain available.
+                if (Main.Services.Journal is SqliteChangeJournal)
+                {
+                    try
+                    {
+                        // Existing saved-byte/no unfinished-publication check is read-only.
+                        // It confirms the loaded history owner, not authority to write a setting.
+                        var owners = Main.Services.Workflow.Store.ReadCompleteHistoricalOwners(s);
+                        historical = HistoricalActionReport.Capture(s,owned,changes,owners);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+                        InvalidDataException or ArgumentException or System.Text.Json.JsonException or NotSupportedException or System.Security.SecurityException)
+                    { /* optional historical facts cannot be qualified; retain existing redacted report */ }
+                }
+            }
+            else changes = Main.Services.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(s,r)).ToList();
             var html = HtmlReport.Build(new ReportData
             {
                 Session = s,
                 Comparison = s.Before.Count > 0 && s.After.Count > 0 ? TuneWorkflow.CompareMeasurements(s) : null,
-                Changes = Main.Services.Journal.GetAll().Where(r => TuneWorkflow.OwnsChange(s, r)).ToList(),
+                Changes = changes,
+                HistoricalActions = historical,
                 Catalog = Main.Services.Workflow.Catalog,
                 AppVersion = Main.Services.AppVersion,
                 // Brain's default historical HTML must not expose the exact game

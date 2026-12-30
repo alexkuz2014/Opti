@@ -14,15 +14,63 @@ public sealed record RuntimeInventory(IReadOnlyList<VisualCppRuntime> V14, IRead
 {
     // https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
     public sealed record Registration(int? Installed, string? VersionText, int? Major = null, int? Minor = null,
-        int? Build = null, int? Revision = null)
+        int? Build = null, int? Revision = null, bool FieldsMalformed = false)
     {
         public Version? ParseVersion()
         {
-            if (Version.TryParse(VersionText?.Trim().TrimStart('v', 'V'), out var v) && v.Major == 14 && v.Build >= 0)
-                return v;
-            return Major == 14 && Minor >= 0 && Build >= 0 && Revision >= 0
-                ? new Version(14, Minor.Value, Build.Value, Revision.Value) : null;
+            if (FieldsMalformed) return null;
+            Version? textVersion = null;
+            if (VersionText is not null)
+            {
+                if (VersionText.Length > 64) return null;
+                var text = VersionText.Trim();
+                if (text.StartsWith('v') || text.StartsWith('V')) text = text[1..];
+                if (!Regex.IsMatch(text, @"\A[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}(?:\.[0-9]{1,10})?\z",
+                        RegexOptions.CultureInvariant) || !Version.TryParse(text, out textVersion) || textVersion.Major != 14)
+                    return null;
+            }
+            // Microsoft exposes two representations of ONE registration. Neither is
+            // authoritative if the other is simultaneously malformed or contradictory.
+            if (Major is null && Minor is null && Build is null && Revision is null) return textVersion;
+            if (Major != 14 || Minor is not >= 0 || Build is not >= 0 || Revision is not >= 0) return null;
+            var numeric = new Version(14, Minor.Value, Build.Value, Revision.Value);
+            if (textVersion is not null && (textVersion.Major != numeric.Major || textVersion.Minor != numeric.Minor ||
+                    textVersion.Build != numeric.Build || textVersion.Revision >= 0 && textVersion.Revision != numeric.Revision))
+                return null;
+            return numeric;
         }
+    }
+
+    // Typed field observation from the exact per-architecture registration key.
+    // A present-but-unsupported Registry value must not collapse to absent.
+    public sealed record RegistrationField(bool Present, RegistryValueKind Kind, object? Value);
+
+    [SupportedOSPlatform("windows")]
+    public static Registration FromFields(Func<string, RegistrationField> read)
+    {
+        bool malformed = false;
+        object? Field(string name, RegistryValueKind kind)
+        {
+            var field = read(name);
+            if (!field.Present)
+            {
+                if (field.Value is not null || field.Kind != RegistryValueKind.Unknown) malformed = true;
+                return null;
+            }
+            if (field.Kind != kind || (kind == RegistryValueKind.DWord ? field.Value is not int : field.Value is not string))
+            {
+                malformed = true;
+                return null;
+            }
+            return field.Value;
+        }
+        var installed = Field("Installed", RegistryValueKind.DWord) as int?;
+        var version = Field("Version", RegistryValueKind.String) as string;
+        var major = Field("Major", RegistryValueKind.DWord) as int?;
+        var minor = Field("Minor", RegistryValueKind.DWord) as int?;
+        var build = Field("Bld", RegistryValueKind.DWord) as int?;
+        var revision = Field("Rbld", RegistryValueKind.DWord) as int?;
+        return new(installed, version, major, minor, build, revision, malformed);
     }
 
     /// <summary>Вторая координата чтения — 64-битное представление реестра, а не архитектура пакета.</summary>
@@ -50,6 +98,7 @@ public sealed record RuntimeInventory(IReadOnlyList<VisualCppRuntime> V14, IRead
                 {
                     var key = readKey(target, view64);
                     if (key is null) continue;
+                    if (key.FieldsMalformed) { unknown = true; continue; }
                     if (key.Installed == 0) { explicitZero = true; continue; }
                     if (key.Installed == 1 && key.ParseVersion() is { } version) versions.Add(version);
                     else unknown = true;
@@ -114,8 +163,30 @@ public sealed record RuntimeInventory(IReadOnlyList<VisualCppRuntime> V14, IRead
         using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view64 ? RegistryView.Registry64 : RegistryView.Registry32);
         using var key = root.OpenSubKey(@"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\" + target, writable: false);
         if (key is null) return null;
-        return new(key.GetValue("Installed") as int?, key.GetValue("Version") as string,
-            key.GetValue("Major") as int?, key.GetValue("Minor") as int?, key.GetValue("Bld") as int?, key.GetValue("Rbld") as int?);
+        // GetValue returns its default for REG_NONE/REG_LINK as well as missing
+        // values. Bracket only this small registration key's names to distinguish
+        // unknown/malformed from genuinely absent; never retain or export names.
+        HashSet<string> RelevantNames()
+        {
+            if (key.ValueCount > 64) throw new IOException("Registration key exceeded the read bound.");
+            var names = key.GetValueNames();
+            if (names.Length > 64) throw new IOException("Registration key exceeded the read bound.");
+            var known = new HashSet<string>(["Installed", "Version", "Major", "Minor", "Bld", "Rbld"], StringComparer.OrdinalIgnoreCase);
+            return names.Where(known.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        var before = RelevantNames();
+        var observed = FromFields(name =>
+        {
+            if (!before.Contains(name)) return new(false, RegistryValueKind.Unknown, null);
+            var kind = key.GetValueKind(name);
+            var expectedKind = name == "Version" ? RegistryValueKind.String : RegistryValueKind.DWord;
+            if (kind != expectedKind) return new(true, kind, null); // Do not materialize wrong-kind data.
+            var value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (key.GetValueKind(name) != kind) throw new IOException("Registration field kind changed.");
+            return new(true, kind, value);
+        });
+        if (!before.SetEquals(RelevantNames())) throw new IOException("Registration fields changed.");
+        return observed;
     }
 
     [SupportedOSPlatform("windows")]

@@ -21,43 +21,27 @@
         </Style>
     </UserControl.Resources>
     <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Показания ресурсов">
+                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Временные настройки приложений">
         <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
-            <TextBlock Text="Ресурсы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
-            <TextBlock Text="Показания из снимка ПК. Просмотр не запускает проверку и не меняет настройки."
+            <TextBlock Text="Временные настройки приложений" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+            <Button Content="Вернуться к твикам" Command="{Binding BackToTweaksCommand}" HorizontalAlignment="Left" Margin="0,4,0,8"
+                    MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="BackToTweaks"
+                    AutomationProperties.Name="Вернуться к твикам" AutomationProperties.HelpText="Только переход к твикам. Настройки не меняются.">
+                <Button.Style><Style TargetType="Button" BasedOn="{StaticResource LinkButton}"><Style.Triggers>
+                    <Trigger Property="Command" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                </Style.Triggers></Style></Button.Style>
+            </Button>
+            <TextBlock Text="Просмотр не запускает проверку и не меняет настройки. Для временных изменений Opti спросит подтверждение."
                        Style="{StaticResource Secondary}"/>
-            <v:ResourceSampleStatus Margin="0,14,0,0"/>
+            <v:ResourceFactsView Margin="0,8,0,0" Visibility="{Binding ShowColdResourceFacts, Converter={StaticResource BoolToVis}}"/>
+            <TextBlock Text="Показания процессора и памяти доступны в разделе «Анализ»." Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                       Visibility="{Binding ShowColdResourceFacts, Converter={StaticResource InvBoolToVis}}"/>
 
-            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceCpu">
+            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceCpuActions">
                 <StackPanel>
-                    <TextBlock Text="Размещение по процессорам" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
-                    <TextBlock Text="{Binding CpuObservation, Mode=OneWay}" Style="{StaticResource Secondary}"
-                               Margin="0,6,0,0" TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
-                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.LiveSetting="Polite"
-                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                    <TextBlock Text="{Binding CpuSummary, Mode=OneWay, FallbackValue='Нет показаний процессора.', TargetNullValue='Нет показаний процессора.'}"
-                               Style="{StaticResource ResourceReading}"
-                               AutomationProperties.HelpText="{Binding ElementName=CpuScope, Path=Text}"/>
-                    <TextBlock x:Name="CpuScope" Style="{StaticResource Secondary}" Margin="0,4,0,0"
-                               Text="Это группы и классы Windows, а не названия P- или E-ядер. Для подходящего фонового приложения можно временно изменить CPU Sets, не меняя жёсткую привязку."/>
-                    <Button Command="{Binding RefreshCpuTopologyCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
-                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.AutomationId="ResourcesRefreshCpuTopology"
-                            AutomationProperties.Name="Проверить группы CPU"
-                            AutomationProperties.HelpText="Один местный запрос групп и классов Windows. Никаких изменений.">
-                        <Button.Style>
-                            <Style TargetType="Button">
-                                <Style.Triggers>
-                                    <Trigger Property="Command" Value="{x:Null}">
-                                        <Setter Property="IsEnabled" Value="False"/>
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <TextBlock Text="Проверить группы CPU" TextWrapping="Wrap"/>
-                    </Button>
-                    <Separator Margin="0,12,0,8"/>
-                    <TextBlock Text="Временное размещение приложения" Style="{StaticResource ResourceSection}"/>
+                    <TextBlock Text="Временное размещение приложения" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
+                    <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                               Text="Классы Windows не являются названиями P- или E-ядер. Для подходящего фонового приложения можно временно изменить CPU Sets, не меняя жёсткую привязку."/>
                     <TextBlock Text="{Binding PlacementObservation}" Style="{StaticResource ResourceReading}"
                                AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     <Button Command="{Binding ListPlacementTargetsCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
@@ -110,36 +94,9 @@
                 </StackPanel>
             </Border>
 
-            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceMemory">
+            <Border Style="{StaticResource ResourcePanel}" AutomationProperties.AutomationId="ResourceMemoryActions">
                 <StackPanel>
-                    <TextBlock Text="Нагрузка на память" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
-                    <TextBlock Text="{Binding MemoryObservation, Mode=OneWay}" Style="{StaticResource Secondary}"
-                               Margin="0,6,0,0" TextWrapping="Wrap" Focusable="True" KeyboardNavigation.IsTabStop="True"
-                               FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.LiveSetting="Polite"
-                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                    <TextBlock Text="{Binding MemorySummary, Mode=OneWay, FallbackValue='Нет показаний памяти.', TargetNullValue='Нет показаний памяти.'}"
-                               Style="{StaticResource ResourceReading}"
-                               AutomationProperties.HelpText="{Binding ElementName=MemoryScope, Path=Text}"/>
-                    <TextBlock x:Name="MemoryScope" Style="{StaticResource Secondary}" Margin="0,4,0,0"
-                               Text="Доступная физическая память и объём памяти, который Windows обязалась предоставить, — разные показания."/>
-                    <Button Command="{Binding RefreshMemoryCommand}" HorizontalAlignment="Left" Margin="0,10,0,0"
-                            MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.AutomationId="ResourcesRefreshMemory"
-                            AutomationProperties.Name="Измерить ОЗУ сейчас"
-                            AutomationProperties.HelpText="Один местный замер физической памяти и обязательств. Никаких изменений.">
-                        <Button.Style>
-                            <Style TargetType="Button">
-                                <Style.Triggers>
-                                    <Trigger Property="Command" Value="{x:Null}">
-                                        <Setter Property="IsEnabled" Value="False"/>
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <TextBlock Text="Измерить ОЗУ сейчас" TextWrapping="Wrap"/>
-                    </Button>
-                    <Separator Margin="0,12,0,8"/>
-                    <TextBlock Text="Разовый запрос для одного приложения" Style="{StaticResource ResourceSection}"/>
+                    <TextBlock Text="Разовый запрос для одного приложения" Style="{StaticResource ResourceSection}" AutomationProperties.HeadingLevel="Level2"/>
                     <TextBlock Text="Только для подходящего фонового экземпляра Paint или Фотографий Windows. Не очищает всю ОЗУ. Страницы могут быстро загрузиться обратно."
                                Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
                     <TextBlock Text="{Binding TrimObservation}" Style="{StaticResource ResourceReading}"

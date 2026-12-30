@@ -1125,6 +1125,78 @@ public sealed class BrainObservationTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("decline")]
+    [InlineData("stale")]
+    [InlineData("owner-change")]
+    [InlineData("navigation-roundtrip")]
+    [InlineData("imported")]
+    [InlineData("failure")]
+    public async Task GameDvrManualSettingsRequiresCurrentLocalOwnerAndExplicitClipChoice(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-game-dvr-manual-").FullName;
+        try
+        {
+            var clock = new Clock(DateTimeOffset.UtcNow);
+            var service = new LegacyService(clock, sample: _ => Sample(93,92,91,24,21,28));
+            var host = new ViewModelTests.FakeServices(dir,"desktop-rtx",_=>16)
+            { SystemMonitoring=service, ReliabilityEvidence=new CompleteEvents(), MonitoringClock=clock };
+            host.Profile.Os.Build=22621;
+            host.Profile.Os.PendingReboot=false;
+            host.Profile.Device.IsLaptop=false;
+            host.Profile.Device.FormFactorUnverified=false;
+            host.Profile.Power.OnAcPower=true;
+            host.Profile.Power.PowerModeOverlay="BetterBattery";
+            host.Profile.Power.ActiveSchemeGuid=Opti.Analysis.Detectors.PowerSchemes.Balanced;
+            host.Profile.Thermals=new();
+            host.Profile.CollectorErrors.Clear();
+            host.MonitoringAnalysisFixture = _ =>
+            {
+                host.Profile.CollectedAt=clock.GetUtcNow();
+                if (scenario=="imported") host.Profile.Graphics.GameDvrEnabled=true;
+                else host.Profile.Graphics.CaptureLocalGameDvrSettings(1,1,1);
+                var result=SystemAnalyzer.FromProfile(host.Profile);
+                result.Timings.AddRange(new[]{"Windows","Видеокарты и экраны","Графические настройки Windows","Питание","Температуры","Устройство","Память","Игры"}
+                    .Select(name=>new CollectorTiming(name,TimeSpan.FromMilliseconds(20),null)));
+                return Task.FromResult<AnalysisResult?>(result);
+            };
+            var main=new MainViewModel(host);
+            Assert.False(main.QuickMonitor.HasGameDvrSettings);
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            Assert.Empty(host.Opened); Assert.Equal(0,host.GameDvrSettingsRequests);
+            Assert.Equal(scenario!="imported",main.QuickMonitor.HasGameDvrSettings);
+            Assert.DoesNotContain(main.QuickMonitor.ReviewedDefaultFixIds ?? new HashSet<string>(),id=>id==FixIds.GameDvrOff);
+            int consentCalls=0;
+            host.Confirm = (_, copy) =>
+            {
+                consentCalls++;
+                Assert.Contains("клипы",copy); Assert.Contains("OBS",copy); Assert.Contains("сохранена",copy);
+                if (scenario=="stale") clock.Advance(TimeSpan.FromMinutes(3));
+                if (scenario=="owner-change") main.Session=null;
+                if (scenario=="navigation-roundtrip") { main.Navigate(main.SettingsPage); main.Navigate(main.Home); }
+                return Task.FromResult(scenario!="decline");
+            };
+            if (scenario=="failure") host.GameDvrSettingsOpenResult=LocalReportOpenResult.Failed;
+            await main.QuickMonitor.OpenGameDvrSettingsCommand.ExecuteAsync(null);
+            Assert.Equal(scenario=="imported" ? 0 : 1,consentCalls);
+            Assert.Equal(scenario is "accept" or "failure" ? 1 : 0,host.GameDvrSettingsRequests);
+            if (scenario=="accept") Assert.Equal(new[]{"ms-settings:gaming-gamedvr"},host.Opened);
+            else Assert.Empty(host.Opened);
+            if (scenario is "accept" or "failure")
+            {
+                Assert.False(main.QuickMonitor.OpenGameDvrSettingsCommand.CanExecute(null));
+                await main.QuickMonitor.OpenGameDvrSettingsCommand.ExecuteAsync(null);
+                Assert.Equal(1,host.GameDvrSettingsRequests); Assert.Equal(1,consentCalls);
+            }
+            main.QuickMonitor.Shutdown();
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+            Assert.True(host.Profile.Graphics.GameDvrEnabled); // user setting was not toggled by Opti
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
     private static SecurityEvidenceReceipt SecurityAt(DateTimeOffset through, int active = 2)
         => new(through, new(SecurityEvidenceCoverage.Complete, SecurityCenterAntivirusHealth.Good),
             new(SecurityEvidenceCoverage.Complete, true, true, active),

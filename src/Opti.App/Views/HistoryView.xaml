@@ -21,7 +21,7 @@
         <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
             <TextBlock Text="История" Style="{StaticResource WorkspacePageTitle}" AutomationProperties.HeadingLevel="Level1"/>
             <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0"
-                       Text="В сессиях показаны сохранённые результаты, а не новый замер. При откате Opti пропускает настройки, которые позже изменили вы или Windows."/>
+                       Text="Это сохранённые результаты. Запись журнала не подтверждает текущее значение. «Без сравнения» — эффект не подтверждён замерами. При откате Opti пропускает настройки, которые позже изменили вы или Windows."/>
 
             <Border Style="{StaticResource WorkspaceSurface}" Margin="0,16,0,18">
                 <StackPanel>
@@ -80,6 +80,10 @@
                                     </Border>
                                 </WrapPanel>
                                 <TextBlock Text="{Binding Details}" Style="{StaticResource Body}" Margin="0,8,0,0"/>
+                                <TextBlock Text="{Binding HistoricalActionsText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Visibility="{Binding HistoricalActionsText, Converter={StaticResource StrToVis}}"/>
+                                <TextBlock Text="{Binding HistoricalReadbackText}" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Visibility="{Binding HistoricalReadbackText, Converter={StaticResource StrToVis}}"/>
                                 <Border Style="{StaticResource HistoryWarning}" Visibility="{Binding RecoveryHint, Converter={StaticResource StrToVis}}">
                                     <TextBlock Text="{Binding RecoveryHint}" Style="{StaticResource HistoryWarningText}"
                                                AutomationProperties.ItemStatus="{Binding OutcomeText}" AutomationProperties.HelpText="{Binding Details}">
@@ -95,9 +99,9 @@
                                            Visibility="{Binding RollbackNote, Converter={StaticResource StrToVis}}"/>
                                 <TextBlock x:Name="HistoryReportScope" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
                                            Visibility="{Binding IsUnresolved, Converter={StaticResource InvBoolToVis}}"
-                                           Text="При открытии Opti создаёт или заменяет локальный HTML-отчёт этой сессии. Перед передачей проверьте файл: в нём могут быть пути, заметки и записи журнала."/>
+                                           Text="При открытии Opti создаёт или заменяет локальный HTML-отчёт этой сессии. Перед передачей проверьте файл: в нём могут быть пути, заметки и записи журнала. Сессии Brain используют сокращённый HTML."/>
                                 <WrapPanel Margin="0,8,0,0" KeyboardNavigation.TabNavigation="Continue">
-                                    <Button Content="Сохранить и открыть полный HTML" CommandParameter="{Binding}" MinHeight="40" Margin="0,4,12,0"
+                                    <Button Content="Сохранить и открыть HTML" CommandParameter="{Binding}" MinHeight="40" Margin="0,4,12,0"
                                             FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="{Binding ReportLabel}"
                                             AutomationProperties.ItemStatus="{Binding OutcomeText}"
                                             ToolTipService.ShowOnDisabled="True" ToolTip="{Binding RecoveryHint}"

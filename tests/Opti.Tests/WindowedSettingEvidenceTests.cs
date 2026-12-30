@@ -25,7 +25,8 @@ public class WindowedSettingEvidenceTests
         var (finding, plan) = Analyze(TestProfiles.Load("laptop-optimus"));
         Assert.Null(finding);
         Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.WindowedOptimizations);
-        Assert.Contains(plan.Fixes, f => f.Fix.Id == FixIds.GameDvrOff);
+        Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.GameDvrOff);
+        Assert.Contains(plan.AdviceOnly, f => f.Id == "GAME_DVR_ON" && f.FixIds.Count == 0);
     }
 
     [Theory]

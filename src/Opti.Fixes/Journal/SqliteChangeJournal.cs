@@ -7,6 +7,10 @@ namespace Opti.Fixes.Journal;
 
 internal enum ChangeReadbackEvidence { Unknown = 0, Verified = 1 }
 
+/// <summary>Persisted marker from the original application, not an observation of current state.</summary>
+public enum HistoricalReadbackMark { Unknown, VerifiedAtOriginalWrite }
+public sealed record HistoricalJournalRow(ChangeRecord Record, HistoricalReadbackMark Readback);
+
 /// <summary>Журнал изменений в SQLite (C:\ProgramData\Opti\journal.db).</summary>
 public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
 {
@@ -236,6 +240,25 @@ public sealed class SqliteChangeJournal : IChangeJournal, IDisposable
         using var cmd = _db.CreateCommand();
         cmd.CommandText = $"SELECT {Columns} FROM changes ORDER BY id";
         return ReadRecords(cmd);
+    }
+
+    /// <summary>One read-only historical snapshot; the marker and exact row come
+    /// from the same SQLite result. Retired/superseded rows retain only their past
+    /// evidence. No backend setting is read and no rollback authority is conferred.</summary>
+    public IReadOnlyList<HistoricalJournalRow> GetAllWithHistoricalReadback()
+    {
+        using var cmd = _db.CreateCommand();
+        cmd.CommandText = $"SELECT {Columns},{ReadbackColumn} FROM changes ORDER BY id";
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<HistoricalJournalRow>();
+        while (reader.Read())
+        {
+            var record = ReadRecord(reader);
+            var mark = reader.GetValue(reader.GetOrdinal(ReadbackColumn)) is long value && value==(long)ChangeReadbackEvidence.Verified
+                ? HistoricalReadbackMark.VerifiedAtOriginalWrite : HistoricalReadbackMark.Unknown;
+            rows.Add(new(record,mark));
+        }
+        return rows;
     }
 
     public IReadOnlyList<ChangeRecord> GetActiveRegistryLayers()

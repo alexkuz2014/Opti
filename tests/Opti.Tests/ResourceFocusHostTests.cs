@@ -14,7 +14,7 @@ public sealed class ResourceFocusHostTests : IDisposable
     {
         var fixture = Setup();
         var page = fixture.Main.Resources;
-        fixture.Main.Navigate(page);
+        ResourceNavigationTests.Open(fixture.Main);
         page.ObserveBackgroundFocus();
         Assert.Equal(0, fixture.Reads);
         page.ReviewFocusCommand.Execute(null);
@@ -32,7 +32,7 @@ public sealed class ResourceFocusHostTests : IDisposable
         Assert.True(page.CanStopFocus);
         Assert.Contains("подтвердила EcoQoS", page.FocusObservation);
 
-        fixture.Main.Navigate(fixture.Main.Home);
+        page.BackToTweaksCommand.Execute(null);
         fixture.Clock.Elapse(TimeSpan.FromMinutes(10));
         page.ObserveBackgroundFocus();
         Assert.Equal([BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged], fixture.Target.Writes);
@@ -43,11 +43,35 @@ public sealed class ResourceFocusHostTests : IDisposable
     }
 
     [Fact]
+    public async Task BackAndReopenPreserveTheActiveLeaseAndExplicitStopRoute()
+    {
+        var fixture = Setup();
+        var page = fixture.Main.Resources;
+        ResourceNavigationTests.Open(fixture.Main);
+        page.ReviewFocusCommand.Execute(null);
+        page.SelectedFocusChoice = Assert.Single(page.FocusChoices);
+        await page.StartFocusCommand.ExecuteAsync(null);
+        Assert.True(page.CanStopFocus);
+        page.BackToTweaksCommand.Execute(null);
+        Assert.Same(fixture.Main.Tweaks, fixture.Main.CurrentPage);
+        Assert.Single(fixture.Target.Writes);
+        Assert.Empty(page.FocusChoices);
+        ResourceNavigationTests.Open(fixture.Main);
+        Assert.Same(page, fixture.Main.CurrentPage);
+        Assert.True(page.CanStopFocus);
+        Assert.True(page.StopFocusCommand.CanExecute(null));
+        page.StopFocusCommand.Execute(null);
+        Assert.Equal([BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged], fixture.Target.Writes);
+        page.ShutdownBackgroundFocus();
+        Assert.Equal(2, fixture.Target.Writes.Count);
+    }
+
+    [Fact]
     public async Task RefusalAndLeavingThePageDuringConfirmationNeverStartTheMode()
     {
         var fixture = Setup();
         var page = fixture.Main.Resources;
-        fixture.Main.Navigate(page);
+        ResourceNavigationTests.Open(fixture.Main);
         page.ReviewFocusCommand.Execute(null);
         page.SelectedFocusChoice = Assert.Single(page.FocusChoices);
         fixture.Services.ConfirmAnswer = false;
@@ -61,7 +85,7 @@ public sealed class ResourceFocusHostTests : IDisposable
 
         fixture.Services.Confirm = (_, _) =>
         {
-            fixture.Main.Navigate(fixture.Main.Home);
+            page.BackToTweaksCommand.Execute(null);
             return Task.FromResult(true);
         };
         await page.StartFocusCommand.ExecuteAsync(null);
@@ -77,7 +101,7 @@ public sealed class ResourceFocusHostTests : IDisposable
         {
             var fixture = Setup();
             var page = fixture.Main.Resources;
-            fixture.Main.Navigate(page);
+            ResourceNavigationTests.Open(fixture.Main);
             page.ReviewFocusCommand.Execute(null);
             page.SelectedFocusChoice = Assert.Single(page.FocusChoices);
             await page.StartFocusCommand.ExecuteAsync(null);

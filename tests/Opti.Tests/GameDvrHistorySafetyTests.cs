@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
@@ -16,136 +17,91 @@ public sealed class GameDvrHistorySafetyTests
     private static readonly StateValue On = StateValue.DWord(1);
     private static readonly StateValue Off = StateValue.DWord(0);
 
-    private sealed class Fixture : IStateBackend
+    [Fact]
+    public void OnlyCompleteValidSavedBitsCanBeConfiguredOnOrOff()
     {
-        public readonly GameDvrOffFix Fix = new();
-        public readonly SystemProfile Profile = new() { Graphics = { GameDvrEnabled = true } };
-        public readonly InMemoryChangeJournal Journal = new();
-        public readonly InMemoryBackend Registry = new(ChangeType.Registry);
-        public readonly BackendRegistry Backends;
-        public bool Verify = true;
-        public StateValue? ChangeAfterHistoryRead;
-
-        public Fixture()
+        int?[] values = [null, 0, 1, 2, -1];
+        foreach (var dvr in values)
+        foreach (var capture in values)
+        foreach (var history in values)
         {
-            Backends = new BackendRegistry([this]);
-            foreach (var target in new[] { Dvr, Capture, History }) Registry.Seed(target, On);
+            var p = new GraphicsSettingsInfo();
+            p.CaptureLocalGameDvrSettings(dvr, capture, history);
+            bool? expected = dvr is 0 or 1 && capture is 0 or 1 && history is 0 or 1
+                ? dvr == 1 && capture == 1 && history == 1 : null;
+            Assert.Equal(expected, p.GameDvrEnabled);
+            Assert.Equal(expected == true, p.HasLocalGameDvrConfiguredHint);
         }
-
-        public ChangeType Type => ChangeType.Registry;
-        public StateValue Read(string target)
-        {
-            var value = Registry.Read(target);
-            if (target == History && ChangeAfterHistoryRead is { } changed)
-            {
-                Registry.Seed(target, changed);
-                ChangeAfterHistoryRead = null;
-            }
-            return value;
-        }
-
-        public void Write(string target, StateValue value) => Registry.Write(target, value);
-        public bool IsCurrent(string target, StateValue value) => Verify && Registry.Read(target) == value;
-        public ApplyReport Apply() => new ApplyService(Backends, Journal, null).Apply(Profile, [Fix], UserGoal.MaxFps);
-        public void NoWrite(FixOutcome outcome)
-        {
-            var result = Assert.Single(Apply().Results);
-            Assert.Empty(Registry.Writes);
-            Assert.Empty(Journal.GetAll());
-            Assert.Empty(result.Changes);
-            Assert.Equal(outcome, result.Outcome);
-        }
+        var imported = new GraphicsSettingsInfo { GameDvrEnabled = true };
+        Assert.False(imported.HasLocalGameDvrConfiguredHint);
+        imported.CaptureLocalGameDvrSettings(1,1,1);
+        Assert.True(imported.HasLocalGameDvrConfiguredHint);
+        Assert.False(JsonSerializer.Deserialize<GraphicsSettingsInfo>(JsonSerializer.Serialize(imported))!.HasLocalGameDvrConfiguredHint);
+        imported.GameDvrEnabled = true; // external model assignment invalidates even an equal value
+        Assert.False(imported.HasLocalGameDvrConfiguredHint);
     }
 
     [Theory]
     [InlineData(UserGoal.Smoothness)]
     [InlineData(UserGoal.MaxFps)]
     [InlineData(UserGoal.Streaming)]
-    public void RecordingIsOptional_EvenWithAnOldSelectedPlan(UserGoal goal)
+    public void CaptureIsAdviceOnly_EvenWithOldSelectedPlan(UserGoal goal)
     {
         var p = TestProfiles.Load("laptop-optimus");
         var plan = new StrategyEngine(FixCatalog.All()).Build(p, TestProfiles.Findings(p), goal);
-        var choice = Assert.Single(plan.Fixes, item => item.Fix.Id == FixIds.GameDvrOff);
-        Assert.True(AutoFixPolicy.IsCandidate(choice));
-        Assert.False(AutoFixPolicy.IsUnattended(choice));
-        choice.Selected = true;
-        Assert.False(AutoFixPolicy.IsUnattended(choice));
+        Assert.DoesNotContain(plan.Fixes, item => item.Fix.Id == FixIds.GameDvrOff);
+        var advice = Assert.Single(plan.AdviceOnly, item => item.Id == "GAME_DVR_ON");
+        Assert.Empty(advice.FixIds);
+        Assert.Contains("не измерены", advice.Explanation);
+        var old = new PlannedFix { Fix = new GameDvrOffFix(), Selected = true };
+        Assert.False(AutoFixPolicy.IsCandidate(old));
+        Assert.False(AutoFixPolicy.IsUnattended(old));
     }
 
     [Theory]
-    [InlineData(false, FixOutcome.NothingToChange)]
-    [InlineData(null, FixOutcome.Failed)]
-    public void OnlyAnalyzedEnabledCaptureIsEligible(bool? enabled, FixOutcome outcome)
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void DirectOldApplyCannotWriteEvenOnPreviouslyEligibleProfile(bool? enabled)
     {
-        var f = new Fixture();
-        f.Profile.Graphics.GameDvrEnabled = enabled;
-        f.NoWrite(outcome);
-        Assert.False(f.Fix.IsApplicable(f.Profile));
-        Assert.Equal(enabled == false, f.Fix.IsAlreadyApplied(f.Profile));
+        var fix = new GameDvrOffFix();
+        var profile = new SystemProfile { Graphics = { GameDvrEnabled = enabled } };
+        var journal = new InMemoryChangeJournal();
+        var registry = new InMemoryBackend(ChangeType.Registry);
+        foreach (var target in new[]{Dvr,Capture,History}) registry.Seed(target,On);
+        Assert.False(fix.IsApplicable(profile));
+        Assert.False(fix.IsAlreadyApplied(profile));
+        var result = Assert.Single(new ApplyService(new BackendRegistry([registry]),journal,null).Apply(profile,[fix],UserGoal.MaxFps).Results);
+        Assert.Equal(FixOutcome.Failed,result.Outcome);
+        Assert.Empty(result.Changes);Assert.Empty(journal.GetAll());Assert.Empty(registry.Writes);
+        Assert.All(new[]{Dvr,Capture,History}, target=>Assert.Equal(On,registry.Read(target)));
     }
 
+    // Seed a genuine shape of a previously journaled Opti-owned setting, never
+    // call today's retired setter to manufacture an old record. Existing rollback stays available.
     [Theory]
-    [InlineData(Dvr)]
-    [InlineData(Capture)]
-    [InlineData(History)]
-    public void DisabledOrUnknownLiveGate_NeverDisablesSiblingSettings(string target)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HistoricalRollbackOnlyOwnsOldHistorySwitchAndPreservesCurrentExternalDrift(bool changedExternally)
     {
-        foreach (var state in new[] { Off, StateValue.Missing, StateValue.Str("1"), StateValue.DWord(2) })
-        {
-            var f = new Fixture();
-            f.Registry.Seed(target, state);
-            f.NoWrite(state == Off ? FixOutcome.NothingToChange : FixOutcome.Failed);
-            Assert.Equal(state, f.Registry.Read(target));
-        }
-    }
-
-    [Fact]
-    public void PreferenceChangedAtJournalRead_DoesNotCreateOrReplaceHistory()
-    {
-        foreach (var state in new[] { StateValue.Missing, StateValue.Str("1"), StateValue.DWord(9), Off })
-        {
-            var f = new Fixture { ChangeAfterHistoryRead = state };
-            f.NoWrite(FixOutcome.Failed);
-            Assert.Equal(state, f.Registry.Read(History));
-        }
-    }
-
-    [Fact]
-    public void ExplicitApplyAndUndo_OnlyOwnTheHistorySwitch()
-    {
-        var f = new Fixture();
-
-        var report = f.Apply();
-
-        Assert.Equal(FixOutcome.Applied, Assert.Single(report.Results).Outcome);
-        var change = Assert.Single(f.Journal.GetAll());
-        Assert.Equal(History, change.Target);
-        Assert.Equal(On, change.Before);
-        Assert.Equal(On, change.Previous);
-        Assert.Equal(Off, f.Registry.Read(History));
-        Assert.Equal(On, f.Registry.Read(Dvr));
-        Assert.Equal(On, f.Registry.Read(Capture));
-        Assert.Equal(FixOutcome.NothingToChange, Assert.Single(f.Apply().Results).Outcome);
-        Assert.Single(f.Registry.Writes);
-
-        f.Registry.Seed(Capture, Off); // Более позднее решение пользователя не входит в откат.
-        var restored = new RollbackService(f.Backends, f.Journal).RollbackSession(report.SessionId);
+        var journal = new InMemoryChangeJournal();
+        var registry = new InMemoryBackend(ChangeType.Registry);
+        registry.Seed(Dvr,On);registry.Seed(Capture,Off);registry.Seed(History,changedExternally ? StateValue.DWord(9) : Off);
+        journal.Append(new ChangeRecord { SessionId="old-opti-record", FixId=FixIds.GameDvrOff, Type=ChangeType.Registry,
+            Target=History, Before=On, Previous=On, After=Off });
+        var restored=new RollbackService(new BackendRegistry([registry]),journal).RollbackSession("old-opti-record");
         Assert.Empty(restored.Errors);
-        Assert.Equal(History, Assert.Single(restored.Restored).Target);
-        Assert.Equal(On, f.Registry.Read(History));
-        Assert.Equal(Off, f.Registry.Read(Capture));
-        Assert.Equal(On, f.Registry.Read(Dvr));
-        Assert.All(f.Registry.Writes, w => Assert.Equal(History, w.Target));
-    }
-
-    [Fact]
-    public void UnverifiedHistory_IsNotReportedAsApplied()
-    {
-        var f = new Fixture { Verify = false };
-        var result = Assert.Single(f.Apply().Results);
-        Assert.Equal(FixOutcome.Unverified, result.Outcome);
-        Assert.Equal(History, Assert.Single(result.Unverified).Target);
-        Assert.Equal(History, Assert.Single(f.Registry.Writes).Target);
-        Assert.Single(f.Journal.GetAll());
+        if (changedExternally)
+        {
+            Assert.Empty(restored.Restored);Assert.Single(restored.SkippedChangedExternally);Assert.Empty(registry.Writes);
+            Assert.Equal(StateValue.DWord(9),registry.Read(History));
+        }
+        else
+        {
+            Assert.Equal(History,Assert.Single(restored.Restored).Target);
+            Assert.Equal(On,registry.Read(History));
+            Assert.Equal(History,Assert.Single(registry.Writes).Target);
+        }
+        Assert.Equal(On,registry.Read(Dvr));Assert.Equal(Off,registry.Read(Capture));
     }
 }

@@ -169,6 +169,12 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         catch { return LocalReportOpenResult.Failed; }
     }
 
+    public LocalReportOpenResult RequestOpenGameDvrSettings()
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:gaming-gamedvr") { UseShellExecute = true })?.Dispose(); return LocalReportOpenResult.Requested; }
+        catch { return LocalReportOpenResult.Failed; }
+    }
+
     public void RevealFile(string path)
     {
         try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }

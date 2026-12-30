@@ -210,6 +210,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
     // После запуска с сохранённой сессией переход через боковое меню не вызывает Home.OpenLastReport.
     public override void OnShown()
     {
+        Main.Resources.ResetSnapshotFacts();
         if (Main.Session is not { Profile: not null } s) return;
         if (!Matches(s)) Load(s, ReferenceEquals(s, _session) ? Errors.ToList() : []);
         else UpdateActions(s);

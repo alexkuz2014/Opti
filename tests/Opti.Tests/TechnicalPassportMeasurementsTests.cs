@@ -213,4 +213,31 @@ public sealed class TechnicalPassportMeasurementsTests
         Assert.DoesNotContain("PRIVATE-",html); Assert.DoesNotContain("<script",html);
         Console.WriteLine("TECHNICAL_PASSPORT_MAX_FIXTURE_UTF8_BYTES="+bytes);
     }
+
+    [Fact]
+    public void MaximumAcceptedStorageCountersFitCombinedReportWithoutLosingRowsOrClaimingHistory()
+    {
+        var w=Window(); var h=Hardware(fullest:true);
+        // Largest accepted status list and exact UInt64 counters; no native provider or identifiers.
+        var disks=h.Disks!.Select(d=>d with {OperationalStatus=Enumerable.Repeat(HardwareDiskOperation.NonRecoverableError,16).ToArray(),
+            UncorrectedErrors=new(HardwareSnapshotCoverage.Available,ulong.MaxValue-1,ulong.MaxValue-1)}).ToArray();
+        var all=Enum.GetValues<ReliabilitySource>().Select(source=>new ReliabilitySourceSummary(source,ReliabilityQueryState.PartialLimit,
+            Enumerable.Range(1,6008).Where(id=>WindowsReliabilityEvidence.IsAllowed(source,id))
+                .Select(id=>new ReliabilityEventCount(id,20,10,5,w.EndedUtc)).ToArray())).ToArray();
+        var reliability=new ReliabilityResult(w.EndedUtc,w.StartedUtc,w.EndedUtc,all);
+        var brain=Brain(w,h with {Disks=disks},Gpu(fullest:true),reliability);
+        Assert.Equal(16,brain.HardwareBehavior!.Snapshot!.Disks!.Count);
+        Assert.False(brain.HardwareBehavior.CanEstablishCause||brain.HardwareBehavior.CanClaimPerformanceEffect);
+        string html=MonitoringHtmlReport.Build(w,reliability,new(10000,10000,10000,10000),
+            new(10000,10000,0,0,10000),brain:brain);
+        string text=System.Net.WebUtility.HtmlDecode(html);
+        Assert.InRange(Encoding.UTF8.GetByteCount(html),1,MonitoringHtmlReport.MaximumUtf8Bytes);
+        for(int i=1;i<=16;i++)Assert.Contains($"Накопитель №{i}, накопленные неисправленные ошибки",text);
+        Assert.Contains("18446744073709551614",text);
+        Assert.Contains("Между снимками устройство не сопоставлено",text);
+        Assert.Contains("CPU №8",text); Assert.Contains("Адаптер 2.8",text);
+        Assert.DoesNotContain("Превышено ограничение",text);
+        foreach(var forbidden in new[]{"<script","<iframe","href=","src=","PRIVATE-"})Assert.DoesNotContain(forbidden,html,StringComparison.OrdinalIgnoreCase);
+        Console.WriteLine("STORAGE_COUNTER_MAX_COMBINED_FIXTURE_UTF8_BYTES="+Encoding.UTF8.GetByteCount(html));
+    }
 }

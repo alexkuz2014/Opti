@@ -1,0 +1,360 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Opti.App;
+using OptiApplication = Opti.App.App;
+using Opti.Tests;
+using Opti.ViewModels;
+
+namespace Opti.HomeViewportFixture;
+
+/// <summary>Native Windows test-only fixture. Not a shipping Opti flag and never
+/// starts Opti.App.OnStartup or real WindowsAppServices. Intentional synthetic run only.</summary>
+public static class Program
+{
+    private const double Epsilon = 0.75;
+    private const string PrimaryId = "HomePrimaryAction";
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (!OperatingSystem.IsWindows() || args is not ["--synthetic-fixture-only"])
+            return 2;
+        try
+        {
+            var output = Path.Combine(AppContext.BaseDirectory, "home-viewport-results");
+            if (Directory.Exists(output))
+                throw new InvalidOperationException("Use a fresh build output for this test-only capture.");
+            Directory.CreateDirectory(output);
+
+            // WPF's Application constructor schedules virtual OnStartup on the Dispatcher
+            // even without Application.Run. Use a test-only derived application that
+            // deliberately intercepts startup and exit, never production service startup.
+            var app = new FixtureApplication();
+            app.InitializeComponent();
+            Require(app.StartupUri is null, "Fixture must not inherit automatic StartupUri navigation.");
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            using var scenario = WaitOnSta(HomeViewportOwnedScenario.CreateAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+            app.VerifyProductionStartupNotEntered();
+            var captures = new List<Capture>();
+            foreach (bool dark in new[] { false, true })
+            {
+                ApplyTheme(app, dark);
+                foreach ((int width, int height) in new[] { (1164, 709), (1366, 768) })
+                    captures.AddRange(Render(scenario, output, dark, width, height));
+            }
+            scenario.VerifyReadOnlyAndPopulated();
+            app.VerifyProductionStartupNotEntered();
+            Require(captures.Count == 8, "Incomplete viewport/theme/state matrix.");
+            foreach (var light in captures.Where(c => !c.Dark))
+            {
+                var dark = captures.Single(c => c.Dark && c.Width == light.Width
+                    && c.Height == light.Height && c.State == light.State);
+                Require(dark.Sha256 != light.Sha256 && dark.PrimaryBackground != light.PrimaryBackground,
+                    "Light/dark fixture rendering failed to produce distinct actual theme pixels and CTA brush.");
+            }
+            var receipt = new
+            {
+                schema = "opti.home-populated-wpf-fixture.v1",
+                syntheticOnly = true,
+                productionStartupInvoked = false,
+                interceptedFixtureStartupEvents = app.StartupCalls,
+                realWindowsSettingsWritten = false,
+                gameFramesMeasured = false,
+                keyboardUiAutomationTested = false,
+                layout = "Actual shown WPF content root, client DIPs, RenderTargetBitmap output at 96dpi; not desktop capture.",
+                themeMode = "Explicit WPF Light/Dark plus exact source palette; no OS theme changes.",
+                productAssemblySha256 = HashFile(typeof(MainWindow).Assembly.Location),
+                viewModelsAssemblySha256 = HashFile(typeof(MainViewModel).Assembly.Location),
+                scenarioAssemblySha256 = HashFile(typeof(HomeViewportOwnedScenario).Assembly.Location),
+                fixtureAssemblySha256 = HashFile(typeof(Program).Assembly.Location),
+                captures
+            };
+            using (var report = new FileStream(Path.Combine(output, "receipt.json"), FileMode.CreateNew, FileAccess.Write))
+                JsonSerializer.Serialize(report, receipt, new JsonSerializerOptions { WriteIndented = true });
+            Console.WriteLine("OPTI_POPULATED_HOME_WPF_V1=PASS;captures=" + captures.Count + ";syntheticOnly=true");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            // Fixed synthetic test data only. Do not copy exception paths or host usernames to public output.
+            Console.Error.WriteLine("OPTI_POPULATED_HOME_WPF_V1=FAIL;" + ex.GetType().Name);
+            // Detailed local test exception permits identifying the failed invariant under CI's isolated checkout.
+            if (ex is FixtureInvariantException) Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+    }
+
+    private sealed class FixtureApplication : OptiApplication
+    {
+        public int StartupCalls { get; private set; }
+
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            // Intentionally suppress Opti.App.App.OnStartup. WPF calls this
+            // override from the constructor's scheduled Dispatcher callback.
+            StartupCalls++;
+        }
+
+        protected override void OnExit(ExitEventArgs e)
+        {
+            // Fixture owns its fake services/windows and disposes them explicitly.
+            // Never execute the production App.OnExit implementation either.
+        }
+
+        public void VerifyProductionStartupNotEntered()
+        {
+            Require(StartupCalls == 1, "Fixture must intercept exactly one WPF startup callback.");
+            foreach (string fieldName in new[] { "_services", "_vm", "_guiInstance" })
+            {
+                var field = typeof(OptiApplication).GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+                Require(field is not null && field.GetValue(this) is null,
+                    "Production application service field missing or initialized; stop fixture.");
+            }
+            var devShare = typeof(OptiApplication).GetField("_devShare", BindingFlags.Instance | BindingFlags.NonPublic);
+            Require(devShare is null || devShare.GetValue(this) is null,
+                "Production DEV report startup was entered; stop fixture.");
+        }
+    }
+
+    private static T WaitOnSta<T>(Task<T> task)
+    {
+        if (!task.IsCompleted)
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            var frame = new DispatcherFrame();
+            _ = task.ContinueWith(_ => dispatcher.BeginInvoke(DispatcherPriority.Send,
+                new Action(() => frame.Continue = false)), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+        }
+        return task.GetAwaiter().GetResult();
+    }
+
+    private static void ApplyTheme(OptiApplication app, bool dark)
+    {
+        app.ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
+        using var source = typeof(Program).Assembly.GetManifestResourceStream("Opti.HomeViewportFixture.BrandThemeSource")
+            ?? throw new FixtureInvariantException("Brand palette source unavailable.");
+        using var reader = new StreamReader(source);
+        string text = reader.ReadToEnd();
+        var rows = Regex.Matches(text, """Paint\("(?<key>[A-Za-z0-9]+)",\s*"(?<light>#[0-9A-Fa-f]{6})",\s*"(?<dark>#[0-9A-Fa-f]{6})",""");
+        Require(rows.Count >= 20, "Brand palette is incomplete; update fixture for actual product theme implementation.");
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match row in rows)
+        {
+            string key = row.Groups["key"].Value;
+            Require(keys.Add(key), "Duplicate brand palette key.");
+            Color color = (Color)ColorConverter.ConvertFromString(row.Groups[dark ? "dark" : "light"].Value);
+            // Production ApplyBrandTheme updates the same brushes used by converters.
+            if (app.Resources[key] is SolidColorBrush existing && !existing.IsFrozen)
+                existing.Color = color;
+            else app.Resources[key] = new SolidColorBrush(color);
+        }
+        Require(keys.Contains("AccentFillColorDefaultBrush") && keys.Contains("OptiWorkspaceBrush")
+            && keys.Contains("TextOnAccentFillColorPrimaryBrush"), "Essential product palette keys missing.");
+    }
+
+    private static List<Capture> Render(HomeViewportOwnedScenario scenario, string output,
+        bool dark, int width, int height)
+    {
+        scenario.VerifyReadOnlyAndPopulated();
+        var window = new MainWindow
+        {
+            DataContext = scenario.Main,
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0, Top = 0,
+            Width = width, Height = height,
+            ShowActivated = false, ShowInTaskbar = false
+        };
+        try
+        {
+            // Fixture intentionally uses client-area dimensions without OS chrome.
+            // This is a real shown WPF view on the isolated Windows runner, not a hidden empty DataContext measure.
+            window.Show();
+            Require(window.Content is FrameworkElement, "WPF root missing.");
+            var root = (FrameworkElement)window.Content;
+            Layout(window);
+            Require(Math.Abs(root.ActualWidth - width) <= 1 && Math.Abs(root.ActualHeight - height) <= 1,
+                "Requested actual client DIP dimensions unavailable on this Windows runner.");
+            Require(root.IsLoaded && root.IsVisible, "Actual WPF client root not loaded/visible.");
+            Require(ReferenceEquals(root.DataContext, scenario.Main), "Actual MainWindow DataContext was replaced.");
+
+            var normal = Inspect(scenario, root, dark, width, height, output, "result");
+            var list = One<ItemsControl>(root, "BrainResolvedChoices", descendantOfId: true);
+            var expanders = Descendants(list).OfType<Expander>().ToArray();
+            Require(expanders.Length >= 3, "Real practical card templates and disclosures were not instantiated.");
+            foreach (var expander in expanders) expander.IsExpanded = true;
+            var detail = One<Expander>(root, "MonitorDetails");
+            detail.IsExpanded = true; // presentation-only; never invokes a product action or scroll command
+            Layout(window);
+            var expanded = Inspect(scenario, root, dark, width, height, output, "expanded");
+            Require(expanders.All(e => e.IsExpanded) && detail.IsExpanded &&
+                expanded.ScrollExtent > normal.ScrollExtent + Epsilon,
+                "Expanded real evidence did not actually increase the laid-out scroll extent.");
+            scenario.VerifyReadOnlyAndPopulated();
+            return [normal, expanded];
+        }
+        finally { window.Close(); }
+    }
+
+    private static void Layout(Window window)
+    {
+        window.ApplyTemplate();
+        window.UpdateLayout();
+        window.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+        window.UpdateLayout();
+    }
+
+    private static Capture Inspect(HomeViewportOwnedScenario scenario, FrameworkElement root, bool dark,
+        int width, int height, string output, string state)
+    {
+        var primary = One<Button>(root, PrimaryId);
+        var allHomeAccentButtons = Descendants(root).OfType<Button>()
+            .Count(b => b.IsVisible && ReferenceEquals(b.Style, primary.Style));
+        Require(allHomeAccentButtons == 1, "Duplicate visible Home primary style.");
+        var card = scenario.Main.Home.PrimaryAction ?? throw new FixtureInvariantException("Current primary card absent.");
+        Require(primary.IsLoaded && primary.IsVisible && primary.IsEnabled &&
+            ReferenceEquals(primary.Command, scenario.Main.Home.ExecutePrimaryCommand) &&
+            ReferenceEquals(primary.CommandParameter, card) &&
+            Equals(primary.Content, card.Title) &&
+            primary.Command.CanExecute(primary.CommandParameter), "Primary action/token was hidden, disabled or changed.");
+        var viewer = Ancestor<ScrollViewer>(primary) ?? throw new FixtureInvariantException("Home scroll viewer missing.");
+        var viewport = Ancestor<ScrollContentPresenter>(primary) ?? throw new FixtureInvariantException("Home actual scroll viewport missing.");
+        Require(viewer.VerticalOffset <= Epsilon && viewer.HorizontalOffset <= Epsilon,
+            "Primary action was reached only after scrolling.");
+        var box = Bounds(primary, root);
+        var viewportBox = Bounds(viewport, root);
+        var clip = viewportBox;
+        clip.Intersect(new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+        for (DependencyObject? node = primary; node is Visual v && !ReferenceEquals(node, root);
+            node = VisualTreeHelper.GetParent(node))
+        {
+            if (v is FrameworkElement element && element.ClipToBounds)
+                clip.Intersect(Bounds(element, root));
+            if (VisualTreeHelper.GetClip(v) is { } geometry)
+                clip.Intersect(v.TransformToAncestor(root).TransformBounds(geometry.Bounds));
+        }
+        Require(Contains(clip, box), "Primary action is outside the actual clipped Home viewport at initial scroll offset.");
+        var center = new Point(box.Left + box.Width / 2, box.Top + box.Height / 2);
+        Require(IsWithin(root.InputHitTest(center) as DependencyObject, primary),
+            "Primary action center is obscured by another interactive visual.");
+        Require(viewer.ScrollableWidth <= Epsilon, "Unexpected horizontal overflow in Home viewport.");
+        var summary = One<TextBlock>(root, "HomePrimaryHint");
+        Require(!string.IsNullOrWhiteSpace(summary.Text) && summary.IsVisible &&
+            Contains(clip, Bounds(summary, root)), "Current result/next step summary is not fully visible.");
+        var result = One<FrameworkElement>(root, "MonitorResult");
+        Require(Bounds(result, root).Top >= box.Bottom - Epsilon, "Variable result is still laid out above the primary.");
+        var list = One<ItemsControl>(root, "BrainResolvedChoices", descendantOfId: true);
+        Require(list.Items.Count == scenario.Main.QuickMonitor.BrainResolutionCards.Count && list.Items.Count >= 3,
+            "Visual evidence cards do not match actual accepted VM data.");
+
+        Require(primary.Background is SolidColorBrush && primary.Foreground is SolidColorBrush,
+            "Actual CTA theme brushes unavailable.");
+        var actualBackground = ((SolidColorBrush)primary.Background).Color;
+        var actualForeground = ((SolidColorBrush)primary.Foreground).Color;
+        Require(Application.Current.Resources["AccentFillColorDefaultBrush"] is SolidColorBrush expectedBackground
+            && expectedBackground.Color == actualBackground &&
+            Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"] is SolidColorBrush expectedForeground
+            && expectedForeground.Color == actualForeground, "Actual CTA did not consume the product theme brushes.");
+        var dpi = VisualTreeHelper.GetDpi(root);
+        Require(double.IsFinite(dpi.DpiScaleX) && double.IsFinite(dpi.DpiScaleY)
+            && dpi.DpiScaleX > 0 && dpi.DpiScaleY > 0, "Invalid actual visual DPI.");
+        var name = $"home-{(dark ? "dark" : "light")}-{width}x{height}-{state}.png";
+        string destination = Path.Combine(output, name);
+        var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        image.Render(root);
+        Require(image.PixelWidth == width && image.PixelHeight == height, "Unexpected bitmap dimensions.");
+        // A geometry check with a blank picture is not visual evidence.
+        var pixels = new byte[checked(width * height * 4)];
+        image.CopyPixels(pixels, checked(width * 4), 0);
+        var colors = new HashSet<uint>();
+        for (int i = 0; i < pixels.Length && colors.Count < 32; i += 4)
+            colors.Add(BitConverter.ToUInt32(pixels, i));
+        Require(colors.Count >= 32, "Rendered WPF image is blank or unreasonably uniform.");
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(image));
+        using (var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write)) encoder.Save(stream);
+        Require(new FileInfo(destination).Length > 4096, "Rendered PNG is unexpectedly small.");
+        using (var stream = File.OpenRead(destination))
+        {
+            var decoded = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            Require(decoded.Frames.Count == 1 && decoded.Frames[0].PixelWidth == width
+                && decoded.Frames[0].PixelHeight == height, "Saved PNG dimensions could not be verified.");
+        }
+        return new Capture(name, HashFile(destination), state, dark, width, height, dpi.DpiScaleX, dpi.DpiScaleY,
+            card.Title, list.Items.Count, Box.Of(box), Box.Of(viewportBox), Box.Of(clip), viewer.VerticalOffset,
+            viewer.HorizontalOffset, viewer.ExtentHeight, root.IsLoaded && root.IsVisible,
+            actualBackground.ToString(), actualForeground.ToString(), true);
+    }
+
+    private static T One<T>(DependencyObject root, string id, bool descendantOfId = false) where T : FrameworkElement
+    {
+        var matches = Descendants(root).OfType<FrameworkElement>()
+            .Where(e => AutomationProperties.GetAutomationId(e) == id && e.IsVisible).ToArray();
+        Require(matches.Length == 1, "Expected exactly one actual visual automation id: " + id);
+        if (!descendantOfId)
+            return matches[0] as T ?? throw new FixtureInvariantException("Unexpected control type: " + id);
+        var children = Descendants(matches[0]).OfType<T>().Where(e => e.IsVisible).ToArray();
+        Require(children.Length == 1, "Unexpected descendant control count: " + id);
+        return children[0];
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        yield return root;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var child in Descendants(VisualTreeHelper.GetChild(root, i))) yield return child;
+    }
+
+    private static T? Ancestor<T>(DependencyObject node) where T : DependencyObject
+    {
+        for (var p = VisualTreeHelper.GetParent(node); p is not null; p = VisualTreeHelper.GetParent(p))
+            if (p is T match) return match;
+        return null;
+    }
+
+    private static bool IsWithin(DependencyObject? node, DependencyObject ancestor)
+    {
+        for (var p = node; p is not null; p = p switch
+        {
+            Visual or System.Windows.Media.Media3D.Visual3D => VisualTreeHelper.GetParent(p),
+            FrameworkContentElement content => content.Parent,
+            ContentElement content => ContentOperations.GetParent(content),
+            _ => LogicalTreeHelper.GetParent(p)
+        })
+            if (ReferenceEquals(p, ancestor)) return true;
+        return false;
+    }
+
+    private static Rect Bounds(FrameworkElement element, FrameworkElement root) =>
+        ReferenceEquals(element, root) ? new Rect(0, 0, root.ActualWidth, root.ActualHeight)
+        : element.TransformToAncestor(root).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+
+    private static bool Contains(Rect clip, Rect target) => !clip.IsEmpty && !target.IsEmpty &&
+        target.Width > 0 && target.Height > 0 && target.Left >= clip.Left - Epsilon &&
+        target.Top >= clip.Top - Epsilon && target.Right <= clip.Right + Epsilon &&
+        target.Bottom <= clip.Bottom + Epsilon;
+
+    private static string HashFile(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+    private static void Require(bool condition, string message)
+    { if (!condition) throw new FixtureInvariantException(message); }
+    private sealed class FixtureInvariantException(string message) : Exception(message);
+    private sealed record Box(double X, double Y, double Width, double Height)
+    { internal static Box Of(Rect rect) => new(rect.X, rect.Y, rect.Width, rect.Height); }
+    private sealed record Capture(string File, string Sha256, string State, bool Dark, int Width, int Height,
+        double ActualDpiScaleX, double ActualDpiScaleY, string PrimaryTitle, int Cards, Box PrimaryBounds,
+        Box ViewportBounds, Box EffectiveClip, double VerticalOffset, double HorizontalOffset, double ScrollExtent,
+        bool RootLoadedAndVisible, string PrimaryBackground, string PrimaryForeground, bool PrimaryCenterHitTest);
+}

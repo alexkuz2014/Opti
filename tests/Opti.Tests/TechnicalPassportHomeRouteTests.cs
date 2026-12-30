@@ -304,7 +304,11 @@ public sealed class TechnicalPassportHomeRouteTests : IDisposable
         host.Settings.ExcludedFixIds = host.Workflow.Catalog.Select(f=>f.Id).ToList();
         try
         {
-            await Complete(main, host);
+            var cold = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Ускорить",cold.Title);
+            await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Same(main.Home,main.CurrentPage); // no candidates: do not automatically navigate
+            Assert.True(main.QuickMonitor.HasResult);
             Assert.False(main.QuickMonitor.HasReviewPlan);
             Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
             var monitoringOwner = Assert.IsType<TuneSession>(main.Session);

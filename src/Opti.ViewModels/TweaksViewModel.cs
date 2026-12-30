@@ -144,7 +144,7 @@ public sealed partial class TweaksViewModel : PageViewModel
     [ObservableProperty] private bool _needsExplorerRestart;
     [ObservableProperty] private string? _pendingText;
     [ObservableProperty] private string? _summary;
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(EnableRecommendedCommand), nameof(DisableAllCommand))]
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(EnableRecommendedCommand), nameof(DisableAllCommand), nameof(OpenResourceControlsCommand))]
     private bool _isBusy;
     [ObservableProperty] private string? _search;
     partial void OnSearchChanged(string? value) => Filter();
@@ -156,7 +156,7 @@ public sealed partial class TweaksViewModel : PageViewModel
     private bool CanAct => !IsBusy && !_switching && IsCurrent;
     private bool CanRecommend => !IsBusy && IsCurrent && Visible.Any(i => i.Recommended && i.CanToggle && !i.IsOn);
     private bool CanUndo => !IsBusy && IsCurrent && _items.Any(i => i.CanToggle && i.IsOn);
-    public string RecommendedLabel => $"Рекомендуемые ({Visible.Count(i => i.Recommended && i.CanToggle && !i.IsOn)})…";
+    public string RecommendedLabel => $"Посмотреть рекомендации ({Visible.Count(i => i.Recommended && i.CanToggle && !i.IsOn)})…";
     public string UndoLabel => $"Откат твиков ({_items.Count(i => i.CanToggle && i.IsOn)})…";
 
     // Владение определяет только сервис. Номера активных слоёв нужны для проверки актуальности согласия.
@@ -205,6 +205,14 @@ public sealed partial class TweaksViewModel : PageViewModel
                 conflict, t.Id == "NO_SEARCH_BOX" ? build : 0);
         }
         catch { return TweakReading.Unknown("Не удалось прочитать настройку. Обновите список перед изменением."); }
+    }
+
+    private bool CanOpenResourceControls() => !IsBusy && !_switching && ReferenceEquals(Main.CurrentPage, this);
+
+    [RelayCommand(CanExecute = nameof(CanOpenResourceControls))]
+    private void OpenResourceControls()
+    {
+        if (CanOpenResourceControls()) Main.OpenResourceControls();
     }
 
     public override void OnShown() => Load();

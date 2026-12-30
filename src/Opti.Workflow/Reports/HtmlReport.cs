@@ -17,6 +17,8 @@ public sealed class ReportData
     public ComparisonResult? Comparison { get; init; }
     public string? CompareMessage { get; init; }
     public AdaptiveFeedbackReport? Adaptive { get; init; }
+    /// <summary>Optional exact historical Brain journal projection; not a live Apply or adaptive receipt.</summary>
+    public HistoricalActionReport? HistoricalActions { get; init; }
     public IReadOnlyList<ChangeRecord> Changes { get; init; } = Array.Empty<ChangeRecord>();
     public IReadOnlyList<IFix> Catalog { get; init; } = Array.Empty<IFix>();
     public string AppVersion { get; init; } = "";
@@ -237,6 +239,11 @@ public static class HtmlReport
         sb.Append("</section>");
         if (diagnosticFields is not null)
             previewFields?.Add("Диагностика: " + string.Join(", ", diagnosticFields));
+        if (d.HistoricalActions is { } history && history.Matches(s,d.Changes))
+        {
+            AppendHistoricalActions(sb,history);
+            previewFields?.Add("Сохранённые действия: фиксированные названия, число записей, снятых записей и исторических отметок чтения");
+        }
 
         var (limit, intervals) = Evidence(d);
         int startOfEvidence = sb.Length;
@@ -309,6 +316,24 @@ public static class HtmlReport
         (d.Width > 0 && d.Height > 0 ? $"{d.Width}×{d.Height} @ " : "") + Hz(d.CurrentHz);
 
     // Общая часть двух копий: только фиксированные категории и числа, не тексты ошибок.
+    private static void AppendHistoricalActions(StringBuilder sb, HistoricalActionReport history)
+    {
+        sb.Append("<section><h2>Сохранённые действия и отметки чтения</h2>");
+        sb.Append($"<p>Сохранённых записей: {history.TotalRows}. Снято с учёта: {history.RetiredRows}. " +
+            $"Отметок чтения при применении: {history.VerifiedAtOriginalWriteRows} из {history.TotalRows}. Без отметки (неизвестно): {history.TotalRows-history.VerifiedAtOriginalWriteRows}.</p>");
+        sb.Append("<p class=\"muted\">Это сохранённые факты, а не новая проверка настроек. Отметка чтения относится к моменту применения; отсутствие отметки не доказывает ошибку. Текущее состояние и эффект не проверены.</p>");
+        if (history.Actions.Count>0)
+        {
+            sb.Append("<table><thead><tr><th>Действие</th><th>Записей</th><th>Снято</th><th>Отметок чтения</th><th>Без отметки</th><th>Применение отмечено в сессии</th></tr></thead><tbody>");
+            foreach (var row in history.Actions)
+                sb.Append($"<tr><th>{E(row.Title)}</th><td>{row.JournalRows}</td><td>{row.RetiredRows}</td><td>{row.VerifiedAtOriginalWriteRows}</td><td>{row.JournalRows-row.VerifiedAtOriginalWriteRows}</td><td>{(row.SavedAppliedClaim?"да":"нет")}</td></tr>");
+            sb.Append("</tbody></table><p class=\"muted\">Отметка в сессии без записи журнала — только сохранённое описание, не подтверждение действия.</p>");
+        }
+        if (history.UnlabelledRows>0 || history.UnlabelledClaims>0)
+            sb.Append($"<p>Без распознанных названий: записей {history.UnlabelledRows}, отметок сессии {history.UnlabelledClaims}.</p>");
+        sb.Append("</section>");
+    }
+
     private static void AppendCoverage(StringBuilder sb, TuneSession s)
     {
         if (s.Findings.Count > 0)

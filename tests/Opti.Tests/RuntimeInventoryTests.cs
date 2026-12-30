@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using Opti.Analysis.Collectors;
 using Opti.ViewModels;
 
@@ -59,6 +60,98 @@ public sealed class RuntimeInventoryTests
     {
         var result = RuntimeInventory.Inspect(Architecture.X86, (_, _) => new(installed, version), _ => []);
         Assert.Equal(RuntimeStatus.Unknown, Assert.Single(result.V14).Status);
+    }
+
+    [Theory]
+    [InlineData("v14.42.34438.0", 14, 42, 34438, 0, "14.42.34438.0")]
+    [InlineData(null, 14, 42, 34438, 0, "14.42.34438.0")]
+    [InlineData("v14.42.34438.0", null, null, null, null, "14.42.34438.0")]
+    [InlineData("14.42.34438", 14, 42, 34438, 5, "14.42.34438.5")]
+    [InlineData("14.42.34438.0", 13, 42, 34438, 0, null)]
+    [InlineData("14.42.34438.0", 14, 40, 34438, 0, null)]
+    [InlineData("14.42.34438.0", 14, 42, 34439, 0, null)]
+    [InlineData("14.42.34438.0", 14, 42, 34438, 1, null)]
+    [InlineData("14.42.34438.0", 14, 42, 34438, null, null)]
+    [InlineData("14.42.34438.0", 14, 42, 34438, -1, null)]
+    [InlineData("14.invalid", 14, 42, 34438, 0, null)]
+    [InlineData("", 14, 42, 34438, 0, null)]
+    [InlineData("vv14.42.34438.0", 14, 42, 34438, 0, null)]
+    public void SameRegistrationRequiresConsistentTextAndNumericFields(string? text,
+        int? major, int? minor, int? build, int? revision, string? expected)
+    {
+        var registration = new RuntimeInventory.Registration(1, text, major, minor, build, revision);
+        var version = expected is null ? null : Version.Parse(expected);
+        Assert.Equal(version, registration.ParseVersion());
+        var one = Assert.Single(RuntimeInventory.Inspect(Architecture.X86, (_, _) => registration, _ => []).V14);
+        Assert.Equal(version is null ? RuntimeStatus.Unknown : RuntimeStatus.Installed, one.Status);
+        Assert.Equal(version, one.Version);
+
+        // The other view may agree with the text but cannot erase a contradictory
+        // representation in this view. The separately observed x86 remains valid.
+        if (version is null)
+        {
+            foreach (bool conflictView in new[] { true, false })
+            {
+                var result = RuntimeInventory.Inspect(Architecture.X64, (target, view64) =>
+                    target == "x64" && view64 == conflictView ? registration : new(1, "v14.42.34438.0"), _ => []);
+                Assert.Equal(RuntimeStatus.Unknown, result.V14.Single(x => x.Architecture == "x64").Status);
+                Assert.Equal(RuntimeStatus.Installed, result.V14.Single(x => x.Architecture == "x86").Status);
+            }
+        }
+    }
+
+    [Fact]
+    public void OversizedVersionTextIsUnknownBeforeTrimmingEvenWithMatchingDwords()
+    {
+        const string version = "v14.42.34438.0";
+        var atLimit = new RuntimeInventory.Registration(1, version.PadLeft(64), 14, 42, 34438, 0);
+        Assert.Equal(new Version(14, 42, 34438, 0), atLimit.ParseVersion());
+        var oversized = atLimit with { VersionText = version.PadLeft(65) };
+        Assert.Null(oversized.ParseVersion());
+        var row = Assert.Single(RuntimeInventory.Inspect(Architecture.X86, (_, _) => oversized, _ => []).V14);
+        Assert.Equal(RuntimeStatus.Unknown, row.Status);
+        Assert.Null(row.Version);
+    }
+
+    [Theory]
+    [InlineData("Major", RegistryValueKind.String, "14")]
+    [InlineData("Major", RegistryValueKind.DWord, "14")]
+    [InlineData("Version", RegistryValueKind.ExpandString, "14.42.34438.0")]
+    [InlineData("Version", RegistryValueKind.None, null)]
+    [InlineData("Version", RegistryValueKind.Unknown, null)]
+    [InlineData("Installed", RegistryValueKind.DWord, "1")]
+    [InlineData("Rbld", RegistryValueKind.QWord, 0L)]
+    public void PresentWrongTypeIsUnknownEvenIfOtherRepresentationLooksValid(string name,
+        RegistryValueKind kind, object? value)
+    {
+        var fields = new Dictionary<string, RuntimeInventory.RegistrationField>(StringComparer.Ordinal)
+        {
+            ["Installed"] = new(true, RegistryValueKind.DWord, 1),
+            ["Version"] = new(true, RegistryValueKind.String, "v14.42.34438.0"),
+            ["Major"] = new(true, RegistryValueKind.DWord, 14),
+            ["Minor"] = new(true, RegistryValueKind.DWord, 42),
+            ["Bld"] = new(true, RegistryValueKind.DWord, 34438),
+            ["Rbld"] = new(true, RegistryValueKind.DWord, 0),
+        };
+        fields[name] = new(true, kind, value);
+        var observedNames = new List<string>();
+        var registration = RuntimeInventory.FromFields(field =>
+        {
+            observedNames.Add(field);
+            return fields[field];
+        });
+        Assert.Equal(new[] { "Installed", "Version", "Major", "Minor", "Bld", "Rbld" }, observedNames);
+        Assert.True(registration.FieldsMalformed);
+        Assert.Null(registration.ParseVersion());
+        var row = Assert.Single(RuntimeInventory.Inspect(Architecture.X86, (_, _) => registration, _ => []).V14);
+        Assert.Equal(RuntimeStatus.Unknown, row.Status);
+        Assert.Null(row.Version);
+
+        // A disabled-looking Installed flag must not convert a known malformed
+        // value into absence; no inference is made about app-local components.
+        row = Assert.Single(RuntimeInventory.Inspect(Architecture.X86, (_, _) => registration with { Installed = 0 }, _ => []).V14);
+        Assert.Equal(RuntimeStatus.Unknown, row.Status);
+        Assert.Null(row.Version);
     }
 
     [Fact]

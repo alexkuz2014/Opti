@@ -155,11 +155,18 @@ public sealed class QuietMonitorLayoutTests
         Assert.Contains("не скачивает и не устанавливает", (string?)driver.Attribute("AutomationProperties.HelpText"));
         Assert.Null(driver.Attribute("CommandParameter"));
         Assert.Null(driver.Attribute("IsDefault"));
+        var capture = Id(result, "OpenGameDvrSettings");
+        Assert.Contains(detail, capture.Ancestors());
+        Assert.Equal("{Binding Main.QuickMonitor.OpenGameDvrSettingsCommand}", (string?)capture.Attribute("Command"));
+        Assert.Contains("HasGameDvrSettings", (string?)capture.Attribute("Visibility"));
+        Assert.Contains("после вашего подтверждения", (string?)capture.Attribute("AutomationProperties.HelpText"));
+        Assert.Null(capture.Attribute("IsDefault")); Assert.Null(capture.Attribute("CommandParameter"));
         Assert.Equal(new[]
         {
             "{Binding DataContext.Main.QuickMonitor.ApproveClosedLoopTrialCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",
             "{Binding Main.QuickMonitor.OpenHtmlCommand}",
             "{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}", "{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}",
+            "{Binding Main.QuickMonitor.OpenGameDvrSettingsCommand}",
         }, result.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
         Assert.DoesNotContain(result.Descendants(), e => e.Name.LocalName is "Canvas" or "Polyline" || e.Attribute("IsDefault") is not null);
     }
@@ -182,7 +189,10 @@ public sealed class QuietMonitorLayoutTests
         Assert.Single(card.Descendants(), e => e.Attribute("Command") is not null);
         var description = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding Description}");
         Before(description, approve);
-        Before(card, Id(home, "HomePrimaryAction"));
+        // The optional scoped trial is independent advice after the primary,
+        // never a competing CTA. Its own description/offer order is unchanged.
+        Before(Id(home, "HomePrimaryAction"), card);
+        Assert.Equal("{StaticResource LinkButton}", (string?)approve.Attribute("Style"));
         var receipt = Id(result, "ClosedLoopTrialReceipt");
         Assert.Equal("{Binding Main.QuickMonitor.TrialReceiptText, NotifyOnTargetUpdated=True}", (string?)receipt.Attribute("Text"));
         Assert.Equal("Polite", (string?)receipt.Attribute("AutomationProperties.LiveSetting"));

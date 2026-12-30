@@ -1,6 +1,7 @@
 using Opti.Core.Fixes;
 using Opti.Fixes.Services;
 using Opti.Workflow;
+using Opti.Workflow.Monitoring;
 using Opti.Workflow.Reports;
 using Opti.Workflow.Sessions;
 
@@ -11,6 +12,10 @@ public sealed partial class QuickMonitorViewModel
     // These are actual receipts from this live monitor-owned workflow, not reconstructed history.
     // Never mix a report from another session or expose raw receipt fields in HTML or DEV output.
     private ApplyReport? _reviewedApply;
+    // Presentation proof only: the actual returned object and latest explicitly
+    // reopened projection. No report supplied by another caller inherits it.
+    private WeakReference<ApplyReport>? _reviewedApplySource, _homeApplyProjection;
+    private bool _reviewedSingleGameGpu;
     private RollbackReport? _reviewedRollback;
     private CompareOutcome? _reviewedCompare;
     private bool _receiptScopeChanged;
@@ -22,13 +27,15 @@ public sealed partial class QuickMonitorViewModel
     {
         ResetAdaptiveRecheck();
         _reviewedApply = null;
+        _reviewedApplySource = _homeApplyProjection = null;
+        _reviewedSingleGameGpu = false;
         _reviewedRollback = null;
         _reviewedCompare = null;
         _receiptScopeChanged = false;
         OnPropertyChanged(nameof(PostActionText));
     }
 
-    internal void CaptureReviewedApply(TuneSession session, ApplyReport report)
+    internal void CaptureReviewedApply(TuneSession session, ApplyReport report, AdaptiveSettingApproval? approval)
     {
         if (!OwnsReviewReceipt(session)) return;
         if (_reviewedApply is not null || !string.Equals(report.SessionId, session.Id, StringComparison.Ordinal))
@@ -37,6 +44,14 @@ public sealed partial class QuickMonitorViewModel
             return;
         }
         _reviewedApply = report.CopyForReportProjection();
+        _reviewedApplySource = new(report);
+        _homeApplyProjection = null;
+        // A live Brain application can admit this fix only as one exact game
+        // preference. Require its original immutable adaptive approval as well
+        // as the actual returned row; persisted IDs alone are not this proof.
+        _reviewedSingleGameGpu = session.BrainReviewOnly && approval is not null &&
+            _adaptiveScope is { } scope && ReferenceEquals(scope.Owner,session) &&
+            ReferenceEquals(scope.Approval,approval) && report.Results.Count(r=>r.FixId==FixIds.GpuPrefDgpu)==1;
         PlanText = null;
         OnPropertyChanged(nameof(PostActionText));
         RefreshPlanState();
@@ -94,9 +109,45 @@ public sealed partial class QuickMonitorViewModel
             PostActionForCurrentOwner() is not { ApplyState:ReportReceiptState.Accepted, RequiresReview:false,
                 AwaitingReboot:false, RollbackRecorded:false });
 
-    internal ApplyReport? HomeAppliedReceiptFor(TuneSession owner, object? token) =>
-        token is not null && ReferenceEquals(token, HomeApplyReceiptToken(owner))
-            ? _reviewedApply?.CopyForReportProjection() : null;
+    internal ApplyReport? HomeAppliedReceiptFor(TuneSession owner, object? token)
+    {
+        if (token is null || !ReferenceEquals(token, HomeApplyReceiptToken(owner)) ||
+            _reviewedApply is not { } accepted) return null;
+        var copy = accepted.CopyForReportProjection();
+        _homeApplyProjection = new(copy);
+        return copy;
+    }
+
+    private static bool SameReport(WeakReference<ApplyReport>? reference, ApplyReport report) =>
+        reference is not null && reference.TryGetTarget(out var original) && ReferenceEquals(original,report);
+
+    // The Apply page may describe or continue only the exact live report it received
+    // from Strategy or the explicit Home reopen. This token is not apply authority.
+    internal object? ExactReviewedApplyToken(TuneSession? owner, ApplyReport? report) =>
+        owner is not null && report is not null && HomeApplyReceiptToken(owner) is { } token &&
+        (SameReport(_reviewedApplySource,report) || SameReport(_homeApplyProjection,report)) ? token : null;
+
+    internal bool IsExactBrainSingleGameReceipt(TuneSession? owner, object? token) =>
+        owner is { BrainReviewOnly:true } && _reviewedSingleGameGpu && token is not null &&
+        ReferenceEquals(token,HomeApplyReceiptToken(owner));
+
+    internal static string ReceiptFixTitle(string id, string catalogTitle, bool brainOwner, bool exactSingleGame) =>
+        id==FixIds.GpuPrefDgpu && brainOwner
+            ? exactSingleGame ? "Предпочтение видеокарты для одной игры" : "Предпочтение видеокарты"
+            : catalogTitle;
+
+    internal bool CanContinueAfterConfirmedBrainApply(TuneSession owner, object? token)
+    {
+        if (!owner.BrainReviewOnly || token is not ApplyReport accepted ||
+            !ReferenceEquals(token,HomeApplyReceiptToken(owner)) || HomeApplyRequiresAttention(owner) ||
+            owner.Stage!=SessionStage.Applied || owner.RebootRequired || owner.AutomaticApplyPending ||
+            owner.ResumeSuppressedByRollback || owner.FailedFixes.Count!=0 || owner.AbTests.Count!=0 ||
+            owner.Outcome is SessionOutcome.RolledBack or SessionOutcome.Worse ||
+            owner.Notes.Any(n=>n.StartsWith("Откат ",StringComparison.Ordinal)) ||
+            accepted.RebootRequired || accepted.Results.Any(r=>r.Outcome is not (FixOutcome.Applied or FixOutcome.NothingToChange) ||
+                ApplyViewModel.NeedsReview(r)) || !accepted.Results.Any(r=>r.Outcome==FixOutcome.Applied && r.Changes.Count>0)) return false;
+        return AdaptiveRecheckForCurrentOwner() is { State:AdaptiveRecheckState.VerifiedSettingsOnly, Settings.Count:>0 };
+    }
 
     internal string? HomeNamedAppliedActions(TuneSession owner)
     {
@@ -119,7 +170,7 @@ public sealed partial class QuickMonitorViewModel
                 FixOutcome.NothingToChange => "без новой записи",
                 _ => "пропущено",
             };
-            rows.Add(fix.Title + " — " + status);
+            rows.Add(ReceiptFixTitle(fix.Id,fix.Title,owner.BrainReviewOnly,_reviewedSingleGameGpu) + " — " + status);
             if (rows.Count == 3) break;
         }
         return (rows.Count == 0 ? "Исходный отчёт применения доступен." : string.Join("; ", rows) + ".") +

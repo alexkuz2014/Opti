@@ -276,6 +276,26 @@ public sealed class SessionStore
         return sessions;
     }
 
+    /// <summary>Read-only, complete saved-owner inventory for optional historical
+    /// attribution. Checks observed file identities/bytes; not an atomic snapshot
+    /// across the directory and journal, and never an authorization to change settings.</summary>
+    public IReadOnlyList<TuneSession> ReadCompleteHistoricalOwners(TuneSession selected)
+    {
+        AssertCanApply(selected);
+        var owners = CompleteForRollback();
+        if (owners.Count(s => string.Equals(s.Id, selected.Id, StringComparison.Ordinal)
+            && s.CreatedAt.EqualsExact(selected.CreatedAt)) != 1) throw Changed();
+        EnsureNoUnfinishedPublication();
+        foreach (var owner in owners) AssertCanApply(owner);
+        var expected = owners.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var actual = Directory.EnumerateFiles(_dir, "*.json").Select(Path.GetFileNameWithoutExtension)
+            .ToHashSet(StringComparer.Ordinal);
+        if (!expected.SetEquals(actual) ||
+            Directory.EnumerateDirectories(_dir, "*.json").Any()) throw Changed();
+        AssertCanApply(selected);
+        return owners;
+    }
+
     private IReadOnlyList<TuneSession> ReadAll(bool requireComplete)
     {
         if (!Directory.Exists(_dir)) return Array.Empty<TuneSession>();

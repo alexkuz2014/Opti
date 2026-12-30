@@ -77,8 +77,16 @@ public sealed class HistorySessionLayoutTests
         Assert.Equal("WrapPanel", report.Parent!.Name.LocalName);
         Assert.Equal("Continue", (string?)report.Parent.Attribute("KeyboardNavigation.TabNavigation"));
         Before(report, rollback);
-        foreach (var field in new[] { "Title", "PhaseText", "OutcomeText", "Details", "RecoveryHint", "RollbackNote" })
+        foreach (var field in new[] { "Title", "PhaseText", "OutcomeText", "Details", "HistoricalActionsText", "HistoricalReadbackText", "RecoveryHint", "RollbackNote" })
             Before(Text(field), report);
+        Before(Text("Details"), Text("HistoricalActionsText"));
+        Before(Text("HistoricalActionsText"), Text("HistoricalReadbackText"));
+        Before(Text("HistoricalReadbackText"), Text("RecoveryHint"));
+        foreach (var field in new[] { "HistoricalActionsText", "HistoricalReadbackText" })
+        {
+            Assert.Equal("Wrap", (string?)Text(field).Attribute("TextWrapping"));
+            Assert.Equal("{Binding " + field + ", Converter={StaticResource StrToVis}}", (string?)Text(field).Attribute("Visibility"));
+        }
         Assert.DoesNotContain(Rows.Descendants(), e => e.Attribute("Width") is not null ||
             e.Attribute("TextTrimming") is not null || e.Attribute("DockPanel.Dock") is not null);
         Assert.Equal("Wrap", (string?)Text("OutcomeText").Attribute("TextWrapping"));

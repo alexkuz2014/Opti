@@ -62,6 +62,50 @@ public sealed class ShellMessageLayoutTests
     }
 
     [Fact]
+    public void ActiveToolRevealTargetsOnlyTheGeneratedToolContainerWithoutFocusOrNavigation()
+    {
+        var tools = Bound("ItemsSource", "NavTools");
+        var disclosure = Assert.Single(tools.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Same(tools, Assert.Single(disclosure.Elements()));
+        Assert.Equal("ToolsMenu", (string?)disclosure.Attribute(X + "Name"));
+        Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
+        Assert.Null(tools.Attribute("VirtualizingStackPanel.IsVirtualizing"));
+        Assert.Null(tools.Attribute("ItemsPanel"));
+        Assert.DoesNotContain(tools.Elements(), e => e.Name.LocalName == "ItemsControl.ItemsPanel");
+        string? code = null;
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var file = Path.Combine(dir.FullName, "src", "Opti.App", "MainWindow.xaml.cs");
+            if (File.Exists(file)) { code = File.ReadAllText(file); break; }
+        }
+        Assert.NotNull(code);
+        var method = code[code.IndexOf("private void RevealActiveTool()", StringComparison.Ordinal)..
+            code.IndexOf("private void OnMonitorResultRequested", StringComparison.Ordinal)];
+        Assert.Contains("long request = ++_toolRevealRequest", method);
+        Assert.Contains("var navigationPage = expected.NavigationOwnerFor(page)", method);
+        Assert.Contains("expected.NavTools.FirstOrDefault(item => ReferenceEquals(item.Page(), navigationPage))", method);
+        Assert.Contains("ReferenceEquals(expected.NavigationOwnerFor(expected.CurrentPage), navigationPage)", method);
+        Assert.Contains("ToolsMenu.IsExpanded = true", method);
+        Assert.Contains("DispatcherPriority.Loaded", method);
+        Assert.Contains("request != _toolRevealRequest", method);
+        Assert.Contains("ReferenceEquals(_navigationOwner, expected)", method);
+        Assert.Contains("ReferenceEquals(expected.CurrentPage, page)", method);
+        Assert.Contains("!selected.IsEnabled || !selected.IsActive || !ToolsMenu.IsExpanded", method);
+        Assert.Contains("ToolsMenu.Content is not ItemsControl tools", method);
+        Assert.Contains("ContainerFromItem(selected)", method);
+        Assert.Contains("ReferenceEquals(tools.ItemContainerGenerator.ItemFromContainer(container), selected)", method);
+        Assert.Contains("container.BringIntoView()", method);
+        Assert.DoesNotContain(".Focus(", method);
+        Assert.DoesNotContain(".Execute(", method);
+        Assert.DoesNotContain(".Navigate(", method);
+        Assert.DoesNotContain("UpdateLayout(", method);
+        Assert.Contains("Loaded += OnWindowLoaded", code);
+        Assert.Contains("Loaded -= OnWindowLoaded", code);
+        Assert.Contains("OnWindowLoaded(object sender, RoutedEventArgs e) => RevealActiveTool()", code);
+        Assert.Contains("BindNavigationOwner(null)", code);
+    }
+
+    [Fact]
     public void ErrorHasATextLabelAndTheReadoutPrecedesItsIndependentCloseButton()
     {
         var style = Resource("MessageHeading");

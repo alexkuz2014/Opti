@@ -37,6 +37,11 @@
                 <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0"
                            Text="Счётчик «включено» учитывает только доступные настройки. Если значение не удалось прочитать, это не значит, что настройка выключена."/>
 
+                <Button Content="Временные настройки приложений" Command="{Binding OpenResourceControlsCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                        Style="{StaticResource LinkButton}" MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                        AutomationProperties.AutomationId="OpenResourceControls" AutomationProperties.Name="Временные настройки приложений"
+                        AutomationProperties.HelpText="Открыть CPU Sets, рабочий набор и временный EcoQoS. Сам переход ничего не меняет; для действий потребуется подтверждение."/>
+
                 <Grid Margin="0,16,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>

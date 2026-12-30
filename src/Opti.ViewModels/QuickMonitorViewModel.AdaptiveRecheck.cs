@@ -45,13 +45,13 @@ public sealed partial class QuickMonitorViewModel
     {
         if (!OwnsReviewReceipt(session) || _reviewedApply is not null || _receiptScopeChanged || _adaptiveRead is not null)
             return null;
-        if (_lastMonitoring is not { } observation || main.Services.SystemMonitoring is not { } source)
-            return null;
-        var clock=main.Services.MonitoringClock;
-        var approval=main.Services.Workflow.PrepareAdaptiveSettingRecheck(session, approved,
-            ReviewedDefaultFixIdsFor(session), clock.GetUtcNow());
-        if (approval is null || !OwnsReviewReceipt(session)) return null;
-        var scope=new AdaptiveRecheckScope(session,approval,observation,source,clock);
+        if (_reviewReceipt is not { } review || !ReviewScopeCurrent(review)) return null;
+        if (ReviewedDefaultFixIdsFor(session) is not { Count: > 0 } ids || !ReviewScopeCurrent(review)) return null;
+        // The approved readback must stay on the original review provider, not a
+        // current provider that happens to be present after the consent dialog.
+        var approval=main.Services.Workflow.PrepareAdaptiveSettingRecheck(session, approved, ids, review.Clock.GetUtcNow());
+        if (approval is null || !OwnsReviewReceipt(session) || !ReviewScopeCurrent(review)) return null;
+        var scope=new AdaptiveRecheckScope(session,approval,review.Observation,review.Source,review.Clock);
         if (!scope.Check(main.Session,_lastMonitoring,main.Services.SystemMonitoring,main.Services.MonitoringClock))
             return null;
         _adaptiveScope=scope;

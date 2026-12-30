@@ -118,6 +118,51 @@ public sealed class SettingsActionLayoutTests
     }
 
     [Fact]
+    public void OptionalManualMeasurementsCollapseWithoutHidingScopeOrDraftWarnings()
+    {
+        var group = Assert.Single(View.Descendants(), e =>
+            e.Attribute("AutomationProperties.AutomationId")?.Value == "SettingsManualMeasurements");
+        Assert.Equal("Expander", group.Name.LocalName);
+        Assert.Equal("False", group.Attribute("IsExpanded")?.Value);
+        Assert.Equal("Ручные замеры (необязательно)", group.Attribute("Header")?.Value);
+        Assert.Equal("Ручные замеры, необязательно", group.Attribute("AutomationProperties.Name")?.Value);
+        Assert.Equal("Continue", group.Attribute("KeyboardNavigation.TabNavigation")?.Value);
+        Assert.Contains("не обязательны для запуска Opti Brain", group.Attribute("AutomationProperties.HelpText")!.Value);
+        Assert.DoesNotContain(group.DescendantsAndSelf(), e => e.Attribute("Command") is not null
+            || e.Attribute("IsEnabled") is not null || e.Attribute("Visibility") is not null
+            || e.Attribute("Focusable")?.Value == "False" || e.Attribute("KeyboardNavigation.IsTabStop")?.Value == "False");
+        var runs = Bound("SelectedItem", "MeasureRuns");
+        Assert.Contains(group, runs.Ancestors());
+        Assert.Equal("{Binding RunCounts}", runs.Attribute("ItemsSource")?.Value);
+        foreach (var field in new[] { "SyntheticDurationText", "MeasureDurationText", "MeasureWarmupText" })
+        {
+            var editor = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value ==
+                "{Binding " + field + ", UpdateSourceTrigger=PropertyChanged}");
+            Assert.Contains(group, editor.Ancestors());
+            Assert.NotNull(editor.Attribute("AutomationProperties.Name"));
+            Assert.NotNull(editor.Attribute("AutomationProperties.HelpText"));
+        }
+        var automaticScope = Assert.Single(View.Descendants(), e => e.Attribute("Text")?.Value.StartsWith(
+            "Отдельная команда «Оптимизировать ПК»", StringComparison.Ordinal) == true);
+        var singleRun = Assert.Single(View.Descendants(), e => e.Attribute("Visibility")?.Value ==
+            "{Binding SingleRun, Converter={StaticResource BoolToVis}}");
+        var time = Bound("Text", "MeasurementTime");
+        foreach (var notice in new[] { automaticScope, singleRun, time })
+            Assert.DoesNotContain(notice.Ancestors(), e => e.Name.LocalName == "Expander" ||
+                e.Attribute("Visibility") is not null || e.Attribute("IsEnabled") is not null);
+        Assert.Contains("без дополнительного подтверждения после успешного исходного 3D-замера", automaticScope.Attribute("Text")!.Value);
+        Assert.Equal("Один прогон даст цифры, но не подтвердит эффект.", singleRun.Attribute("Text")?.Value);
+        Assert.Equal("Wrap", singleRun.Attribute("TextWrapping")?.Value);
+        Assert.Equal("Polite", singleRun.Attribute("AutomationProperties.LiveSetting")?.Value);
+        Assert.Equal("Polite", time.Attribute("AutomationProperties.LiveSetting")?.Value);
+        Assert.True(XNode.DocumentOrderComparer.Compare(automaticScope, group) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(group, singleRun) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(singleRun, time) < 0);
+        Assert.DoesNotContain(group, Action("Save").Ancestors());
+        Assert.DoesNotContain(group, Action("Discard").Ancestors());
+    }
+
+    [Fact]
     public void FirstRunHelpIsReadOnlyAndAvailableWithoutTheUpdateChannel()
     {
         var heading = View.Descendants().Single(e => e.Attribute("Text")?.Value == "Справка: первый запуск");

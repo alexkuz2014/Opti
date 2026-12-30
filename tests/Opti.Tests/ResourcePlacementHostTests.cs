@@ -17,7 +17,7 @@ public sealed class ResourcePlacementHostTests : IDisposable
     {
         var (main, services, control) = Setup();
         var page = main.Resources;
-        main.Navigate(page);
+        ResourceNavigationTests.Open(main);
         Assert.Equal(0, control.Reads);
         Review(page);
         Assert.Empty(control.Writes);
@@ -32,7 +32,7 @@ public sealed class ResourcePlacementHostTests : IDisposable
         Assert.False(page.ReviewFocusCommand.CanExecute(null));
         Assert.False(page.ReviewTrimCommand.CanExecute(null));
         Assert.Equal(new uint[] { 10, 11 }, Assert.Single(control.Writes));
-        main.Navigate(main.Home);
+        page.BackToTweaksCommand.Execute(null);
         control.IsBackground = false;
         page.ObserveBackgroundFocus();
         Assert.Equal(2, control.Writes.Count);
@@ -47,7 +47,7 @@ public sealed class ResourcePlacementHostTests : IDisposable
     {
         var (main, services, control) = Setup();
         var page = main.Resources;
-        main.Navigate(page);
+        ResourceNavigationTests.Open(main);
         Review(page);
         services.Confirm = (_, _) => Task.FromResult(false);
         await page.ApplyCpuPlacementCommand.ExecuteAsync(null);
@@ -55,7 +55,7 @@ public sealed class ResourcePlacementHostTests : IDisposable
         Review(page);
         services.Confirm = (_, _) =>
         {
-            main.Navigate(main.Home);
+            page.BackToTweaksCommand.Execute(null);
             return Task.FromResult(true);
         };
         await page.ApplyCpuPlacementCommand.ExecuteAsync(null);
