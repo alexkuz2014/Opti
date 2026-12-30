@@ -1,0 +1,1058 @@
+name: Opti FULL Analysis review and no-fix 1044 verification (no release)
+
+on:
+  push:
+    branches: ['dots/opti-analysis-verification-20261230']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name == 'push' && github.repository_id == '1449877776' && github.ref == 'refs/heads/dots/opti-analysis-verification-20261230'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [ordinary, dev]
+    env:
+      OPTI_VARIANT: ${{ matrix.variant }}
+      OPTI_EXPECTED_PRODUCT_PARENT: '2ada8130cbd67cc8b28b2b3347f04100bcf3e851'
+      OPTI_EXPECTED_FIXTURE_PARENT: '709393a02726db91cd1cf83921ebc217c7db9b68'
+      OPTI_BRAIN_WINDOWS_FULL: '0'
+      OPTI_MONITORING_WINDOWS_FULL: '0'
+      OPTI_MONITORING_WINDOWS_SMOKE: '0'
+      OPTI_RESUME_TASK_WINDOWS_SMOKE: '0'
+      OPTI_WORKLOAD_RESOURCE_WINDOWS_SMOKE: '0'
+      OPTI_BRAIN_HOSTED_READONLY_QUALIFICATION: '0'
+      OPTI_BRAIN_HOSTED_GPU_PREFERENCE_WITNESS: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Bind exact push head and reviewed product tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires hosted Windows x64.' }
+          if ($env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cne 'refs/heads/dots/opti-analysis-verification-20261230') { throw 'Unexpected trigger.' }
+          $parent = $env:OPTI_EXPECTED_PRODUCT_PARENT
+          if ($parent -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing bound source identity.' }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:GITHUB_SHA) { throw 'Checkout is not exact push head.' }
+          $fixtureParent = $env:OPTI_EXPECTED_FIXTURE_PARENT
+          if ($fixtureParent -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing bound compact fixture identity.' }
+          $parents = (git rev-list --parents -n 1 HEAD) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $actual -or $parents[1] -cne $fixtureParent) { throw 'Unexpected compact workflow ancestry.' }
+          $fixtureTree = git rev-parse "${fixtureParent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $fixtureTree -cne '0ca5172c42bcc1f09a6b6aee8a28d69df5636b5b') { throw 'Unexpected exact compact fixture parent tree.' }
+          $fp = (git rev-list --parents -n 1 $fixtureParent) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $fp.Count -ne 2 -or $fp[0] -cne $fixtureParent -or $fp[1] -cne $parent) { throw 'Unexpected compact fixture parent ancestry.' }
+          $fixtureChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $parent $fixtureParent)
+          $expectedFixtureChanges = @(
+            "A`ttests/Opti.HomeViewportFixture/FixtureResourceProjection.cs"
+            "A`ttests/Opti.HomeViewportFixture/Program.AnalysisNoFix.cs"
+            "A`ttests/Opti.HomeViewportFixture/Program.CompactWorkspace.cs"
+            "A`ttests/Opti.Tests/AnalysisNoFixViewportOwnedScenario.cs"
+            "M`ttests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj"
+            "M`ttests/Opti.HomeViewportFixture/Program.cs"
+          )
+          if ($LASTEXITCODE -ne 0 -or $fixtureChanges.Count -ne $expectedFixtureChanges.Count) { throw 'Unexpected compact fixture-only change count.' }
+          foreach ($change in $expectedFixtureChanges) { if ($fixtureChanges -cnotcontains $change) { throw 'Unexpected compact fixture-only change path.' } }
+          $parentTree = git rev-parse "${parent}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $parentTree -cne 'c3319f65f25bfef40ff4f92ec7dcfc645afa022d') { throw 'Unexpected compact product tree.' }
+          $previousProduct = 'e91b4c4b6d7bf218d5cd82bf41a09e76f8dc0143'
+          $sourceParents = (git rev-list --parents -n 1 $parent) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $sourceParents.Count -ne 2 -or $sourceParents[0] -cne $parent -or $sourceParents[1] -cne $previousProduct) { throw 'Unexpected compact product ancestry.' }
+          $productChanges = @(git diff-tree --no-commit-id --name-status --no-renames -r $previousProduct $parent)
+          $expectedProductChanges = @(
+            "A`tsrc/Opti.ViewModels/AnalysisViewModel.CompactSummary.cs"
+            "A`tsrc/Opti.ViewModels/AnalysisViewModel.Primary.cs"
+            "A`ttests/Opti.Tests/AnalysisPrimaryRouteTests.cs"
+            "A`ttests/Opti.Tests/CompactAnalysisSummaryRouteTests.cs"
+            "A`ttests/Opti.Tests/CompactAnalysisSummaryTests.cs"
+            "M`tsrc/Opti.App/Views/AnalysisView.xaml"
+            "M`tsrc/Opti.ViewModels/AnalysisViewModel.cs"
+            "M`tsrc/Opti.ViewModels/HomeViewModel.cs"
+            "M`tsrc/Opti.ViewModels/StrategyViewModel.cs"
+            "M`ttests/Opti.Tests/AnalysisActionLayoutTests.cs"
+            "M`ttests/Opti.Tests/AnalysisReadingOrderTests.cs"
+            "M`ttests/Opti.Tests/AnalysisSnapshotProfileTests.cs"
+          )
+          if ($LASTEXITCODE -ne 0 -or $productChanges.Count -ne $expectedProductChanges.Count) { throw 'Unexpected compact product delta size.' }
+          foreach ($change in $expectedProductChanges) { if ($productChanges -cnotcontains $change) { throw 'Unexpected compact product delta path.' } }
+          $previousTree = git rev-parse "${previousProduct}^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $previousTree -cne '3ce092f6f7fe7af1be442c07defc39bca23d9104') { throw 'Unexpected immutable previous product tree.' }
+          $previousParents = (git rev-list --parents -n 1 $previousProduct) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $previousParents.Count -ne 2 -or $previousParents[0] -cne $previousProduct -or $previousParents[1] -cne '2f60b752f0046102b4cdaaef76598c5b606314be') { throw 'Unexpected immutable previous public product ancestry.' }
+          $oldTree = git rev-parse '2f60b752f0046102b4cdaaef76598c5b606314be^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $oldTree -cne 'c1c49e5f36adf86d48a069f915a9db37b9747815') { throw 'Unexpected previous public product tree.' }
+          $beforeWorkflows = git rev-parse "${parent}:.github"
+          if ($LASTEXITCODE -ne 0 -or $beforeWorkflows -cne '562a967f51d41df6f193d2f3eb90b5863347c03c') { throw 'Historical workflows do not match review.' }
+          $oldWorkflowLeaves = @(git ls-tree -r $parent -- .github)
+          if ($LASTEXITCODE -ne 0 -or $oldWorkflowLeaves.Count -ne 19) { throw 'Expected exact reviewed 19 historical .github leaves.' }
+          $newWorkflowLeaves = @(git ls-tree -r HEAD -- .github)
+          if ($LASTEXITCODE -ne 0 -or $newWorkflowLeaves.Count -ne 20) { throw 'Expected historical .github leaves plus one.' }
+          foreach ($leaf in $oldWorkflowLeaves) { if ($newWorkflowLeaves -cnotcontains $leaf) { throw 'Historical workflow/config changed.' } }
+          $changes = @(git diff-tree --no-commit-id --name-status --no-renames -r $fixtureParent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -cne "A`t.github/workflows/opti-analysis-verification.yml") { throw 'Expected only the distinct compact verification workflow.' }
+          $roots = [ordered]@{
+            '.gitignore' = 'bc98d7deb312db5e468b12a9533f0cfbdcf7cdbe'
+            'CHANGELOG.md' = '6bf2ee5f5ea77e152794f1e830a62f26b99fd2eb'
+            'CLAUDE.md' = '8c3dec5eee07a46ebd0293b500bb93b71cad696e'
+            'Directory.Build.props' = 'dcd6691c5498c54a52ac4d8b500c403dabd53a84'
+            'Directory.Build.targets' = '400f1365e9cb38188b34a05ecfa637d32685423f'
+            'Opti.sln' = 'e674583e821c5a8f04f3c639bffa93f280ce253f'
+            'README.md' = '9c1a0ba7a67d8d692f14407ab5c028082f003c58'
+            'THIRD-PARTY-NOTICES.md' = '780419a72cf2d44dfdddc03e049fcd9c3bde868c'
+            'build' = '966b5dbc21dd592b756f88fc0fafab5b19087cdb'
+            'docs' = '22727d01c3d0a8a85a94d3edd3986e7d37bcb790'
+            'experiments' = 'f70a6b3a0fb65b413a6f25987d516e441ca34253'
+            'global.json' = '98c719fef109b8dd18346627aacd12ca625f7253'
+            'src' = '268831d0560dca35aad477f8eb24a50fe315e598'
+            'tests' = 'de29dd1c4ff33d4bdb7872ac6e6490ce85959047'
+          }
+          $actualNames = @(git ls-tree --name-only HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actualNames.Count -ne ($roots.Count + 1) -or $actualNames -cnotcontains '.github') { throw 'Unexpected root entries.' }
+          foreach ($path in $roots.Keys) {
+            if ($actualNames -cnotcontains $path) { throw "Missing reviewed root: $path" }
+            $oid = git rev-parse "HEAD:$path"
+            if ($LASTEXITCODE -ne 0 -or $oid -cne $roots[$path]) { throw "Unexpected reviewed root: $path" }
+          }
+          $fixtureLeaves = [ordered]@{
+            'src/Opti.Analysis/Collectors/RuntimeInventory.cs' = '820e5f78b6b8764b9ff4e650b6df691d8a2726f8'
+            'src/Opti.Analysis/Detectors/ObsAndNetworkDetectors.cs' = '22afe1febff324770afd7394be03f249c81388bf'
+            'src/Opti.App/App.xaml' = '235776a8bc4b6cb76c45f7b2eb56049da151de1f'
+            'src/Opti.App/App.xaml.cs' = '4e5cd88fb341334ee8360abd542c2b51ffcc56fe'
+            'src/Opti.App/MainWindow.xaml' = '9c44fcfa1a500be49608cb8f3f4f818743607a75'
+            'src/Opti.App/Views/AnalysisView.xaml' = 'bd3ecdf599db3d89e3adff215de102f3b326c649'
+            'src/Opti.App/Views/HomeView.xaml' = 'f03b21d4b706fdc6f9a27b0298850122b6869bfa'
+            'src/Opti.App/Views/ResourceFactsView.xaml' = '4ace83ef620e9ae3b4ad26396cf4d69f75b333ec'
+            'src/Opti.Fixes/Catalog/DisplayAndGraphicsFixes.cs' = '323d615e6e624e28ba6ce7276a8e3506ce497362'
+            'src/Opti.ViewModels/AnalysisViewModel.CompactSummary.cs' = '08250881bbd81abe28945d5b416c048458b0c852'
+            'src/Opti.ViewModels/AnalysisViewModel.Primary.cs' = 'be31cd937bcef7811588e26b371a069dbbddaffd'
+            'src/Opti.ViewModels/AnalysisViewModel.cs' = 'baae2a936b43b8e97d749404b9d9fc78ef3c9b3c'
+            'src/Opti.ViewModels/HomeViewModel.Primary.cs' = 'bf68ed24f3e731d30abb2f67056501d28953a000'
+            'src/Opti.ViewModels/HomeViewModel.cs' = 'd987cb234e2919ab217b65b8c708955ea795fcb8'
+            'src/Opti.ViewModels/MainViewModel.cs' = 'd38e43d7647451273b206eb3e61f7d46653d3d5b'
+            'src/Opti.ViewModels/QuickMonitorViewModel.Brain.cs' = '824cfaa128f573383d60f07a426fbc5bc11e5dbd'
+            'src/Opti.ViewModels/QuickMonitorViewModel.GlobalStatusPresentation.cs' = '81f41af58ff2e32355c48fe7c0df9cc0fb1ba644'
+            'src/Opti.ViewModels/QuickMonitorViewModel.Startup.cs' = '14ca73a93ff9af13b0c2c37f61228b48791bf4df'
+            'src/Opti.ViewModels/ResourcesViewModel.cs' = '32a204b52c4b52c213f28daab484acbf13a872e5'
+            'src/Opti.ViewModels/StrategyViewModel.cs' = '381d6f302e20b9e84f7cb4849e7419fce49dd959'
+            'src/Opti.Workflow/Reports/BrainIdleProcessResolution.cs' = 'a742fa592d035af1b545738083675fb16a03af1a'
+            'src/Opti.Workflow/Reports/BrainIdleResolution.cs' = '825ab2fb8c4bc2768261c44c085b4520ecc318d8'
+            'src/Opti.Workflow/Reports/HistoricalActionReport.cs' = '6742d2a2f17916730c7b448de2502024c2cd6a40'
+            'src/Opti.Workflow/Reports/PracticalMonitoringResolution.cs' = '565ba52e1f3142eca44d9aa7c497a90543d73c8e'
+            'tests/Opti.HomeViewportFixture/FixtureResourceProjection.cs' = '7d8ff2dc64fb19841396326a7aa84606c36843d0'
+            'tests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj' = '0398f19cb32962462713a689f4b18baa3e63a848'
+            'tests/Opti.HomeViewportFixture/Program.AnalysisNoFix.cs' = '8301750e7edf2b766f9588a322cd02d0523ef163'
+            'tests/Opti.HomeViewportFixture/Program.CompactWorkspace.cs' = 'c57bfde421727cba604a21883dcd9746aa64a5cc'
+            'tests/Opti.HomeViewportFixture/Program.cs' = '3673e525485ac5ad59f5a99f7e0f733f4dc1fe92'
+            'tests/Opti.HomeViewportFixture/README.md' = '84034340545c0983e2af0b94be09fd58b5cf2c9c'
+            'tests/Opti.Tests/AdaptiveSettingRecheckRouteTests.cs' = '291e3aa92c6da372b10ffc1b43df48927f19cbce'
+            'tests/Opti.Tests/AnalysisActionLayoutTests.cs' = '61555616996f3a527684709e6ad873222d75b58c'
+            'tests/Opti.Tests/AnalysisNoFixViewportOwnedScenario.cs' = '098234f56da5f953ff291ea0c8890b23c4625bee'
+            'tests/Opti.Tests/AnalysisPrimaryRouteTests.cs' = '02b1f984faf8ee291ce622feadd2baab3b1e0e7d'
+            'tests/Opti.Tests/AnalysisReadingOrderTests.cs' = '5672ed8071a53d13b4338a24c036be3a959bdfe4'
+            'tests/Opti.Tests/AnalysisSnapshotProfileTests.cs' = '05fab68c67c1460b477c5d0781d10fa374cba8d7'
+            'tests/Opti.Tests/BrainIdleResolutionIntegrationTests.cs' = '401e2a6b70c64b682cb4c8b34b5d86f8fcfc8a60'
+            'tests/Opti.Tests/BrainObservationTests.cs' = 'be4474e8083fdfccb91f47932e8587ab325a5f82'
+            'tests/Opti.Tests/CompactAnalysisSummaryRouteTests.cs' = 'bfabe32174f20aaefe71f0b1a42452fa1f6d364e'
+            'tests/Opti.Tests/CompactAnalysisSummaryTests.cs' = '4abfc0c2e926fa5a0adbe6b477fe826ec72a4b37'
+            'tests/Opti.Tests/CompactBrainCardTests.cs' = 'fbc6f921f3fc57686631aed198819fdd0994b663'
+            'tests/Opti.Tests/GameDvrHistorySafetyTests.cs' = '480aad790b2c29b36c7fc5091806154aaf562289'
+            'tests/Opti.Tests/GameModeCollectorEvidenceTests.cs' = '22ab548a8028e0b42255c14ae2711a8f7d4cbb34'
+            'tests/Opti.Tests/GlobalMonitorPresentationTests.cs' = 'c79de925fa3337c5981fe1bd735b3b8130f5d614'
+            'tests/Opti.Tests/HistoryHtmlPublicationTests.cs' = '5dd6cb5cbe2af07baad88176cbb3c1d58c59d308'
+            'tests/Opti.Tests/HomeViewportOwnedScenario.cs' = '05fc1bce64cd2054dab51aa3431d3e16cdae6731'
+            'tests/Opti.Tests/HomeVisualHierarchyTests.cs' = '4be12586222a4598d5663cf145cdde0ef05a75c7'
+            'tests/Opti.Tests/ObsReplayBufferEvidenceTests.cs' = '4eae44001df60c3e3d3ab6611686bb40a59dbe35'
+            'tests/Opti.Tests/QuietMonitorLayoutTests.cs' = '0d3f01ae6588ffd6482011ec18cd20930cf61dd4'
+            'tests/Opti.Tests/ResourceNavigationTests.cs' = 'b978736418e54e2c9e9428a85b0cb95f5b1a0919'
+            'tests/Opti.Tests/ResourcePageEvidenceTests.cs' = '94b1e50c172d20c416ee706c728227886fbcb341'
+            'tests/Opti.Tests/ResourcesPageLayoutTests.cs' = 'c61dc2f3d5f51302a1114a26f08131b98a34ca21'
+            'tests/Opti.Tests/RuntimeInventoryTests.cs' = '0c3a856b1a4edbd351a6364f979066c037e78e71'
+            'tests/Opti.Tests/ShellMessageLayoutTests.cs' = 'ba412f392297fa39194afbd40ed19ea6cd08d715'
+            'tests/Opti.Tests/StartupPassiveObservationTests.cs' = 'e7b43f5ecf479773cee672e0bbff1b9d6656fbd0'
+            'tests/Opti.Tests/SteamCooperativeUiRouteTests.cs' = '6fe123e3d9b42a601cc7828b87ff3ac67d794fc1'
+          }
+          foreach ($path in $fixtureLeaves.Keys) {
+            $leaf = git ls-tree HEAD -- $path
+            if ($LASTEXITCODE -ne 0 -or $leaf -cne "100644 blob $($fixtureLeaves[$path])`t$path") { throw 'Unexpected reviewed fixture source leaf.' }
+          }
+          $dirty = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Checkout not clean.' }
+          $headTree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $headTree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing checkout tree.' }
+          @("### $env:OPTI_VARIANT", "- Exact checkout: ``$actual``", "- Checkout tree: ``$headTree``", "- Reviewed product parent: ``$parent``", "- Reviewed fixture-only correction parent: ``$fixtureParent``", '- FULL-only exact Analysis product; host preflight is capability only; separate compact and no-fix Analysis 1044 synthetic pass artifacts, no full/wide/Sidebar or package qualification.') >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Build shared fixture graph and run focused plus FULL managed suites
+        id: managed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -cne '10.0.405') { throw 'Unexpected SDK.' }
+          if ($env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected build variant.' }
+          $dev = if ($env:OPTI_VARIANT -ceq 'dev') { 'true' } else { 'false' }
+          $flags = @("-p:DevBuild=$dev", '-p:OptiIncludeExperimentalCapture=false', '-p:OptiBlockUnsafeLegacyEtw=true', '-p:OptiPublicUpdateChannel=false', "-p:SourceRevisionId=$env:GITHUB_SHA", '-p:ContinuousIntegrationBuild=true')
+          $fixtureProject = 'tests/Opti.HomeViewportFixture/Opti.HomeViewportFixture.csproj'
+          # The fixture graph includes the tests project and the actual WPF App project.
+          # One managed graph restore/build per matrix job; both test invocations reuse it.
+          dotnet restore $fixtureProject --source 'https://api.nuget.org/v3/index.json' --nologo -m:1 @flags
+          if ($LASTEXITCODE -ne 0) { throw 'Managed fixture graph restore failed.' }
+          dotnet build $fixtureProject -c Release --no-restore --nologo -m:1 @flags
+          if ($LASTEXITCODE -ne 0) { throw 'Managed fixture graph build failed.' }
+          $fixtureRoot = 'tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows'
+          # The exact Home fixture graph includes the same tested application and test binaries.
+          $testDll = 'tests/Opti.Tests/bin/Release/net10.0/Opti.Tests.dll'
+          $testSha = (Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash
+          $copies = [ordered]@{
+            $testDll = 'Opti.Tests.dll'
+            'src/Opti.App/bin/Release/net10.0-windows/Opti.dll' = 'Opti.dll'
+            'src/Opti.ViewModels/bin/Release/net10.0/Opti.ViewModels.dll' = 'Opti.ViewModels.dll'
+          }
+          $originHashes = [ordered]@{}
+          foreach ($path in $copies.Keys) {
+            $originHashes[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot $copies[$path]) -Algorithm SHA256).Hash -cne $originHashes[$path]) { throw 'Home fixture did not receive exact built assembly.' }
+          }
+          function Require-SharedOrigins {
+            foreach ($path in $copies.Keys) {
+              if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $originHashes[$path]) { throw 'Common assembly drift.' }
+              if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot $copies[$path]) -Algorithm SHA256).Hash -cne $originHashes[$path]) { throw 'Home fixture did not receive exact common assembly.' }
+            }
+          }
+          Require-SharedOrigins
+          $classes = @('HomeP0ActualRouteSmoke','AdaptiveSettingRecheckRouteTests','TechnicalPassportHomeRouteTests','TechnicalPassportInventoryTests','TechnicalPassportPrivacyRegressionTests','TechnicalPassportMeasurementsTests','TechnicalPassportNamedActionTests','TechnicalPassportNamedActionsHtmlTests','HomeBenefitAndRecoveryTests','ChromeCooperativeUiRouteTests','SteamCooperativeUiRouteTests','HookBrainEvidenceTests','LinkBrainMonitoringTests','MonitoringHtmlReportTests','GamingAndNetworkTests','HomeViewportOwnedScenarioTests','HomeVisualHierarchyTests','QuietMonitorLayoutTests','SettingsActionLayoutTests','GuidedOptimizeTests','BrainHardwareBehaviorResolutionTests','HardwareBehaviorSnapshotTests','DevShareIdleHardwareTests','HistoryHistoricalReadbackFactsTests','SqliteReadbackEvidenceTests','HistoryHtmlScopeTests','HistorySessionLayoutTests','HistoryAccuracyTests','HistoryConsentStatusTests','HistoryAutoRollbackTests','HistoryRetiredEvidenceTests','HistoryRecoveryNoticeTests','HistoryHtmlPublicationTests','JournalHistorySummaryTests','TweaksReviewTests','ThrottleProbeEvidenceTests','ShellMessageLayoutTests','RuntimeInventoryTests','RuntimeRegistrationConflictTests','RuntimeBundleEvidenceTests','SoftwareCompatibilityTests','SoftwareRuntimeLayoutTests','SessionStoreIntegrityTests','SessionStorePublicationTests','SessionApplyFreshnessTests','ViewModelTests','BrainObservationTests','GameDvrHistorySafetyTests','GameRestoreStatusTests','ResourceFactsLayoutTests','ResourceFocusHostTests','ResourceNavigationTests','ResourcePageEvidenceTests','ResourcePlacementHostTests','ResourceTrimHostTests','ResourcesPageLayoutTests','ShellCommandBindingTests','StrategyTests','WindowedSettingEvidenceTests','WindowsSetupConsentTests','ClosedLoopTrialCoordinatorTests','BrainIdleResolutionIntegrationTests','GameModeCollectorEvidenceTests','GlobalMonitorPresentationTests','StartupPassiveObservationTests','AnalysisActionLayoutTests','AnalysisReadingOrderTests','AnalysisScopeEvidenceTests','AnalysisSnapshotProfileTests','CompactBrainCardTests','ObsReplayBufferEvidenceTests','AnalysisPrimaryRouteTests','CompactAnalysisSummaryTests','CompactAnalysisSummaryRouteTests','AnalysisNoFixViewportOwnedScenarioTests')
+          $requiredMethods = [ordered]@{
+            'HomeP0ActualRouteSmoke.OrdinaryAnalyzeReviewApplyAndContinueUseActualCommandsWithOwnedMemoryBackends' = 1
+            'HomeP0ActualRouteSmoke.StaleDisplayedActionNeverFallsThroughToNewCommand' = 1
+            'HomeP0ActualRouteSmoke.OrdinaryNoEligibleFixPrimaryOpensExistingReportWithNoNewAnalysisOrWrites' = 2
+            'TechnicalPassportHomeRouteTests.BrainWithoutReviewCandidatesPrimaryStartsOnlySeparateReadOnlyAnalysis' = 1
+            'TechnicalPassportHomeRouteTests.DisplayedPrimaryReviewAndExplicitApplyAppearAsNamedReceiptInSameHtml' = 1
+            'TechnicalPassportInventoryTests.ActualTypedProfileProjectsKnownModelsUnitsAndQualifiedFields' = 1
+            'TechnicalPassportPrivacyRegressionTests.KnownHardwareFamiliesAndTypedFactsRemainWithoutLeakingPrivateFields' = 1
+            'HomeViewportOwnedScenarioTests.PopulatedViewportUsesRealAcceptedBrainRouteWithoutWrites' = 1
+            'AdaptiveSettingRecheckRouteTests.BrainSingleGamePreferenceAndGameModeUseIndependentExactReadbackAndRollback' = 2
+            'AdaptiveSettingRecheckRouteTests.BrainOneButtonUsesOnlyFreshBatchAndActualGuardedApplyWithoutAB' = 1
+            'AdaptiveSettingRecheckRouteTests.GuidedHomePresentsCompatibleBatchWithoutIntermediateClickAndUsesOneApplyConsent' = 1
+            'AdaptiveSettingRecheckRouteTests.BrainGpuFailedReceiptDoesNotTurnHistoryIntoSuccessContinuation' = 1
+            'AdaptiveSettingRecheckRouteTests.PersistedBrainGpuResultWithoutLiveReceiptUsesNeutralHistoricalTitle' = 1
+            'AdaptiveSettingRecheckRouteTests.BrainSuccessfulPresentedContinuationDoesNotReuseStaleReadback' = 1
+            'AdaptiveSettingRecheckRouteTests.BrainReviewProviderReplacementDuringConsentCannotWriteOrResurrect' = 2
+            'AdaptiveSettingRecheckRouteTests.BrainProviderReplacementDuringStaticReadCannotMintCurrentReview' = 2
+            'SettingsActionLayoutTests.OptionalManualMeasurementsCollapseWithoutHidingScopeOrDraftWarnings' = 1
+            'TechnicalPassportMeasurementsTests.MaximumAcceptedStorageCountersFitCombinedReportWithoutLosingRowsOrClaimingHistory' = 1
+            'HardwareBehaviorSnapshotTests.UncorrectedCounterUsesUInt64WithoutSignedTruncationOrSentinel' = 1
+            'BrainHardwareBehaviorResolutionTests.UncorrectedCountsAreFrozenCumulativeFactsNotActionOrCrossSnapshotEvidence' = 1
+            'DevShareIdleHardwareTests.NewCumulativeCountersRemainOutsideUnchangedDevShareSchema' = 1
+            'HistoryHistoricalReadbackFactsTests.ReopenedSqliteHistoryShowsOnlyHistoricalKnownFactsWithoutSettingAccess' = 1
+            'HistoryHistoricalReadbackFactsTests.JournalWithoutHistoricalMarkerKeepsLegacyEvidenceUnknownAndNamesOnlyKnownFixes' = 1
+            'SqliteReadbackEvidenceTests.ExistingRowsMigrateWithoutInventingReadback' = 2
+            'SqliteReadbackEvidenceTests.ExactObservedValuePersistsSeparatelyFromTheChangeRow' = 1
+            'SqliteReadbackEvidenceTests.SupersededRetiredAndRemovedIntentsDoNotAcquireEvidence' = 1
+            'HistoryHtmlScopeTests.HistoryHeaderDistinguishesStoredChangesFromCurrentValueAndMeasuredBenefit' = 1
+            'HistoryHtmlScopeTests.ResolvedRowsDiscloseLocalReplacementAndSensitiveContentsBeforeAction' = 1
+            'HistoryHtmlScopeTests.SessionActionRetainsRecoveryHintAndReadsVisibleScopeWithoutRawSessionFields' = 1
+            'HistorySessionLayoutTests.FullWidthSessionFactsAndNotesComeBeforeReportAndScopedRollback' = 1
+            'HistorySessionLayoutTests.RecoveryWarningAndFullJournalScopePrecedeTheGlobalAction_RegardlessOfFilters' = 1
+            'HistorySessionLayoutTests.BlockedSessionsOfferKeyboardReadableWarningsEvenWhenBothActionsAreUnavailable' = 1
+            'HistoryHtmlPublicationTests.BrainHistoryDefaultHtmlHidesExactGpuPathButPreservesJournalOwnership' = 1
+            'HistoryHtmlPublicationTests.BrainHistoryHtmlUsesFreshPairedSqliteMarksAndNeverExposesNamesOfTargetsOrForeignRows' = 1
+            'HistoryHtmlPublicationTests.BrainHistoryNamedFactsRequireCompleteUniqueExactDeclaredOwner' = 5
+            'HistoryHtmlPublicationTests.HistoricalProjectionRejectsAnotherOwnerListOrObservedRowChangeAndOrdinaryFullReportIgnoresIt' = 1
+            'HistoryHtmlPublicationTests.ReplacementNeverTruncatesAnExistingReaderOrChangesOtherExports' = 2
+            'HistoryHtmlPublicationTests.LinkedReportOrFolderDoesNotRedirectTheFullExport' = 2
+            'TweaksReviewTests.Recommended_PreviewLabelAndFilteredCount_MakeNoChangesBeforeConsentOrOnDecline' = 1
+            'TweaksReviewTests.Recommended_OnlyVisibleReviewedRows_AndManualFollowUpsAccumulate' = 1
+            'TweaksReviewTests.Recommended_DecliningSecondPageWritesNothing' = 1
+            'ThrottleProbeEvidenceTests.ProductionCpuOnlySamplingDoesNotClaimNegativeGpuThermalEvidence' = 1
+            'ThrottleProbeEvidenceTests.SustainedCpuSignal_StillWithholdsFpsVerdictWithoutThermalDiagnosis' = 1
+            'ThrottleProbeEvidenceTests.UnconfirmedPoll_BreaksTheSequenceOfLowReadings' = 12
+            'ThrottleProbeEvidenceTests.DuplicateRowsInOnePoll_AreNotTwoIndependentObservations' = 1
+            'ThrottleProbeEvidenceTests.ExplicitGpuFlag_IsRetainedAndNeverReplacedByCpuEvidence' = 2
+            'ShellMessageLayoutTests.ActiveToolRevealTargetsOnlyTheGeneratedToolContainerWithoutFocusOrNavigation' = 1
+            'ShellMessageLayoutTests.KeyboardFocusMarksOnlyTheTitleAndDoesNotSelectOrActivateTheRoute' = 1
+            'ShellMessageLayoutTests.MenuHeadingsWrapAndManagementRemainsOutsideTheScrollableSections' = 1
+            'RuntimeInventoryTests.SameRegistrationRequiresConsistentTextAndNumericFields' = 13
+            'RuntimeInventoryTests.OversizedVersionTextIsUnknownBeforeTrimmingEvenWithMatchingDwords' = 1
+            'RuntimeInventoryTests.PresentWrongTypeIsUnknownEvenIfOtherRepresentationLooksValid' = 7
+            'RuntimeInventoryTests.IncompleteOrMalformedRegistration_DoesNotClaimPresenceOrAbsence' = 5
+            'RuntimeInventoryTests.OnX64_ProbesBothViewsAndNeverSubstitutesAnX64RuntimeForX86' = 1
+            'RuntimeInventoryTests.OnX86_OnlyChecks32BitView_AndFallsBackToDwordVersion' = 1
+            'RuntimeInventoryTests.Arm64_SeparateTargets_PermissionFailureIsNotMissing' = 1
+            'RuntimeInventoryTests.ContradictoryVersions_DoNotGuessWhichOneIsActive' = 1
+            'RuntimeInventoryTests.SoftwareScreen_ChecksOnlyOnRequest_ClearsStaleRowsAndOnlyOpensOfficialHelp' = 1
+            'RuntimeRegistrationConflictTests.OneValidRegistrationRequiresAConsistentOtherViewInEitherOrder' = 9
+            'RuntimeRegistrationConflictTests.AZeroFlagCannotTurnAnUnreadableRegistrationIntoAbsence' = 4
+            'RuntimeRegistrationConflictTests.ConflictIsCountedAsUnknownAndNeverTriggersAMissingPackageHint' = 1
+            'SessionStoreIntegrityTests.RenamedCopy_IsNotASecondRecordForTheOriginalJournal' = 1
+            'SessionStoreIntegrityTests.BrainOriginRoundTripsAndOldMonitoringOriginRemainsCompatible' = 1
+            'SessionStorePublicationTests.FreshObjectCannotReplaceExistingIdEvenWithMatchingCreationTime' = 1
+            'SessionApplyFreshnessTests.PendingPublicationBlocksANewSettingWrite' = 2
+            'SessionApplyFreshnessTests.UnreadableHistoryDoesNotAutoResumeAnOlderSession' = 1
+            'BrainObservationTests.GameDvrManualSettingsRequiresCurrentLocalOwnerAndExplicitClipChoice' = 7
+            'GameDvrHistorySafetyTests.OnlyCompleteValidSavedBitsCanBeConfiguredOnOrOff' = 1
+            'GameDvrHistorySafetyTests.CaptureIsAdviceOnly_EvenWithOldSelectedPlan' = 3
+            'GameDvrHistorySafetyTests.DirectOldApplyCannotWriteEvenOnPreviouslyEligibleProfile' = 3
+            'GameDvrHistorySafetyTests.HistoricalRollbackOnlyOwnsOldHistorySwitchAndPreservesCurrentExternalDrift' = 2
+            'GameRestoreStatusTests.StaleGamePageCannotGrantConsentAndHiddenReturnCommandCannotInterruptALiveLease' = 1
+            'GameRestoreStatusTests.GameAndManualResourceLeaseShareCustody' = 1
+            'ResourceNavigationTests.SingleCanonicalToolRouteAndStaleOrBusyCommandsCannotNavigate' = 1
+            'ResourceFactsLayoutTests.SharedFactsContainOnlyExplicitReadCommandsAndKeepOriginalScopeAndKeyboardAccess' = 1
+            'ResourceFactsLayoutTests.AnalysisBindsTheSameResourceModelInOneCollapsedFactsSection' = 1
+            'ResourcePageEvidenceTests.ColdReadIsReachableAndOwnerReplacementInvalidatesWithoutNewReads' = 1
+            'ResourcePageEvidenceTests.ContextChangedDuringReadCannotPublishIntoNewOwnerOrReopenedPage' = 3
+            'ResourcePageEvidenceTests.OwnerReplacementFromReadNotificationCannotLeaveMixedFacts' = 4
+            'ResourcePageEvidenceTests.NestedResetCannotOverwriteNewOwnerOrProfile' = 2
+            'ResourcePageEvidenceTests.OpeningUsesExistingSnapshotWithoutActionsOrNewReads' = 1
+            'ResourcePageEvidenceTests.MissingAndContradictoryEvidenceIsNotPresentedAsZeroOrAsKnown' = 1
+            'ResourcePageEvidenceTests.ExplicitMemorySampleIsReadOnceAndNeverOverwritesSavedProfile' = 1
+            'ResourcePageEvidenceTests.ExplicitCpuReadShowsGroupsWithoutChangingTheProfileOrInventingCoreTypes' = 1
+            'ResourceFocusHostTests.ConsentThenTimerRestoresOnlyTheSelectedProcessWithoutASecondWrite' = 1
+            'ResourceFocusHostTests.BackAndReopenPreserveTheActiveLeaseAndExplicitStopRoute' = 1
+            'ResourceFocusHostTests.RefusalAndLeavingThePageDuringConfirmationNeverStartTheMode' = 1
+            'ResourceFocusHostTests.NormalCloseRestoresAnActiveModeButNeverOverwritesAnExternalChange' = 1
+            'ResourcePlacementHostTests.PlacementNeedsBothExplicitSelectionsAndRestoresOnForegroundEvenAfterNavigation' = 1
+            'ResourcePlacementHostTests.PlacementCannotWriteWhenUserDeclinesOrLeavesDuringConfirmation' = 1
+            'ResourceTrimHostTests.TrimRequiresExactVisibleChoiceAndRecordsOnlyWorkingSet' = 1
+            'ResourceTrimHostTests.DeclineOrNavigationDuringPromptCannotTrim' = 1
+            'ResourcesPageLayoutTests.SharedFactsAppearOnlyAsColdFallbackAndNeverHideResourceActions' = 1
+            'ResourcesPageLayoutTests.EachActionSectionKeepsItsOwnScopeAndReadableStateBeforeActions' = 1
+            'ResourcesPageLayoutTests.ExistingActionAndRecoveryControlsRemainExplicitWithoutFactsDuplication' = 1
+            'ResourcesPageLayoutTests.TweaksEntryAndBackAreExplicitReadOnlyNavigationOutsideSearchResults' = 1
+            'ShellCommandBindingTests.ShellAndEveryCurrentPageBindToTheirCompiledCommands' = 1
+            'QuietMonitorLayoutTests.ActualBrainOutcomeAndPracticalChoicesRemainCompactAndOwnerBound' = 1
+            'StrategyTests.AdviceOnlyFindings_AreSeparated' = 1
+            'WindowedSettingEvidenceTests.UnknownLaptopFlagsDoNotTriggerCombinedChangeOrSuppressRecordedDvr' = 1
+            'WindowsSetupConsentTests.NoReviewWhenEvidenceOrAuthorityIsMissing' = 13
+            'WindowsSetupConsentTests.ConfirmationCannotSurviveChangedInputs' = 4
+            'ClosedLoopTrialCoordinatorTests.Ordinary_Brain_remains_read_only_and_has_no_trial_offer_or_dead_command' = 1
+            'ClosedLoopTrialCoordinatorTests.Active_actor_disables_competing_actions_and_global_stop_requests_exact_restoration' = 1
+            'ClosedLoopTrialCoordinatorTests.Wrong_owner_or_stale_card_cannot_approve' = 5
+            'ClosedLoopTrialCoordinatorTests.Unknown_apply_or_restore_remains_visible_without_claiming_success_and_no_navigation_trap' = 3
+            'GlobalMonitorPresentationTests.RealOwnedBrainResultHidesOnlyTheSameSummaryOnHomeAndNotifiesAcrossRoutesAndStatus' = 1
+            'GlobalMonitorPresentationTests.CurrentResultOwnershipLostThenRestoredCannotHideHistoricalBand' = 1
+            'StartupPassiveObservationTests.OpenStartsSingleReadOnlyProvider_NoSessionOrExplicitResult_PausePersistsAndExitStops' = 1
+            'StartupPassiveObservationTests.ManualHoldDrainsNativeLease_ResumesOnlyAfterLastHoldAndNotAfterOptOut' = 1
+            'StartupPassiveObservationTests.CompletedWindowProducesOnlyBoundedSystemSummary_NoProfileOrPlan' = 1
+            'StartupPassiveObservationTests.LocalInitializationStartsPassiveObservationBeforePendingOptionalUpdate' = 1
+            'StartupPassiveObservationTests.StartupSecurityCannotOverlapActualAutomaticMetadataWorker' = 1
+            'StartupPassiveObservationTests.FailedLocalHistoryCustodyDoesNotStartPassiveOrOptionalNetworkUpdate' = 1
+            'StartupPassiveObservationTests.DisabledPreferenceNeverStartsProviderOnOpen' = 1
+            'StartupPassiveObservationTests.StartupSecurityRunsOnceAfterCompletionAndPausePreventsPublication' = 2
+            'StartupPassiveObservationTests.StartupQuietDeferralKeepsPassiveSummaryWithoutSecurityAcquisition' = 2
+            'StartupPassiveObservationTests.StartupQuietAwaitedForegroundCannotInvokeStaleSecurityOwner' = 8
+            'StartupPassiveObservationTests.StartupSecurityDoesNotPublishWindowFromReplacedSession' = 1
+            'StartupPassiveObservationTests.PassiveStartupCompletedWindowNeverInvokesConsentedHardwareOrIdleProcessFollowups' = 1
+            'BrainIdleResolutionIntegrationTests.ActualAcceptedIdlePressureProducesThreeBoundedDiagnosticCards' = 1
+            'BrainIdleResolutionIntegrationTests.NoCardForUnqualifiedIdleOrLatencyOnly' = 5
+            'BrainIdleResolutionIntegrationTests.BoundSixtyMinuteReportKeepsRelativeBucketsAndNeverJoinsAcrossWindows' = 1
+            'BrainIdleResolutionIntegrationTests.PublicRawSummaryCannotManufactureAQualifiedAssessment' = 1
+            'BrainIdleResolutionIntegrationTests.UnrelatedOverallReceiptCannotReplaceExactFinalWindow' = 2
+            'ShellMessageLayoutTests.ErrorHasATextLabelAndTheReadoutPrecedesItsIndependentCloseButton' = 1
+            'ShellMessageLayoutTests.OnlyAnOverflowingMessageAddsATabStopForKeyboardScrolling' = 1
+            'ShellMessageLayoutTests.GlobalCompletedDuplicateCollapsesOnlyItsOwnBandAndKeepsIndependentControls' = 1
+            'AdaptiveSettingRecheckRouteTests.BrainBeforeConsentRejectsStaleGroupAndExplicitNewSelectionCanApplyRemainingRow' = 4
+            'AdaptiveSettingRecheckRouteTests.BrainGameModeDriftDuringConsentAbortsEntireSelectionBeforeJournal' = 3
+            'AdaptiveSettingRecheckRouteTests.BrainAllOrSoleStaleSelectionRetiresOnlyCurrentReviewAndReturnsToFreshAnalysisWithoutRunningIt' = 4
+            'AdaptiveSettingRecheckRouteTests.BrainLiveBaselineDriftAfterApprovalBeforeWorkflowDispatchDoesNotWriteEitherRow' = 2
+            'AdaptiveSettingRecheckRouteTests.BrainPostConsentLiveReadCannotDispatchAfterReentrantPageOrSelectionChange' = 4
+            'AdaptiveSettingRecheckRouteTests.BrainConfirmationRoundtripDoesNotReviveExactEarlierConsent' = 2
+            'AdaptiveSettingRecheckRouteTests.BrainDirectMutableSelectionReorderedDuringFinalReadCannotDispatch' = 1
+            'AdaptiveSettingRecheckRouteTests.BrainActualFinalDispatchDriftRetiresOnlyCurrentReviewBeforeAnyWrite' = 2
+            'GameModeCollectorEvidenceTests.OnlyExactSuccessfulDwordChoicesAreSavedEvidence' = 15
+            'GameModeCollectorEvidenceTests.OnlyTheExactGameModeValueUsesTheSharedReader' = 8
+            'GameModeCollectorEvidenceTests.MissingParentUnavailabilityIsNotTheNamedValueMissingResult' = 1
+            'GameModeCollectorEvidenceTests.LegacyRestoreDestinationsRequireExactlyVerifiableDwordOrAbsentState' = 1
+            'ResourcesPageLayoutTests.RecoveryHintOnlyAppearsForExistingLeaseStateAndUsesTheSameExplicitEntry' = 1
+            'SteamCooperativeUiRouteTests.CancelledOrReplacedStartupContextNeverPublishesStaleAction' = 4
+            'SteamCooperativeUiRouteTests.CurrentAttestedPauseHasOneManualResumeReminderOnTerminalRoute' = 10
+            'SteamCooperativeUiRouteTests.CalmStartupStillRunsExistingReadOnlySecurityOnceAndKeepsPrimaryCta' = 1
+            'SteamCooperativeUiRouteTests.SteamCardRemainsOneConditionalShellRouteNotNewScanOrMode' = 1
+            'SteamCooperativeUiRouteTests.AcceptedStartupCallsiteAndExplicitAttestationAreOnlyPathToFixedLinkAndNextWindow' = 1
+            'AnalysisActionLayoutTests.MainReviewIsPinnedAndOptionalRoutesKeepMeasurementAndSeparateStartConsequences' = 1
+            'AnalysisActionLayoutTests.PendingNoticePrecedesReportToolsWhichDoNotRequireAnOpenPlan' = 1
+            'AnalysisActionLayoutTests.ReportScrollsBeforePinnedActionsWithoutOverlappingTheirRow' = 1
+            'AnalysisActionLayoutTests.SnapshotAndFindingTitlesStaySeparateFromSelectionAndSeverity' = 1
+            'AnalysisReadingOrderTests.FindingsExplainEvidenceBeforeFixes_WithoutTruncatingLongReasons' = 1
+            'AnalysisReadingOrderTests.NarrowFiltersUseSeparateRowsForImportanceAndAction_AndDoNotSelectFixes' = 1
+            'AnalysisReadingOrderTests.PartialCoverageAndReasonsComeBeforeCounts_EmptyStateIsStillContextual' = 1
+            'AnalysisReadingOrderTests.PinnedReviewIsPrimaryAndOptionalRoutesStayGuardedReachableWithoutMeasurement' = 1
+            'AnalysisScopeEvidenceTests.FiltersReflectRealPlan_ButCannotChangeItsSelection' = 1
+            'AnalysisScopeEvidenceTests.OnBatteryAndAfterExclusion_ManualStepsStayAvailableWithoutAutoClaims' = 1
+            'AnalysisScopeEvidenceTests.RestoredPartialReport_IsNotAnAllClear_AndUnknownRefreshRateIsNotOneHertz' = 1
+            'AnalysisScopeEvidenceTests.SavedSnapshotCannotRestartEarlierPlanOrReplacePendingWork' = 5
+            'AnalysisSnapshotProfileTests.ExistingProfileLinesWrapAndHaveReadOnlyKeyboardStopsInCaptureContext' = 1
+            'AnalysisSnapshotProfileTests.HeaderNamesTheSnapshotAndNextGoalWithoutHidingWarningsOrCommands' = 1
+            'AnalysisSnapshotProfileTests.SidebarShowsTheRestoredGoalAndRetainsReanalysisAndPlanGuards' = 2
+            'CompactBrainCardTests.ActualAcceptedIdleCardsKeepTypedFactsOriginalIdentityAndFullDetail' = 1
+            'CompactBrainCardTests.GenericCardsOnlyAfterActualCoveredDecisionAndNoCompactReportField' = 1
+            'CompactBrainCardTests.MissingProcessMeasurementLeavesCompactFallbackNull' = 1
+            'CompactBrainCardTests.ProcessCompactActionConditionalAndRedactedByDefault' = 2
+            'CompactBrainCardTests.RetainedStabilityCardDoesNotMaskRequiredReview' = 1
+            'HomeVisualHierarchyTests.ColdHomeHasOneSolidReadOnlyPrimaryAndNoDecorativeHero' = 1
+            'HomeVisualHierarchyTests.CurrentSummaryAndPrimaryPrecedeVariableResultsWithoutNewActions' = 1
+            'HomeVisualHierarchyTests.LastObservationLabelAndOneCompactDisclosurePerCardRetainEveryExactField' = 1
+            'HomeVisualHierarchyTests.SharedHierarchyIsOptInAndInheritsThemeAndHeadingSemantics' = 1
+            'HomeVisualHierarchyTests.StaticInspectionAndAutomaticActionAreSeparateFromThePrimaryAndKeepConsent' = 1
+            'ObsReplayBufferEvidenceTests.DisabledAbsentOrUnqualifiedConfigurationDoesNotOfferAdvice' = 5
+            'ObsReplayBufferEvidenceTests.LargeConfiguredBoundIsAdviceOnlyRegardlessOfProcessRunning' = 4
+            'ObsReplayBufferEvidenceTests.UnknownLimitIsNotZeroOrMeasuredUse' = 1
+            'QuietMonitorLayoutTests.ActualMonitorResultAndOptionalDetailsUseTheDedicatedReadOnlyModel' = 1
+            'QuietMonitorLayoutTests.ExplicitResultRequestTargetsOnlyTheLoadedActiveHomeTemplate' = 1
+            'QuietMonitorLayoutTests.GlobalProgressAndStopAreNotInsideAnyPageAndOnlyMeaningfulStatusIsAnnounced' = 1
+            'QuietMonitorLayoutTests.OneCtaAndOutcomeBindingsMatchTheActualBrainViewModelContract' = 1
+            'QuietMonitorLayoutTests.OptiBrainIsTheOnlyOrdinaryObservationEntryWithInitialExtensionConsent' = 1
+            'QuietMonitorLayoutTests.ScopedTrialCardBindsTheExactDisplayedOfferAndGlobalStopNotAnotherMode' = 1
+            'QuietMonitorLayoutTests.SecondaryStaticCheckIsDisclosedByDefaultExceptWhenBrainIsUnavailable' = 1
+            'QuietMonitorLayoutTests.SyntheticStutterDemoIsDevOnlyWhileSystemObservationAndImportRemainAccessible' = 1
+            'AnalysisNoFixViewportOwnedScenarioTests.ActualNoFixPrimaryExplicitlySavesOnlyLocalRedactedHtmlWithoutNavigation' = 1
+            'AnalysisNoFixViewportOwnedScenarioTests.PositiveAnalysisPrimaryNavigatesToExactReviewOwnerWithoutExportOrSettingsWrites' = 1
+            'AnalysisNoFixViewportOwnedScenarioTests.StaleNoFixPrimaryAfterActualOwnerOrPolicyDriftCannotExportOrOpenStrategy' = 2
+            'AnalysisPrimaryRouteTests.ActualReviewRowsIncludeManualAndAbOnlyWithoutUnattendedCount' = 3
+            'AnalysisPrimaryRouteTests.AdvisoryOnlyRestoredSnapshotRetainsReportAndManualAdviceWithoutFalseFix' = 1
+            'AnalysisPrimaryRouteTests.EmptyDisplayedCardCannotExportAfterExactContextDrift' = 7
+            'AnalysisPrimaryRouteTests.ExactEmptyPlanSavesOnlyExplicitRedactedLocalReportWithoutNewAnalysis' = 2
+            'AnalysisPrimaryRouteTests.IncompleteDriftReviewWithoutConfirmedDifferencesBlocksBothPrimaryBranches' = 2
+            'AnalysisPrimaryRouteTests.KnownPendingWindowsSetupBlockerKeepsOrdinaryReportToolsWithoutEitherPrimary' = 2
+            'AnalysisPrimaryRouteTests.PositiveCardDoesNotSilentlySwitchToReportWhenPolicyRemovesLastRow' = 1
+            'AnalysisPrimaryRouteTests.RawPlanWithNoSelectableStartupRowsUsesActualEmptyPresentation' = 1
+            'AnalysisPrimaryRouteTests.SameOwnerReloadRetiresPrimaryBeforeAnyReentrantCompactNotification' = 2
+            'CompactAnalysisSummaryRouteTests.ActualAnalysisLoadKeepsFullSummaryAndRejectsRetiredOwnerOrReplacedProfile' = 1
+            'CompactAnalysisSummaryTests.ActualTypedPartialCoverageAndLowVolumeShowFactsNoRawText' = 1
+            'CompactAnalysisSummaryTests.LegacyUnknownSpaceNotZeroAndNoFindingsNotAllClear' = 1
+            'CompactAnalysisSummaryTests.NoCurrentOrMalformedSnapshotCannotCreateCompactOverview' = 1
+            'CompactAnalysisSummaryTests.PositiveSetupAndStorageSafetyKeepsOriginalFullSummary' = 6
+          }
+          $allowedWindowsSkips = @(
+            'GameCaptureEvidenceTests.PresentMonEntryPoint_ConfirmsExitCodeAndTargetAndCleansPrivateCsv',
+            'SyntheticRunnerLifecycleTests.Exit_CleansResultAndErrorFiles_WithoutChangingExitSemantics',
+            'SyntheticRunnerLifecycleTests.InterruptedWait_StopsTheOwnedChildAndRemovesPartialFiles',
+            'SyntheticRunnerLifecycleTests.ClosedWindowStopsBeforePartialResultOrFollowUpRun'
+          )
+          $filter = ($classes | ForEach-Object { "FullyQualifiedName~Opti.Tests.$_" }) -join '|'
+          $base = Join-Path $env:RUNNER_TEMP "opti-next-full-$env:OPTI_VARIANT"
+          if (Test-Path -LiteralPath $base) { throw 'Test directory already exists.' }
+          $null = New-Item -ItemType Directory -Path $base
+          function Read-ActualTrx([string]$path) {
+            [xml]$result = Get-Content -Raw -LiteralPath $path
+            $summaries = @($result.SelectNodes("//*[local-name()='ResultSummary']"))
+            if ($summaries.Count -ne 1 -or $summaries[0].GetAttribute('outcome') -cne 'Completed') { throw 'Missing unique completed TRX summary.' }
+            $nodes = @($summaries[0].SelectNodes("*[local-name()='Counters']"))
+            if ($nodes.Count -ne 1) { throw 'Missing unique TRX counters.' }
+            $counts = @{}
+            # VSTest 17.14.1 reports zero notExecuted even for explicit NotExecuted rows.
+            # Count those rows below, while rejecting all other summary error states.
+            $nonPassingCounters = @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','disconnected','warning','completed','inProgress','pending')
+            foreach ($key in (@('total','executed','passed','notExecuted') + $nonPassingCounters)) {
+              $n = 0
+              if (-not [int]::TryParse($nodes[0].GetAttribute($key), [ref]$n) -or $n -lt 0) { throw "Invalid TRX counter: $key" }
+              $counts[$key] = $n
+            }
+            foreach ($key in $nonPassingCounters) { if ($counts[$key] -ne 0) { throw "Non-passing TRX counter: $key" } }
+            if ($counts.total -lt 1 -or $counts.passed -lt 1 -or $counts.executed -ne $counts.passed -or $counts.total -lt $counts.passed) { throw 'Invalid/non-passing TRX coverage.' }
+            $definitions = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+            foreach ($def in $result.SelectNodes("//*[local-name()='TestDefinitions']/*[local-name()='UnitTest']")) {
+              $method = $def.SelectSingleNode("*[local-name()='TestMethod']")
+              if ($null -eq $method) { continue }
+              $class = ($method.GetAttribute('className') -split ',', 2)[0]
+              $name = ($method.GetAttribute('name') -split '\(', 2)[0]
+              if ($class.StartsWith('Opti.Tests.', [StringComparison]::Ordinal)) { $class = $class.Substring('Opti.Tests.'.Length) }
+              $id = $def.GetAttribute('id')
+              if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($class) -or [string]::IsNullOrWhiteSpace($name)) { throw 'Missing test definition.' }
+              $methodKey = "$class.$name"
+              if ($definitions.ContainsKey($id) -and $definitions[$id] -cne $methodKey) { throw 'Conflicting test identity.' }
+              $definitions[$id] = $methodKey
+            }
+            $cases = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+            $methods = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+            $skips = [System.Collections.Generic.List[string]]::new()
+            $executions = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $resultNodes = @($result.SelectNodes("//*[local-name()='Results']/*[local-name()='UnitTestResult']"))
+            if ($resultNodes.Count -ne $counts.total) { throw 'TRX result count mismatch.' }
+            $passed = 0
+            foreach ($test in $resultNodes) {
+              $id = $test.GetAttribute('testId'); $execution = $test.GetAttribute('executionId'); $display = $test.GetAttribute('testName')
+              if (-not $definitions.ContainsKey($id) -or [string]::IsNullOrWhiteSpace($execution) -or -not $executions.Add($execution) -or [string]::IsNullOrWhiteSpace($display)) { throw 'Missing or duplicate test-result identity.' }
+              $method = $definitions[$id]
+              $outcome = $test.GetAttribute('outcome')
+              if ($outcome -ceq 'Passed') {
+                $passed += 1
+                $key = "$method|$display"
+                if (-not $cases.ContainsKey($key)) { $cases[$key] = 0 }; $cases[$key] = $cases[$key] + 1
+                if (-not $methods.ContainsKey($method)) { $methods[$method] = 0 }; $methods[$method] = $methods[$method] + 1
+              } elseif ($outcome -cin @('NotExecuted','Skipped')) { $skips.Add($method) }
+              else { throw 'Unexpected non-passing test result.' }
+            }
+            if ($passed -ne $counts.passed -or $counts.total -ne ($passed + $skips.Count) -or
+                ($counts.notExecuted -ne 0 -and $counts.notExecuted -ne $skips.Count)) { throw 'TRX per-test outcomes disagree with counters.' }
+            return @{ Counts = $counts; Cases = $cases; Methods = $methods; Skips = $skips }
+          }
+          function Require-FocusedMethods($actual) {
+            foreach ($class in $classes) {
+              $covered = @($actual.Methods.Keys | Where-Object { $_.StartsWith("$class.", [StringComparison]::Ordinal) })
+              if ($covered.Count -eq 0) { throw "Required focused class not executed: $class" }
+            }
+            foreach ($method in $requiredMethods.Keys) {
+              if (-not $actual.Methods.ContainsKey($method) -or $actual.Methods[$method] -lt $requiredMethods[$method]) { throw "Required focused method/cases not executed: $method" }
+            }
+          }
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo -m:1 @flags --filter $filter --results-directory $base --logger 'trx;LogFileName=focused.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'Focused managed tests failed.' }
+          $focused = Read-ActualTrx (Join-Path $base 'focused.trx')
+          if ($focused.Skips.Count -ne 0 -or $focused.Counts.total -ne $focused.Counts.passed) { throw 'Focused managed tests must all execute and pass.' }
+          Require-FocusedMethods $focused
+          "- Focused managed tests: $($focused.Counts.passed)/$($focused.Counts.total) passed; required action, populated fixture, consent, receipt, settings, and privacy case identities present." >> $env:GITHUB_STEP_SUMMARY
+          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo -m:1 @flags --results-directory $base --logger 'trx;LogFileName=full.trx'
+          if ($LASTEXITCODE -ne 0) { throw 'Complete managed tests failed.' }
+          $full = Read-ActualTrx (Join-Path $base 'full.trx')
+          # Historical Windows actual passing lower bound run52797636405 (compact); new exact Analysis and no-fix focused cases required. Never pin Linux totals.
+          $floor = if ($env:OPTI_VARIANT -ceq 'dev') { 6656 } else { 6655 }
+          if ($full.Counts.passed -lt $floor -or $full.Counts.passed -lt $focused.Counts.passed) { throw 'Full passing count below reviewed Windows floor.' }
+          $uniqueSkips = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($method in $full.Skips) {
+            if ($allowedWindowsSkips -cnotcontains $method -or -not $uniqueSkips.Add($method)) { throw 'Unapproved or duplicate skipped method identity.' }
+          }
+          Require-FocusedMethods $full
+          foreach ($key in $focused.Cases.Keys) {
+            if (-not $full.Cases.ContainsKey($key) -or $full.Cases[$key] -lt $focused.Cases[$key]) { throw 'Full suite did not execute same actual focused case identities.' }
+          }
+          Require-SharedOrigins
+          # Bind both subsequent independent native processes to these tested same bytes.
+          $tested = [ordered]@{
+            OPTI_TESTED_APP_SHA = $originHashes['src/Opti.App/bin/Release/net10.0-windows/Opti.dll']
+            OPTI_TESTED_VM_SHA = $originHashes['src/Opti.ViewModels/bin/Release/net10.0/Opti.ViewModels.dll']
+            OPTI_TESTED_TEST_SHA = $originHashes[$testDll]
+            OPTI_TESTED_HOME_SHA = (Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'Opti.HomeViewportFixture.dll') -Algorithm SHA256).Hash
+          }
+          foreach ($key in $tested.Keys) {
+            $digest = $tested[$key].ToLowerInvariant()
+            if ($digest -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tested assembly identity.' }
+            "$key=$digest" >> $env:GITHUB_ENV
+          }
+          if ((Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash -cne $testSha) { throw 'Managed test assembly changed during verification.' }
+          @("- FULL managed tests: $($full.Counts.passed) passed, $($full.Counts.failed) failed, $($full.Skips.Count) allowlisted platform skips, total $($full.Counts.total).", '- Native opt-in witnesses remain disabled; managed pass is not optimization/FPS or physical device proof.') >> $env:GITHUB_STEP_SUMMARY
+      - name: Measure exact requested viewport capability (not visual qualification)
+        id: preflight
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires hosted Windows x64.' }
+          $fixtureRoot = 'tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows'
+          $fixture = Join-Path $fixtureRoot 'Opti.HomeViewportFixture.dll'
+          $output = Join-Path $fixtureRoot 'home-viewport-preflight-results'
+          if (Test-Path -LiteralPath $output) { throw 'Viewport preflight output not fresh.' }
+          $tested = [ordered]@{'Opti.dll'=$env:OPTI_TESTED_APP_SHA;'Opti.ViewModels.dll'=$env:OPTI_TESTED_VM_SHA;'Opti.Tests.dll'=$env:OPTI_TESTED_TEST_SHA;'Opti.HomeViewportFixture.dll'=$env:OPTI_TESTED_HOME_SHA}
+          function Require-TestedBytes {
+            foreach ($name in $tested.Keys) { if ($tested[$name] -cnotmatch '\A[0-9a-f]{64}\z' -or (Get-FileHash -LiteralPath (Join-Path $fixtureRoot $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$name]) { throw 'Preflight assembly drift.' } }
+          }
+          Require-TestedBytes
+          $fixtureOutput = @(& dotnet $fixture --synthetic-host-viewport-preflight 2>&1)
+          $nativeExit = $LASTEXITCODE
+          Require-TestedBytes
+          if ($nativeExit -notin @(0,2) -or $fixtureOutput.Count -ne 1 -or ([string]$fixtureOutput[0]) -cnotmatch '\AOPTI_HOME_VIEWPORT_PREFLIGHT_V1=(AVAILABLE|UNAVAILABLE);measurements=8;fullMatrixAvailable=(true|false);lower1044Available=(true|false);geometryQualified=false;syntheticOnly=true\z') { throw 'Viewport preflight failed or unqualified output.' }
+          $marker = [string]$fixtureOutput[0]
+          $dir=Get-Item -LiteralPath $output -Force
+          if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid preflight output directory.' }
+          $files=@(Get-ChildItem -LiteralPath $output -Force)
+          if ($files.Count -ne 1 -or $files[0].Name -cne 'receipt.json' -or $files[0] -isnot [IO.FileInfo] -or ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $files[0].Length -lt 2 -or $files[0].Length -gt 16384) { throw 'Invalid bounded preflight receipt.' }
+          $path=Join-Path $output 'receipt.json'
+          $raw=[Text.UTF8Encoding]::new($false,$true).GetString([IO.File]::ReadAllBytes($path))
+          function No-DuplicateJsonKeys([System.Text.Json.JsonElement]$element) {
+            if ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+              $keys=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($property in $element.EnumerateObject()) { if (-not $keys.Add($property.Name)) { throw 'Duplicate preflight JSON key.' }; No-DuplicateJsonKeys $property.Value }
+            } elseif ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) { foreach ($item in $element.EnumerateArray()) { No-DuplicateJsonKeys $item } }
+          }
+          $doc=[System.Text.Json.JsonDocument]::Parse($raw)
+          try { No-DuplicateJsonKeys $doc.RootElement } finally { $doc.Dispose() }
+          $r=$raw | ConvertFrom-Json -AsHashtable
+          function Require-Keys($value,[string[]]$expected) {
+            if ($value -isnot [System.Collections.IDictionary]) { throw 'Invalid preflight object.' }
+            $actual=@($value.Keys); if ($actual.Count -ne $expected.Count) { throw 'Unexpected preflight keys.' }
+            foreach ($key in $expected) { if ($actual -cnotcontains $key) { throw 'Missing preflight key.' } }
+          }
+          function Is-Integer($value) { return ($value -is [int] -or $value -is [long]) }
+          function Finite-Number($value,[double]$minimum,[double]$maximum) {
+            if ($null -eq $value -or $value -is [bool] -or $value -is [string] -or $value -isnot [ValueType]) { throw 'Invalid preflight geometry number.' }
+            $n=[double]$value; if (-not [double]::IsFinite($n) -or $n -lt $minimum -or $n -gt $maximum) { throw 'Out-of-range preflight geometry.' };return $n
+          }
+          Require-Keys $r @('schema','syntheticOnly','productionStartupInvoked','realWindowsSettingsWritten','desktopCapture','viewportGeometryQualified','fullVisualMatrixQualified','resourceProjectionSha256','rows','summary')
+          if ($r.schema -cne 'opti.home-host-viewport-preflight.v1' -or $r.syntheticOnly -isnot [bool] -or -not $r.syntheticOnly -or $r.resourceProjectionSha256 -cne 'f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1') { throw 'Unexpected preflight scope.' }
+          foreach ($key in @('productionStartupInvoked','realWindowsSettingsWritten','desktopCapture','viewportGeometryQualified','fullVisualMatrixQualified')) { if ($r[$key] -isnot [bool] -or $r[$key]) { throw 'Preflight cannot imply native visual qualification.' } }
+          if (@($r.rows).Count -ne 8) { throw 'Incomplete preflight matrix.' }
+          $rows=[System.Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
+          $count=0
+          foreach ($row in $r.rows) {
+            Require-Keys $row @('Dark','RequestedWidth','RequestedHeight','ActualRootWidth','ActualRootHeight','ActualWindowWidth','ActualWindowHeight','DpiScaleX','DpiScaleY','Status')
+            if ($row.Dark -isnot [bool] -or -not (Is-Integer $row.RequestedWidth) -or -not (Is-Integer $row.RequestedHeight) -or $row.Status -cnotin @('RequestedClientAvailable','RequestedClientUnavailable','OwnedRootUnavailable','InvalidMeasurement')) { throw 'Unexpected preflight row scope.' }
+            $size="$($row.RequestedWidth)x$($row.RequestedHeight)"
+            if ($size -cnotin @('860x600','1044x709','1164x709','1366x768')) { throw 'Unrequested preflight size.' }
+            $theme=if ($row.Dark) {'dark'} else {'light'}; $key="$theme-$size"
+            if ($rows.ContainsKey($key)) { throw 'Duplicate preflight row.' }
+            $measurements=@('ActualRootWidth','ActualRootHeight','ActualWindowWidth','ActualWindowHeight','DpiScaleX','DpiScaleY')
+            foreach ($k in $measurements) { if ($null -ne $row[$k]) { if ($k.StartsWith('Dpi',[StringComparison]::Ordinal)) { if ((Finite-Number $row[$k] 0 8) -le 0) { throw 'Invalid preflight DPI.' } } else { $null=Finite-Number $row[$k] 0 4096 } } }
+            if ($row.Status -ceq 'OwnedRootUnavailable') { foreach ($k in $measurements) { if ($null -ne $row[$k]) { throw 'Unowned preflight exposed geometry.' } } }
+            $measured=$true;foreach ($k in $measurements) { if ($null -eq $row[$k] -or $row[$k] -le 0) { $measured=$false } }
+            $matches=$measured -and [math]::Abs($row.ActualRootWidth-$row.RequestedWidth) -le 1 -and [math]::Abs($row.ActualRootHeight-$row.RequestedHeight) -le 1
+            $available=$row.Status -ceq 'RequestedClientAvailable'
+            if ($available -and -not $matches) { throw 'Smaller or invalid client cannot qualify requested size.' }
+            if ($row.Status -ceq 'RequestedClientUnavailable' -and (-not $measured -or $matches)) { throw 'Unavailable preflight row inconsistent with actual geometry.' }
+            $rows.Add($key,$available);if ($available){$count+=1}
+            # Fixed requested size and bounded measured dimensions only; no monitor identity or screen data.
+            "- Home preflight $theme $size`: $($row.Status), actual root $($row.ActualRootWidth) × $($row.ActualRootHeight) DIPs." >> $env:GITHUB_STEP_SUMMARY
+          }
+          foreach ($size in @('860x600','1044x709','1164x709','1366x768')) { foreach ($theme in @('light','dark')) { if (-not $rows.ContainsKey("$theme-$size")) { throw 'Missing exact preflight case.' } } }
+          $full=$rows['light-1164x709'] -and $rows['dark-1164x709'] -and $rows['light-1366x768'] -and $rows['dark-1366x768']
+          $lower=$rows['light-1044x709'] -and $rows['dark-1044x709']
+          $sidebar=$rows['light-860x600'] -and $rows['dark-860x600'] -and $rows['light-1164x709'] -and $rows['dark-1164x709']
+          Require-Keys $r.summary @('Measurements','Available','FullMatrixAvailable','Lower1044Available')
+          if (-not (Is-Integer $r.summary.Measurements) -or $r.summary.Measurements -ne 8 -or -not (Is-Integer $r.summary.Available) -or $r.summary.Available -ne $count -or $r.summary.FullMatrixAvailable -isnot [bool] -or $r.summary.FullMatrixAvailable -ne $full -or $r.summary.Lower1044Available -isnot [bool] -or $r.summary.Lower1044Available -ne $lower) { throw 'Preflight summary disagrees with per-row evidence.' }
+          $fullText=$full.ToString().ToLowerInvariant();$lowerText=$lower.ToString().ToLowerInvariant();$sidebarText=$sidebar.ToString().ToLowerInvariant()
+          $kind=if ($full){'AVAILABLE'}else{'UNAVAILABLE'}; $expectedExit=if ($full){0}else{2}
+          $expectedMarker="OPTI_HOME_VIEWPORT_PREFLIGHT_V1=$kind;measurements=8;fullMatrixAvailable=$fullText;lower1044Available=$lowerText;geometryQualified=false;syntheticOnly=true"
+          if ($marker -cne $expectedMarker -or $nativeExit -ne $expectedExit) { throw 'Preflight marker/exit disagrees with actual scope.' }
+          Write-Host $expectedMarker
+          @("fullAvailable=$fullText","lowerAvailable=$lowerText","sidebarFeasible=$sidebarText") >> $env:GITHUB_OUTPUT
+          @("- Original Home 1164/1366 capability available: $fullText; host-only, not tested by compact fixture.","- Separate exact 1044 capability available: $lowerText; NOT a visual PASS.","- Sidebar 860/1164 size prerequisite: $sidebarText; host-only, not qualified by compact fixture.") >> $env:GITHUB_STEP_SUMMARY
+          # Actions appends an exit of LASTEXITCODE to pwsh scripts. Only after the exact
+          # marker, bounded receipt, per-row geometry, native exit and outputs all agree,
+          # normalize a completed capability observation; false capabilities remain false.
+          exit 0
+      - name: Exact compact Home and Analysis 1044x709 WPF geometry and route acceptance
+        id: compact
+        if: ${{ success() && steps.preflight.outputs.lowerAvailable == 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires hosted Windows x64.' }
+          $fixtureRoot='tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows';$fixture=Join-Path $fixtureRoot 'Opti.HomeViewportFixture.dll';$output=Join-Path $fixtureRoot 'compact-workspace-results-1044'
+          if (Test-Path -LiteralPath $output) { throw 'Compact fixture output not fresh.' }
+          $assemblyFiles=[ordered]@{productAssemblySha256='Opti.dll';viewModelsAssemblySha256='Opti.ViewModels.dll';scenarioAssemblySha256='Opti.Tests.dll';fixtureAssemblySha256='Opti.HomeViewportFixture.dll'}
+          $tested=[ordered]@{productAssemblySha256=$env:OPTI_TESTED_APP_SHA;viewModelsAssemblySha256=$env:OPTI_TESTED_VM_SHA;scenarioAssemblySha256=$env:OPTI_TESTED_TEST_SHA;fixtureAssemblySha256=$env:OPTI_TESTED_HOME_SHA}
+          $origins=[ordered]@{productAssemblySha256='src/Opti.App/bin/Release/net10.0-windows/Opti.dll';viewModelsAssemblySha256='src/Opti.ViewModels/bin/Release/net10.0/Opti.ViewModels.dll';scenarioAssemblySha256='tests/Opti.Tests/bin/Release/net10.0/Opti.Tests.dll'}
+          function Require-ExactBytes {
+            foreach ($key in $assemblyFiles.Keys) { if ($tested[$key] -cnotmatch '\A[0-9a-f]{64}\z' -or (Get-FileHash -LiteralPath (Join-Path $fixtureRoot $assemblyFiles[$key]) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$key]) { throw 'Compact fixture assembly drift.' } }
+            foreach ($key in $origins.Keys) { if ((Get-FileHash -LiteralPath $origins[$key] -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$key]) { throw 'Compact common origin assembly drift.' } }
+          }
+          Require-ExactBytes
+          $fixtureOutput=@(& dotnet $fixture --synthetic-compact-workspace-1044)
+          $nativeExit=$LASTEXITCODE
+          if ($nativeExit -ne 0 -or $fixtureOutput.Count -ne 1 -or $fixtureOutput[0] -cne 'OPTI_COMPACT_WORKSPACE_WPF_1044_V1=PASS;themes=2;captures=6;syntheticOnly=true;fullMatrix=false') { throw 'Actual compact WPF fixture failed or unavailable.' }
+          Require-ExactBytes
+          $dir=Get-Item -LiteralPath $output -Force
+          if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid compact output directory.' }
+          $receiptPath=Join-Path $output 'receipt.json';$item=Get-Item -LiteralPath $receiptPath -Force
+          if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 2 -or $item.Length -gt 65536) { throw 'Invalid bounded compact receipt.' }
+          $receiptSha=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $raw=[Text.UTF8Encoding]::new($false,$true).GetString([IO.File]::ReadAllBytes($receiptPath))
+          function No-DuplicateJsonKeys([System.Text.Json.JsonElement]$element) {
+            if ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+              $keys=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($property in $element.EnumerateObject()) { if (-not $keys.Add($property.Name)) { throw 'Duplicate compact JSON key.' };No-DuplicateJsonKeys $property.Value }
+            } elseif ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) { foreach ($item in $element.EnumerateArray()) { No-DuplicateJsonKeys $item } }
+          }
+          $doc=[System.Text.Json.JsonDocument]::Parse($raw)
+          try { No-DuplicateJsonKeys $doc.RootElement } finally { $doc.Dispose() }
+          $r=$raw | ConvertFrom-Json -AsHashtable
+          function Require-Keys($value,[string[]]$expected) {
+            if ($value -isnot [System.Collections.IDictionary]) { throw 'Invalid compact receipt object.' }
+            $actual=@($value.Keys);if ($actual.Count -ne $expected.Count) { throw 'Unexpected compact receipt keys.' }
+            foreach ($key in $expected) { if ($actual -cnotcontains $key) { throw 'Missing compact receipt key.' } }
+          }
+          function Is-Integer($value) { return ($value -is [int] -or $value -is [long]) }
+          function Finite-Number($value) {
+            if ($null -eq $value -or $value -is [bool] -or $value -is [string] -or $value -isnot [ValueType]) { throw 'Invalid compact geometry number.' }
+            $n=[double]$value;if (-not [double]::IsFinite($n)) { throw 'Nonfinite compact geometry.' };return $n
+          }
+          function Read-Box($value) {
+            Require-Keys $value @('X','Y','Width','Height')
+            $box=@{X=(Finite-Number $value.X);Y=(Finite-Number $value.Y);W=(Finite-Number $value.Width);H=(Finite-Number $value.Height)}
+            if ($box.W -le 0 -or $box.H -le 0) { throw 'Nonpositive compact geometry box.' };return $box
+          }
+          function Contains-Box($outer,$inner) { $eps=0.75;return ($inner.X -ge ($outer.X-$eps) -and $inner.Y -ge ($outer.Y-$eps) -and ($inner.X+$inner.W) -le ($outer.X+$outer.W+$eps) -and ($inner.Y+$inner.H) -le ($outer.Y+$outer.H+$eps)) }
+          function Require-Bool($value,[bool]$expected) { if ($value -isnot [bool] -or $value -ne $expected) { throw 'Unexpected compact boolean evidence.' } }
+          Require-Keys $r (@('schema','syntheticOnly','productionStartupInvoked','interceptedFixtureStartupEvents','realWindowsSettingsWritten','gameFramesMeasured','desktopCapture','fullVisualMatrixQualified','qualifiedViewportWidthDips','qualifiedViewportHeightDips','actualWpfKeyboardFocusChecked','nativeKeyInjectionOrFullUiAutomationTested','expandedNoScrollClaim','ordinaryNoFixRouteQualified','resourceProjectionSha256','rows')+@($assemblyFiles.Keys))
+          if ($r.schema -cne 'opti.compact-home-analysis-1044.v1' -or -not (Is-Integer $r.interceptedFixtureStartupEvents) -or $r.interceptedFixtureStartupEvents -ne 1 -or -not (Is-Integer $r.qualifiedViewportWidthDips) -or $r.qualifiedViewportWidthDips -ne 1044 -or -not (Is-Integer $r.qualifiedViewportHeightDips) -or $r.qualifiedViewportHeightDips -ne 709 -or $r.resourceProjectionSha256 -cne 'f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1') { throw 'Unexpected compact receipt scope.' }
+          foreach ($key in @('syntheticOnly','actualWpfKeyboardFocusChecked')) { Require-Bool $r[$key] $true }
+          foreach ($key in @('productionStartupInvoked','realWindowsSettingsWritten','gameFramesMeasured','desktopCapture','fullVisualMatrixQualified','nativeKeyInjectionOrFullUiAutomationTested','expandedNoScrollClaim','ordinaryNoFixRouteQualified')) { Require-Bool $r[$key] $false }
+          foreach ($key in $assemblyFiles.Keys) { if ($r[$key] -cne $tested[$key]) { throw 'Compact receipt assembly identity mismatch.' } }
+          if (@($r.rows).Count -ne 2) { throw 'Incomplete compact theme matrix.' }
+          $client=@{X=0;Y=0;W=1044;H=709};$themes=[System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal);$expected=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$null=$expected.Add('receipt.json');$captures=0
+          function Check-Png($row,[string]$name,[long]$cap) {
+            if ($row.File -cne $name -or $row.Sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or -not (Is-Integer $row.Width) -or $row.Width -ne 1044 -or -not (Is-Integer $row.Height) -or $row.Height -ne 709 -or -not $expected.Add($name)) { throw 'Unexpected compact image identity.' }
+            $path=Join-Path $output $name;$image=Get-Item -LiteralPath $path -Force
+            if ($image -isnot [IO.FileInfo] -or ($image.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $image.Length -le 4096 -or $image.Length -gt $cap) { throw 'Invalid compact image file.' }
+            $bytes=[IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -ne $image.Length -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant() -cne $row.Sha256 -or [Convert]::ToHexString([byte[]]$bytes[0..15]) -cne '89504E470D0A1A0A0000000D49484452') { throw 'Compact PNG digest or IHDR mismatch.' }
+            $w=([int]$bytes[16]*16777216)+([int]$bytes[17]*65536)+([int]$bytes[18]*256)+[int]$bytes[19];$h=([int]$bytes[20]*16777216)+([int]$bytes[21]*65536)+([int]$bytes[22]*256)+[int]$bytes[23]
+            if ($w -ne 1044 -or $h -ne 709) { throw 'Compact PNG actual dimensions mismatch.' }
+          }
+          function Check-Home($row,[string]$theme,[string]$state,[bool]$dark) {
+            Require-Keys $row @('File','Sha256','State','Dark','Width','Height','ActualDpiScaleX','ActualDpiScaleY','PrimaryTitle','Cards','PrimaryBounds','ViewportBounds','EffectiveClip','VerticalOffset','HorizontalOffset','ScrollExtent','RootLoadedAndVisible','PrimaryBackground','PrimaryForeground','PrimaryCenterHitTest')
+            if ($row.State -cne $state -or $row.PrimaryTitle -cne 'Улучшить ПК' -or -not (Is-Integer $row.Cards) -or $row.Cards -lt 3 -or $row.Cards -gt 4 -or (Finite-Number $row.ActualDpiScaleX) -le 0 -or (Finite-Number $row.ActualDpiScaleY) -le 0) { throw 'Compact Home current CTA/card evidence missing.' }
+            Require-Bool $row.Dark $dark;Require-Bool $row.RootLoadedAndVisible $true;Require-Bool $row.PrimaryCenterHitTest $true
+            $primary=Read-Box $row.PrimaryBounds;$viewport=Read-Box $row.ViewportBounds;$clip=Read-Box $row.EffectiveClip
+            if (-not (Contains-Box $client $clip) -or -not (Contains-Box $viewport $clip) -or -not (Contains-Box $clip $primary)) { throw 'Compact Home primary outside clipped client.' }
+            if ([Math]::Abs((Finite-Number $row.VerticalOffset)) -gt 0.75 -or [Math]::Abs((Finite-Number $row.HorizontalOffset)) -gt 0.75 -or (Finite-Number $row.ScrollExtent) -le 0 -or $row.PrimaryBackground -cnotmatch '\A#[0-9A-Fa-f]{8}\z' -or $row.PrimaryForeground -cnotmatch '\A#[0-9A-Fa-f]{8}\z') { throw 'Compact Home scroll or brush evidence invalid.' }
+            Check-Png $row "home-$theme-1044x709-$state.png" 33554432
+          }
+          foreach ($row in $r.rows) {
+            Require-Keys $row @('Dark','HomeResult','HomeExpanded','Analysis','Headings','FocusedHeaders','FocusedDetails','AnalysisPrimaryFocused','OptionalMeasureFocused','OptionalAutoFixDisabled','PrimaryReviewRouteReached')
+            if ($row.Dark -isnot [bool]) { throw 'Compact theme flag invalid.' };$theme=if ($row.Dark){'dark'}else{'light'}
+            if ($themes.ContainsKey($theme)) { throw 'Duplicate compact theme.' };$themes.Add($theme,$row)
+            foreach ($key in @('AnalysisPrimaryFocused','OptionalMeasureFocused','OptionalAutoFixDisabled','PrimaryReviewRouteReached')) { Require-Bool $row[$key] $true }
+            Check-Home $row.HomeResult $theme 'result' $row.Dark;Check-Home $row.HomeExpanded $theme 'expanded' $row.Dark;$captures+=2
+            if ($row.HomeExpanded.Cards -ne $row.HomeResult.Cards -or (Finite-Number $row.HomeExpanded.ScrollExtent) -le ((Finite-Number $row.HomeResult.ScrollExtent)+0.75) -or @($row.Headings).Count -ne $row.HomeResult.Cards -or -not (Is-Integer $row.FocusedHeaders) -or $row.FocusedHeaders -ne $row.HomeResult.Cards -or -not (Is-Integer $row.FocusedDetails) -or $row.FocusedDetails -ne ($row.HomeResult.Cards*4)) { throw 'Incomplete compact actual heading/detail/focus matrix.' }
+            $index=0;$compact=0
+            foreach($heading in $row.Headings) {
+              Require-Keys $heading @('Index','HeadingBounds','EffectiveClip','HeadingVisible','HasCompactStep','CompactStepVisible')
+              if (-not (Is-Integer $heading.Index) -or $heading.Index -ne $index -or $heading.HeadingVisible -isnot [bool] -or $heading.HasCompactStep -isnot [bool] -or $heading.CompactStepVisible -isnot [bool]) { throw 'Invalid compact heading identity.' }
+              $box=Read-Box $heading.HeadingBounds;$visible=$false
+              if ($null -ne $heading.EffectiveClip) { $clip=Read-Box $heading.EffectiveClip;if (-not (Contains-Box $client $clip)) { throw 'Heading clip outside compact client.' };$visible=Contains-Box $clip $box }
+              if ($heading.HeadingVisible -ne $visible -or ($index -lt 3 -and -not $visible) -or ($heading.CompactStepVisible -and -not $heading.HasCompactStep)) { throw 'First three headings/compact step evidence mismatch.' }
+              if ($heading.HasCompactStep){$compact+=1};$index+=1
+            }
+            if ($compact -lt 3) { throw 'Fewer than three typed compact steps.' }
+            $analysis=$row.Analysis
+            Require-Keys $analysis @('File','Sha256','Width','Height','ActualDpiScaleX','ActualDpiScaleY','PrimaryBounds','EffectiveClip')
+            if ((Finite-Number $analysis.ActualDpiScaleX) -le 0 -or (Finite-Number $analysis.ActualDpiScaleY) -le 0) { throw 'Invalid Analysis actual DPI.' }
+            $review=Read-Box $analysis.PrimaryBounds;$clip=Read-Box $analysis.EffectiveClip
+            if (-not (Contains-Box $client $clip) -or -not (Contains-Box $clip $review)) { throw 'Pinned Analysis action outside compact client.' }
+            Check-Png $analysis "analysis-$theme-1044x709-review.png" 16777216;$captures+=1
+          }
+          if ($themes.Count -ne 2 -or -not $themes.ContainsKey('light') -or -not $themes.ContainsKey('dark') -or $captures -ne 6) { throw 'Incomplete compact screenshots.' }
+          $light=$themes['light'];$dark=$themes['dark']
+          foreach ($state in @('HomeResult','HomeExpanded','Analysis')) { if ($light[$state].Sha256 -ceq $dark[$state].Sha256) { throw 'Actual compact light/dark images identical.' } }
+          foreach ($state in @('HomeResult','HomeExpanded')) { if ($light[$state].PrimaryBackground -ieq $dark[$state].PrimaryBackground) { throw 'Actual compact light/dark CTA brushes identical.' } }
+          $files=@(Get-ChildItem -LiteralPath $output -Force)
+          if ($files.Count -ne 7 -or $expected.Count -ne 7) { throw 'Unexpected compact output file count.' }
+          foreach ($f in $files) { if ($f -isnot [IO.FileInfo] -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $expected.Contains($f.Name)) { throw 'Unexpected compact output entry.' } }
+          if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receiptSha) { throw 'Compact receipt changed during validation.' }
+          Require-ExactBytes
+          "OPTI_COMPACT_VALIDATED_RECEIPT_SHA=$receiptSha" >> $env:GITHUB_ENV
+          @('- Exact compact 1044 Home+Analysis: PASS; six actual synthetic captures, first three headings, disclosure detail focus and pinned review/optional route evidence verified.', '- No full visual matrix, no ordinary no-fix claim from this positive fixture, desktop, key injection, full UIA, no-scroll expanded or game FPS claim; production startup intercepted.') >> $env:GITHUB_STEP_SUMMARY
+      - name: Exact known-empty Analysis 1044x709 WPF geometry and explicit local HTML route
+        id: nofix
+        if: ${{ success() && steps.preflight.outputs.lowerAvailable == 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires hosted Windows x64.' }
+          $fixtureRoot='tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows';$fixture=Join-Path $fixtureRoot 'Opti.HomeViewportFixture.dll';$output=Join-Path $fixtureRoot 'analysis-nofix-results-1044'
+          if (Test-Path -LiteralPath $output) { throw 'No-fix fixture output not fresh.' }
+          $assemblyFiles=[ordered]@{productAssemblySha256='Opti.dll';viewModelsAssemblySha256='Opti.ViewModels.dll';scenarioAssemblySha256='Opti.Tests.dll';fixtureAssemblySha256='Opti.HomeViewportFixture.dll'}
+          $tested=[ordered]@{productAssemblySha256=$env:OPTI_TESTED_APP_SHA;viewModelsAssemblySha256=$env:OPTI_TESTED_VM_SHA;scenarioAssemblySha256=$env:OPTI_TESTED_TEST_SHA;fixtureAssemblySha256=$env:OPTI_TESTED_HOME_SHA}
+          $origins=[ordered]@{productAssemblySha256='src/Opti.App/bin/Release/net10.0-windows/Opti.dll';viewModelsAssemblySha256='src/Opti.ViewModels/bin/Release/net10.0/Opti.ViewModels.dll';scenarioAssemblySha256='tests/Opti.Tests/bin/Release/net10.0/Opti.Tests.dll'}
+          function Require-ExactBytes {
+            foreach ($key in $assemblyFiles.Keys) { if ($tested[$key] -cnotmatch '\A[0-9a-f]{64}\z' -or (Get-FileHash -LiteralPath (Join-Path $fixtureRoot $assemblyFiles[$key]) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$key]) { throw 'No-fix fixture assembly drift.' } }
+            foreach ($key in $origins.Keys) { if ((Get-FileHash -LiteralPath $origins[$key] -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$key]) { throw 'No-fix common origin assembly drift.' } }
+          }
+          Require-ExactBytes
+          $fixtureOutput=@(& dotnet $fixture --synthetic-analysis-nofix-1044)
+          $nativeExit=$LASTEXITCODE
+          $marker='OPTI_ANALYSIS_NOFIX_1044_V2=PASS;themes=2;captures=2;localReportsVerified=2;syntheticOnly=true;fullMatrix=false'
+          if ($nativeExit -ne 0 -or $fixtureOutput.Count -ne 1 -or $fixtureOutput[0] -cne $marker) { throw 'Actual no-fix WPF fixture failed or unavailable.' }
+          Require-ExactBytes
+          $dir=Get-Item -LiteralPath $output -Force
+          if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid no-fix output directory.' }
+          $receiptPath=Join-Path $output 'receipt.json';$item=Get-Item -LiteralPath $receiptPath -Force
+          if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 2 -or $item.Length -gt 65536) { throw 'Invalid bounded no-fix receipt.' }
+          $receiptSha=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $raw=[Text.UTF8Encoding]::new($false,$true).GetString([IO.File]::ReadAllBytes($receiptPath))
+          function No-DuplicateJsonKeys([System.Text.Json.JsonElement]$element) {
+            if ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+              $keys=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($property in $element.EnumerateObject()) { if (-not $keys.Add($property.Name)) { throw 'Duplicate no-fix JSON key.' };No-DuplicateJsonKeys $property.Value }
+            } elseif ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) { foreach ($item in $element.EnumerateArray()) { No-DuplicateJsonKeys $item } }
+          }
+          $doc=[System.Text.Json.JsonDocument]::Parse($raw)
+          try { No-DuplicateJsonKeys $doc.RootElement } finally { $doc.Dispose() }
+          $r=$raw | ConvertFrom-Json -AsHashtable
+          function Require-Keys($value,[string[]]$expected) {
+            if ($value -isnot [System.Collections.IDictionary]) { throw 'Invalid no-fix receipt object.' }
+            $actual=@($value.Keys);if ($actual.Count -ne $expected.Count) { throw 'Unexpected no-fix receipt keys.' }
+            foreach ($key in $expected) { if ($actual -cnotcontains $key) { throw 'Missing no-fix receipt key.' } }
+          }
+          function Is-Integer($value) { return ($value -is [int] -or $value -is [long]) }
+          function Finite-Number($value) {
+            if ($null -eq $value -or $value -is [bool] -or $value -is [string] -or $value -isnot [ValueType]) { throw 'Invalid no-fix geometry number.' }
+            $n=[double]$value;if (-not [double]::IsFinite($n)) { throw 'Nonfinite no-fix geometry.' };return $n
+          }
+          function Read-Box($value) {
+            Require-Keys $value @('X','Y','Width','Height')
+            $box=@{X=(Finite-Number $value.X);Y=(Finite-Number $value.Y);W=(Finite-Number $value.Width);H=(Finite-Number $value.Height)}
+            if ($box.W -le 0 -or $box.H -le 0) { throw 'Nonpositive no-fix geometry box.' };return $box
+          }
+          function Contains-Box($outer,$inner) { $eps=0.75;return ($inner.X -ge ($outer.X-$eps) -and $inner.Y -ge ($outer.Y-$eps) -and ($inner.X+$inner.W) -le ($outer.X+$outer.W+$eps) -and ($inner.Y+$inner.H) -le ($outer.Y+$outer.H+$eps)) }
+          function Equal-Box($a,$b) { return ($a.X -eq $b.X -and $a.Y -eq $b.Y -and $a.W -eq $b.W -and $a.H -eq $b.H) }
+          function Require-Bool($value,[bool]$expected) { if ($value -isnot [bool] -or $value -ne $expected) { throw 'Unexpected no-fix boolean evidence.' } }
+          Require-Keys $r (@('schema','syntheticOnly','productionStartupInvoked','realWindowsSettingsWritten','gameFramesMeasured','desktopCapture','fullVisualMatrixQualified','screenshotCount','htmlTransported','nativeKeyInjectionOrFullUiAutomationTested','qualifiedViewportWidthDips','qualifiedViewportHeightDips','resourceProjectionSha256','rows')+@($assemblyFiles.Keys))
+          if ($r.schema -cne 'opti.analysis-no-fix-primary-1044.v2' -or -not (Is-Integer $r.screenshotCount) -or $r.screenshotCount -ne 2 -or -not (Is-Integer $r.qualifiedViewportWidthDips) -or $r.qualifiedViewportWidthDips -ne 1044 -or -not (Is-Integer $r.qualifiedViewportHeightDips) -or $r.qualifiedViewportHeightDips -ne 709 -or $r.resourceProjectionSha256 -cne 'f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1') { throw 'Unexpected no-fix receipt scope.' }
+          Require-Bool $r.syntheticOnly $true
+          foreach ($key in @('productionStartupInvoked','realWindowsSettingsWritten','gameFramesMeasured','desktopCapture','fullVisualMatrixQualified','htmlTransported','nativeKeyInjectionOrFullUiAutomationTested')) { Require-Bool $r[$key] $false }
+          foreach ($key in $assemblyFiles.Keys) { if ($r[$key] -cne $tested[$key]) { throw 'No-fix receipt assembly identity mismatch.' } }
+          if (@($r.rows).Count -ne 2) { throw 'Incomplete no-fix theme matrix.' }
+          $client=@{X=0;Y=0;W=1044;H=709};$themes=[System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal);$expected=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$null=$expected.Add('receipt.json')
+          foreach ($row in $r.rows) {
+            Require-Keys $row @('Dark','PrimaryBounds','EffectiveClip','ActualPrimaryFocus','ExactCommandTokenInvoked','RedactedLocalBytesVerified','NoStrategyOrPageChange','NoSettingEffects','Capture')
+            if ($row.Dark -isnot [bool]) { throw 'Invalid no-fix theme flag.' };$theme=if ($row.Dark){'dark'}else{'light'}
+            if ($themes.ContainsKey($theme)) { throw 'Duplicate no-fix theme.' };$themes.Add($theme,$row)
+            foreach ($key in @('ActualPrimaryFocus','ExactCommandTokenInvoked','RedactedLocalBytesVerified','NoStrategyOrPageChange','NoSettingEffects')) { Require-Bool $row[$key] $true }
+            $primary=Read-Box $row.PrimaryBounds;$clip=Read-Box $row.EffectiveClip
+            if (-not (Contains-Box $client $clip) -or -not (Contains-Box $clip $primary)) { throw 'No-fix primary is outside owned clipped client.' }
+            $capture=$row.Capture;Require-Keys $capture @('File','Sha256','Width','Height','ActualDpiScaleX','ActualDpiScaleY','PrimaryBounds','EffectiveClip')
+            if ($capture.File -cne "analysis-$theme-1044x709-nofix.png" -or $capture.Sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or -not (Is-Integer $capture.Width) -or $capture.Width -ne 1044 -or -not (Is-Integer $capture.Height) -or $capture.Height -ne 709 -or (Finite-Number $capture.ActualDpiScaleX) -le 0 -or (Finite-Number $capture.ActualDpiScaleY) -le 0 -or -not $expected.Add($capture.File)) { throw 'Invalid exact no-fix image identity.' }
+            if (-not (Equal-Box $primary (Read-Box $capture.PrimaryBounds)) -or -not (Equal-Box $clip (Read-Box $capture.EffectiveClip))) { throw 'No-fix captured primary geometry does not match route.' }
+            $path=Join-Path $output $capture.File;$png=Get-Item -LiteralPath $path -Force
+            if ($png -isnot [IO.FileInfo] -or ($png.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $png.Length -le 4096 -or $png.Length -gt 16777216) { throw 'Invalid no-fix image file.' }
+            $bytes=[IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -ne $png.Length -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant() -cne $capture.Sha256 -or [Convert]::ToHexString([byte[]]$bytes[0..15]) -cne '89504E470D0A1A0A0000000D49484452') { throw 'No-fix PNG digest or IHDR mismatch.' }
+            $w=([int]$bytes[16]*16777216)+([int]$bytes[17]*65536)+([int]$bytes[18]*256)+[int]$bytes[19];$h=([int]$bytes[20]*16777216)+([int]$bytes[21]*65536)+([int]$bytes[22]*256)+[int]$bytes[23]
+            if ($w -ne 1044 -or $h -ne 709) { throw 'No-fix PNG dimensions mismatch.' }
+          }
+          if ($themes.Count -ne 2 -or -not $themes.ContainsKey('light') -or -not $themes.ContainsKey('dark') -or $themes['light'].Capture.Sha256 -ceq $themes['dark'].Capture.Sha256) { throw 'Incomplete or visually identical no-fix theme captures.' }
+          $files=@(Get-ChildItem -LiteralPath $output -Force)
+          if ($files.Count -ne 3 -or $expected.Count -ne 3) { throw 'Unexpected no-fix output file count.' }
+          foreach ($file in $files) { if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $expected.Contains($file.Name)) { throw 'Unexpected no-fix output entry.' } }
+          if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receiptSha) { throw 'No-fix receipt changed during validation.' }
+          Require-ExactBytes
+          "OPTI_NOFIX_VALIDATED_RECEIPT_SHA=$receiptSha" >> $env:GITHUB_ENV
+          Write-Host $marker
+          '- Exact known-empty Analysis 1044: visible local-HTML action, actual focus, exact command token, redacted local bytes and unchanged page/settings verified in both themes; synthetic only, no HTML transport.' >> $env:GITHUB_STEP_SUMMARY
+          exit 0
+      - name: Report compact viewport unavailable without substitution
+        if: ${{ success() && steps.preflight.outputs.lowerAvailable == 'false' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          '- Exact compact and known-empty Analysis 1044x709 native acceptance: UNAVAILABLE on this host; no alternate-size capture, no visual PASS or artifact.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Actual Windows WPF and CLI entry points (no native capture)
+        if: ${{ !cancelled() && steps.managed.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dev = if ($env:OPTI_VARIANT -ceq 'dev') { 'true' } else { 'false' }
+          $flags = @("-p:DevBuild=$dev", '-p:OptiIncludeExperimentalCapture=false', '-p:OptiBlockUnsafeLegacyEtw=true', '-p:OptiPublicUpdateChannel=false', "-p:SourceRevisionId=$env:GITHUB_SHA", '-p:ContinuousIntegrationBuild=true', '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=false', '-p:IncludeAllContentForSelfExtract=true', '-p:DebugType=none', '-p:DebugSymbols=false')
+          $root = Join-Path $env:RUNNER_TEMP "opti-next-full-exe-$env:OPTI_VARIANT"
+          if (Test-Path -LiteralPath $root) { throw 'Executable directory already exists.' }
+          $null = New-Item -ItemType Directory -Path $root
+          $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $root 'bundle-extract'
+          $appDir = Join-Path $root 'app'
+          $cliDir = Join-Path $root 'cli'
+          dotnet publish src/Opti.App/Opti.App.csproj -c Release -r win-x64 --self-contained false --nologo -m:1 -o $appDir @flags
+          if ($LASTEXITCODE -ne 0) { throw 'WPF publish failed.' }
+          $app = Join-Path $appDir 'Opti.exe'
+          $appSha = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          try {
+            ./build/windows-ui-smoke.ps1 -Executable $app -ExpectedSha256 $appSha -VerifyOnly
+            if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $appSha) { throw 'WPF candidate changed before startup smoke.' }
+            ./build/windows-ui-smoke.ps1 -Executable $app
+            if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $appSha) { throw 'WPF candidate changed after startup smoke.' }
+            "- WPF hidden startup and XAML layout: PASS (SHA-256 $appSha)." >> $env:GITHUB_STEP_SUMMARY
+          } catch {
+            '- WPF native startup/layout: NOT VERIFIED (failed or unavailable on this hosted runner).' >> $env:GITHUB_STEP_SUMMARY
+            throw
+          }
+          dotnet publish src/Opti.Cli/Opti.Cli.csproj -c Release -r win-x64 --self-contained false --nologo -m:1 -o $cliDir @flags
+          if ($LASTEXITCODE -ne 0) { throw 'CLI publish failed.' }
+          $cli = Join-Path $cliDir 'opti-cli.exe'
+          $cliSha = (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash
+          $version = @(& $cli version --offline)
+          if ($LASTEXITCODE -ne 0 -or $version.Count -ne 1 -or $version[0] -cne 'Opti 2.4.0') { throw 'CLI offline version failed.' }
+          $demoJson = @(& $cli stutter-demo game)
+          if ($LASTEXITCODE -ne 0 -or $demoJson.Count -ne 1) { throw 'CLI synthetic demo failed.' }
+          $demo = $demoJson[0] | ConvertFrom-Json
+          if ($demo.mode -cne 'game' -or $demo.synthetic -isnot [bool] -or -not $demo.synthetic -or
+              $demo.nativeCaptureAvailable -isnot [bool] -or $demo.nativeCaptureAvailable -or
+              $demo.experimentalNativeControlCompiledIn -isnot [bool] -or $demo.experimentalNativeControlCompiledIn -or
+              $demo.hasNativeEvidence -isnot [bool] -or $demo.hasNativeEvidence) { throw 'Unexpected CLI synthetic/capture identity.' }
+          if ((Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash -cne $cliSha) { throw 'CLI changed during smoke.' }
+          @("- Actual CLI offline version and explicitly synthetic stutter demo: PASS (SHA-256 $cliSha).", '- FDD local smoke binaries only; no binary upload, release, signing, user-PC changes, native frame or FPS claim.') >> $env:GITHUB_STEP_SUMMARY
+      - name: Stage only exact compact Home and Analysis screenshots after all successful checks
+        id: compact_stage
+        if: ${{ success() && steps.compact.outcome == 'success' && steps.nofix.outcome == 'success' }}
+        env:
+          OPTI_COMPACT_PREFLIGHT: ${{ steps.preflight.outputs.lowerAvailable }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected compact visual artifact runner scope.' }
+          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_PRODUCT_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_FIXTURE_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') { throw 'Missing exact compact run identity.' }
+          if ($env:OPTI_COMPACT_PREFLIGHT -cne 'true') { throw 'Compact capability was not verified.' }
+          $head=git rev-parse HEAD;if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Compact checkout drift.' }
+          $tree=git rev-parse 'HEAD^{tree}';if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing compact checkout tree.' }
+          $root='tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows/compact-workspace-results-1044';$dir=Get-Item -LiteralPath $root -Force
+          if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid compact output directory.' }
+          $receiptPath=Join-Path $root 'receipt.json';$item=Get-Item -LiteralPath $receiptPath -Force
+          if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 2 -or $item.Length -gt 65536 -or $env:OPTI_COMPACT_VALIDATED_RECEIPT_SHA -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Missing previously validated compact receipt.' }
+          $receiptSha=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($receiptSha -cne $env:OPTI_COMPACT_VALIDATED_RECEIPT_SHA) { throw 'Compact receipt changed after native validation.' }
+          $r=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json -AsHashtable
+          if ($r.schema -cne 'opti.compact-home-analysis-1044.v1' -or $r.syntheticOnly -isnot [bool] -or -not $r.syntheticOnly -or $r.fullVisualMatrixQualified -isnot [bool] -or $r.fullVisualMatrixQualified -or $r.qualifiedViewportWidthDips -ne 1044 -or $r.qualifiedViewportHeightDips -ne 709 -or @($r.rows).Count -ne 2) { throw 'Unexpected previously validated compact scope.' }
+          $captures=@($r.rows | ForEach-Object { $_.HomeResult; $_.HomeExpanded; $_.Analysis })
+          if ($captures.Count -ne 6) { throw 'Incomplete compact capture list.' }
+          $expected=@('home-light-1044x709-result.png','home-light-1044x709-expanded.png','analysis-light-1044x709-review.png','home-dark-1044x709-result.png','home-dark-1044x709-expanded.png','analysis-dark-1044x709-review.png')
+          $found=@(Get-ChildItem -LiteralPath $root -Force)
+          if ($found.Count -ne 7) { throw 'Unexpected compact output count.' }
+          foreach ($file in $found) { if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($file.Name -cne 'receipt.json' -and $expected -cnotcontains $file.Name)) { throw 'Unexpected compact output entry.' } }
+          $stage=Join-Path $env:RUNNER_TEMP "opti-compact-1044-artifact-$env:OPTI_VARIANT";if (Test-Path -LiteralPath $stage) { throw 'Compact stage must be fresh.' };$null=New-Item -ItemType Directory -Path $stage
+          function Require-ApprovedPngChunks([byte[]]$bytes) {
+            $allowed=@('IHDR','IDAT','IEND','sRGB','gAMA','pHYs')
+            $offset=[long]8;$index=0;$sawData=$false;$sawEnd=$false
+            while ($offset -lt $bytes.LongLength) {
+              if ($bytes.LongLength-$offset -lt 12) { throw 'Truncated PNG chunk.' }
+              $len=([long]$bytes[$offset]*16777216)+([long]$bytes[$offset+1]*65536)+([long]$bytes[$offset+2]*256)+[long]$bytes[$offset+3]
+              $type=[Text.Encoding]::ASCII.GetString($bytes,[int]($offset+4),4)
+              if ($allowed -cnotcontains $type -or $len -gt ($bytes.LongLength-$offset-12) -or $sawEnd) { throw 'Unapproved or malformed PNG chunk.' }
+              if ($index -eq 0 -and ($type -cne 'IHDR' -or $len -ne 13)) { throw 'Invalid first PNG chunk.' }
+              if ($index -gt 0 -and $type -ceq 'IHDR') { throw 'Duplicate PNG header.' }
+              if ($type -ceq 'IDAT') { $sawData=$true }
+              if ($type -ceq 'IEND') { if ($len -ne 0) { throw 'Invalid PNG end.' };$sawEnd=$true }
+              $offset+=12+$len;$index++
+            }
+            if (-not $sawData -or -not $sawEnd -or $offset -ne $bytes.LongLength) { throw 'Incomplete PNG structure.' }
+          }
+          $allFiles=[System.Collections.Generic.List[object]]::new();$aggregateBytes=[long]0
+          foreach ($name in $expected) {
+            $rows=@($captures | Where-Object { $_.File -ceq $name });if ($rows.Count -ne 1 -or $rows[0].Sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $rows[0].Width -ne 1044 -or $rows[0].Height -ne 709) { throw 'Missing exact compact image identity.' }
+            $kind=if ($name.StartsWith('analysis-',[StringComparison]::Ordinal)){'Analysis'}else{'Home'};$cap=if ($kind -ceq 'Analysis'){16777216}else{33554432}
+            $source=Join-Path $root $name;$image=Get-Item -LiteralPath $source -Force
+            if ($image -isnot [IO.FileInfo] -or ($image.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $image.Length -le 4096 -or $image.Length -gt $cap) { throw 'Invalid compact image length.' }
+            $bytes=[IO.File]::ReadAllBytes($source);$aggregateBytes+=$bytes.Length
+            if ($bytes.Length -ne $image.Length -or $aggregateBytes -gt 67108864) { throw 'Invalid compact aggregate bytes.' }
+            $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            if ($sha -cne $rows[0].Sha256 -or [Convert]::ToHexString([byte[]]$bytes[0..15]) -cne '89504E470D0A1A0A0000000D49484452') { throw 'Compact image changed after validation.' }
+            $w=([int]$bytes[16]*16777216)+([int]$bytes[17]*65536)+([int]$bytes[18]*256)+[int]$bytes[19];$h=([int]$bytes[20]*16777216)+([int]$bytes[21]*65536)+([int]$bytes[22]*256)+[int]$bytes[23]
+            if ($w -ne 1044 -or $h -ne 709) { throw 'Compact image IHDR changed.' }
+            Require-ApprovedPngChunks $bytes
+            $destination=Join-Path $stage $name;[IO.File]::WriteAllBytes($destination,$bytes)
+            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha -or (Get-Item -LiteralPath $destination).Length -ne $bytes.Length) { throw 'Compact staged image changed.' }
+            $allFiles.Add([ordered]@{name=$name;fixture=$kind;sha256=$sha;bytes=[long]$bytes.Length;width=1044;height=709})
+          }
+          if ($allFiles.Count -ne 6 -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receiptSha) { throw 'Incomplete compact artifact.' }
+          $verification=[ordered]@{
+            schema='opti.synthetic-compact-home-analysis.1044.v1';syntheticOnly=$true
+            variant=$env:OPTI_VARIANT;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;head=$head;tree=$tree;reviewedProductParent=$env:OPTI_EXPECTED_PRODUCT_PARENT;reviewedFixtureParent=$env:OPTI_EXPECTED_FIXTURE_PARENT
+            widthDips=1044;heightDips=709;themes=2;captures=6;fullVisualMatrixQualified=$false;wideHomeOrSidebarQualified=$false
+            marker='OPTI_COMPACT_WORKSPACE_WPF_1044_V1=PASS;themes=2;captures=6;syntheticOnly=true;fullMatrix=false';compactReceiptSha256=$receiptSha
+            firstThreeIssueHeadingsInInitialView=$true;actualWpfKeyboardFocusChecked=$true;allCardDetailsFocusChecked=$true;analysisPinnedReviewFocused=$true;optionalMeasureFocused=$true;optionalAutoFixDisabledForReviewOwner=$true;actualReviewRouteReached=$true
+            resourceProjectionSha256='f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1';resourceProjectionCount=69
+            resourceProjectionMode='Exact hash-pinned App.xaml resource dictionary projection; not compiled App startup BAML.'
+            productionStartupInvokedByFixtures=$false;realWindowsSettingsWritten=$false;desktopCaptured=$false;gameFramesMeasured=$false;deviceOrUserDataIncluded=$false
+            nativeKeyInjectionOrFullUiAutomationTested=$false;expandedNoScrollClaim=$false;ordinaryNoFixRouteQualified=$false
+            captureGeometry='Exact compact 1044x709 WPF client DIPs, synthetic, no full original matrix claim'
+            files=$allFiles.ToArray();totalPngBytes=$aggregateBytes
+          }
+          $path=Join-Path $stage 'verification.json';[IO.File]::WriteAllText($path,($verification | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+          if ((Get-Item -LiteralPath $path).Length -gt 16384) { throw 'Oversized compact derived verification.' }
+          $staged=@(Get-ChildItem -LiteralPath $stage -Force)
+          if ($staged.Count -ne 7) { throw 'Unexpected compact staged file count.' };foreach ($file in $staged) { if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($file.Name -cne 'verification.json' -and $expected -cnotcontains $file.Name)) { throw 'Unexpected compact staged file.' } }
+          '- Exact compact Home+Analysis 1044x709 only: 6 verified synthetic PNGs + minimal derived verification, no raw receipt, 1-day retention.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Stage only exact known-empty Analysis screenshots after all successful checks
+        id: nofix_stage
+        if: ${{ success() && steps.compact.outcome == 'success' && steps.nofix.outcome == 'success' }}
+        env:
+          OPTI_COMPACT_PREFLIGHT: ${{ steps.preflight.outputs.lowerAvailable }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected no-fix artifact runner scope.' }
+          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_PRODUCT_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:OPTI_EXPECTED_FIXTURE_PARENT -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') { throw 'Missing exact no-fix run identity.' }
+          if ($env:OPTI_COMPACT_PREFLIGHT -cne 'true') { throw 'No-fix capability was not verified.' }
+          $head=git rev-parse HEAD;if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'No-fix checkout drift.' }
+          $tree=git rev-parse 'HEAD^{tree}';if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing no-fix checkout tree.' }
+          $root='tests/Opti.HomeViewportFixture/bin/Release/net10.0-windows/analysis-nofix-results-1044';$dir=Get-Item -LiteralPath $root -Force
+          if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid no-fix output directory.' }
+          $receiptPath=Join-Path $root 'receipt.json';$item=Get-Item -LiteralPath $receiptPath -Force
+          if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 2 -or $item.Length -gt 65536 -or $env:OPTI_NOFIX_VALIDATED_RECEIPT_SHA -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Missing validated no-fix receipt.' }
+          $receiptSha=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($receiptSha -cne $env:OPTI_NOFIX_VALIDATED_RECEIPT_SHA) { throw 'No-fix receipt changed.' }
+          $r=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json -AsHashtable
+          if ($r.schema -cne 'opti.analysis-no-fix-primary-1044.v2' -or $r.syntheticOnly -isnot [bool] -or -not $r.syntheticOnly -or $r.fullVisualMatrixQualified -isnot [bool] -or $r.fullVisualMatrixQualified -or $r.htmlTransported -isnot [bool] -or $r.htmlTransported -or $r.qualifiedViewportWidthDips -ne 1044 -or $r.qualifiedViewportHeightDips -ne 709 -or $r.screenshotCount -ne 2 -or @($r.rows).Count -ne 2) { throw 'Unexpected previously validated no-fix scope.' }
+          $captures=@($r.rows | ForEach-Object { $_.Capture });$expected=@('analysis-light-1044x709-nofix.png','analysis-dark-1044x709-nofix.png')
+          if ($captures.Count -ne 2) { throw 'Incomplete no-fix capture list.' }
+          $found=@(Get-ChildItem -LiteralPath $root -Force)
+          if ($found.Count -ne 3) { throw 'Unexpected no-fix output count.' }
+          foreach ($file in $found) { if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($file.Name -cne 'receipt.json' -and $expected -cnotcontains $file.Name)) { throw 'Unexpected no-fix output entry.' } }
+          $stage=Join-Path $env:RUNNER_TEMP "opti-analysis-nofix-1044-artifact-$env:OPTI_VARIANT";if (Test-Path -LiteralPath $stage) { throw 'No-fix stage must be fresh.' };$null=New-Item -ItemType Directory -Path $stage
+          function Require-ApprovedPngChunks([byte[]]$bytes) {
+            $allowed=@('IHDR','IDAT','IEND','sRGB','gAMA','pHYs')
+            $offset=[long]8;$index=0;$sawData=$false;$sawEnd=$false
+            while ($offset -lt $bytes.LongLength) {
+              if ($bytes.LongLength-$offset -lt 12) { throw 'Truncated PNG chunk.' }
+              $len=([long]$bytes[$offset]*16777216)+([long]$bytes[$offset+1]*65536)+([long]$bytes[$offset+2]*256)+[long]$bytes[$offset+3]
+              $type=[Text.Encoding]::ASCII.GetString($bytes,[int]($offset+4),4)
+              if ($allowed -cnotcontains $type -or $len -gt ($bytes.LongLength-$offset-12) -or $sawEnd) { throw 'Unapproved or malformed PNG chunk.' }
+              if ($index -eq 0 -and ($type -cne 'IHDR' -or $len -ne 13)) { throw 'Invalid first PNG chunk.' }
+              if ($index -gt 0 -and $type -ceq 'IHDR') { throw 'Duplicate PNG header.' }
+              if ($type -ceq 'IDAT') { $sawData=$true }
+              if ($type -ceq 'IEND') { if ($len -ne 0) { throw 'Invalid PNG end.' };$sawEnd=$true }
+              $offset+=12+$len;$index++
+            }
+            if (-not $sawData -or -not $sawEnd -or $offset -ne $bytes.LongLength) { throw 'Incomplete PNG structure.' }
+          }
+          $allFiles=[System.Collections.Generic.List[object]]::new();$aggregateBytes=[long]0
+          foreach ($name in $expected) {
+            $rows=@($captures | Where-Object { $_.File -ceq $name });if ($rows.Count -ne 1 -or $rows[0].Sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $rows[0].Width -ne 1044 -or $rows[0].Height -ne 709) { throw 'Missing exact no-fix image identity.' }
+            $source=Join-Path $root $name;$image=Get-Item -LiteralPath $source -Force
+            if ($image -isnot [IO.FileInfo] -or ($image.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $image.Length -le 4096 -or $image.Length -gt 16777216) { throw 'Invalid no-fix image length.' }
+            $bytes=[IO.File]::ReadAllBytes($source);$aggregateBytes+=$bytes.Length
+            if ($bytes.Length -ne $image.Length -or $aggregateBytes -gt 33554432) { throw 'Invalid no-fix aggregate bytes.' }
+            $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            if ($sha -cne $rows[0].Sha256 -or [Convert]::ToHexString([byte[]]$bytes[0..15]) -cne '89504E470D0A1A0A0000000D49484452') { throw 'No-fix image changed after validation.' }
+            $w=([int]$bytes[16]*16777216)+([int]$bytes[17]*65536)+([int]$bytes[18]*256)+[int]$bytes[19];$h=([int]$bytes[20]*16777216)+([int]$bytes[21]*65536)+([int]$bytes[22]*256)+[int]$bytes[23]
+            if ($w -ne 1044 -or $h -ne 709) { throw 'No-fix image IHDR changed.' }
+            Require-ApprovedPngChunks $bytes
+            $destination=Join-Path $stage $name;[IO.File]::WriteAllBytes($destination,$bytes)
+            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha -or (Get-Item -LiteralPath $destination).Length -ne $bytes.Length) { throw 'No-fix staged image changed.' }
+            $allFiles.Add([ordered]@{name=$name;fixture='AnalysisNoFix';sha256=$sha;bytes=[long]$bytes.Length;width=1044;height=709})
+          }
+          if ($allFiles.Count -ne 2 -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receiptSha) { throw 'Incomplete no-fix artifact.' }
+          $verification=[ordered]@{
+            schema='opti.synthetic-analysis-nofix.1044.v1';syntheticOnly=$true
+            variant=$env:OPTI_VARIANT;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;head=$head;tree=$tree;reviewedProductParent=$env:OPTI_EXPECTED_PRODUCT_PARENT;reviewedFixtureParent=$env:OPTI_EXPECTED_FIXTURE_PARENT
+            widthDips=1044;heightDips=709;themes=2;captures=2;fullVisualMatrixQualified=$false;wideHomeOrSidebarQualified=$false
+            marker='OPTI_ANALYSIS_NOFIX_1044_V2=PASS;themes=2;captures=2;localReportsVerified=2;syntheticOnly=true;fullMatrix=false';nofixReceiptSha256=$receiptSha
+            actualWpfKeyboardFocusChecked=$true;exactCommandTokenInvoked=$true;redactedLocalBytesVerified=$true;noStrategyOrPageChange=$true;noSettingEffects=$true;ordinaryNoFixRouteQualified=$true
+            resourceProjectionSha256='f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1';resourceProjectionCount=69
+            resourceProjectionMode='Exact hash-pinned App.xaml resource dictionary projection; not compiled App startup BAML.'
+            productionStartupInvokedByFixtures=$false;realWindowsSettingsWritten=$false;desktopCaptured=$false;gameFramesMeasured=$false;deviceOrUserDataIncluded=$false;htmlTransported=$false
+            nativeKeyInjectionOrFullUiAutomationTested=$false;captureBeforeExplicitLocalExport=$true
+            captureGeometry='Exact known-empty Analysis 1044x709 WPF client DIPs, synthetic, no full original matrix claim'
+            files=$allFiles.ToArray();totalPngBytes=$aggregateBytes
+          }
+          $path=Join-Path $stage 'verification.json';[IO.File]::WriteAllText($path,($verification | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+          if ((Get-Item -LiteralPath $path).Length -gt 16384) { throw 'Oversized no-fix derived verification.' }
+          $staged=@(Get-ChildItem -LiteralPath $stage -Force)
+          if ($staged.Count -ne 3) { throw 'Unexpected no-fix staged file count.' };foreach ($file in $staged) { if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($file.Name -cne 'verification.json' -and $expected -cnotcontains $file.Name)) { throw 'Unexpected no-fix staged file.' } }
+          '- Known-empty Analysis only: 2 verified synthetic PNGs + minimal derived verification, no HTML or raw receipt, 1-day retention.' >> $env:GITHUB_STEP_SUMMARY
+          exit 0
+      - name: Retain only verified compact synthetic screenshots (1 day)
+        if: ${{ success() && steps.compact.outcome == 'success' && steps.nofix.outcome == 'success' && steps.compact_stage.outcome == 'success' && steps.nofix_stage.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opti-analysis-positive-1044-${{ matrix.variant }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/opti-compact-1044-artifact-${{ matrix.variant }}
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+          compression-level: 0
+      - name: Retain only verified known-empty Analysis synthetic screenshots (1 day)
+        if: ${{ success() && steps.compact.outcome == 'success' && steps.nofix.outcome == 'success' && steps.compact_stage.outcome == 'success' && steps.nofix_stage.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opti-analysis-nofix-1044-${{ matrix.variant }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/opti-analysis-nofix-1044-artifact-${{ matrix.variant }}
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+          compression-level: 0
