@@ -138,6 +138,60 @@ public sealed class GpuPreferenceSafetyTests
         }
     }
 
+    [Theory]
+    [InlineData("matching", true)]
+    [InlineData("different", false)]
+    [InlineData("configured", false)]
+    [InlineData("multiple", false)]
+    [InlineData("live-present", false)]
+    public void SupplyingExactGpuOptionToOrdinaryApplyOnlyNarrowsCanonicalMissingTarget(string scenario, bool applied)
+    {
+        var f = new Fixture();
+        f.Profile.Games[0].Executables = [First];
+        f.Profile.Games[0].Launcher = GameLauncher.Steam;
+        f.Profile.Power.OnAcPower = true;
+        f.Profile.Device.FormFactorUnverified = false;
+        f.Profile.Device.IsVirtualMachine = false;
+        f.Profile.Os.Build = 22621;
+        var path = scenario == "different" || scenario == "configured" ? Other : First;
+        if (scenario is "configured" or "multiple")
+        {
+            var other = new GameInfo { Name = "Other synthetic", InstallDir = @"D:\Games\Other",
+                Executables = [Other] };
+            if (scenario == "configured")
+            {
+                other.ExeGpuPreferences.Add(Other, 1);
+                f.Registry.Seed(Target(Other), StateValue.Str("GpuPreference=1;AutoHDREnable=1;"));
+            }
+            f.Profile.Games.Add(other);
+        }
+        if (scenario == "live-present")
+            f.Registry.Seed(Target(First), StateValue.Str("GpuPreference=2;"));
+        var before = f.Registry.Snapshot().ToArray();
+        var options = new Dictionary<string, IReadOnlyDictionary<string,string>>
+        {
+            [FixIds.GpuPrefDgpu] = new Dictionary<string,string> { [GpuPreferenceDgpuFix.BrainExactTargetOption] = path }
+        };
+        var report = new ApplyService(f.Backends, f.Journal, null).Apply(f.Profile, [f.Fix], UserGoal.MaxFps, options);
+        var row = Assert.Single(report.Results);
+        if (applied)
+        {
+            Assert.Equal(FixOutcome.Applied, row.Outcome);
+            Assert.Equal(Target(First), Assert.Single(f.Registry.Writes).Target);
+            Assert.Equal(Target(First), Assert.Single(f.Journal.GetAll()).Target);
+            var rolledBack = new RollbackService(f.Backends, f.Journal).RollbackSession(report.SessionId);
+            Assert.Empty(rolledBack.Errors);
+            Assert.Single(rolledBack.Restored);
+        }
+        else
+        {
+            Assert.Equal(FixOutcome.Failed, row.Outcome);
+            Assert.Empty(f.Registry.Writes);
+            Assert.Empty(f.Journal.GetAll());
+        }
+        Assert.Equal(before, f.Registry.Snapshot().ToArray());
+    }
+
     [Fact]
     public void FirstAssignmentUnverified_StopsBeforeNextExecutable()
     {

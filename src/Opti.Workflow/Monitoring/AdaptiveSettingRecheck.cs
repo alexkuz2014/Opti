@@ -141,9 +141,11 @@ internal static class AdaptiveSettingRecheck
                 return p.Graphics?.GameModeEnabled is bool mode ? new(GameModeEnabled: mode) : null;
             case AdaptiveSettingKind.SingleGameGpuPreference:
                 if (!CollectorOk(fresh, "Видеокарты и экраны") || !CollectorOk(fresh, "Windows") ||
-                    BrainGpuPreferenceTarget.ReviewPath(p, approval.Owner.Goal, requireUnassigned: false) is not { } target ||
-                    !string.Equals(target, setting.GamePath, StringComparison.Ordinal)) return null;
-                var values = p.Games.Single().ExeGpuPreferences;
+                    setting.GamePath is not { } approvedPath ||
+                    BrainGpuPreferenceTarget.ReviewPath(p, approval.Owner.Goal, approvedPath) is not { } target ||
+                    !string.Equals(target, approvedPath, StringComparison.Ordinal)) return null;
+                var values = p.Games.Single(g => g.Executables is [var exe] &&
+                    string.Equals(exe, target, StringComparison.Ordinal)).ExeGpuPreferences;
                 if (values.Count == 0) return new(GameGpuPreference: AdaptiveGameGpuPreference.Missing);
                 return values.Values.Single() switch
                 {

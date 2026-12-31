@@ -119,6 +119,14 @@ public sealed class ViewModelTests : IDisposable
             if (GameDvrSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add("ms-settings:gaming-gamedvr");
             return GameDvrSettingsOpenResult;
         }
+        public LocalReportOpenResult StuttometerAudioMixerResult { get; set; } = LocalReportOpenResult.Requested;
+        public int StuttometerAudioMixerRequests { get; private set; }
+        public LocalReportOpenResult RequestOpenStuttometerAudioMixer()
+        {
+            StuttometerAudioMixerRequests++;
+            if (StuttometerAudioMixerResult == LocalReportOpenResult.Requested) Opened.Add("ms-settings:apps-volume");
+            return StuttometerAudioMixerResult;
+        }
         public LocalReportOpenResult MonitoringReportOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public LocalReportOpenResult RequestOpenMonitoringReport(string path)
         {

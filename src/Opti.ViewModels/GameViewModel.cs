@@ -297,6 +297,8 @@ public sealed partial class GameViewModel : PageViewModel
         {
             BackgroundFocusOutcome.RestoreUnconfirmed =>
                 "Не удалось подтвердить возврат EcoQoS. Проверьте режим эффективности в Диспетчере задач.",
+            BackgroundFocusOutcome.Restored when receipt?.End == BackgroundFocusEnd.LowCpuPressure =>
+                "ЦП ≤70 % три интервала подряд. Системный режим возвращён; эффект EcoQoS не доказан.",
             BackgroundFocusOutcome.Restored => "Windows подтвердила возврат системного режима.",
             BackgroundFocusOutcome.ExternalPolicyLeftAlone => "Внешняя настройка изменилась. Opti её не перезаписывал.",
             BackgroundFocusOutcome.OriginalObserved => "Системный режим уже действует. Кто его вернул, неизвестно.",

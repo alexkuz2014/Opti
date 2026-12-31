@@ -1,3 +1,4 @@
+using Opti.Native;
 using System.Text;
 using System.Text.Json.Nodes;
 using Opti.Core.Fixes;
@@ -22,6 +23,7 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
     private readonly SystemProfile _profile = TestProfiles.Load("laptop-optimus");
     private readonly ObsGameCaptureFix _fix;
     private bool _running;
+    private Func<bool>? _probeOverride;
     private readonly FileBackend _files;
     private readonly BackendRegistry _backends;
     private readonly InMemoryChangeJournal _journal = new();
@@ -31,7 +33,7 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
 
     public ObsSceneSafetyTests()
     {
-        _fix = new ObsGameCaptureFix(() => _running);
+        _fix = new ObsGameCaptureFix(() => _probeOverride?.Invoke() ?? _running);
         _scene = Path.Combine(_root.CreateSubdirectory(Path.Combine("basic", "scenes")).FullName, "Test.json");
         File.WriteAllText(_scene, DefaultScene);
         _profile.Obs!.ConfigDir = _root.FullName;
@@ -138,6 +140,30 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
         Refused();
         Assert.Equal(DefaultScene, File.ReadAllText(_scene));
     }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Obs32OrUnavailableProbeBlocksTheActualSceneWrite(bool afterRead, bool unavailable)
+    {
+        bool observed = !afterRead;
+        _probeOverride = () => ObsKnownProcessGuard.Probe(name =>
+        {
+            if (name != "obs32" || !observed) return [];
+            if (unavailable) throw new InvalidOperationException("Synthetic probe failure");
+            return [new FakeObservedProcess()];
+        }) != ObsKnownProcessGuard.Presence.NoKnownNameObserved;
+        _afterFirstRead = () => observed = true;
+        var before = File.ReadAllBytes(_scene);
+        Refused();
+        Assert.Equal(before, File.ReadAllBytes(_scene));
+        if (!afterRead) Assert.Equal(0, _reads);
+        else Assert.Equal(1, _reads);
+    }
+
+    private sealed class FakeObservedProcess : IDisposable { public void Dispose() { } }
 
     [Fact]
     public void CollectionNoLongerPresent_IsNotReportedAsAlreadyApplied()

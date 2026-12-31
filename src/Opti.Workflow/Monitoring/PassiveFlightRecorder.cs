@@ -53,6 +53,9 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     private readonly List<Retained> _history = [];
     private object? _owner;
     private Ticket? _pending;
+    // A resumed observation may keep history, but only a window accepted after
+    // resumption can become the recent context for Brain.
+    private FlightRecorderWindowSummary? _latestAcceptedSinceResume;
     public PassiveFlightRecorderState State { get; private set; }
 
     public sealed class Ticket
@@ -68,27 +71,28 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     {
         ArgumentNullException.ThrowIfNull(owner);
         if (State != PassiveFlightRecorderState.Closed) return false;
-        _owner = owner; _history.Clear(); _pending = null;
+        _owner = owner; _history.Clear(); _pending = null; _latestAcceptedSinceResume = null;
         State = PassiveFlightRecorderState.Observing; return true;
     }
 
     public bool Pause(object owner)
     {
         if (!Owns(owner) || State != PassiveFlightRecorderState.Observing) return false;
-        _pending = null; State = PassiveFlightRecorderState.Paused; return true;
+        _pending = null; _latestAcceptedSinceResume = null; State = PassiveFlightRecorderState.Paused; return true;
     }
 
     public bool Resume(object owner)
     {
         if (!Owns(owner) || State != PassiveFlightRecorderState.Paused) return false;
-        // Previous samples are historical, not reusable as a currently running observation.
-        _history.Clear(); State = PassiveFlightRecorderState.Observing; return true;
+        // Preserve the same owner's completed bounded history across a pause. It
+        // remains historical until a new full window has actually completed.
+        Prune(); _latestAcceptedSinceResume = null; State = PassiveFlightRecorderState.Observing; return true;
     }
 
     public bool Close(object owner)
     {
         if (!Owns(owner)) return false;
-        _pending = null; _history.Clear(); _owner = null;
+        _pending = null; _history.Clear(); _owner = null; _latestAcceptedSinceResume = null;
         State = PassiveFlightRecorderState.Closed; return true;
     }
 
@@ -142,6 +146,7 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
             result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows)) { Congestion = congestion };
         Prune();
         _history.Add(new(summary, stamp, exactScope));
+        _latestAcceptedSinceResume = summary;
         if (_history.Count > MaximumWindows) _history.RemoveAt(0);
         return true;
     }
@@ -165,10 +170,11 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     /// context, not a new scan or current configuration/trial review. No target/FPS inference.</summary>
     public FlightRecorderWindowSummary? LatestForBrain(object owner, FlightRecorderHeldGameScope? exactScope = null)
     {
-        if (!Owns(owner) || State != PassiveFlightRecorderState.Observing || exactScope is { IsHeld: false }) return null;
+        if (!Owns(owner) || State != PassiveFlightRecorderState.Observing || _latestAcceptedSinceResume is null || exactScope is { IsHeld: false }) return null;
         Prune();
         // Never skip an unknown/latest foreign window to pretend an earlier window is current.
-        if (_history.LastOrDefault() is not { } latest || latest.Summary.Coverage == FlightRecorderCoverage.Unknown ||
+        if (_history.LastOrDefault() is not { } latest || !ReferenceEquals(latest.Summary, _latestAcceptedSinceResume) ||
+            latest.Summary.Coverage == FlightRecorderCoverage.Unknown ||
             exactScope is not null && !ReferenceEquals(latest.Scope, exactScope)) return null;
         var age = clock.GetElapsedTime(latest.ReceivedAt, clock.GetTimestamp());
         var utcAge = clock.GetUtcNow() - latest.Summary.EndedUtc;
@@ -183,5 +189,8 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
         _history.RemoveAll(w => clock.GetElapsedTime(w.ReceivedAt, stamp) is var age &&
             (age < TimeSpan.Zero || age > MaxHistoryAge || now - w.Summary.EndedUtc < TimeSpan.Zero ||
                 now - w.Summary.EndedUtc > MaxHistoryAge || (now - w.Summary.EndedUtc - age).Duration() > ClockTolerance));
+        if (_latestAcceptedSinceResume is not null &&
+            !_history.Any(w => ReferenceEquals(w.Summary, _latestAcceptedSinceResume)))
+            _latestAcceptedSinceResume = null;
     }
 }

@@ -16,7 +16,7 @@ public sealed class BackgroundFocusChoice
 
 public enum BackgroundFocusReviewOutcome { Unavailable, Empty, Ready, LeaseInUse }
 public sealed record BackgroundFocusReview(BackgroundFocusReviewOutcome Outcome, IReadOnlyList<BackgroundFocusChoice> Choices);
-public enum BackgroundFocusEnd { Requested, Elapsed, NotBackground, Shutdown }
+public enum BackgroundFocusEnd { Requested, Elapsed, NotBackground, Shutdown, LowCpuPressure }
 public enum BackgroundFocusFollowUp { None, Stop, CheckThenRestore, CheckOnly }
 public enum BackgroundFocusOutcome
 {
@@ -144,7 +144,11 @@ public sealed class BackgroundFocus
     }
 
     /// <summary>Проверить срок и состояние одной заявки. Никогда не начинает новую и не повторяет запись возврата.</summary>
-    public BackgroundFocusReceipt Poll()
+    public BackgroundFocusReceipt Poll() => Poll(releaseForLowCpuPressure: false);
+
+    // Only the existing automatic game lease may request this earlier end.
+    // Reuse the same held target read; an unknown/external policy never authorizes a restore.
+    internal BackgroundFocusReceipt Poll(bool releaseForLowCpuPressure)
     {
         lock (_gate)
         {
@@ -152,6 +156,8 @@ public sealed class BackgroundFocus
             var state = Read(lease);
             if (lease.Ending is not null) return ObserveEnding(lease, state);
             if (_clock.GetElapsedTime(lease.Since) >= Duration) return End(lease, BackgroundFocusEnd.Elapsed, state);
+            if (releaseForLowCpuPressure && state is { Efficiency: BackgroundEfficiency.EcoQoS, IsBackground: true })
+                return End(lease, BackgroundFocusEnd.LowCpuPressure, state);
             return Observe(lease, state);
         }
     }

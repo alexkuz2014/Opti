@@ -12,24 +12,25 @@ public sealed class StartupPassiveObservationTests : IDisposable
 
     private sealed class ControlledProvider : IMonitoringService, IMonitoringLeaseObserver
     {
-        public sealed record Window(CancellationToken Token, TaskCompletionSource<bool> Complete, TaskCompletionSource Ended);
+        public sealed record Window(CancellationToken Token, TaskCompletionSource<bool> Complete, TaskCompletionSource Ended, IProgress<MonitoringProgress>? Progress);
         public Channel<Window> Started { get; } = Channel.CreateUnbounded<Window>();
         public int Calls, Active, Peak;
         public TaskCompletionSource? DrainBarrier;
+        public bool IgnoreCancellationUntilCompletion;
         public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null,
             CancellationToken cancellationToken = default)
         {
             Assert.Equal(MonitoringDuration.Minutes5, duration);
-            Interlocked.Increment(ref Calls);
+            int call = Interlocked.Increment(ref Calls);
             int active = Interlocked.Increment(ref Active);
             Peak = Math.Max(Peak, active);
             var complete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Started.Writer.TryWrite(new(cancellationToken, complete, ended));
+            Started.Writer.TryWrite(new(cancellationToken, complete, ended, progress));
             try
             {
                 bool cancelled;
-                try { cancelled = !await complete.Task.WaitAsync(cancellationToken); }
+                try { cancelled = !(IgnoreCancellationUntilCompletion && call == 1 ? await complete.Task : await complete.Task.WaitAsync(cancellationToken)); }
                 catch (OperationCanceledException) { cancelled = true; }
                 var now = DateTimeOffset.UtcNow;
                 var elapsed = TimeSpan.FromMinutes(cancelled ? 1 : 5);
@@ -106,6 +107,251 @@ public sealed class StartupPassiveObservationTests : IDisposable
             Assert.True(OptiSettings.Load(Path.Combine(_dir, "settings.json")).StartupPassiveObservation);
         }
         finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task StartupEntryUsesCounterOnlyLatestProgressAndRetiresItOnPause()
+    {
+        var (main, host, provider) = Make();
+        var quick = main.QuickMonitor;
+        try
+        {
+            quick.StartStartupObservation();
+            var first = await provider.NextAsync();
+            var sink = Assert.IsType<StartupMonitoringProgress>(first.Progress);
+            sink.Report(new(MonitoringDuration.Minutes5, TimeSpan.FromSeconds(150), 60, 30, 0, []));
+            await UntilAsync(() => quick.StartupObservationProgress == 50);
+            Assert.Equal(1, provider.Calls);
+            Assert.Null(main.Session);
+            Assert.False(quick.HasResult);
+            Assert.Equal(0, host.MonitoringAnalyses);
+            quick.PauseStartupObservationCommand.Execute(null);
+            await first.Ended.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            await UntilAsync(() => !quick.IsStartupObservationRunning);
+            Assert.Equal(0, quick.StartupObservationProgress);
+            quick.ResumeStartupObservationCommand.Execute(null);
+            var second = await provider.NextAsync();
+            Assert.NotSame(sink, second.Progress);
+            sink.Report(new(MonitoringDuration.Minutes5, TimeSpan.FromMinutes(5), 60, 60, 0, []));
+            var successor = Assert.IsType<StartupMonitoringProgress>(second.Progress);
+            successor.Report(new(MonitoringDuration.Minutes5, TimeSpan.FromSeconds(60), 60, 12, 0, []));
+            await UntilAsync(() => quick.StartupObservationProgress == 20);
+            Assert.False(quick.HasResult);
+            Assert.Null(quick.StartupObservationSummary);
+            Assert.Equal(2, provider.Calls);
+            Assert.Equal(1, provider.Peak);
+            Assert.Empty(host.Journal.GetAll());
+        }
+        finally { quick.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task SystemSuspendRetiresLateSuccessfulWindowAndResumeWaitsForPreviousProvider()
+    {
+        var (main, host, provider) = Make();
+        var quick = main.QuickMonitor;
+        provider.IgnoreCancellationUntilCompletion = true;
+        ControlledProvider.Window? first = null, second = null;
+        using var releaseCallback = new ManualResetEventSlim();
+        var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbackExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenRegistration callback = default;
+        try
+        {
+            quick.StartStartupObservation();
+            first = await provider.NextAsync();
+            callback = first.Token.Register(() =>
+            {
+                callbackEntered.TrySetResult();
+                // Bounded wait makes a wrongly synchronous notification test fail rather than hang.
+                releaseCallback.Wait(TimeSpan.FromSeconds(6));
+                callbackExited.TrySetResult();
+            });
+            quick.OnSystemSuspending();
+            quick.OnSystemSuspending(); // duplicate edge
+            Assert.Equal("Фон: пауза на время сна.", quick.StartupObservationStatus);
+            Assert.True(quick.StartupObservationEnabled);
+            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.False(callbackExited.Task.IsCompleted);
+            Assert.True(first.Token.IsCancellationRequested);
+            quick.OnSystemResuming();
+            quick.OnSystemResuming(); // duplicate edge
+            Assert.Equal(1, provider.Calls);
+            Assert.Equal(1, provider.Active);
+            first.Complete.TrySetResult(true); // even a full successful late result cannot be accepted
+            await first.Ended.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(1, provider.Calls); // cancellation callback still holds the old generation
+            releaseCallback.Set();
+            second = await provider.NextAsync();
+            Assert.Null(quick.StartupObservationSummary);
+            Assert.False(quick.HasFlightRecorderHistory);
+            Assert.Null(quick.RecentFlightRecorderContextForBrain());
+            Assert.Null(main.Session);
+            Assert.False(quick.HasResult);
+            Assert.Equal(0, host.MonitoringAnalyses);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.False(File.Exists(Path.Combine(_dir, "settings.json")));
+            Assert.Equal(2, provider.Calls);
+            Assert.Equal(1, provider.Peak);
+        }
+        finally
+        {
+            releaseCallback.Set();
+            callback.Dispose();
+            quick.Shutdown();
+            first?.Complete.TrySetResult(false);
+            second?.Complete.TrySetResult(false);
+        }
+    }
+
+    // Synchronize with the exact existing generation's final drain; the provider's Ended alone
+    // precedes the UI continuation and is not sufficient to test no-restart deterministically.
+    private static Task CaptureStartupTask(QuickMonitorViewModel quick) => Assert.IsAssignableFrom<Task>(
+        typeof(QuickMonitorViewModel).GetField("_startupTask", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(quick));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProviderFaultWhilePowerCancelledRequiresExplicitRestartWhetherResumeArrivesFirst(bool resumeBeforeFault)
+    {
+        var (main, host, provider) = Make();
+        var quick = main.QuickMonitor;
+        provider.IgnoreCancellationUntilCompletion = true;
+        ControlledProvider.Window? first = null;
+        try
+        {
+            quick.StartStartupObservation();
+            first = await provider.NextAsync();
+            var generation = CaptureStartupTask(quick);
+            quick.OnSystemSuspending();
+            await UntilAsync(() => first.Token.IsCancellationRequested);
+            if (resumeBeforeFault) quick.OnSystemResuming();
+            first.Complete.TrySetException(new InvalidOperationException("synthetic provider fault"));
+            await generation.WaitAsync(TimeSpan.FromSeconds(4));
+            if (!resumeBeforeFault) quick.OnSystemResuming();
+            quick.OnSystemResuming();
+            Assert.Contains("ошибка чтения", quick.StartupObservationStatus);
+            Assert.Equal(1, provider.Calls);
+            Assert.True(quick.StartupObservationEnabled);
+            Assert.Null(quick.StartupObservationSummary);
+            Assert.False(quick.HasFlightRecorderHistory);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.False(File.Exists(Path.Combine(_dir, "settings.json")));
+            quick.PauseStartupObservationCommand.Execute(null);
+            quick.ResumeStartupObservationCommand.Execute(null);
+            var second = await provider.NextAsync();
+            Assert.Equal(2, provider.Calls);
+            Assert.Equal(1, provider.Peak);
+            quick.Shutdown();
+            await second.Ended.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        }
+        finally { quick.Shutdown(); first?.Complete.TrySetResult(false); }
+    }
+
+    [Theory]
+    [InlineData(false, "Фон: пауза.")]
+    [InlineData(true, "Фон остановлен.")]
+    public async Task FaultOfRevokedProviderDoesNotOverwriteOptOutOrShutdown(bool shutdown, string expected)
+    {
+        var (main, host, provider) = Make();
+        var quick = main.QuickMonitor;
+        provider.IgnoreCancellationUntilCompletion = true;
+        ControlledProvider.Window? first = null;
+        try
+        {
+            quick.StartStartupObservation();
+            first = await provider.NextAsync();
+            var generation = CaptureStartupTask(quick);
+            quick.OnSystemSuspending();
+            if (shutdown) quick.Shutdown();
+            else quick.PauseStartupObservationCommand.Execute(null);
+            first.Complete.TrySetException(new InvalidOperationException("synthetic revoked provider fault"));
+            await generation.WaitAsync(TimeSpan.FromSeconds(4));
+            quick.OnSystemResuming();
+            Assert.Equal(expected, quick.StartupObservationStatus);
+            Assert.Equal(1, provider.Calls);
+            Assert.Equal(shutdown, quick.StartupObservationEnabled);
+            Assert.Empty(host.Journal.GetAll());
+        }
+        finally { quick.Shutdown(); first?.Complete.TrySetResult(false); }
+    }
+
+    [Fact]
+    public async Task FaultedAsynchronousCancellationCallbackCannotAuthorizePostResumeRestart()
+    {
+        var (main, host, provider) = Make();
+        var quick = main.QuickMonitor;
+        provider.IgnoreCancellationUntilCompletion = true;
+        ControlledProvider.Window? first = null;
+        try
+        {
+            quick.StartStartupObservation();
+            first = await provider.NextAsync();
+            var generation = CaptureStartupTask(quick);
+            using var callback = first.Token.Register(() => throw new InvalidOperationException("synthetic cancellation fault"));
+            quick.OnSystemSuspending();
+            quick.OnSystemResuming();
+            first.Complete.TrySetResult(true);
+            await generation.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Contains("ошибка отмены", quick.StartupObservationStatus);
+            Assert.Equal(1, provider.Calls);
+            Assert.True(quick.StartupObservationEnabled);
+            Assert.Null(quick.StartupObservationSummary);
+            Assert.False(quick.HasFlightRecorderHistory);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.False(File.Exists(Path.Combine(_dir, "settings.json")));
+        }
+        finally { quick.Shutdown(); first?.Complete.TrySetResult(false); }
+    }
+
+    [Fact]
+    public async Task SystemPowerEdgesNeverEnableDisabledStartupAndCannotRestartAfterShutdown()
+    {
+        var (main, _, provider) = Make(startupEnabled: false);
+        var quick = main.QuickMonitor;
+        try
+        {
+            quick.StartStartupObservation();
+            quick.OnSystemSuspending();
+            quick.OnSystemResuming();
+            Assert.False(quick.StartupObservationEnabled);
+            Assert.Equal(0, provider.Calls);
+            Assert.False(File.Exists(Path.Combine(_dir, "settings.json")));
+            quick.OnSystemSuspending();
+            quick.ResumeStartupObservationCommand.Execute(null); // explicit opt-in while suspended
+            Assert.True(quick.StartupObservationEnabled);
+            Assert.Equal(0, provider.Calls);
+            quick.OnSystemResuming();
+            var first = await provider.NextAsync();
+            quick.OnSystemSuspending();
+            quick.Shutdown();
+            quick.OnSystemResuming();
+            await first.Ended.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(1, provider.Calls);
+            Assert.Equal("Фон остановлен.", quick.StartupObservationStatus);
+        }
+        finally { quick.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task PowerResumeDoesNotRetryPreviouslyStoppedSource()
+    {
+        var (main, _, provider) = Make();
+        var quick = main.QuickMonitor;
+        try
+        {
+            quick.StartStartupObservation();
+            var first = await provider.NextAsync();
+            var generation = CaptureStartupTask(quick);
+            first.Complete.TrySetResult(false);
+            // Await the exact loop's finally: a genuinely stopped source is not an active lease.
+            await generation.WaitAsync(TimeSpan.FromSeconds(4));
+            quick.OnSystemSuspending();
+            quick.OnSystemResuming();
+            Assert.Contains("остановлен источником", quick.StartupObservationStatus);
+            Assert.Equal(1, provider.Calls);
+        }
+        finally { quick.Shutdown(); }
     }
 
     [Fact]

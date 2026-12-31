@@ -118,6 +118,14 @@ public sealed partial class TuneWorkflow
         }
         Store.AssertCanApply(s);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
+        if (s.BrainReviewOnly && brainApproval!.Settings.SingleOrDefault(r =>
+            r.Kind == AdaptiveSettingKind.SingleGameGpuPreference) is { GamePath: { } exactGpuPath })
+        {
+            // Only the already validated, explicitly approved path reaches the
+            // one-target executor. Do not persist it as a new session option.
+            options[FixIds.GpuPrefDgpu] = new Dictionary<string, string>(StringComparer.Ordinal)
+                { [GpuPreferenceDgpuFix.BrainExactTargetOption] = exactGpuPath };
+        }
         if (guardedBatch)
         {
             // Publication before the first backend operation. Losing the process or a
@@ -127,7 +135,8 @@ public sealed partial class TuneWorkflow
             Store.Save(s);
         }
         var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id,
-            recordReadbackEvidence: !automatic && !s.Maximum, stopAutomaticBatchOnReview: guardedBatch);
+            recordReadbackEvidence: !automatic && !s.Maximum, stopAutomaticBatchOnReview: guardedBatch,
+            exactReviewedRow: s.BrainReviewOnly ? row => ExactBrainApplyRow(brainApproval!, fixes, row) : null);
         s.SelectedFixIds = fixes.Select(f => f.Id).ToList();
         foreach (var r in report.Results)
         {
@@ -147,6 +156,11 @@ public sealed partial class TuneWorkflow
                 ? "Подтверждённый пакет остановлен: результат не подтверждён. Повтор не запускается."
                 : "Автоплан остановлен: результат не подтверждён. Автоматический повтор не запускается.");
             if (report.ReadbackEvidenceWarning is { } custodyWarning) s.FailedFixes.Add(custodyWarning);
+            // A stopped Brain row may correctly report no new write rather than
+            // a failed setter. Persist the group-level review requirement so an
+            // application restart cannot turn it into a success continuation.
+            if (s.BrainReviewOnly && report.StoppedForReview && s.FailedFixes.Count == 0)
+                s.FailedFixes.Add("Пакет Brain изменился при применении. Продолжение остановлено; проверьте историю.");
             // No new remaining rows in this stopped batch: do not offer a comparison
             // purporting to measure the effect of this batch.
             if (!report.RebootRequired && report.Results.All(r => r.Changes.Count == 0 && !r.CompensationIncomplete))

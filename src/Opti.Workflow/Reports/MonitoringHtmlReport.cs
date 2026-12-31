@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using Opti.Workflow.Monitoring;
 using Opti.Core.Profile;
+using Opti.Analysis.Detectors;
 
 namespace Opti.Workflow.Reports;
 
@@ -516,7 +517,15 @@ public static class MonitoringHtmlReport
             BrowserMetricCell(html, group.SharedInclusiveWorkingSet, group.EnumeratedProcesses);
             html.Append("</tr>");
         }
-        html.Append("</tbody></table></div></section>");
+        html.Append("</tbody></table></div>");
+        if (summary.EnumerationSucceeded == true && summary.CapturedAtUtc is not null &&
+            groups.Any(g => g.Kind == BrowserMemoryReportProjection.Kind.Chrome && g.StableProcesses > 0))
+        {
+            html.Append("<p class=\"note\">"); Text(html, ProcessMemoryEvidence.ChromeReviewHint);
+            html.Append("</p><p>"); Text(html, ProcessMemoryEvidence.ChromeManualDetail);
+            html.Append(" Данные о вкладках и расширениях в Opti не собраны.</p>");
+        }
+        html.Append("</section>");
     }
 
     private static string AnonymousLargest(IReadOnlyList<long>? values) => values is { Count: > 0 }

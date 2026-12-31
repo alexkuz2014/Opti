@@ -102,7 +102,12 @@ public sealed class PassiveFlightRecorderTests
         Assert.DoesNotContain("свежее", text);
         Assert.True(recorder.Pause(owner));
         Assert.Null(recorder.LatestForBrain(owner)); Assert.Single(recorder.Snapshot(owner)!.Windows);
-        Assert.True(recorder.Resume(owner)); Assert.Null(FlightRecorderSummaryPresentation.Format(recorder.Snapshot(owner)!, clock.GetUtcNow(), null));
+        Assert.True(recorder.Resume(owner));
+        Assert.Null(recorder.LatestForBrain(owner));
+        Assert.Single(recorder.Snapshot(owner)!.Windows);
+        text = FlightRecorderSummaryPresentation.Format(recorder.Snapshot(owner)!, clock.GetUtcNow(), recorder.LatestForBrain(owner));
+        Assert.Contains("историческое", text);
+        Assert.DoesNotContain("свежее", text);
     }
 
 
@@ -124,6 +129,51 @@ public sealed class PassiveFlightRecorderTests
             if (high) sample[MonitoringMetric.DiskAverageReadLatencyMilliseconds] = MetricReading.Valid(28);
             return Task.FromResult(sample);
         }, null, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ResumePreservesPressureOnlyAsHistoryAndRecordsUnobservedGap()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();
+        recorder.Start(owner);
+        var first = recorder.BeginWindow(owner)!;
+        Assert.True(recorder.AcceptWindow(owner, first, await Observe(clock, true)));
+        // Pause inside the freshness limit. Resume must not relabel the old receipt fresh.
+        var abandoned = recorder.BeginWindow(owner)!;
+        Assert.True(recorder.Pause(owner));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(recorder.Resume(owner));
+        Assert.Null(recorder.LatestForBrain(owner));
+        var retained = recorder.Snapshot(owner)!;
+        Assert.Single(retained.Windows);
+        Assert.Contains("Последний признак нагрузки в фоне", FlightRecorderSummaryPresentation.Format(retained, clock.GetUtcNow(), null));
+        Assert.Contains("историческое", FlightRecorderSummaryPresentation.Format(retained, clock.GetUtcNow(), null));
+
+        // Even a result from a previously issued ticket cannot cross the pause boundary.
+        var fresh = recorder.BeginWindow(owner)!;
+        var calm = await Observe(clock, false);
+        Assert.False(recorder.AcceptWindow(owner, abandoned, calm));
+        Assert.Null(recorder.LatestForBrain(owner));
+        Assert.True(recorder.AcceptWindow(owner, fresh, calm));
+        var history = recorder.Snapshot(owner)!;
+        Assert.Equal(2, history.Windows.Count);
+        Assert.Equal(TimeSpan.FromSeconds(30), history.UnobservedHandoffTime);
+        Assert.Equal(120, history.PlannedSlots);
+        Assert.Same(history.Windows[^1], recorder.LatestForBrain(owner));
+        var text = FlightRecorderSummaryPresentation.Format(history, clock.GetUtcNow(), recorder.LatestForBrain(owner));
+        Assert.Contains("Последний признак нагрузки в фоне", text);
+        Assert.Contains("новые признаки по этим порогам не подтверждены", text);
+        Assert.False(history.CanAuthorizeAction);
+        Assert.False(history.HasTargetFrameEvidence);
+
+        recorder.Pause(owner);
+        clock.Advance(PassiveFlightRecorder.MaxHistoryAge + TimeSpan.FromSeconds(1));
+        Assert.True(recorder.Resume(owner));
+        Assert.Empty(recorder.Snapshot(owner)!.Windows);
+        Assert.Null(recorder.LatestForBrain(owner));
+        recorder.Close(owner);
+        Assert.True(recorder.Start(new object()));
+        Assert.Null(recorder.Snapshot(owner));
     }
 
     [Fact]

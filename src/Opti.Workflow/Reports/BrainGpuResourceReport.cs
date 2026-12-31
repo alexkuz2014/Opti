@@ -5,7 +5,7 @@ using Opti.Workflow.Monitoring;
 namespace Opti.Workflow.Reports;
 
 /// <summary>Copy-only receipt for one explicitly approved adapter-wide memory read after the exact
-/// final system window. Neither GPU occupancy, a game's render adapter, capacity/budget, causal
+/// final system window. Neither GPU occupancy, a game's render adapter, allocatable memory/budget, causal
 /// attribution nor performance effect is established. Ordinals exist only within this snapshot.</summary>
 public sealed class BrainGpuResourceReport
 {
@@ -14,7 +14,16 @@ public sealed class BrainGpuResourceReport
         int UnresolvedLogical, int EnumeratedPhysical, int ValidDedicated, int ValidShared);
     public sealed record Segment(GpuResourceAvailability Availability, long? CommittedBytes, long? ResidentBytes);
     public sealed record Adapter(int LogicalOrdinal, int PhysicalOrdinal, GpuResourceVendor LogicalVendor, bool? LogicalIntegrated,
-        Segment Dedicated, Segment Shared);
+        Segment Dedicated, Segment Shared)
+    {
+        public GpuMemoryCapacityReading? Capacity { get; init; }
+        // A purely nominal arithmetic difference, NOT free/allocatable/reclaimable memory or budget.
+        public long? NominalDedicatedDifferenceBytes => LogicalIntegrated == false &&
+            Capacity is { DedicatedAdapterBytes: > 0 and <= MaxBytes, DedicatedSystemBytes: 0 } c &&
+            Dedicated is { Availability: GpuResourceAvailability.Available, ResidentBytes: >= 0 } &&
+            Dedicated.ResidentBytes <= c.DedicatedAdapterBytes
+                ? c.DedicatedAdapterBytes - Dedicated.ResidentBytes : null;
+    }
     private const int MaxLogical = 8, MaxPhysical = 16, MaxPhysicalPerLogical = 8;
     private const long MaxBytes = 16L * 1024 * 1024 * 1024 * 1024;
     private static readonly TimeSpan Freshness = TimeSpan.FromMinutes(2), Budget = TimeSpan.FromSeconds(4);
@@ -120,12 +129,16 @@ public sealed class BrainGpuResourceReport
                 return Empty(Quality.Rejected);
             if (dedicated!.Availability == GpuResourceAvailability.Available) vd++;
             if (shared!.Availability == GpuResourceAvailability.Available) vs++;
-            mapped.Add(new(row.LogicalOrdinal, row.PhysicalOrdinal, row.LogicalVendor, row.LogicalIntegrated, dedicated, shared));
+            if (row.Capacity is { } capacity && new[] { capacity.DedicatedAdapterBytes, capacity.DedicatedSystemBytes,
+                capacity.SharedSystemLimitBytes }.Any(v => v is < 0 or > MaxBytes)) return Empty(Quality.Rejected);
+            mapped.Add(new Adapter(row.LogicalOrdinal, row.PhysicalOrdinal, row.LogicalVendor, row.LogicalIntegrated, dedicated, shared)
+                { Capacity = row.Capacity is { } cap ? cap with { } : null });
         }
         var groups = mapped.GroupBy(r => r.LogicalOrdinal).ToArray();
         if (groups.Length != resolved || vd != c.ValidDedicated || vs != c.ValidShared || groups.Any(g =>
             !g.Select(r => r.PhysicalOrdinal).Order().SequenceEqual(Enumerable.Range(1, g.Count())) ||
-            g.Select(r => (r.LogicalVendor, r.LogicalIntegrated)).Distinct().Count() != 1)) return Empty(Quality.Rejected);
+            g.Select(r => (r.LogicalVendor, r.LogicalIntegrated)).Distinct().Count() != 1 ||
+            g.Count() != 1 && g.Any(r => r.Capacity is not null))) return Empty(Quality.Rejected);
         int valid = vd + vs;
         Quality quality;
         GpuResourceAvailability expectedAvailability;
@@ -192,8 +205,17 @@ public sealed class BrainGpuResourceReport
     private static string SegmentText(Segment s) => s.Availability == GpuResourceAvailability.Available
         ? $"commit {Bytes(s.CommittedBytes!.Value)}, резидентно {Bytes(s.ResidentBytes!.Value)}" : "нет подтверждённых данных";
     private static string RowText(Adapter row) => $"Адаптер {row.LogicalOrdinal}.{row.PhysicalOrdinal} ({Vendor(row.LogicalVendor)}): " +
-        $"выделенная память — {SegmentText(row.Dedicated)}; общая — {SegmentText(row.Shared)}.";
-    private const string Limits = "Это учёт памяти адаптера в отдельный момент, не бюджет или VRAM игры. GPU % и кадры не измерены; активный адаптер и причина рывка не установлены. Настройки и приложения не менялись.";
+        $"выделенная память — {SegmentText(row.Dedicated)}; общая — {SegmentText(row.Shared)}." +
+        (row.Capacity?.DedicatedAdapterBytes is long bytes ? $" Заявленная ёмкость адаптера {Bytes(bytes)}." : "");
+    private static string CapacityText(Adapter row)
+    {
+        string Value(long? bytes) => bytes is long n ? Bytes(n) : "не подтверждено";
+        return row.Capacity is { } c
+            ? $"Ёмкость адаптера: выделенная {Value(c.DedicatedAdapterBytes)}; выделенная системная {Value(c.DedicatedSystemBytes)}; предел общей системной {Value(c.SharedSystemLimitBytes)}."
+              + (row.NominalDedicatedDifferenceBytes is long difference ? $" Номинальная разница ёмкость − резидентно: {Bytes(difference)} (не свободная или доступная для выделения память)." : "")
+            : "Ёмкость для этой физической строки не подтверждена; логическую ёмкость связанных адаптеров не делим.";
+    }
+    private const string Limits = "Это учёт памяти адаптера в отдельный момент, не бюджет или VRAM игры. Ёмкость и резидентность не показывают доступную для выделения память. GPU % и кадры не измерены; активный адаптер и причина рывка не установлены. Настройки и приложения не менялись.";
 
     public IEnumerable<string> DetailLines()
     {
@@ -202,10 +224,29 @@ public sealed class BrainGpuResourceReport
         if (CapturedUtc is { } time && Coverage is { } c && Adapters is { } rows)
         {
             yield return $"Снимок {time:dd.MM.yyyy HH:mm:ss.fff} UTC. Логических в списке: {c.EnumeratedLogical}, подтверждено аппаратных: {c.ConfirmedHardwareLogical}, не удалось подтвердить: {c.UnresolvedLogical}; физических строк: {c.EnumeratedPhysical}; выделенная память {c.ValidDedicated}/{c.EnumeratedPhysical}, общая {c.ValidShared}/{c.EnumeratedPhysical}.";
-            foreach (var row in rows) yield return RowText(row);
+            foreach (var row in rows) { yield return RowText(row); yield return CapacityText(row); }
             yield return "Номера действуют только в этом снимке; производитель относится к логическому адаптеру. Строки и виды памяти не складываются.";
         }
         yield return Limits;
+    }
+
+    // One concise factual Home row only when the compatible list has exactly one
+    // resolved physical hardware adapter. Never select one of several or imply the game's GPU.
+    private string? BriefObservation()
+    {
+        if (Coverage is not { ConfirmedHardwareLogical: 1, UnresolvedLogical: 0, EnumeratedPhysical: 1 } ||
+            Adapters is not [var row]) return null;
+        if (row.Dedicated is { Availability: GpuResourceAvailability.Available, ResidentBytes: long resident })
+        {
+            // Reuse the already qualified discrete single-physical arithmetic boundary.
+            // If capacity cannot be compared, show only the observed resident quantity.
+            return row.NominalDedicatedDifferenceBytes is not null && row.Capacity?.DedicatedAdapterBytes is long capacity
+                ? $"Выделенная: {Bytes(resident)} из {Bytes(capacity)} резидентно"
+                : $"Выделенная: {Bytes(resident)} резидентно";
+        }
+        if (row.Shared is { Availability: GpuResourceAvailability.Available, ResidentBytes: long shared })
+            return $"Общая: {Bytes(shared)} резидентно";
+        return null;
     }
 
     public PracticalResolutionCard CompactCard()
@@ -217,6 +258,10 @@ public sealed class BrainGpuResourceReport
             (State == Quality.Partial ? " Покрытие неполное." : "") + $" Снимок после окна, {CapturedUtc:HH:mm:ss} UTC.";
         return new("Память видеоадаптеров: отдельный снимок", observed,
             "В той же сцене проверьте в Диспетчере задач выбранную игру, GPU и ядро GPU процесса; отдельно сверяйте память адаптеров.",
-            "Сравнивайте отдельные значения и покрытие. Не складывайте память разных адаптеров; проверьте причину другим подтверждённым источником.", Limits);
+            "Номера адаптеров действуют только в этом снимке. Повторите тот же участок и сверяйте выбранное устройство в Windows; Opti не подтверждает совпадение адаптера между снимками. Память разных адаптеров не складывайте.", Limits)
+        {
+            BriefObserved = BriefObservation(),
+            CompactNextStep = "Сверьте память игры в Диспетчере задач.",
+        };
     }
 }

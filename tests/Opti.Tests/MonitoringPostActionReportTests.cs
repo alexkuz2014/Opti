@@ -3,6 +3,10 @@ using System.Text;
 using System.Text.Json;
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
+using Opti.Core.Strategy;
+using Opti.Fixes.Backends;
+using Opti.Fixes.Catalog;
+using Opti.Fixes.Journal;
 using Opti.Fixes.Services;
 using Opti.Measure.Stats;
 using Opti.Workflow;
@@ -12,7 +16,7 @@ using Opti.Workflow.Sessions;
 
 namespace Opti.Tests;
 
-/// <summary>Invented receipts and deterministic numeric intervals only. Never executes Apply, rollback or any native source.</summary>
+/// <summary>Invented receipts, synthetic in-memory Apply and deterministic numeric intervals only. Never executes native actions or rollback.</summary>
 public sealed class MonitoringPostActionReportTests
 {
     private const string Secret = "PRIVATE_SYNTHETIC_RECEIPT_VALUE";
@@ -118,6 +122,35 @@ public sealed class MonitoringPostActionReportTests
         var html=Html(report);Assert.Contains("Opti.Bench: сопоставление интервалов синтетической тестовой сцены, не FPS игры",html);
         Assert.Contains("Сопоставимые показатели отдельной серии",html);Assert.DoesNotContain("Сопоставимое измерение до и после изменений не предоставлено",html);
         NoPrivateText(report);
+    }
+
+    [Fact]
+    public void Stopped_receipt_withholds_comparison_even_if_session_failure_list_is_empty()
+    {
+        var session = Session(FixIds.GameModeOn);
+        var backend = new InMemoryBackend(ChangeType.Registry);
+        var journal = new InMemoryChangeJournal();
+        var target = Targets.Reg(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled");
+        backend.Seed(target, StateValue.DWord(0));
+        var profile = new SystemProfile();
+        profile.Graphics.GameModeEnabled = false;
+        var stopped = new ApplyService(new BackendRegistry([backend]), journal, null).Apply(profile,
+            [new GameModeOnFix()], UserGoal.Smoothness, sessionId:session.Id, exactReviewedRow: _ => false);
+        Assert.True(stopped.StoppedForReview);
+        Assert.Equal(FixOutcome.Applied, Assert.Single(stopped.Results).Outcome);
+        Assert.Single(backend.Writes);
+        session.AppliedFixIds = [FixIds.GameModeOn];
+        Assert.Empty(session.FailedFixes); // inconsistent caller/session must not grant a performance claim
+        var comparison = Compare(session);
+        var projected = MonitoringPostActionReport.Capture(session, stopped.CopyForReportProjection(), comparison:comparison);
+        Assert.Equal(ReportReceiptState.Accepted, projected.ApplyState);
+        Assert.True(projected.RequiresReview);
+        Assert.Equal(ReportEffectState.UnknownChangesNotConfirmed, projected.Effect.State);
+        Assert.Null(projected.Effect.Metrics);
+        Assert.Contains("Пакет остановлен для проверки", projected.SummaryText);
+        var rolled = MonitoringPostActionReport.Capture(session, stopped, rollback:new RollbackReport(), comparison:comparison);
+        Assert.Equal(ReportEffectState.UnknownRollback, rolled.Effect.State);
+        NoPrivateText(projected);
     }
 
     [Theory]

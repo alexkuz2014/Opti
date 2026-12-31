@@ -104,14 +104,20 @@ public sealed partial class QuickMonitorViewModel
             if(!comparison.Comparable || comparison.Before is not { } before || comparison.After is not { } after)
             {EndChromeCooperative("Сравнение Chrome не подтверждено: нет сопоставимых системных показаний.");return;}
             string N(double value)=>value.ToString("0.#",CultureInfo.GetCultureInfo("ru-RU"));
-            EndChromeCooperative($"Давление памяти по ПК: {before.PressurePolls}/{before.MeasuredPolls} → {after.PressurePolls}/{after.MeasuredPolls} опросов; минимум доступной RAM {N(before.MinimumAvailableMiB)} → {N(after.MinimumAvailableMiB)} МиБ; средний commit {N(before.AverageCommitPercent)} → {N(after.AverageCommitPercent)} %. Это временное сравнение системы, а не доказанная экономия Chrome, влияние настройки или прирост FPS. Если работа ухудшилась, верните прежний режим вручную.");
+            string repeated = comparison.Kind==ChromeCooperativeOfferKind.RepeatedPressurePageInput &&
+                before.PageBursts is { } b && after.PageBursts is { } a
+                ? $"Серии RAM/commit и ввода страниц: {b.QualifiedRuns} → {a.QualifiedRuns}; совместные опросы {b.CoupledPolls}/{b.MeasuredPolls} → {a.CoupledPolls}/{a.MeasuredPolls}. Ввод страниц включает чтение файловых страниц, не только подкачку. " : "";
+            EndChromeCooperative(repeated+$"Давление памяти по ПК: {before.PressurePolls}/{before.MeasuredPolls} → {after.PressurePolls}/{after.MeasuredPolls} опросов; минимум доступной RAM {N(before.MinimumAvailableMiB)} → {N(after.MinimumAvailableMiB)} МиБ; средний commit {N(before.AverageCommitPercent)} → {N(after.AverageCommitPercent)} %. Это временное сравнение системы, а не доказанная экономия Chrome, влияние настройки или прирост FPS. Если работа ухудшилась, верните прежний режим вручную.");
             return;
         }
         if(_chromeStage is not (ChromeStage.None or ChromeStage.Offer))return;
-        if(!c.Review.CanOffer(c.Owner,result) || !TryChromeStamp(c.Clock,out _chromeStamp))
+        if(c.Review.PreviewOffer(c.Owner,result) is not { } kind || !TryChromeStamp(c.Clock,out _chromeStamp))
         {_chromeCandidate=null;PublishChromeState(ChromeStage.None,null);return;}
         _chromeCandidate=result;
-        PublishChromeState(ChromeStage.Offer,"В фоне повторялось давление памяти ПК. Если Chrome работал в этом окне вместе с игрой и необходимыми программами, можно проверить встроенную экономию неиспользуемых вкладок.");
+        string signal=kind==ChromeCooperativeOfferKind.RepeatedPressurePageInput
+            ? "В фоне повторились отдельные серии давления RAM/commit и ввода страниц. Виновник неизвестен. "
+            : "В фоне повторялось давление памяти ПК. ";
+        PublishChromeState(ChromeStage.Offer,signal+"Если Chrome работал в этом окне вместе с игрой и необходимыми программами, можно проверить встроенную экономию неиспользуемых вкладок.");
     }
 
     [RelayCommand(CanExecute=nameof(CanConfirmChromeRunning))]

@@ -237,6 +237,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         _brainMode = brain is not null;
         _brainObservation = null;
         _brainOverallReliability = null;
+        _pageFileReliabilityReadSource = null;
         _brainEvaluation = null;
         ClearBrainAdvice();
         NotifyBrainOutcome();
@@ -355,6 +356,8 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                             brainAllowsReview = false;
                     }
                     else reliability = await evidence.ReadAsync(result.StartedUtc, result.EndedUtc, cts.Token);
+                    if (reliability is not null && ReferenceEquals(main.Services.ReliabilityEvidence, evidence))
+                        _pageFileReliabilityReadSource = evidence;
                 }
                 catch (Exception) { /* unavailable; monitoring still yields its independent result */ }
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;

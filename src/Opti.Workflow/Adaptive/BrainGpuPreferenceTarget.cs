@@ -5,37 +5,36 @@ using Opti.Fixes.Catalog;
 namespace Opti.Workflow.Adaptive;
 
 /// <summary>Local candidate only, not process identity or authority to mutate. The
-/// launcher scan is heuristic; require one discovered game and one exact path.
-/// A fresh registry read is required before approval and again before dispatch.</summary>
-internal static class BrainGpuPreferenceTarget
+/// launcher scan is heuristic. Permit one eligible unassigned path only; other
+/// discovered games must have explicit stored choices for all their files.
+/// A fresh registry read is required before approval and again before dispatch.
+/// The local path must not be put into a shared report.</summary>
+public static class BrainGpuPreferenceTarget
 {
-    internal static string? ReviewPath(SystemProfile p, UserGoal goal, bool requireUnassigned = true)
+    internal static string? ReviewPath(SystemProfile p, UserGoal goal, string? approvedPath)
     {
-        if (goal is not (UserGoal.MaxFps or UserGoal.Smoothness) || p.Os is not { Build: >= 17134 } ||
-            p.Device is not { FormFactorUnverified: false, IsVirtualMachine: false } ||
-            p.Power?.OnAcPower != true || p.Games is not [var game] || game is null ||
-            game.Launcher is not (GameLauncher.Steam or GameLauncher.Epic or GameLauncher.Gog or GameLauncher.Xbox) ||
-            game.Executables is not [var exe] || string.IsNullOrWhiteSpace(exe) || exe.Length > 512 ||
-            game.ExeGpuPreferences is null || game.ExeGpuPreferences.Count > 1 ||
-            string.IsNullOrWhiteSpace(game.Name) || string.IsNullOrWhiteSpace(game.InstallDir))
-            return null;
-        // Never use the discovered game label to establish a live process identity.
-        var leaf = exe.Split('\\').Last().ToLowerInvariant();
-        string[] protectedNames = ["chrome", "rustdesk", "obs", "steam", "spotify", "msedge", "firefox", "discord", "launcher", "helper", "updater", "anticheat", "battleye"];
-        if (protectedNames.Any(leaf.Contains)) return null;
-        if (requireUnassigned)
+        if (goal is not (UserGoal.MaxFps or UserGoal.Smoothness) ||
+            p.Games is not { Count: > 0 and <= 256 } games) return null;
+        // The post-write collector must find the exact earlier path, not choose a
+        // new unassigned game after the original one receives a preference.
+        string? exe = approvedPath;
+        if (exe is null)
         {
-            if (game.ExeGpuPreferences.Count != 0 ||
-                GpuPreferenceDgpuFix.Unassigned(p).Take(2).ToArray() is not [var candidate] ||
-                !string.Equals(candidate, exe, StringComparison.Ordinal)) return null;
+            var pending = games.Where(g => g is not null && g.Executables is [var file] &&
+                !string.IsNullOrWhiteSpace(file) && g.ExeGpuPreferences is { Count: 0 }).Take(2).ToArray();
+            if (pending is not [var selected]) return null;
+            exe = selected.Executables[0];
         }
-        else
-        {
-            // Validate the same target against the canonical hybrid/path gates without
-            // changing the original profile or assigning settings to another file.
-            if (game.ExeGpuPreferences.Keys.Any(k => !string.Equals(k, exe, StringComparison.OrdinalIgnoreCase))) return null;
-            if (!GpuPreferenceDgpuFix.HasKnownSingleBrainPath(p, exe)) return null;
-        }
+        // Shared canonical structural gate is repeated at the executor boundary.
+        // It rejects ambiguity and preserves every other discovered game's choices.
+        if (!GpuPreferenceDgpuFix.HasKnownSingleBrainPath(p, exe)) return null;
+        if (approvedPath is null &&
+            (GpuPreferenceDgpuFix.Unassigned(p).Take(2).ToArray() is not [var only] ||
+             !string.Equals(only, exe, StringComparison.Ordinal))) return null;
         return exe;
     }
+
+    /// <summary>Exact local review path for the explicit consent dialog, or null.
+    /// No permission, mutation or proof of the running game is returned.</summary>
+    public static string? ReviewPath(SystemProfile p, UserGoal goal) => ReviewPath(p, goal, null);
 }

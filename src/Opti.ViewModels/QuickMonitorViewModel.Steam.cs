@@ -106,22 +106,27 @@ public sealed partial class QuickMonitorViewModel
             var comparison=c.Review.ObserveNext(c.Owner,result);
             if(comparison is null) return;
             if(comparison.Outcome==SteamCooperativeOutcome.Unconfirmed || comparison.BeforeMeasured is not int bm ||
-                comparison.BeforeElevated is not int be || comparison.AfterMeasured is not int am || comparison.AfterElevated is not int ae)
+                comparison.BeforeElevated is not int be || comparison.AfterMeasured is not int am || comparison.AfterElevated is not int ae ||
+                comparison.Direction is not (SteamLatencyDirection.Read or SteamLatencyDirection.Write))
             { EndSteamCooperative("Сравнение Steam не подтверждено: сопоставимых показаний недостаточно. Неизвестное не означает нулевую задержку.");return; }
             string conclusion=comparison.Outcome switch
             {
-                SteamCooperativeOutcome.FewerElevatedReadPolls=>"В следующем окне доля таких опросов меньше.",
-                SteamCooperativeOutcome.MoreElevatedReadPolls=>"В следующем окне доля таких опросов больше.",
+                SteamCooperativeOutcome.FewerElevatedReadPolls or SteamCooperativeOutcome.FewerElevatedWritePolls=>"В следующем окне доля таких опросов меньше.",
+                SteamCooperativeOutcome.MoreElevatedReadPolls or SteamCooperativeOutcome.MoreElevatedWritePolls=>"В следующем окне доля таких опросов больше.",
                 _=>"В следующем окне выраженного изменения доли нет.",
             };
-            EndSteamCooperative($"Повышенная задержка активного чтения по ПК: {be}/{bm} → {ae}/{am} опросов. {conclusion} Причина в Steam, влияние паузы, конкуренция за один физический диск и прирост FPS не доказаны.");
+            string metricText = comparison.Direction==SteamLatencyDirection.Write
+                ? "Повышенная задержка активной записи по ПК" : "Повышенная задержка активного чтения по ПК";
+            EndSteamCooperative($"{metricText}: {be}/{bm} → {ae}/{am} опросов. {conclusion} Причина в Steam, влияние паузы, конкуренция за один физический диск и прирост FPS не доказаны.");
             return;
         }
         if(_steamStage is not (SteamStage.None or SteamStage.Offer)) return;
-        if(!c.Review.CanOffer(c.Owner,result) || !TrySteamStamp(c.Clock,out _steamStamp))
+        if(c.Review.PreviewDirection(c.Owner,result) is not { } direction || !TrySteamStamp(c.Clock,out _steamStamp))
         { _steamCandidate=null;PublishSteamState(SteamStage.None,null);return; }
         _steamCandidate=result;
-        PublishSteamState(SteamStage.Offer,$"{result.EndedUtc.ToLocalTime():HH:mm} · повышенная задержка активного чтения. Если в этом окне Steam скачивал, а игра и нужные программы работали, можно сравнить наблюдения.");
+        string pressure = direction==SteamLatencyDirection.Write
+            ? "повышенная задержка активной записи" : "повышенная задержка активного чтения";
+        PublishSteamState(SteamStage.Offer,$"{result.EndedUtc.ToLocalTime():HH:mm} · {pressure}. Если в этом окне Steam скачивал, а игра и нужные программы работали, можно сравнить наблюдения.");
     }
 
     [RelayCommand(CanExecute=nameof(CanConfirmSteamDownloading))]

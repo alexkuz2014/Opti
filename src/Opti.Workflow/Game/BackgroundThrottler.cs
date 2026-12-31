@@ -17,6 +17,7 @@ public sealed class BackgroundThrottler
 {
     private readonly IProcessControl _procs;
     private readonly GameCpuMonitor _cpu = new();
+    private readonly GameCpuReliefMonitor _relief = new();
     private BackgroundFocus? _focus;
     private GamePressure? _attempt;
     private BackgroundFocusReceipt? _receipt;
@@ -58,6 +59,7 @@ public sealed class BackgroundThrottler
 
         if (_receipt?.Outcome == BackgroundFocusOutcome.RestoreUnconfirmed)
         {
+            _relief.Reset();
             _receipt = _focus.Poll(); // наблюдение не повторяет запись
             return Status(null);
         }
@@ -67,16 +69,25 @@ public sealed class BackgroundThrottler
         if (!allowStart && _receipt?.CanStop != true)
         {
             _cpu.Reset();
+            _relief.Reset();
             return Status(null);
         }
         var sample = GameCpuMonitor.Sample(_procs, _games.Contains, includeTargets: _receipt?.CanStop != true);
-        if (_receipt?.CanStop == true)
+        if (_receipt is { CanStop: true } activeReceipt)
         {
-            if (_attempt is null || sample?.Game != _attempt.Game ||
+            if (_attempt is null || sample is null || sample.Game != _attempt.Game ||
                 GameCpuMonitor.IsSelectedGame(_attempt.Target.App, _games.Contains)) return Restore();
-            _receipt = _focus.Poll();
+            // No extra process measurement. Only the already active confirmed lease can
+            // use consecutive valid post-apply intervals to shorten its own lifetime.
+            bool releaseForLowPressure = false;
+            if (allowStart && activeReceipt.Outcome == BackgroundFocusOutcome.Active)
+                releaseForLowPressure = _relief.Observe(sample);
+            else _relief.Reset();
+            _receipt = _focus.Poll(releaseForLowPressure);
+            if (_receipt.Outcome != BackgroundFocusOutcome.Active) _relief.Reset();
             return Status(sample.Game.Name);
         }
+        _relief.Reset();
         if (sample is null)
         {
             _cpu.Reset();
@@ -112,6 +123,7 @@ public sealed class BackgroundThrottler
     public ThrottleStatus Restore()
     {
         _cpu.Reset();
+        _relief.Reset();
         if (!_closed && _receipt?.CanStop == true) _receipt = _focus!.Stop();
         return Status(null);
     }
@@ -121,6 +133,7 @@ public sealed class BackgroundThrottler
         if (_closed) return;
         _closed = true;
         _cpu.Reset();
+        _relief.Reset();
         if (_focus is not null) _receipt = _focus.Shutdown();
     }
 }

@@ -62,7 +62,7 @@ public static class WindowsGpuAdapterMemoryNative
         private static readonly Guid ListId = new("526c7776-40e9-459b-b711-f32ad76dfc28");
         private static readonly Guid AdapterId = new("f0db4c7f-fe5a-42a2-bd62-f2a6cf6fc83e");
         private static readonly Guid D3D12Graphics = new("0c9ece4d-2f6e-4f01-8c96-e89e331b47b1");
-        internal enum Property : uint { InstanceLuid = 0, HardwareId = 3, IsHardware = 11, IsIntegrated = 12, HardwareIdParts = 14, PhysicalAdapterCount = 15 }
+        internal enum Property : uint { InstanceLuid = 0, HardwareId = 3, DedicatedAdapterMemory = 7, DedicatedSystemMemory = 8, SharedSystemMemory = 9, IsHardware = 11, IsIntegrated = 12, HardwareIdParts = 14, PhysicalAdapterCount = 15 }
         internal const uint AdapterMemoryUsageBytes = 2;
         [StructLayout(LayoutKind.Sequential)] internal struct MemoryInput { public uint PhysicalAdapterIndex, MemoryType; }
         [StructLayout(LayoutKind.Sequential)] internal struct MemoryOutput { public ulong Committed, Resident; }
@@ -219,6 +219,14 @@ public static class WindowsGpuAdapterMemoryNative
         private static GpuResourceValue<GpuResourceVendor> Vendor(uint vendor) => GpuResourceValue<GpuResourceVendor>.Valid(vendor switch
         { 0x1002 => GpuResourceVendor.Amd, 0x10de => GpuResourceVendor.Nvidia, 0x8086 => GpuResourceVendor.Intel,
             0 or > 0xffff => GpuResourceVendor.Unknown, _ => GpuResourceVendor.Other });
+        public GpuMemoryCapacityReading? ReadCapacity()
+        {
+            // Fixed documented uint64_t properties, queried on this exact held logical adapter.
+            long? Read(NativeAbi.Property property) => GpuAdapterMemoryCollector.DecodeCapacity(
+                NativeAbi.ReadProperty(adapter, property, ulong.MaxValue, check));
+            return new(Read(NativeAbi.Property.DedicatedAdapterMemory), Read(NativeAbi.Property.DedicatedSystemMemory),
+                Read(NativeAbi.Property.SharedSystemMemory));
+        }
         public GpuMemorySegmentReading ReadSegment(uint physicalIndex, bool shared) => NativeAbi.ReadMemory(adapter, physicalIndex, shared, check);
         public void Dispose() => adapter.Dispose();
     }

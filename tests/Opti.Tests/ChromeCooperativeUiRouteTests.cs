@@ -27,19 +27,21 @@ public sealed class ChromeCooperativeUiRouteTests : IDisposable
         internal Task Delay(TimeSpan by,CancellationToken token)
         {token.ThrowIfCancellationRequested();Advance(by);return Task.CompletedTask;}
     }
-    private sealed class Probe(Clock clock,int elevated):IMonitoringProbe
+    private sealed class Probe(Clock clock,int elevated,Func<int,bool>? pattern=null,Func<int,double?>? pages=null):IMonitoringProbe
     {
         internal int Calls;
         public MonitoringSample Read(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();clock.Advance(TimeSpan.FromMilliseconds(20));int slot=Calls++;
+            bool high=pattern?.Invoke(slot)??slot<elevated;
             var s=MonitoringSample.Unknown();
             s.PowerSource=PowerSourceReading.Ac;
             s[MonitoringMetric.CpuPercent]=MetricReading.Valid(40);
-            s[MonitoringMetric.MemoryUsedPercent]=MetricReading.Valid(slot<elevated?95:55);
-            s[MonitoringMetric.MemoryAvailableMiB]=MetricReading.Valid(slot<elevated?1024:8192);
-            s[MonitoringMetric.CommitUsedPercent]=MetricReading.Valid(slot<elevated?90:50);
-            s[MonitoringMetric.MemoryPagesInputPerSecond]=MetricReading.Valid(0);
+            s[MonitoringMetric.MemoryUsedPercent]=MetricReading.Valid(high?95:55);
+            s[MonitoringMetric.MemoryAvailableMiB]=MetricReading.Valid(high?1024:8192);
+            s[MonitoringMetric.CommitUsedPercent]=MetricReading.Valid(high?90:50);
+            if(pages is null) s[MonitoringMetric.MemoryPagesInputPerSecond]=MetricReading.Valid(0);
+            else if(pages(slot) is double input) s[MonitoringMetric.MemoryPagesInputPerSecond]=MetricReading.Valid(input);
             s[MonitoringMetric.DiskReadOperationsPerSecond]=MetricReading.Valid(10);
             s[MonitoringMetric.DiskAverageReadLatencyMilliseconds]=MetricReading.Valid(5);
             return s;
@@ -183,6 +185,67 @@ public sealed class ChromeCooperativeUiRouteTests : IDisposable
         finally{provider.Release.TrySetResult();main.QuickMonitor.Shutdown();}
     }
 
+
+    // Genuine source-stamped managed windows, delivered only through the existing
+    // internal background acceptance callback. No Chrome/native process is started.
+    private static void AcceptExactChromeWindow(QuickMonitorViewModel vm,IMonitoringService source,TuneSession? owner,MonitoringResult result)
+    {
+        var entry=typeof(QuickMonitorViewModel).GetMethod("AcceptChromeCooperativeWindow",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic,
+            binder:null,types:new[]{typeof(IMonitoringService),typeof(TuneSession),typeof(MonitoringResult)},modifiers:null);
+        Assert.NotNull(entry);Assert.Equal(typeof(void),entry.ReturnType);
+        entry.Invoke(vm,new object?[]{source,owner,result});
+    }
+    private static async Task<MonitoringResult> OwnedWindow(WindowsMonitoringService source,Clock clock,Func<int,bool> high,Func<int,double?> pages)
+    {
+        var probe=new Probe(clock,0,high,pages);
+        var released=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker=new MonitoringWorker(probe,()=>released.TrySetResult(),clock);
+        try
+        {
+            var result=await source.RunOrdinaryCoreAsync(worker,MonitoringDuration.Minutes5,null,CancellationToken.None,clock.Delay);
+            Assert.Equal(60,probe.Calls);return result;
+        }
+        finally { worker.Finish();await released.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptedShortRepeatedPressureOffersExistingChromeChoiceWithoutNewScan(bool unknownAfter)
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();
+            await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            static bool TwoRuns(int i)=>i is >=5 and <=7 or >=20 and <=22;
+            var before=await OwnedWindow(source,clock,TwoRuns,i=>i==0?null:TwoRuns(i)?250:0);
+            AcceptExactChromeWindow(q,source,main.Session,before);
+            Assert.True(q.HasChromeCooperativeCard);Assert.True(q.CanConfirmChromeRunning);
+            Assert.Contains("серии давления RAM/commit и ввода страниц",q.ChromeCooperativeText);
+            q.ConfirmChromeRunningCommand.Execute(null);
+            Assert.Equal(new[]{Official},host.Opened);Assert.True(q.CanConfirmChromeChoice);
+            q.ConfirmChromeChoiceCommand.Execute(null);Assert.False(q.CanConfirmChromeChoice);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var after=await OwnedWindow(source,clock,_=>false,i=>i==0 || unknownAfter&&i==20?null:0);
+            AcceptExactChromeWindow(q,source,main.Session,after);
+            Assert.True(q.HasChromeCooperativeCard);
+            if(unknownAfter) Assert.Contains("Сравнение Chrome не подтверждено",q.ChromeCooperativeText);
+            else
+            {
+                Assert.Contains("Серии RAM/commit и ввода страниц: 2 → 0",q.ChromeCooperativeText);
+                Assert.Contains("6/59 → 0/59",q.ChromeCooperativeText);
+                Assert.Contains("не только подкачку",q.ChromeCooperativeText);
+                Assert.Contains("не доказанная экономия Chrome",q.ChromeCooperativeText);
+            }
+            Assert.Equal(1,blocked.Calls);Assert.Equal(0,host.MonitoringAnalyses);
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.False(host.Restarted);Assert.False(q.HasResult);Assert.Null(main.Session);
+        }
+        finally{main.QuickMonitor.Shutdown();}
+    }
 
     private static string Source(string relative)
     {

@@ -239,7 +239,7 @@ public sealed class ObsCollector : ICollector
             Installed = File.Exists(exe),
             ExePath = File.Exists(exe) ? exe : null,
             ConfigDir = Directory.Exists(configDir) ? configDir : null,
-            Running = Process.GetProcessesByName("obs64").Length > 0,
+            Running = ObsKnownProcessGuard.BlocksSceneEdit(),
         };
         if (obs.ExePath is not null)
         {
@@ -257,8 +257,7 @@ public sealed class ObsCollector : ICollector
                 if (ObsConfig.SceneHasDisplayCapture(File.ReadAllText(f))) obs.SceneFilesWithDisplayCapture.Add(f);
         obs.UsesDisplayCapture = obs.SceneFilesWithDisplayCapture.Count > 0;
 
-        var profileIni = ObsConfig.FindCurrentProfileIni(configDir);
-        if (profileIni is not null) ObsConfig.ReadReplayBuffer(File.ReadAllText(profileIni), obs);
+        ObsConfig.ReadSelectedProfileConfiguration(configDir, obs);
         p.Obs = obs;
     }
 }
@@ -292,16 +291,18 @@ public static class ObsConfig
         return result;
     }
 
-    public static string? FindCurrentProfileIni(string configDir)
+    public static string? FindCurrentProfileIni(string configDir) => FindCurrentProfileIni(configDir, canonicalUserSelection: false);
+
+    private static string? FindCurrentProfileIni(string configDir, bool canonicalUserSelection)
     {
-        foreach (var name in new[] { "user.ini", "global.ini" })
+        foreach (var name in canonicalUserSelection ? new[] { "user.ini" } : new[] { "user.ini", "global.ini" })
         {
             var path = Path.Combine(configDir, name);
             if (!File.Exists(path)) continue;
             // Словарь ParseIni оставляет последнее значение. При двух указаниях профиля
             // нельзя выбирать одно из них или искать произвольный basic.ini в архиве.
             string? dir = null;
-            bool basic = false;
+            bool basic = false, sawBasic = false;
             foreach (var raw in File.ReadLines(path))
             {
                 var line = raw.Trim();
@@ -309,6 +310,15 @@ public static class ObsConfig
                 if (line[0] == '[')
                 {
                     basic = line.Equals("[Basic]", StringComparison.OrdinalIgnoreCase);
+                    if (canonicalUserSelection)
+                    {
+                        if (line[^1] != ']') return null;
+                        if (line[1..^1].Trim().Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (raw != "[Basic]" || sawBasic) return null;
+                            sawBasic = true;
+                        }
+                    }
                     continue;
                 }
                 if (!basic) continue;
@@ -317,6 +327,7 @@ public static class ObsConfig
                 if (!key.Equals("ProfileDir", StringComparison.OrdinalIgnoreCase)) continue;
                 if (i < 0 || dir is not null) return null;
                 dir = line[(i + 1)..].Trim();
+                if (canonicalUserSelection && raw != "ProfileDir=" + dir) return null;
                 if (dir.Length == 0 || dir.EndsWith('.') || dir.Any(char.IsControl) ||
                     dir.IndexOfAny(['\\', '/', ':', '"', '?', '*', '|', '<', '>']) >= 0) return null;
             }
@@ -326,6 +337,90 @@ public static class ObsConfig
             return File.Exists(selected) ? selected : null;
         }
         return null;
+    }
+
+    /// <summary>Reads the same explicitly selected profile as the collector. No profile writes.</summary>
+    public static void ReadSelectedProfileConfiguration(string configDir, ObsInfo obs)
+    {
+        obs.ConfiguredX264Recording = null;
+        var profileIni = FindCurrentProfileIni(configDir);
+        if (profileIni is null) return;
+        string? explicitSelection = null;
+        try { explicitSelection = FindCurrentProfileIni(configDir, canonicalUserSelection: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        var profileText = File.ReadAllText(profileIni);
+        ReadReplayBuffer(profileText, obs);
+        // Keep the new evidence unknown if the explicit selector changed while reading.
+        // This is a saved-file snapshot, not proof of the current OBS output or continuous identity.
+        try
+        {
+            if (string.Equals(profileIni, explicitSelection, StringComparison.Ordinal) &&
+                string.Equals(profileIni, FindCurrentProfileIni(configDir, canonicalUserSelection: true), StringComparison.Ordinal))
+                obs.ConfiguredX264Recording = ReadConfiguredX264Recording(profileText);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Read only explicit, unambiguous software encoder choices in the already selected basic.ini.
+    /// No default, legacy mode, custom FFmpeg, arbitrary encoder names or live output state is inferred.</summary>
+    public static ObsX264RecordingSelection? ReadConfiguredX264Recording(string basicIni)
+    {
+        if (basicIni.Length > 1_048_576 || basicIni.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
+            return null;
+        var relevant = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["Output"] = ["Mode"],
+            ["SimpleOutput"] = ["RecQuality", "RecEncoder", "StreamEncoder"],
+            ["AdvOut"] = ["RecType", "RecEncoder", "Encoder"],
+        };
+        var settings = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        string? section = null;
+        using var reader = new StringReader(basicIni);
+        bool firstLine = true;
+        while (reader.ReadLine() is { } raw)
+        {
+            var line = firstLine ? raw.TrimStart('\uFEFF') : raw;
+            firstLine = false;
+            if (line.Contains('\uFEFF')) return null;
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed[0] is ';' or '#') continue;
+            if (trimmed[0] == '[')
+            {
+                if (trimmed[^1] != ']') return null;
+                section = trimmed[1..^1];
+                var canonicalSection = relevant.Keys.FirstOrDefault(k => k.Equals(section.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (canonicalSection is not null &&
+                    (line != "[" + canonicalSection + "]" || !settings.TryAdd(section, new(StringComparer.Ordinal)))) return null;
+                continue;
+            }
+            if (section is null || !relevant.TryGetValue(section, out var keys)) continue;
+            var separator = line.IndexOf('=');
+            var key = separator < 0 ? line : line[..separator];
+            var canonicalKey = keys.FirstOrDefault(k => k.Equals(key.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (canonicalKey is null) continue;
+            // OBS's string lookup uses exact hash keys; its parser preserves value whitespace.
+            // Admit only the canonical on-disk spellings that OBS itself writes.
+            if (separator <= 0 || key != canonicalKey || !settings[section].TryAdd(key, line[(separator + 1)..])) return null;
+        }
+        // The mode and encoder are selected by different keys depending on recording quality.
+        // Inherit only when the file explicitly selects the stream encoder.
+        string? Get(string name, string key) => settings.GetValueOrDefault(name)?.GetValueOrDefault(key);
+        return Get("Output", "Mode") switch
+        {
+            "Simple" => Get("SimpleOutput", "RecQuality") switch
+            {
+                "Stream" when Get("SimpleOutput", "StreamEncoder") is "x264" => ObsX264RecordingSelection.SimpleSharedWithStreaming,
+                "Small" or "HQ" when Get("SimpleOutput", "RecEncoder") is "x264" => ObsX264RecordingSelection.SimpleDedicated,
+                _ => null,
+            },
+            "Advanced" when Get("AdvOut", "RecType") is "Standard" => Get("AdvOut", "RecEncoder") switch
+            {
+                "obs_x264" => ObsX264RecordingSelection.AdvancedDedicated,
+                "none" when Get("AdvOut", "Encoder") is "obs_x264" => ObsX264RecordingSelection.AdvancedSharedWithStreaming,
+                _ => null,
+            },
+            _ => null,
+        };
     }
 
     public static void ReadReplayBuffer(string basicIni, ObsInfo obs)

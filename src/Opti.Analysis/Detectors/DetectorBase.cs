@@ -37,6 +37,7 @@ public static class DetectorCatalog
         new ObsDisplayCaptureHybridDetector(),
         new ObsAdminDetector(),
         new ObsReplayBufferDetector(),
+        new ObsConfiguredRecordingEncoderDetector(),
         new OverlayHeavyDetector(),
         new BcdRiskyTimersDetector(),
         new MpoKeyDetector(),

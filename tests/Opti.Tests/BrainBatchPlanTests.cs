@@ -75,6 +75,47 @@ public sealed class BrainBatchPlanTests
         Assert.DoesNotContain(FixIds.GpuPrefDgpu, batch.ReviewFixIds);
     }
 
+    [Theory]
+    [InlineData("complete", true)]
+    [InlineData("unassigned", false)]
+    [InlineData("partial", false)]
+    [InlineData("alias-root", false)]
+    [InlineData("duplicate-file", false)]
+    public void OneEligibleGameAmongOthersRequiresEveryOtherChoiceAndUnambiguousScope(string caseName, bool offered)
+    {
+        var input = SingleGameInput();
+        var p = input.CurrentProfile!;
+        const string otherExe = @"D:\Games\Other\other.exe", second = @"D:\Games\Other\second.exe";
+        var other = new GameInfo { Name = "Other synthetic", Launcher = GameLauncher.Epic,
+            InstallDir = @"D:\Games\Other", Executables = [otherExe, second],
+            ExeGpuPreferences = new() { [otherExe] = 1, [second] = 0 } };
+        if (caseName == "unassigned") other.ExeGpuPreferences.Clear();
+        if (caseName == "partial") other.ExeGpuPreferences.Remove(second);
+        if (caseName == "alias-root")
+        {
+            other.InstallDir = @"D:\Games\Example";
+            other.Executables = [@"D:\Games\Example\other.exe"];
+            other.ExeGpuPreferences = new() { [other.Executables[0]] = 1 };
+        }
+        if (caseName == "duplicate-file")
+        {
+            other.Executables.Add(otherExe.ToUpperInvariant());
+        }
+        p.Games.Add(other);
+        var evaluation = AdaptiveCandidatePolicy.Evaluate(input);
+        var batch = BrainBatchPlan.Prepare(evaluation, input);
+        Assert.Equal(offered, batch.ReviewFixIds.Contains(FixIds.GpuPrefDgpu));
+        Assert.False(batch.CanApplyAutomatically);
+        Assert.False(batch.EffectMeasured);
+        Assert.DoesNotContain("other.exe", System.Text.Json.JsonSerializer.Serialize(batch));
+        if (offered)
+        {
+            Assert.Equal(p.Games[0].Executables[0], BrainGpuPreferenceTarget.ReviewPath(p, input.Configuration!.ExistingPlan.Goal));
+            Assert.Equal(1, other.ExeGpuPreferences[otherExe]);
+            Assert.Equal(0, other.ExeGpuPreferences[second]);
+        }
+    }
+
     [Fact]
     public void OnlyLiveSupportedGameModeEntersBrainBatchWhileDisplayIsSeparateReview()
     {

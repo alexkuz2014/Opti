@@ -411,6 +411,12 @@
                                         HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
                                         AutomationProperties.Name="Проверить настройки"
                                         AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."/>
+                                <Button Content="Новое умное наблюдение" Style="{StaticResource LinkButton}"
+                                        Command="{Binding ExecuteOptionalBrainCommand}" CommandParameter="{Binding PrimaryAction}"
+                                        Visibility="{Binding ShowSecondaryBrain, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                        HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}"
+                                        AutomationProperties.AutomationId="HomeOptionalBrain"
+                                        AutomationProperties.HelpText="Если нужен новый замер от пяти минут, запустить отдельную умную проверку с подтверждением. Настройки не изменяются."/>
                             </WrapPanel>
                         <!-- Действующие проверки, не черновик из настроек и не результат сетевого запроса. -->
                         <Expander Margin="0,6,0,6" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"

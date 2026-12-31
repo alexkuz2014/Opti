@@ -65,7 +65,8 @@ public sealed class TechnicalPassportMeasurementsTests
             new GpuMemorySegmentReading(GpuResourceAvailability.Available,fullest?MaxBytes:2*GiB,GiB);
         int perLogical = fullest ? 8 : 1, logical = fullest ? 2 : 1;
         var rows = Enumerable.Range(1,logical).SelectMany(l=>Enumerable.Range(1,perLogical).Select(p=>
-            new GpuAdapterMemoryRow(l,p,GpuResourceVendor.Nvidia,false,val,shared))).ToArray();
+            new GpuAdapterMemoryRow(l,p,GpuResourceVendor.Nvidia,false,val,shared)
+            { Capacity = fullest ? null : new(8*GiB,0,16*GiB) })).ToArray();
         return new(partial?GpuResourceAvailability.Partial:GpuResourceAvailability.Available,
             partial?GpuResourceReason.SegmentQueriesUnavailable:GpuResourceReason.None,Capture,
             new(logical,logical,0,0,rows.Length,rows.Length,partial?0:rows.Length),rows);
@@ -170,7 +171,11 @@ public sealed class TechnicalPassportMeasurementsTests
         Assert.Contains("4130 МГц",html); Assert.Contains("NVMe",html); Assert.Contains("предупреждение",html);
         Assert.Contains("0 Б",html); Assert.Contains("45 °C, компонент неизвестен",html);
         Assert.Contains("резидентно 0 Б",html); Assert.Contains("общая — нет подтверждённых данных",html);
-        Assert.Contains("не выделенная ёмкость, бюджет или VRAM игры",html);
+        Assert.Contains("Это не бюджет или VRAM игры",html);
+        Assert.Contains("Ёмкость адаптера: выделенная",html);
+        Assert.Contains("Номинальная разница ёмкость − резидентно",html);
+        Assert.Contains("не свободная память",html);
+        Assert.Equal(8*GiB,Assert.Single(g.Adapters).Capacity!.DedicatedAdapterBytes);
         Assert.Contains("номера не связываются с другими снимками",html);
         Assert.Contains("Не подтверждены измерения реальной частоты",html);
     }

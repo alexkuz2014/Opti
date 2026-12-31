@@ -31,6 +31,7 @@ public sealed class TechnicalPassportInventory
     internal OsRow? Os { get; }
     internal long? RamTotalMiB { get; }
     internal long? RamAvailableMiB { get; }
+    internal PageFileSnapshot? PageFile { get; }
     internal ReadOnlyCollection<GpuRow>? Gpus { get; }
     internal ReadOnlyCollection<RamRow>? Ram { get; }
     internal ReadOnlyCollection<DiskRow>? Disks { get; }
@@ -44,11 +45,11 @@ public sealed class TechnicalPassportInventory
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private TechnicalPassportInventory(CpuRow? cpu, PlatformRow? platform, OsRow? os,
-        long? total, long? available, ReadOnlyCollection<GpuRow>? gpus,
+        long? total, long? available, PageFileSnapshot? pageFile, ReadOnlyCollection<GpuRow>? gpus,
         ReadOnlyCollection<RamRow>? ram, ReadOnlyCollection<DiskRow>? disks,
         ReadOnlyCollection<DisplayRow>? displays, ReadOnlyCollection<DriverRow>? drivers)
     {
-        Cpu = cpu; Platform = platform; Os = os; RamTotalMiB = total; RamAvailableMiB = available;
+        Cpu = cpu; Platform = platform; Os = os; RamTotalMiB = total; RamAvailableMiB = available; PageFile = pageFile;
         Gpus = gpus; Ram = ram; Disks = disks; Displays = displays; Drivers = drivers;
     }
 
@@ -77,8 +78,9 @@ public sealed class TechnicalPassportInventory
         var osOk = Source("Windows");
         var graphicsOk = Source("Видеокарты и экраны");
         var ramOk = Source("Память");
+        var pageFileOk = Source("Драйверы и настройки ввода");
         var diskOk = Source("Диски");
-        if (!deviceOk && !driversOk && !cpuOk && !osOk && !graphicsOk && !ramOk && !diskOk) return null;
+        if (!deviceOk && !driversOk && !cpuOk && !osOk && !graphicsOk && !ramOk && !diskOk && !pageFileOk) return null;
 
         CpuRow? cpu = null;
         if (cpuOk && p.Cpu is { } c)
@@ -121,6 +123,11 @@ public sealed class TechnicalPassportInventory
                 ramRows = Array.AsReadOnly(modules.Select(m => new RamRow(Long(m.CapacityMb, 1, MaximumMiB),
                     Int(m.ConfiguredSpeed, 1, 50000), Int(m.RatedSpeed, 1, 50000))).ToArray());
         }
+        PageFileSnapshot? pageFile = null;
+        if (pageFileOk && p.Memory?.PageFile is { IsValid: true } pf && p.CollectedAt != default &&
+            pf.StartedUtc >= p.CollectedAt && pf.EndedUtc - p.CollectedAt <= TimeSpan.FromMinutes(10))
+            pageFile = pf with { Runtime = pf.Runtime is { } rt ? rt with { } : null,
+                Settings = pf.Settings is { } st ? st with { } : null };
         ReadOnlyCollection<DiskRow>? disks = null;
         if (diskOk && p.Disks is { Count: <= MaximumDisks } pd && pd.All(x => x is not null))
         {
@@ -160,7 +167,7 @@ public sealed class TechnicalPassportInventory
                 .ThenBy(x => x.Version, StringComparer.Ordinal).ToArray();
             if (rows.Length <= MaximumDriverRows) drivers = Array.AsReadOnly(rows);
         }
-        return new(cpu, platform, os, ramTotal, ramAvailable, gpus, ramRows, disks, displays, drivers);
+        return new(cpu, platform, os, ramTotal, ramAvailable, pageFile, gpus, ramRows, disks, displays, drivers);
     }
 
     private static int? Int(int? x, int min, int max) => x.HasValue && x >= min && x <= max ? x : null;
@@ -344,6 +351,20 @@ public static class TechnicalPassportInventoryHtml
             [new[] { N(inventory.RamTotalMiB), N(inventory.RamAvailableMiB) }]);
         Table(b, "Модули ОЗУ", ["МиБ", "Настроено МТ/с", "Номинал МТ/с"],
             inventory.Ram?.Select(r => new[] { N(r.CapacityMiB), N(r.ConfiguredMt), N(r.RatedMt) }) ?? []);
+        if (inventory.PageFile is { } pf)
+        {
+            b.Append("<p class=\"note\">Файл подкачки: отдельный снимок WMI, ")
+                .Append(pf.StartedUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
+                .Append("–").Append(pf.EndedUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
+                .Append(" UTC. Автоуправление Windows: ").Append(pf.AutomaticManaged ? "включено" : "выключено").Append(".</p>");
+            Table(b, "Работающие файлы подкачки (Win32_PageFileUsage)",
+                ["Записей", "Выделено МБ", "Занято МБ", "Сумма отдельных пиков МБ", "Временных"],
+                pf.Runtime is { } rt ? [new[] { N(rt.RowCount), N(rt.AllocatedMb), N(rt.CurrentMb), N(rt.PeakSumMb), N(rt.TemporaryCount) }] : []);
+            Table(b, "Настройки при запуске Windows (Win32_PageFileSetting)",
+                ["Записей", "Сумма начальных МБ", "Сумма максимальных МБ", "Пар нулевых границ"],
+                pf.Settings is { } st ? [new[] { N(st.RowCount), N(st.InitialSumMb), N(st.MaximumSumMb), N(st.ZeroPairCount) }] : []);
+            b.Append("<p class=\"note\">Пики сообщены Windows отдельно для каждого файла: это не общий одновременный пик и не пик за игровой сеанс. Нулевые границы настройки не означают нулевой размер. Текущее использование не измеряет чтение/запись SSD и не доказывает фризы. Эта проверка не меняет настройки.</p>");
+        }
         Table(b, "Накопители (Windows Storage)", ["Модель", "Тип", "Размер ГБ", "Доступно ГБ", "Статус", "Износ % (счётчик)", "Темп. °C", "Штатный предел °C"],
             inventory.Disks?.Select(x => new[] { S(x.Model), S(x.Type), D(x.SizeGb) + (x.SystemVolume ? " (системный том)" : " (по диску)"),
                 D(x.FreeGb), S(x.Health), N(x.Wear), N(x.TemperatureC), N(x.TemperatureLimitC) }) ?? []);

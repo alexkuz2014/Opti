@@ -1,0 +1,10 @@
+OWNED_READONLY_MEMORY beforeWorkingSet=45838336 pausedWorkingSet=47112192 beforePrivateMemory=110211072 pausedPrivateMemory=110522368 cpuDeltaMs=20.0
+PASS resume
+PASS deadline
+PASS replay
+PASS nonce
+PASS eof
+PASS reject-initial-nonce
+PASS reject-duration
+PASS actual-controller-exit
+OPTI_COOPERATIVE_FREEZE_OWNED_PORTABLE=PASS

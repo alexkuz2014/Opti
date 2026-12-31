@@ -4,10 +4,12 @@ public enum SteamCooperativePauseObservation
 {
     Unknown, ManualPauseOfSameUnfinishedDownload, AutomaticPauseOrGameLaunch, DownloadCompletedOrPatchPhaseChanged,
 }
-public enum SteamCooperativeOutcome { Unconfirmed, NoClearChange, FewerElevatedReadPolls, MoreElevatedReadPolls }
+public enum SteamLatencyDirection { Read, Write }
+public enum SteamCooperativeOutcome { Unconfirmed, NoClearChange, FewerElevatedReadPolls, MoreElevatedReadPolls, FewerElevatedWritePolls, MoreElevatedWritePolls }
 public sealed record SteamCooperativeGuide(string Title, string Instructions, Uri OfficialSupport);
 public sealed record SteamCooperativeComparison(SteamCooperativeOutcome Outcome,
-    int? BeforeMeasured = null, int? BeforeElevated = null, int? AfterMeasured = null, int? AfterElevated = null)
+    int? BeforeMeasured = null, int? BeforeElevated = null, int? AfterMeasured = null, int? AfterElevated = null,
+    SteamLatencyDirection? Direction = null)
 {
     public bool CanAttributeSteamCause => false;
     public bool CanAttributePauseEffect => false;
@@ -75,12 +77,14 @@ public sealed class SteamCooperativeReview
     private void RetireCore() { _stage = Stage.Retired; _offer = null; }
 
     /// <summary>Read-only pressure preview. A possible offer is not an observation that Steam is downloading.</summary>
-    public bool CanOffer(object owner, MonitoringResult result)
+    public bool CanOffer(object owner, MonitoringResult result) => PreviewDirection(owner,result) is not null;
+
+    public SteamLatencyDirection? PreviewDirection(object owner, MonitoringResult result)
     {
         lock (_gate)
         {
-            if (!Current(owner,Stage.Idle) || ExactDomain(result) is not { } domain) return false;
-            if (!TryClock(out _)) { RetireCore(); return false; }
+            if (!Current(owner,Stage.Idle) || ExactDomain(result) is not { } domain) return null;
+            if (!TryClock(out _)) { RetireCore(); return null; }
             return _review.PreviewPressure(owner,result,domain);
         }
     }
@@ -150,11 +154,13 @@ public sealed class SteamCooperativeReview
             {
                 PassiveLatencySteamOutcome.FewerElevatedReadPolls => SteamCooperativeOutcome.FewerElevatedReadPolls,
                 PassiveLatencySteamOutcome.MoreElevatedReadPolls => SteamCooperativeOutcome.MoreElevatedReadPolls,
+                PassiveLatencySteamOutcome.FewerElevatedWritePolls => SteamCooperativeOutcome.FewerElevatedWritePolls,
+                PassiveLatencySteamOutcome.MoreElevatedWritePolls => SteamCooperativeOutcome.MoreElevatedWritePolls,
                 PassiveLatencySteamOutcome.NoClearChange => SteamCooperativeOutcome.NoClearChange,
                 _ => SteamCooperativeOutcome.Unconfirmed,
             };
             return outcome == SteamCooperativeOutcome.Unconfirmed ? new(outcome) :
-                new(outcome,compared.BeforeMeasured,compared.BeforeElevated,compared.AfterMeasured,compared.AfterElevated);
+                new(outcome,compared.BeforeMeasured,compared.BeforeElevated,compared.AfterMeasured,compared.AfterElevated,compared.Direction);
         }
     }
 

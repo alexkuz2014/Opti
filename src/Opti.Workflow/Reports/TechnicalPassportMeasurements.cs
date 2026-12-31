@@ -26,7 +26,8 @@ internal sealed class TechnicalPassportMeasurements
         HardwareSnapshotCoverage? PowerCoverage, HardwarePowerBehavior? Power,
         HardwareSnapshotCoverage? AcpiCoverage, double? WarmestAcpiZoneC);
     internal sealed record GpuSegment(GpuResourceAvailability Availability, long? CommittedBytes, long? ResidentBytes);
-    internal sealed record GpuAdapter(int LogicalOrdinal, int PhysicalOrdinal, GpuSegment Dedicated, GpuSegment Shared);
+    internal sealed record GpuAdapter(int LogicalOrdinal, int PhysicalOrdinal, GpuSegment Dedicated, GpuSegment Shared,
+        GpuMemoryCapacityReading? Capacity, long? NominalDedicatedDifferenceBytes);
     internal sealed record GpuPoint(BrainGpuResourceReport.Quality State, DateTimeOffset? CapturedUtc,
         BrainGpuResourceReport.CoverageSummary? Coverage, IReadOnlyList<GpuAdapter> Adapters);
 
@@ -113,7 +114,8 @@ internal sealed class TechnicalPassportMeasurements
             new(s.Availability, s.CommittedBytes, s.ResidentBytes);
         return new(receipt.State, captured.ToUniversalTime(), coverage with { },
             Array.AsReadOnly(adapters.Select(a => new GpuAdapter(a.LogicalOrdinal, a.PhysicalOrdinal,
-                Copy(a.Dedicated), Copy(a.Shared))).ToArray()));
+                Copy(a.Dedicated), Copy(a.Shared), a.Capacity is { } cap ? cap with { } : null,
+                a.NominalDedicatedDifferenceBytes)).ToArray()));
     }
 }
 
@@ -303,8 +305,11 @@ internal static class TechnicalPassportMeasurementsHtml
         b.Append("<ul>");
         foreach (var a in g.Adapters)
             Item(b, "Адаптер " + I(a.LogicalOrdinal) + "." + I(a.PhysicalOrdinal) + ": выделенная — " + Segment(a.Dedicated) +
-                "; общая — " + Segment(a.Shared) + ".");
+                "; общая — " + Segment(a.Shared) + "." +
+                (a.Capacity is { } cap ? " Ёмкость адаптера: выделенная " + Bytes(cap.DedicatedAdapterBytes) +
+                    "; выделенная системная " + Bytes(cap.DedicatedSystemBytes) + "; предел общей системной " + Bytes(cap.SharedSystemLimitBytes) + "." : "") +
+                (a.NominalDedicatedDifferenceBytes is long d ? " Номинальная разница ёмкость − резидентно: " + Bytes(d) + "; не свободная память." : ""));
         b.Append("</ul>");
-        P(b, "Это учёт памяти адаптера в отдельный момент, не выделенная ёмкость, бюджет или VRAM игры. Строки и виды памяти не складываются; номера не связываются с другими снимками.");
+        P(b, "Это учёт памяти адаптера в отдельный момент; ёмкость указана отдельно только для однозначной физической строки. Это не бюджет или VRAM игры. Строки и виды памяти не складываются; номера не связываются с другими снимками.");
     }
 }

@@ -16,7 +16,7 @@ public sealed class SteamCooperativeReviewTests
         { token.ThrowIfCancellationRequested(); Advance(by); return Task.CompletedTask; }
     }
 
-    private sealed class Probe(Clock clock, int elevated, bool onAc = true, bool active = true, Action<int>? onRead = null) : IMonitoringProbe
+    private sealed class Probe(Clock clock, int elevated, bool onAc = true, bool active = true, Action<int>? onRead = null, int? writeElevated = null, int writeMissing = 1, bool writeActive = true) : IMonitoringProbe
     {
         internal int Calls, Disposals;
         public MonitoringSample Read(CancellationToken token)
@@ -30,6 +30,14 @@ public sealed class SteamCooperativeReviewTests
             sample[MonitoringMetric.MemoryPagesInputPerSecond] = MetricReading.Valid(0);
             sample[MonitoringMetric.DiskReadOperationsPerSecond] = MetricReading.Valid(active ? 10 : 0);
             if (active) sample[MonitoringMetric.DiskAverageReadLatencyMilliseconds] = MetricReading.Valid(slot < elevated ? 40 : 5);
+            // The first PDH formatted rate is unavailable; write latency after
+            // warmup exists only for a valid positive operation count.
+            if (writeElevated is int w && slot >= writeMissing)
+            {
+                sample[MonitoringMetric.DiskWriteOperationsPerSecond] = MetricReading.Valid(writeActive ? 10 : 0);
+                if (writeActive) sample[MonitoringMetric.DiskAverageWriteLatencyMilliseconds] =
+                    MetricReading.Valid(slot-writeMissing < w ? 40 : 5);
+            }
             return sample;
         }
         public void Dispose() => Disposals++;
@@ -40,9 +48,9 @@ public sealed class SteamCooperativeReviewTests
     // Real managed worker and actual task-bound read brackets, deterministic virtual clock.
     // No OS/Steam provider or invocation. Exactly one worker per existing observation window.
     private static async Task<WindowRead> Window(Clock clock, int elevated, WindowsMonitoringService? source = null, bool onAc = true, bool active = true,
-        CancellationToken cancellationToken = default, bool dispatchOnly = false, Action<int>? onRead = null)
+        CancellationToken cancellationToken = default, bool dispatchOnly = false, Action<int>? onRead = null, int? writeElevated = null, int writeMissing = 1, bool writeActive = true)
     {
-        var probe = new Probe(clock, elevated, onAc, active, onRead);
+        var probe = new Probe(clock, elevated, onAc, active, onRead,writeElevated,writeMissing,writeActive);
         if (dispatchOnly)
         {
             using var holder = probe;
@@ -95,6 +103,7 @@ public sealed class SteamCooperativeReviewTests
         var after = await Window(c, 12, source);
         var comparison = Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner, after.Result));
         Assert.Equal(SteamCooperativeOutcome.FewerElevatedReadPolls, comparison.Outcome);
+        Assert.Equal(SteamLatencyDirection.Read,comparison.Direction);
         Assert.Equal(60, comparison.BeforeMeasured); Assert.Equal(48, comparison.BeforeElevated);
         Assert.Equal(60, comparison.AfterMeasured); Assert.Equal(12, comparison.AfterElevated);
         Assert.False(comparison.CanAttributeSteamCause); Assert.False(comparison.CanClaimFpsBenefit);
@@ -111,6 +120,65 @@ public sealed class SteamCooperativeReviewTests
         Assert.Null(review.ObserveNext(owner, after.Result));
         Assert.Equal(60, baseline.Probe.Calls); Assert.Equal(60, after.Probe.Calls);
         Assert.Equal(120, baseline.Probe.Calls + after.Probe.Calls);
+    }
+
+    [Theory]
+    [InlineData(12,SteamCooperativeOutcome.FewerElevatedWritePolls)]
+    [InlineData(40,SteamCooperativeOutcome.NoClearChange)]
+    [InlineData(59,SteamCooperativeOutcome.MoreElevatedWritePolls)]
+    public async Task WriteOnlyActualWorkerUsesSameDirectionAndPermitsPdhWarmup(int afterElevated,SteamCooperativeOutcome expected)
+    {
+        var c=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner);
+        // 47/59 rather than 48/59 to make the worse-case >=20 percentage point difference explicit.
+        var before=await Window(c,0,source,active:false,writeElevated:47);
+        Assert.Equal(SteamLatencyDirection.Write,review.PreviewDirection(owner,before.Result));
+        Assert.False(review.CanOffer(owner,before.Result with {}));
+        Assert.NotNull(review.ConfirmDownloadingAndApprove(owner,before.Result));
+        Assert.True(review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
+        c.Advance(TimeSpan.FromSeconds(1));
+        var after=await Window(c,48,source,writeElevated:afterElevated);
+        var compared=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,after.Result));
+        Assert.Equal(expected,compared.Outcome);Assert.Equal(SteamLatencyDirection.Write,compared.Direction);
+        Assert.Equal(59,compared.BeforeMeasured);Assert.Equal(47,compared.BeforeElevated);
+        Assert.Equal(59,compared.AfterMeasured);Assert.Equal(afterElevated,compared.AfterElevated);
+        Assert.False(compared.CanAttributePauseEffect);Assert.False(compared.CanAttributeSteamCause);
+        Assert.False(compared.CanClaimSharedPhysicalDiskContention);Assert.False(compared.CanClaimFpsBenefit);
+        Assert.Null(review.ObserveNext(owner,after.Result));
+        Assert.Equal(60,before.Probe.Calls);Assert.Equal(60,after.Probe.Calls);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("idle")]
+    [InlineData("switched-read")]
+    [InlineData("power")]
+    public async Task FirstPostPauseWindowDoesNotReplaceMissingWriteEvidenceWithReadOrIdle(string scenario)
+    {
+        var c=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner);
+        var before=await Window(c,0,source,active:false,writeElevated:48);
+        Assert.NotNull(review.ConfirmDownloadingAndApprove(owner,before.Result));
+        Assert.True(review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
+        c.Advance(TimeSpan.FromSeconds(1));
+        var after=await Window(c,0,source,onAc:scenario!="power",writeElevated:scenario=="switched-read"?null:12,
+            writeMissing:scenario=="missing"?13:1,writeActive:scenario!="idle");
+        var compared=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,after.Result));
+        Assert.Equal(SteamCooperativeOutcome.Unconfirmed,compared.Outcome);Assert.Null(compared.Direction);
+        Assert.Null(compared.AfterMeasured);
+        Assert.Null(review.ObserveNext(owner,after.Result));
+    }
+
+    [Fact]
+    public async Task WritePreviewRejectsPartialIdleCalmAndDispatchOnlyAndPreservesQualifiedReadPreference()
+    {
+        var c=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner);
+        Assert.False(review.CanOffer(owner,(await Window(c,0,source,active:false,writeElevated:48,writeMissing:13)).Result));
+        Assert.False(review.CanOffer(owner,(await Window(c,0,source,active:false,writeElevated:48,writeActive:false)).Result));
+        Assert.False(review.CanOffer(owner,(await Window(c,0,source,active:false,writeElevated:0)).Result));
+        Assert.False(review.CanOffer(owner,(await Window(c,0,source,active:false,dispatchOnly:true,writeElevated:48)).Result));
+        Assert.Equal(SteamLatencyDirection.Read,review.PreviewDirection(owner,(await Window(c,48,source,writeElevated:48)).Result));
     }
 
     [Fact]

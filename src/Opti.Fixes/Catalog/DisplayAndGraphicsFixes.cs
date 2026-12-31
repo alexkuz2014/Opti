@@ -101,10 +101,65 @@ public sealed class GpuPreferenceDgpuFix : FixBase
 
     // null — недостаточно данных для всего пакета; пустой список — подходящих игр не осталось.
     // A read-only structural check, not proof that this executable is the running game.
-    public static bool HasKnownSingleBrainPath(SystemProfile p, string exe) =>
-        KnownHybrid(p) && p.Games is [var game] && game is not null &&
-        game.Executables is [var only] && string.Equals(only, exe, StringComparison.Ordinal) &&
-        game.InstallDir is { Length: > 3 } root && KnownExe(exe, root.Replace('/', '\\').TrimEnd('\\'));
+    public static bool HasKnownSingleBrainPath(SystemProfile p, string exe)
+    {
+        if (p.Games is not { Count: > 0 and <= 256 } games || !BrainLexicalPath(exe, true) ||
+            p.Os is not { Build: >= 17134 } || p.Device is not { FormFactorUnverified: false, IsVirtualMachine: false } ||
+            p.Power?.OnAcPower != true) return false;
+        GameInfo? selected = null;
+        var roots = new List<string>(games.Count);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var game in games)
+        {
+            if (game is null || !BrainLexicalPath(game.InstallDir, false) ||
+                game.Executables is not { Count: > 0 and <= 16 } files ||
+                game.ExeGpuPreferences is not { } prefs || prefs.Count > files.Count) return false;
+            var root = game.InstallDir!;
+            if (roots.Any(other => string.Equals(root, other, StringComparison.OrdinalIgnoreCase) ||
+                root.StartsWith(other + "\\", StringComparison.OrdinalIgnoreCase) ||
+                other.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) ||
+                files.Any(f => !BrainLexicalPath(f, true) || !f.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) ||
+                    !seenFiles.Add(f)) || prefs.Keys.Any(k => !files.Contains(k, StringComparer.OrdinalIgnoreCase))) return false;
+            roots.Add(root);
+            if (files is [var only] && string.Equals(only, exe, StringComparison.Ordinal))
+            {
+                if (selected is not null || game.Launcher is not (GameLauncher.Steam or GameLauncher.Epic or GameLauncher.Gog or GameLauncher.Xbox) ||
+                    string.IsNullOrWhiteSpace(game.Name)) return false;
+                selected = game;
+            }
+            else if (prefs.Count != files.Count ||
+                files.Any(f => !prefs.Keys.Contains(f, StringComparer.OrdinalIgnoreCase))) return false;
+        }
+        // Repeat the full structural gate at the one-file executor boundary.
+        // This is a lexical snapshot check, not held file identity or atomicity.
+        if (selected is null || Candidates(p) is null) return false;
+        var leaf = exe.Split('\\').Last().ToLowerInvariant();
+        string[] protectedNames = ["chrome", "rustdesk", "obs", "steam", "spotify", "msedge", "firefox", "discord", "launcher", "helper", "updater", "anticheat", "battleye"];
+        return !protectedNames.Any(leaf.Contains);
+    }
+
+    private static bool BrainLexicalPath(string? path, bool exe)
+    {
+        if (path is not { Length: >= 4 and <= 260 } || !char.IsAsciiLetter(path[0]) ||
+            path[1] != ':' || path[2] != '\\' ||
+            (exe && !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) return false;
+        return path[3..].Split('\\').All(part => part.Length > 0 && !part.EndsWith('.') && !part.EndsWith(' ') &&
+            !part.Any(c => char.IsControl(c) || c is '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|') &&
+            !Reserved(part.Split('.')[0].TrimEnd(' '))) && (!exe || path[(path.LastIndexOf('\\') + 1)..].Length > 4);
+
+        static bool Reserved(string part)
+        {
+            string upper = part.ToUpperInvariant();
+            return upper is "CON" or "NUL" or "AUX" or "PRN" or "CONIN$" or "CONOUT$" ||
+                upper.Length == 4 && (upper.StartsWith("COM", StringComparison.Ordinal) || upper.StartsWith("LPT", StringComparison.Ordinal)) &&
+                (upper[3] is >= '1' and <= '9' or '¹' or '²' or '³');
+        }
+    }
+
+    // This local executor option can ONLY narrow the ordinary bulk fix. The
+    // workflow derives it from the exact approved row after dispatch validation;
+    // it is not saved to the session, imported or accepted as authorization.
+    public const string BrainExactTargetOption = "brainExactGpuTarget";
 
     private static List<string[]>? Candidates(SystemProfile p)
     {
@@ -128,6 +183,17 @@ public sealed class GpuPreferenceDgpuFix : FixBase
     {
         var games = Candidates(ctx.Profile) ??
             throw new ChangeAbortedException("Не удалось проверить видеокарты или список файлов игр. Повторите анализ.");
+        if (ctx.Options.TryGetValue(BrainExactTargetOption, out var exact))
+        {
+            // Revalidate at execution, after the session/journal/restore-point steps.
+            // Never expand a reviewed one-file operation even if the snapshot changed.
+            if (games is not [var files] || files is not [var only] ||
+                !string.Equals(only, exact, StringComparison.Ordinal) ||
+                !HasKnownSingleBrainPath(ctx.Profile, only))
+                throw new ChangeAbortedException("Состав игр изменился. Повторите анализ перед настройкой видеокарты.");
+            ctx.SetIfMissing(ChangeType.Registry, Targets.Reg(Key, only), StateValue.Str("GpuPreference=2;"));
+            return;
+        }
         foreach (var files in games)
         {
             // Проверяем всю игру до первой записи: выбор для последнего .exe защищает и первый.

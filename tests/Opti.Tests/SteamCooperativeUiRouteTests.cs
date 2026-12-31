@@ -39,7 +39,7 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         internal Task Delay(TimeSpan by,CancellationToken token)
         {token.ThrowIfCancellationRequested();Advance(by);return Task.CompletedTask;}
     }
-    private sealed class Probe(Clock clock,int elevated):IMonitoringProbe
+    private sealed class Probe(Clock clock,int elevated,bool write=false):IMonitoringProbe
     {
         internal int Calls;
         public MonitoringSample Read(CancellationToken token)
@@ -51,8 +51,16 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
             s[MonitoringMetric.MemoryUsedPercent]=MetricReading.Valid(50);
             s[MonitoringMetric.CommitUsedPercent]=MetricReading.Valid(50);
             s[MonitoringMetric.MemoryPagesInputPerSecond]=MetricReading.Valid(0);
-            s[MonitoringMetric.DiskReadOperationsPerSecond]=MetricReading.Valid(10);
-            s[MonitoringMetric.DiskAverageReadLatencyMilliseconds]=MetricReading.Valid(slot<elevated?40:5);
+            if(!write)
+            {
+                s[MonitoringMetric.DiskReadOperationsPerSecond]=MetricReading.Valid(10);
+                s[MonitoringMetric.DiskAverageReadLatencyMilliseconds]=MetricReading.Valid(slot<elevated?40:5);
+            }
+            else if(slot>0)
+            {
+                s[MonitoringMetric.DiskWriteOperationsPerSecond]=MetricReading.Valid(10);
+                s[MonitoringMetric.DiskAverageWriteLatencyMilliseconds]=MetricReading.Valid(slot-1<elevated?40:5);
+            }
             return s;
         }
         public void Dispose(){}
@@ -205,9 +213,9 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         Assert.NotNull(entry);Assert.Equal(typeof(void),entry.ReturnType);
         entry.Invoke(vm,new object?[]{source,owner,result});
     }
-    private static async Task<MonitoringResult> OwnedWindow(WindowsMonitoringService source,Clock clock,int elevated)
+    private static async Task<MonitoringResult> OwnedWindow(WindowsMonitoringService source,Clock clock,int elevated,bool write=false)
     {
-        var probe=new Probe(clock,elevated);
+        var probe=new Probe(clock,elevated,write);
         var released=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker=new MonitoringWorker(probe,()=>released.TrySetResult(),clock);
         try
@@ -343,6 +351,44 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         {
             // Cancel before releasing the held wrapper so no replacement native
             // source acquisition can run even if a test assertion fails.
+            main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();
+            await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task WriteOnlyAcceptedWindowOffersExistingSteamActionAndShowsWriteComparison()
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;
+            q.StartStartupObservation();
+            await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48,write:true);
+            AcceptExactSteamWindow(q,source,main.Session,before);
+            Assert.True(q.HasSteamCooperativeCard);Assert.True(q.CanConfirmSteamDownloading);
+            Assert.Contains("повышенная задержка активной записи",q.SteamCooperativeText);
+            Assert.DoesNotContain("задержка активного чтения",q.SteamCooperativeText);
+            Assert.Empty(host.Opened);
+            q.ConfirmSteamDownloadingCommand.Execute(null);
+            Assert.Equal(new[]{Official},host.Opened);
+            Assert.True(q.CanConfirmSteamPaused);
+            q.ConfirmSteamPausedCommand.Execute(null);
+            Assert.False(q.CanConfirmSteamPaused);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var after=await OwnedWindow(source,clock,12,write:true);
+            AcceptExactSteamWindow(q,source,main.Session,after);
+            Assert.Contains("Повышенная задержка активной записи по ПК: 48/59 → 12/59",q.SteamCooperativeText);
+            Assert.Contains("не доказаны",q.SteamCooperativeText);Assert.Contains(ResumeReminder,q.SteamCooperativeText);
+            Assert.DoesNotContain("активного чтения",q.SteamCooperativeText);
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));Assert.False(host.Restarted);
+            Assert.Equal(1,blocked.Calls);
+        }
+        finally
+        {
             main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();
             await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }

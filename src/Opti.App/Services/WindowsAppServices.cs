@@ -175,6 +175,14 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         catch { return LocalReportOpenResult.Failed; }
     }
 
+    public LocalReportOpenResult RequestOpenStuttometerAudioMixer()
+    {
+        // https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings
+        // Fixed documented Volume mixer URI only. No settings mutation.
+        try { Process.Start(new ProcessStartInfo("ms-settings:apps-volume") { UseShellExecute = true })?.Dispose(); return LocalReportOpenResult.Requested; }
+        catch { return LocalReportOpenResult.Failed; }
+    }
+
     public void RevealFile(string path)
     {
         try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }

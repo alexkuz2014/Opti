@@ -17,8 +17,16 @@ public sealed record GpuMemorySegmentReading
 
 /// <summary>Ordinals local to this one observation. The vendor/integrated fields describe the *logical*
 /// adapter; neither an index nor vendor is the active game/renderer, Task Manager GPU number, or stable ID.</summary>
+// These are capacity properties of the same logical adapter, not memory allowances for any process.
+// A null field is unconfirmed; a successful zero is preserved (including dedicated system memory).
+public sealed record GpuMemoryCapacityReading(long? DedicatedAdapterBytes, long? DedicatedSystemBytes, long? SharedSystemLimitBytes);
+
 public sealed record GpuAdapterMemoryRow(int LogicalOrdinal, int PhysicalOrdinal, GpuResourceVendor LogicalVendor,
-    bool? LogicalIntegrated, GpuMemorySegmentReading Dedicated, GpuMemorySegmentReading Shared);
+    bool? LogicalIntegrated, GpuMemorySegmentReading Dedicated, GpuMemorySegmentReading Shared)
+{
+    // Only attached for one physical adapter under the held logical adapter. Never divide linked capacity.
+    public GpuMemoryCapacityReading? Capacity { get; init; }
+}
 
 /// <summary>Coverage is limited to the DXCore D3D12 graphics-compatible adapter list (not all installed GPUs).
 /// Physical count is known only for the hardware logical adapters whose count was successfully read.
@@ -63,6 +71,7 @@ internal interface IGpuMemoryAdapter : IDisposable
     GpuResourceValue<GpuResourceVendor> ReadVendor();
     GpuResourceValue<bool> ReadIsIntegrated();
     GpuMemorySegmentReading ReadSegment(uint physicalIndex, bool shared);
+    GpuMemoryCapacityReading? ReadCapacity() => null;
 }
 internal interface IGpuMemorySession : IDisposable
 {
@@ -85,6 +94,16 @@ internal static class GpuAdapterMemoryCollector
         if (committed > MaximumMemoryBytes || resident > MaximumMemoryBytes) return new(GpuResourceAvailability.Unknown);
         // Independent source values; no presumed relation to each other, capacity, per-process budget or effect.
         return new(GpuResourceAvailability.Available, (long)committed, (long)resident);
+    }
+
+    internal static long? DecodeCapacity(GpuResourceValue<ulong> source) =>
+        source.HasValue && source.Value is <= MaximumMemoryBytes ? (long)source.Value.Value : null;
+
+    private static GpuMemoryCapacityReading? NormalizeCapacity(GpuMemoryCapacityReading? capacity)
+    {
+        if (capacity is null) return null;
+        static long? Valid(long? bytes) => bytes is >= 0 and <= (long)MaximumMemoryBytes ? bytes : null;
+        return new(Valid(capacity.DedicatedAdapterBytes), Valid(capacity.DedicatedSystemBytes), Valid(capacity.SharedSystemLimitBytes));
     }
 
     private static GpuMemorySegmentReading Normalize(GpuMemorySegmentReading? segment)
@@ -136,9 +155,11 @@ internal static class GpuAdapterMemoryCollector
                 {
                     var dedicated = Normalize(adapter.ReadSegment(physical, shared: false)); Check(adapter);
                     var shared = Normalize(adapter.ReadSegment(physical, shared: true)); Check(adapter);
+                    var capacity = count.Value == 1 ? NormalizeCapacity(adapter.ReadCapacity()) : null;
+                    Check(adapter);
                     rows.Add(new((int)i + 1, (int)physical + 1,
                         vendor.HasValue && Enum.IsDefined(vendor.Value!.Value) ? vendor.Value.Value : GpuResourceVendor.Unknown,
-                        integrated.HasValue ? integrated.Value : null, dedicated, shared));
+                        integrated.HasValue ? integrated.Value : null, dedicated, shared) { Capacity = capacity });
                 }
             }
             Check();

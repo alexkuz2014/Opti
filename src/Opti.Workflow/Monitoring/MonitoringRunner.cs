@@ -249,7 +249,16 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         IReadOnlyList<MonitoringMetricSummary> Snapshot() => Array.AsReadOnly(accumulators.Select(a => a.Snapshot(expected)).ToArray());
         void Report()
         {
-            try { progress?.Report(new(duration, Elapsed(), expected, attempted, skipped, Snapshot())); }
+            // The startup observer explicitly consumes counters only. Keep the final
+            // aggregate and timing ledger intact; skip allocating interim metric records
+            // solely for a consumer which never reads them. Other progress sinks are unchanged.
+            try
+            {
+                if (progress is StartupMonitoringProgress)
+                    progress.Report(new(duration, Elapsed(), expected, attempted, skipped, Array.Empty<MonitoringMetricSummary>()));
+                else
+                    progress?.Report(new(duration, Elapsed(), expected, attempted, skipped, Snapshot()));
+            }
             catch (Exception) { /* a faulty observer cannot alter or restart the session */ }
         }
         void Record(int acceptedSlot, MonitoringSample sample)

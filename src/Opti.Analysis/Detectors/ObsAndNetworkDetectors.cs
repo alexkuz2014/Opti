@@ -91,6 +91,39 @@ public sealed class ObsReplayBufferDetector : DetectorBase
     }
 }
 
+/// <summary>Saved OBS profile evidence only; not a diagnosis of a live encoding bottleneck.</summary>
+public sealed class ObsConfiguredRecordingEncoderDetector : DetectorBase
+{
+    public override string Id => "OBS_RECORDING_X264";
+
+    protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
+    {
+        if (p.Obs is not { Installed: true, ConfiguredX264Recording: { } selection } || !Enum.IsDefined(selection))
+            yield break;
+        bool shared = selection is ObsX264RecordingSelection.SimpleSharedWithStreaming or ObsX264RecordingSelection.AdvancedSharedWithStreaming;
+        string evidence = shared ? "В сохранённом профиле запись использует настроенный кодировщик трансляции x264."
+            : "В сохранённом профиле для записи явно выбран программный кодировщик x264.";
+        var finding = new Finding
+        {
+            Id = Id,
+            Title = "В OBS для записи настроен x264 (процессор)",
+            Severity = Severity.Advice,
+            Explanation = "Программное кодирование x264 может занимать ресурсы процессора. Это сохранённый параметр, не замер активной записи, нагрузки CPU или причины рывка. Наличие подходящего аппаратного кодировщика не подтверждено.",
+            Evidence = { evidence },
+            ManualSteps =
+            {
+                "Если при игре вы записываете видео и замечаете пропуски кодирования, откройте «Вид → Статистика» в OBS и отличите пропуски кодирования от задержки рендера.",
+                shared
+                    ? "Запись использует настроенный кодировщик трансляции. Не меняйте общие настройки во время записи или эфира. Перед отдельной пробной записью, когда все выходы независимо остановлены, проверьте отдельный аппаратный кодировщик записи в «Настройки → Вывод»."
+                    : "Перед отдельной пробной записью, когда все выходы независимо остановлены, проверьте аппаратный кодировщик в «Настройки → Вывод → Запись», только если OBS предлагает совместимый вариант.",
+                "Если OBS предлагает совместимый аппаратный кодировщик, сравните одну короткую пробную запись: загрузку CPU, пропуски кодирования и рендера, качество изображения и звук. Если качество или стабильность хуже, верните прежний кодировщик. Opti ничего не меняет."
+            },
+            Links = { "https://obsproject.com/kb/hardware-encoding", "https://obsproject.com/kb/encoding-performance-troubleshooting" },
+        };
+        yield return finding;
+    }
+}
+
 public sealed class OverlayHeavyDetector : DetectorBase
 {
     public override string Id => "OVERLAY_HEAVY";

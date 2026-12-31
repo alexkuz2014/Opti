@@ -14,6 +14,7 @@ public partial class App : Application
     private WindowsAppServices? _services;
     private MainViewModel? _vm;
     private GuiInstanceGuard? _guiInstance;
+    private WindowPowerNotifications? _powerNotifications;
 #if DEV
     private DevShareSession? _devShare;
 #endif
@@ -90,6 +91,10 @@ public partial class App : Application
         window.EnableDevReport(_devShare);
 #endif
         window.Show();
+        // The visible real app only; package smoke and synthetic fixture windows never register.
+        _powerNotifications = WindowPowerNotifications.TryAttach(window,
+            vm.QuickMonitor.OnSystemSuspending, vm.QuickMonitor.OnSystemResuming);
+        window.Closed += (_, _) => DisposePowerNotifications();
         try
         {
             await vm.InitializeAsync(() =>
@@ -221,10 +226,17 @@ public partial class App : Application
         Paint("OptiToneNeutralSoftBrush", "#F0F2F5", "#252A31", SystemColors.WindowColor);
     }
 
+    private void DisposePowerNotifications()
+    {
+        _powerNotifications?.Dispose();
+        _powerNotifications = null;
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try
         {
+            DisposePowerNotifications();
             _vm?.QuickMonitor.Shutdown();
             _vm?.Game.Shutdown();
             _services?.Dispose();

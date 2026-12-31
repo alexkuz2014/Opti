@@ -232,6 +232,74 @@ public sealed partial class TuneWorkflow
         };
     }
 
+    private bool ExactBrainOwner(AdaptiveSettingApproval approval)
+    {
+        var owner = approval.Owner;
+        return IsLiveBrainSession(owner) && owner.MonitoringReviewOnly && !owner.AutoMode && !owner.Maximum &&
+            owner.Id == approval.OwnerId && owner.CreatedAt.EqualsExact(approval.CreatedAt) &&
+            ReferenceEquals(owner.Profile, approval.OriginalProfile) && owner.Profile!.CollectedAt == approval.BeforeCollectedUtc &&
+            approval.BrainDispatchDigest is { } digest && digest.AsSpan().SequenceEqual(AdaptiveSettingApproval.DispatchDigest(owner));
+    }
+
+    private ChangeRecord? ExactActiveBrainWrite(AdaptiveSettingApproval approval, AdaptiveApprovedSetting setting,
+        FixApplyResult row, DateTimeOffset? applied = null)
+    {
+        if (row.FixId != setting.FixId || row.Outcome != FixOutcome.Applied || row.Unverified.Count != 0 ||
+            row.Error is not null || row.Compensation is not null || row.BcdFailure is not null ||
+            row.Changes is not [var change] || change.SessionId != approval.OwnerId || change.FixId != setting.FixId ||
+            change.Type != setting.Type || change.Target != setting.Target || !SameActiveChange(change, change) ||
+            !AdaptiveSettingRecheck.SafeDate(change.Timestamp) || change.Timestamp < approval.ApprovedAtUtc ||
+            applied is { } end && change.Timestamp > end || !ReceiptValueMatches(setting, change)) return null;
+        return _journal.GetActiveLatest(change.Type, change.Target) is { } saved && SameActiveChange(change, saved)
+            ? change : null;
+    }
+
+    // Called after each actual backend result, before any subsequent Brain row.
+    // No new setting read or write: confirm exact row, journal custody and the
+    // remaining approved plan without asking the already changed value to be missing.
+    private bool ExactBrainApplyRow(AdaptiveSettingApproval approval, IReadOnlyList<IFix> fixes, FixApplyResult row)
+    {
+        var owner = approval.Owner;
+        if (!ExactBrainOwner(approval) || !AdaptiveSettingRecheck.Fresh(approval.ApprovedAtUtc, DateTimeOffset.UtcNow) ||
+            !AdaptiveSettingRecheck.Fresh(approval.BeforeCollectedUtc, DateTimeOffset.UtcNow) ||
+            !owner.AutomaticApplyPending || owner.Stage >= SessionStage.Applied || owner.Outcome == SessionOutcome.RolledBack || owner.FailedFixes.Count != 0 || owner.AppliedFixIds.Count != 0 ||
+            approval.Settings.SingleOrDefault(s => s.FixId == row.FixId) is not { } setting ||
+            ExactActiveBrainWrite(approval, setting, row) is null ||
+            !fixes.Select(f => f.Id).SequenceEqual(approval.Settings.Select(s => s.FixId), StringComparer.Ordinal)) return false;
+        Store.AssertCanApply(owner);
+        var plan = BuildPlan(owner);
+        return fixes.All(f => plan.Fixes.Any(p => ReferenceEquals(p.Fix, f) && AutoFixPolicy.IsUnattended(p))) &&
+            ExactBrainOwner(approval) && owner.AutomaticApplyPending &&
+            AdaptiveSettingRecheck.Fresh(approval.ApprovedAtUtc, DateTimeOffset.UtcNow) &&
+            AdaptiveSettingRecheck.Fresh(approval.BeforeCollectedUtc, DateTimeOffset.UtcNow);
+    }
+
+    // For a stopped group, a confirmed earlier row is an apply-time receipt,
+    // never an independent verification or current value. Unknown custody loses
+    // that credit; a skipped row is unconfirmed, not inferred to have run.
+    private HashSet<string> ConfirmedPartialBrainWrites(AdaptiveSettingApproval approval, ApplyReport report, DateTimeOffset applied)
+    {
+        var confirmed = new HashSet<string>(StringComparer.Ordinal);
+        var owner = approval.Owner;
+        if (!owner.BrainReviewOnly || !report.StoppedForReview || report.RebootRequired || report.UnrecordedReadbackCount != 0 ||
+            !ExactBrainOwner(approval) || owner.AutomaticApplyPending || owner.Stage != SessionStage.Applied || owner.RebootRequired ||
+            owner.Outcome == SessionOutcome.RolledBack || owner.AppliedAt != applied || !AdaptiveSettingRecheck.SafeDate(applied) ||
+            applied < approval.ApprovedAtUtc || report.SessionId != approval.OwnerId || report.Results.Count != approval.Settings.Count ||
+            !owner.SelectedFixIds.SequenceEqual(approval.Settings.Select(s => s.FixId), StringComparer.Ordinal) ||
+            !report.Results.Select(r => r.FixId).SequenceEqual(approval.Settings.Select(s => s.FixId), StringComparer.Ordinal)) return confirmed;
+        Store.AssertCanApply(owner);
+        // This is a prefix of successfully applied rows only; once a non-exact
+        // or unverified row is encountered, nothing after it is credited.
+        foreach (var (setting, row) in approval.Settings.Zip(report.Results))
+        {
+            if (!owner.AppliedFixIds.Contains(setting.FixId, StringComparer.Ordinal) ||
+                ExactActiveBrainWrite(approval, setting, row, applied) is null) break;
+            confirmed.Add(setting.FixId);
+        }
+        Store.AssertCanApply(owner);
+        return ExactBrainOwner(approval) && !owner.AutomaticApplyPending ? confirmed : new(StringComparer.Ordinal);
+    }
+
     private AdaptiveApplied[]? QualifyAdaptiveApply(AdaptiveSettingApproval approval, ApplyReport report, DateTimeOffset applied)
     {
         if (!OwnerMatches(approval, applied) || !AdaptiveSettingRecheck.SafeDate(applied) || applied < approval.ApprovedAtUtc ||
@@ -295,9 +363,14 @@ public sealed partial class TuneWorkflow
         if (records is null)
         {
             var reason = report.UnrecordedReadbackCount > 0 ? AdaptiveRecheckReason.ReadbackMarkerUnavailable : AdaptiveRecheckReason.ApplyReceiptNotConfirmed;
+            HashSet<string> confirmed;
+            try { confirmed = ConfirmedPartialBrainWrites(approval, report, appliedAt); }
+            catch (Exception) { confirmed = new(StringComparer.Ordinal); }
+            if (cancellationToken.IsCancellationRequested) return Stop(AdaptiveRecheckState.RecheckCancelled, AdaptiveRecheckReason.Cancelled);
+            if (!sameOwner()) return Stop(AdaptiveRecheckState.OwnerOrJournalChanged, AdaptiveRecheckReason.OwnerOrJournalChanged);
             return new(AdaptiveRecheckState.ApplyUnconfirmed, reason, approval.BeforeCollectedUtc, null,
-                approval.Settings.Select(s => Empty(s, report.SessionId == approval.OwnerId &&
-                    report.Results.Count == approval.Settings.Count &&
+                approval.Settings.Select(s => Empty(s, confirmed.Contains(s.FixId) ? AdaptiveSettingApplyState.ConfirmedWrite :
+                    report.SessionId == approval.OwnerId && report.Results.Count == approval.Settings.Count &&
                     report.Results.Count(r => r.FixId == s.FixId && r.Outcome == FixOutcome.NothingToChange && r.Changes.Count == 0) == 1
                         ? AdaptiveSettingApplyState.NoWrite : AdaptiveSettingApplyState.Unconfirmed)), warning);
         }

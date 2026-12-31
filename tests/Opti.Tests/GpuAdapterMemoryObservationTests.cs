@@ -25,6 +25,9 @@ public sealed class GpuAdapterMemoryObservationTests
         internal Func<uint, bool, GpuMemorySegmentReading> Read = (index, shared) => shared
             ? Valid((index + 1) * GiB, index * GiB) : Valid((index + 3) * GiB, (index + 2) * GiB);
         internal readonly List<(uint Physical,bool Shared)> Calls = [];
+        internal Func<GpuMemoryCapacityReading?> CapacityRead = () => null;
+        internal int CapacityCalls;
+        public GpuMemoryCapacityReading? ReadCapacity() { CapacityCalls++; return CapacityRead(); }
         public bool IsCurrent { get; set; } = true;
         public bool Disposed { get; private set; }
         public GpuResourceValue<bool> ReadIsHardware() => Hardware;
@@ -74,6 +77,29 @@ public sealed class GpuAdapterMemoryObservationTests
         Assert.DoesNotContain("Luid",json,StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Lifetime",json,StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Pid",json,StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ExactSinglePhysicalCapacityIsReadWithinHeldLifetimeAndNeverDivided()
+    {
+        var single = new Adapter(PrivateLocalKey, GpuResourceVendor.Nvidia, false)
+            { CapacityRead = () => new(12*GiB, 0, 16*GiB) };
+        var linked = new Adapter(PrivateLocalKey+1, GpuResourceVendor.Amd, false, 2)
+            { CapacityRead = () => throw new InvalidOperationException("Linked capacity not queried") };
+        var snapshot = new Session(single,linked).Collect();
+        Assert.Equal(1,single.CapacityCalls); Assert.Equal(0,linked.CapacityCalls);
+        Assert.Equal(new GpuMemoryCapacityReading(12*GiB,0,16*GiB),snapshot.Rows[0].Capacity);
+        Assert.All(snapshot.Rows.Skip(1),r=>Assert.Null(r.Capacity));
+        Assert.Null(GpuAdapterMemoryCollector.DecodeCapacity(GpuResourceValue<ulong>.Valid(ulong.MaxValue)));
+        Assert.Null(GpuAdapterMemoryCollector.DecodeCapacity(GpuResourceValue<ulong>.Missing(GpuResourceAvailability.Unavailable)));
+        Assert.Equal(0,GpuAdapterMemoryCollector.DecodeCapacity(GpuResourceValue<ulong>.Valid(0)));
+        Assert.Equal(12*GiB,GpuAdapterMemoryCollector.DecodeCapacity(GpuResourceValue<ulong>.Valid((ulong)(12*GiB))));
+        var stale = new Adapter(PrivateLocalKey+2,GpuResourceVendor.Nvidia,false);
+        stale.CapacityRead = () => { stale.IsCurrent=false; return new(8*GiB,0,16*GiB); };
+        Assert.Empty(new Session(stale).Collect().Rows);
+        var invalid = new Adapter(PrivateLocalKey+3,GpuResourceVendor.Nvidia,false)
+            { CapacityRead = () => new(-1,0,long.MaxValue) };
+        Assert.Equal(new GpuMemoryCapacityReading(null,0,null),Assert.Single(new Session(invalid).Collect().Rows).Capacity);
     }
 
     [Fact]
@@ -155,6 +181,9 @@ public sealed class GpuAdapterMemoryObservationTests
         Assert.Equal(16,Marshal.SizeOf<WindowsGpuAdapterMemoryNative.NativeAbi.HardwareId>());
         Assert.Equal(20,Marshal.SizeOf<WindowsGpuAdapterMemoryNative.NativeAbi.HardwareIdParts>());
         Assert.Equal(2u,WindowsGpuAdapterMemoryNative.NativeAbi.AdapterMemoryUsageBytes);
+        Assert.Equal(7u,(uint)WindowsGpuAdapterMemoryNative.NativeAbi.Property.DedicatedAdapterMemory);
+        Assert.Equal(8u,(uint)WindowsGpuAdapterMemoryNative.NativeAbi.Property.DedicatedSystemMemory);
+        Assert.Equal(9u,(uint)WindowsGpuAdapterMemoryNative.NativeAbi.Property.SharedSystemMemory);
 #pragma warning restore CA1416
         // No real native access in ordinary tests on Windows or Linux.
         if (!OperatingSystem.IsWindows()) Assert.Equal(GpuResourceAvailability.Unavailable,WindowsGpuAdapterMemoryNative.Read().Availability);

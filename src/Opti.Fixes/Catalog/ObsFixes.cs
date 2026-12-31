@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using Opti.Native;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Opti.Core.Fixes;
@@ -14,18 +14,12 @@ public sealed class ObsGameCaptureFix : FixBase
     public ObsGameCaptureFix() : this(ObsRunning) { }
     internal ObsGameCaptureFix(Func<bool> running) => _running = running;
 
-    private static bool ObsRunning()
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        var processes = Process.GetProcessesByName("obs64");
-        foreach (var process in processes) process.Dispose();
-        return processes.Length != 0;
-    }
+    private static bool ObsRunning() => ObsKnownProcessGuard.BlocksSceneEdit();
 
     public override string Id => FixIds.ObsGameCapture;
     public override string Title => "OBS: заменить один «Захват экрана» на «Захват игры»";
     public override string Explanation => "Заменяет один источник без собственных настроек. Вместо рабочего стола будет захватываться любое полноэкранное приложение. " +
-                                          "Если нужен рабочий стол, не выбирайте этот пункт. Закройте OBS перед анализом.";
+                                          "Если нужен рабочий стол, не выбирайте этот пункт. Перед изменением самостоятельно закройте все экземпляры OBS. Проверка известных имён процессов не гарантирует, что запись или трансляция остановлены.";
     public override RiskLevel Risk => RiskLevel.Moderate;
     public override FixCategory Category => FixCategory.Obs;
 
@@ -47,7 +41,7 @@ public sealed class ObsGameCaptureFix : FixBase
                 Path.GetFullPath(Path.Combine(obs.ConfigDir, "basic", "scenes")),
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new ChangeAbortedException("Папка коллекции OBS не подтверждена. Повторите анализ.");
-        if (_running()) throw new ChangeAbortedException("Закройте OBS и повторите анализ.");
+        if (_running()) throw new ChangeAbortedException("Обнаружен известный процесс OBS или проверка процессов недоступна. Настройки не изменены.");
 
         var before = ctx.Read(ChangeType.File, file);
         if (before is not { Exists: true, Kind: "BackupPath" or "Text", Value.Length: > 0 })
@@ -55,7 +49,7 @@ public sealed class ObsGameCaptureFix : FixBase
         var (updated, count) = ReplaceDisplayCapture(FileBackend.ReadText(before));
         if (count != 1)
             throw new ChangeAbortedException("Нет единственного ненастроенного источника. Выберите источник вручную в OBS.");
-        if (_running()) throw new ChangeAbortedException("OBS запущен. Изменение отменено.");
+        if (_running()) throw new ChangeAbortedException("Обнаружен известный процесс OBS или проверка процессов недоступна. Изменение отменено.");
         ctx.SetIfCurrent(ChangeType.File, file, before, new StateValue(true, "Text", updated));
     }
 

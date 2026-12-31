@@ -37,6 +37,8 @@ public interface IAppServices
     LocalReportOpenResult RequestOpenBrainSettings(string uri) => LocalReportOpenResult.Unavailable;
     // Fixed manual navigation only; no URI input or setting mutation.
     LocalReportOpenResult RequestOpenGameDvrSettings() => LocalReportOpenResult.Unavailable;
+    // Explicit imported-audio review only. No endpoint, volume or URI input.
+    LocalReportOpenResult RequestOpenStuttometerAudioMixer() => LocalReportOpenResult.Unavailable;
     /// <summary>Показать файл в Проводнике (выделенным).</summary>
     void RevealFile(string path) => OpenPath(Path.GetDirectoryName(path) ?? path);
     Task<bool> ConfirmAsync(string title, string message);

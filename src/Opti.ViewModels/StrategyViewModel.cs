@@ -398,8 +398,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             string? localGamePath = null;
             if (brainRow?.Mechanism == AdaptiveMechanism.SingleGameGpuPreference)
             {
-                if (profile.Games is not [var game] || game.Executables is not [var exe] ||
-                    string.IsNullOrWhiteSpace(exe)) return null;
+                if (BrainGpuPreferenceTarget.ReviewPath(profile, s.Goal) is not { } exe) return null;
                 localGamePath = exe; // Explicit local consent dialog only; not a report field.
             }
             fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow, localGamePath));

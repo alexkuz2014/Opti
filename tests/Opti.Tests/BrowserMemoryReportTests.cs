@@ -102,6 +102,15 @@ public sealed class BrowserMemoryReportTests
         Assert.Contains("0 / 2 процессов", html);
         Assert.Contains("Firefox", html);
         Assert.Contains("Chrome", html);
+        Assert.Contains("общий PID — одна группа", html);
+        Assert.Contains("Это оценка Chrome, не независимые суммы ОЗУ", html);
+        Assert.Contains("Всегда оставлять эти сайты активными", html);
+        Assert.Contains("Не завершайте процессы", html);
+        Assert.Contains("Данные о вкладках и расширениях в Opti не собраны", html);
+        // Preserve the existing standalone, offline HTML contract; official guidance links remain in the local finding.
+        foreach (var token in new[] { "href=", "src=", "http://", "https://", "<script" })
+            Assert.DoesNotContain(token, html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Shift+Esc", report);
         Assert.Contains("могут считаться несколько раз", html);
         Assert.Contains("Крупнейшие анонимные значения по всем прочитанным процессам", html);
         Assert.Contains("Позиции двух списков не сопоставляются", html);
@@ -132,12 +141,18 @@ public sealed class BrowserMemoryReportTests
             var html = WebUtility.HtmlDecode(MonitoringHtmlReport.Build(Monitor(), browserMemory: snapshot));
             Assert.Contains("Корректный агрегированный срез не подтверждён", html);
             Assert.DoesNotContain("<th scope=\"row\">Chrome</th>", html);
+            Assert.DoesNotContain("Chrome: Shift+Esc", html);
         }
     }
 
     [Fact]
     public void Unavailable_and_uncertain_clock_do_not_claim_no_browsers_or_zero_memory()
     {
+        Assert.DoesNotContain("Chrome: Shift+Esc", MonitoringHtmlReport.Build(Monitor(), browserMemory: Snapshot(Firefox())));
+        var chromeUnknown = new ProcessMemorySnapshot(Capture, 999, true, true, false, false,
+            2, 2, 0, 0, 0, 0, [new(BrowserMemoryKind.Chrome, 2, 2, 0, new(0, null), new(0, null), new(0, null))], [], []);
+        Assert.True(chromeUnknown.IsValid);
+        Assert.DoesNotContain("Chrome: Shift+Esc", MonitoringHtmlReport.Build(Monitor(), browserMemory: chromeUnknown));
         var snapshot = ProcessMemorySnapshot.Unavailable(Capture);
         Assert.True(snapshot.IsValid);
         var summary = Json(snapshot);

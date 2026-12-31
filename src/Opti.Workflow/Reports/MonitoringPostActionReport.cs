@@ -55,15 +55,17 @@ public sealed class MonitoringPostActionReport
     public const int MaximumNamedActionRows = 32;
     private const int MaximumIntervalsTotal = 1_000_000;
     private const double MaximumMetricValue = 1e9;
+    private readonly bool _stoppedForReview;
     private MonitoringPostActionReport(ReportReceiptState applyState, ReportAppliedActions? actions,
         ReportReceiptState rollbackState, ReportRollbackCounts? rollback, bool awaitingReboot,
         bool rollbackRecorded, ReportPostReboot? postReboot, bool postRebootUnconfirmed, bool requiresReview, ReportEffect effect,
-        IReadOnlyList<ReportNamedAction> namedActions, int omittedNamedActionRows)
+        IReadOnlyList<ReportNamedAction> namedActions, int omittedNamedActionRows, bool stoppedForReview)
     {
         ApplyState = applyState; Actions = actions; RollbackState = rollbackState; Rollback = rollback;
         AwaitingReboot = awaitingReboot; RollbackRecorded = rollbackRecorded; PostReboot = postReboot;
         PostRebootUnconfirmed = postRebootUnconfirmed; RequiresReview = requiresReview; Effect = effect;
         NamedActions = Array.AsReadOnly(namedActions.ToArray()); OmittedNamedActionRows = omittedNamedActionRows;
+        _stoppedForReview = stoppedForReview;
     }
     public ReportReceiptState ApplyState { get; }
     public ReportAppliedActions? Actions { get; }
@@ -95,12 +97,14 @@ public sealed class MonitoringPostActionReport
         var postReboot = sessionKnown && session.PostReboot is not null ? ProjectPostReboot(session) : null;
         bool postRebootUnconfirmed = sessionKnown && (session.PostReboot is not null && postReboot is null ||
             (actions?.RebootRequiredAtApply == true || session.RebootRequired) && !awaitingReboot && postReboot is null);
+        bool stoppedForReview = applyState == ReportReceiptState.Accepted && apply?.StoppedForReview == true;
         bool review = applyState == ReportReceiptState.InvalidOrMismatched || rollbackState == ReportReceiptState.InvalidOrMismatched ||
+            stoppedForReview ||
             actions is { UnverifiedFixes: > 0 } or { FailedFixes: > 0 } or { UnrecordedReadbackCount: > 0 } or { RestorePointWarningReported: true } ||
             explicitRollback?.RequiresReview == true || awaitingReboot || postRebootUnconfirmed || postReboot?.RequiresReview == true;
-        var effect = EffectFor(session, actions, rollback is not null, rollbackRecorded, awaitingReboot, postRebootUnconfirmed, postReboot, comparison);
+        var effect = EffectFor(session, actions, rollback is not null, rollbackRecorded, awaitingReboot, postRebootUnconfirmed, postReboot, comparison, stoppedForReview);
         return new(applyState, actions, rollbackState, explicitRollback, awaitingReboot, rollbackRecorded, postReboot,
-            postRebootUnconfirmed, review, effect, named, omitted);
+            postRebootUnconfirmed, review, effect, named, omitted, stoppedForReview);
     }
 
     // Explicit fixed labels rather than FixIds.Title: the latter falls back to arbitrary input.
@@ -144,6 +148,7 @@ public sealed class MonitoringPostActionReport
             if (Actions is { } a)
             {
                 parts.Add($"Подтверждено при применении: {a.ConfirmedAtApplyFixes}. Без записи: {a.NoChangeFixes}. Пропущено: {a.SkippedFixes}. Требуют внимания: {a.UnverifiedFixes + a.FailedFixes}.");
+                if (_stoppedForReview) parts.Add("Пакет остановлен для проверки; оставшиеся действия не выполнялись.");
                 if (a.Compensation.AttemptedFixes > 0) parts.Add($"После ошибки: попыток восстановления {a.Compensation.AttemptedFixes}, не завершено {a.Compensation.IncompleteFixes}.");
                 if (a.RemainingRecordsAfterFailure > 0) parts.Add("После ошибок остались записи изменений — проверьте историю.");
                 if (a.UnrecordedReadbackCount > 0) parts.Add("Сохранение части отметок повторного чтения в журнале не подтверждено. Не повторяйте применение ради отметки.");
@@ -268,11 +273,12 @@ public sealed class MonitoringPostActionReport
     }
 
     private static ReportEffect EffectFor(TuneSession session, ReportAppliedActions? actions, bool explicitRollbackReported,
-        bool rollbackRecorded, bool awaitingReboot, bool postRebootUnconfirmed, ReportPostReboot? postReboot, CompareOutcome? comparison)
+        bool rollbackRecorded, bool awaitingReboot, bool postRebootUnconfirmed, ReportPostReboot? postReboot, CompareOutcome? comparison,
+        bool stoppedForReview)
     {
         if (explicitRollbackReported || rollbackRecorded || session.ResumeSuppressedByRollback) return new(ReportEffectState.UnknownRollback);
         if (comparison is null) return new(ReportEffectState.UnknownNoComparison);
-        if (actions is not { ConfirmedAtApplyFixes: > 0, UnverifiedFixes: 0, FailedFixes: 0, SkippedFixes: 0, UnrecordedReadbackCount: 0 }
+        if (stoppedForReview || actions is not { ConfirmedAtApplyFixes: > 0, UnverifiedFixes: 0, FailedFixes: 0, SkippedFixes: 0, UnrecordedReadbackCount: 0 }
             || awaitingReboot || postRebootUnconfirmed || postReboot?.RequiresReview == true ||
             actions.RebootRequiredAtApply && postReboot is not { ConfirmedTargets: > 0 } || session.PostReboot is not null && postReboot is not { ConfirmedTargets: > 0 } ||
             session.FailedFixes is not { Count: 0 } || session.Maximum || session.AbTests is not { Count: 0 })

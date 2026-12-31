@@ -8,7 +8,7 @@ namespace Opti.ViewModels;
 
 public sealed partial class HomeViewModel
 {
-    internal enum PrimaryKind { History, Resume, BrainReview, OrdinaryReview, Report, ContinueAnalyze, Analyze, Brain }
+    internal enum PrimaryKind { History, Resume, BrainReview, OrdinaryReview, Report, ContinueAnalyze, Analyze, BackgroundReview, BackgroundAnalyze, Brain }
 
     // The WPF DataTemplate uses this exact immutable object for caption, hint
     // and command parameter. It is not approval to apply or change anything.
@@ -30,6 +30,8 @@ public sealed partial class HomeViewModel
             PrimaryKind.Resume => "Есть незавершённый шаг",
             PrimaryKind.BrainReview or PrimaryKind.OrdinaryReview => "Есть исправления",
             PrimaryKind.Report => "Проверка завершена",
+            PrimaryKind.BackgroundReview => "Фон собрал данные",
+            PrimaryKind.BackgroundAnalyze => "Следующая проверка",
             PrimaryKind.Analyze when Profile is null => "Проверка ПК",
             PrimaryKind.ContinueAnalyze or PrimaryKind.Analyze => "Следующая проверка",
             _ => "Проверка ПК",
@@ -41,7 +43,7 @@ public sealed partial class HomeViewModel
             PrimaryKind.History => "\uE7BA",
             PrimaryKind.Resume => "\uE823",
             PrimaryKind.BrainReview or PrimaryKind.OrdinaryReview => "\uE90F",
-            PrimaryKind.Report => "\uE946",
+            PrimaryKind.Report or PrimaryKind.BackgroundReview => "\uE946",
             _ => "\uE9D9",
         };
         public string Hint { get; }
@@ -77,7 +79,8 @@ public sealed partial class HomeViewModel
     }
 
     public bool ShowSecondarySessionAction => PrimaryAction?.Kind != PrimaryKind.Resume;
-    public bool ShowSecondaryAnalyze => PrimaryAction?.Kind is not (PrimaryKind.Analyze or PrimaryKind.ContinueAnalyze);
+    public bool ShowSecondaryAnalyze => PrimaryAction?.Kind is not (PrimaryKind.Analyze or PrimaryKind.ContinueAnalyze or PrimaryKind.BackgroundAnalyze);
+    public bool ShowSecondaryBrain => PrimaryAction?.Kind is PrimaryKind.BackgroundReview or PrimaryKind.BackgroundAnalyze;
 
     private void EnsurePrimarySubscriptions()
     {
@@ -89,7 +92,8 @@ public sealed partial class HomeViewModel
             if (e.PropertyName is nameof(QuickMonitorViewModel.HasResult) or nameof(QuickMonitorViewModel.HasReviewPlan)
                 or nameof(QuickMonitorViewModel.PostActionText) or nameof(QuickMonitorViewModel.CanStart)
                 or nameof(QuickMonitorViewModel.IsRunning) or nameof(QuickMonitorViewModel.IsTrialActive)
-                or nameof(QuickMonitorViewModel.HasTrialRecoveryAttention) or nameof(QuickMonitorViewModel.PlanText))
+                or nameof(QuickMonitorViewModel.HasTrialRecoveryAttention) or nameof(QuickMonitorViewModel.PlanText)
+                or nameof(QuickMonitorViewModel.HasFlightRecorderHistory))
                 RefreshPrimaryAction();
         };
         history.PropertyChanged += (_, e) =>
@@ -113,14 +117,17 @@ public sealed partial class HomeViewModel
             {
                 ExecutePrimaryCommand.NotifyCanExecuteChanged();
                 OpenPrimaryDetailsCommand.NotifyCanExecuteChanged();
+                ExecuteOptionalBrainCommand.NotifyCanExecuteChanged();
                 return;
             }
             _primaryAction=next;
             OnPropertyChanged(nameof(PrimaryAction));
             OnPropertyChanged(nameof(ShowSecondarySessionAction));
             OnPropertyChanged(nameof(ShowSecondaryAnalyze));
+            OnPropertyChanged(nameof(ShowSecondaryBrain));
             ExecutePrimaryCommand.NotifyCanExecuteChanged();
             OpenPrimaryDetailsCommand.NotifyCanExecuteChanged();
+            ExecuteOptionalBrainCommand.NotifyCanExecuteChanged();
         }
         finally { _refreshingPrimary=false; }
     }
@@ -232,9 +239,16 @@ public sealed partial class HomeViewModel
                 hint="По текущим находкам нет подходящего обычного плана. Советы доступны в анализе; проверка не меняет настройки.";
             return CanAnalyze()?Card(PrimaryKind.Analyze,"Проверить настройки",hint):null;
         }
-        return q.CanStart && q.StartBrainCommand.CanExecute(null)
-            ?Card(PrimaryKind.Brain,"Ускорить","Проверка от 5 минут. Без изменения настроек.")
-            :null;
+        if (!(q.CanStart && q.StartBrainCommand.CanExecute(null))) return null;
+        // Only the otherwise-cold route may use already completed passive history.
+        // All actual recovery, result, review and ordinary session routes take precedence.
+        if (q.PendingHomeFlightReviewToken() is { } background)
+            return Card(PrimaryKind.BackgroundReview,"Посмотреть наблюдения",
+                "Системные данные уже собраны. Без нового замера.",receipt:background);
+        if (q.AcknowledgedHomeFlightReviewToken() is { } acknowledged)
+            return CanAnalyze()?Card(PrimaryKind.BackgroundAnalyze,"Проверить настройки",
+                "Фоновые наблюдения просмотрены. Проверка настроек без изменений.",receipt:acknowledged):null;
+        return Card(PrimaryKind.Brain,"Ускорить","Проверка от 5 минут. Без изменения настроек.");
     }
 
     private bool CanExecutePrimary(PrimaryActionCard? displayed) => displayed is not null &&
@@ -273,6 +287,14 @@ public sealed partial class HomeViewModel
             case PrimaryKind.Report:
                 if(OpenLastReportCommand.CanExecute(null))OpenLastReportCommand.Execute(null);
                 break;
+            case PrimaryKind.BackgroundReview:
+                if(!Main.QuickMonitor.TryOpenHomeFlightReview(displayed.Receipt))
+                {
+                    RefreshPrimaryAction();
+                    Main.ShowMessage("Фоновые данные изменились. Посмотрите обновлённый следующий шаг.");
+                }
+                break;
+            case PrimaryKind.BackgroundAnalyze:
             case PrimaryKind.ContinueAnalyze:
             case PrimaryKind.Analyze:
                 if(AnalyzeCommand.CanExecute(null))await AnalyzeCommand.ExecuteAsync(null);
@@ -281,6 +303,23 @@ public sealed partial class HomeViewModel
                 await RunGuidedBrainAsync(displayed!);
                 break;
         }
+    }
+
+    private bool CanExecuteOptionalBrain(PrimaryActionCard? displayed) =>
+        displayed?.Kind is PrimaryKind.BackgroundReview or PrimaryKind.BackgroundAnalyze &&
+        CanExecutePrimary(displayed) && Main.QuickMonitor.StartBrainCommand.CanExecute(null);
+
+    [RelayCommand(CanExecute=nameof(CanExecuteOptionalBrain))]
+    private async Task ExecuteOptionalBrainAsync(PrimaryActionCard? displayed)
+    {
+        CheckPendingHistory();
+        if (!CanExecuteOptionalBrain(displayed) || ChoosePrimary() is not { } live || !displayed!.SameRoute(live))
+        {
+            RefreshPrimaryAction();
+            Main.ShowMessage("Состояние проверки изменилось. Посмотрите обновлённый следующий шаг.");
+            return;
+        }
+        await RunGuidedBrainAsync(displayed!);
     }
 
     // Only the explicit Home start can guide the user straight to the existing

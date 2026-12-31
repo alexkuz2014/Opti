@@ -215,6 +215,8 @@ public sealed class MemoryInfo
     public List<ProcessUsage> TopConsumers { get; set; } = new();
     /// <summary>Файл подкачки отключён полностью.</summary>
     public bool? PageFileDisabled { get; set; }
+    /// <summary>Отдельные данные WMI о файлах подкачки, без имён и путей. Null — нет снимка.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PageFileSnapshot? PageFile { get; set; }
 
     [JsonIgnore] public double? AvailablePercent => Pressure?.PhysicalAvailablePercent ??
         (TotalMb > 0 && AvailableMb is >= 0 && AvailableMb <= TotalMb ? 100.0 * AvailableMb / TotalMb : null);
@@ -386,8 +388,12 @@ public sealed class PowerInfo
     public bool? ModernStandby { get; set; }
     /// <summary>Максимальное состояние процессора от сети, % (PROCTHROTTLEMAX AC).</summary>
     public int? AcMaxProcessorState { get; set; }
+    /// <summary>Максимальное состояние процессора от батареи, % (PROCTHROTTLEMAX DC). Не текущая частота.</summary>
+    public int? DcMaxProcessorState { get; set; }
     /// <summary>Минимум незапаркованных ядер от сети, % (CPMINCORES AC).</summary>
     public int? AcCoreParkingMinCores { get; set; }
+    /// <summary>Минимум незапаркованных ядер от батареи, % (CPMINCORES DC). Не число активных ядер.</summary>
+    public int? DcCoreParkingMinCores { get; set; }
     public bool? PowerThrottlingDisabledGlobally { get; set; }
 }
 
@@ -491,11 +497,16 @@ public sealed class BackgroundInfo
     public List<string> PeripheralApps { get; set; } = new();
 }
 
+/// <summary>Only explicitly configured x264 selection paths; this is saved profile evidence, not the live encoder.</summary>
+public enum ObsX264RecordingSelection { SimpleDedicated, SimpleSharedWithStreaming, AdvancedDedicated, AdvancedSharedWithStreaming }
+
 public sealed class ObsInfo
 {
     public bool Installed { get; set; }
     public string? ExePath { get; set; }
     public string? ConfigDir { get; set; }
+    /// <summary>Conservative legacy scene edit veto: known OBS process name observed OR probe unavailable.
+    /// False means no known name observed in that probe, not proof no OBS instance or output is active.</summary>
     public bool Running { get; set; }
     public bool RunsAsAdmin { get; set; }
     /// <summary>В сценах есть источник «Захват экрана» (monitor_capture).</summary>
@@ -504,6 +515,8 @@ public sealed class ObsInfo
     public bool? ReplayBufferEnabled { get; set; }
     public int? ReplayBufferSeconds { get; set; }
     public int? ReplayBufferMaxMb { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ObsX264RecordingSelection? ConfiguredX264Recording { get; set; }
     /// <summary>Предпочтение GPU для obs64.exe в UserGpuPreferences (0 — авто, 1 — экономия, 2 — производительность).</summary>
     public int? GpuPreference { get; set; }
 }
