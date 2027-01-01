@@ -317,12 +317,12 @@
                             AutomationProperties.HelpText="Создать и открыть локальный HTML-отчёт из завершённой проверки. Без нового анализа; ничего не отправляется."/>
                 </WrapPanel>
                 <WrapPanel AutomationProperties.AutomationId="BrainEvidenceLinks">
-                        <Button Content="Открыть настройки Windows" Style="{StaticResource LinkButton}"
+                        <Button Content="{Binding Main.QuickMonitor.BrainHardwareSettingsLinkText, FallbackValue='Открыть настройки Windows'}" Style="{StaticResource LinkButton}"
                                 Command="{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}"
                                 Visibility="{Binding Main.QuickMonitor.HasBrainHardwareSettings, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                 MinHeight="32" HorizontalAlignment="Left" Margin="0,0,12,4" FocusVisualStyle="{StaticResource FocusRing}"
                                 AutomationProperties.AutomationId="OpenBrainHardwareSettings"
-                                AutomationProperties.HelpText="Открыть предложенную страницу настроек Windows. Ничего не меняется автоматически."/>
+                                AutomationProperties.HelpText="Открыть настройки или по повторному нажатию проверить прочитанный лимит CPU. Ничего не меняется автоматически."/>
                         <Button Content="Официальная поддержка драйвера" Style="{StaticResource LinkButton}"
                                 Command="{Binding Main.QuickMonitor.OpenBrainDriverSupportCommand}"
                                 Visibility="{Binding Main.QuickMonitor.HasBrainDriverSupport, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
@@ -333,12 +333,12 @@
                     <StackPanel>
                         <TextBlock Text="{Binding Main.QuickMonitor.ResultText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                        <Button Content="Проверить фоновую запись Windows" Style="{StaticResource LinkButton}"
+                        <Button Content="{Binding Main.QuickMonitor.GameDvrSettingsLinkText, FallbackValue=Проверить фоновую запись Windows}" Style="{StaticResource LinkButton}"
                                 Command="{Binding Main.QuickMonitor.OpenGameDvrSettingsCommand}"
                                 Visibility="{Binding Main.QuickMonitor.HasGameDvrSettings, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                 MinHeight="32" HorizontalAlignment="Left" Margin="0,0,0,4" FocusVisualStyle="{StaticResource FocusRing}"
                                 AutomationProperties.AutomationId="OpenGameDvrSettings"
-                                AutomationProperties.HelpText="Только после вашего подтверждения открыть параметры записи Windows. Opti ничего не выключает и не меняет OBS."/>
+                                AutomationProperties.HelpText="Открыть параметры после вашего подтверждения или проверить значение после ручного изменения. Opti ничего не выключает и не меняет OBS."/>
                         <TextBlock Text="{Binding Main.QuickMonitor.PostActionText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
                                    Visibility="{Binding Main.QuickMonitor.PostActionText, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"
                                    Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>

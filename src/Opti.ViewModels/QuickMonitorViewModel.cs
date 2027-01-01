@@ -55,6 +55,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         RefreshFlightRecorderContext();
         RefreshSteamCooperativeContext();
         RefreshChromeCooperativeContext();
+        RefreshRustDeskCooperativeContext();
         RefreshPassportOwnership();
         ObserveReviewRunContext();
         RefreshAdaptiveRecheckOwnership();
@@ -256,10 +257,10 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         ProgressPercent = 0;
         RemainingText = Remaining(duration, TimeSpan.Zero);
         StatusText = "Проверяю ПК. Продолжайте пользоваться компьютером; окно можно свернуть.";
-        // Progress is posted back to the UI context by Progress<T>. Late queued updates must
-        // never revive a stopped/completed attempt (or overwrite a newer attempt's status).
+        // Only elapsed and counters are presented. Coalesce obsolete queued progress;
+        // this has no authority over the final measurement or its accepted evidence.
         bool samplingComplete = false;
-        var progress = new Progress<MonitoringProgress>(value =>
+        using var progress = new ForegroundMonitoringProgress(duration, value =>
         {
             if (_shutdown || !ReferenceEquals(_active, cts) || IsStopping || samplingComplete || value.Duration != duration) return;
             var percent = Math.Clamp(value.Elapsed.TotalMinutes / (int)duration * 100, 0, 100);
@@ -281,7 +282,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             if (brain is not null)
             {
                 int phase = 0;
-                var brainProgress = new Progress<BrainObservationProgress>(value =>
+                using var brainProgress = new BrainMonitoringUiProgress(brain.MaximumWindows, value =>
                 {
                     if (_shutdown || !ReferenceEquals(_active, cts) || IsStopping || samplingComplete ||
                         value.WindowIndex < phase || value.WindowIndex < 1 || value.WindowIndex > brain.MaximumWindows) return;
@@ -291,7 +292,8 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                     if (value.WindowProgress is { } p)
                     {
                         var percent = Math.Clamp(p.Elapsed.TotalMinutes / 5 * 100, 0, 100);
-                        if (percent >= ProgressPercent) ProgressPercent = percent;
+                        if (percent < ProgressPercent) return;
+                        ProgressPercent = percent;
                         RemainingText = $"Окно {phase} · " + Remaining(MonitoringDuration.Minutes5, p.Elapsed);
                     }
                 });
@@ -316,6 +318,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 else observed = await Task.Run(() => service is IBrainMonitoringService adaptive
                     ? adaptive.RunBrainAsync(brain, brainProgress, cts.Token)
                     : BrainObservationFallback.RunSingleAsync(service, reviewRun.Clock, brainProgress, cts.Token));
+                brainProgress.Dispose(); // retire queued work before terminal/outcome presentation
                 if (_shutdown || !ReferenceEquals(_active, cts)) return;
                 if (!OwnProcessScopeCurrent()) observed = observed.DiscardOwnProcessOverhead().DiscardGameEligibility();
                 _brainObservation = observed;
@@ -329,6 +332,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 result = localResult;
             }
             else result = await Task.Run(() => service.RunAsync(duration, progress, cts.Token));
+            progress.Dispose(); // retire queued work before terminal/outcome presentation
             samplingComplete = true;
             if (_shutdown || !ReferenceEquals(_active, cts)) return;
             var stopped = result.Cancelled || cts.IsCancellationRequested || _brainObservation?.Reason is
@@ -567,10 +571,14 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
+            progress.Dispose();
+            samplingComplete = true;
             if (!_shutdown) StatusText = "Проверка остановлена. Нет сохранённого результата.";
         }
         catch (Exception)
         {
+            progress.Dispose();
+            samplingComplete = true;
             if (!_shutdown)
             {
                 StatusText = "Не удалось завершить проверку. Попробуйте ещё раз.";
@@ -579,6 +587,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
         finally
         {
+            progress.Dispose();
             if (_shutdown || cts.IsCancellationRequested || !HasResult || !ReviewRunCurrent(reviewRun)) ClearReviewReceipt();
             if (ReferenceEquals(_reviewRun,reviewRun)) _reviewRun = null;
             EndPassportRun();

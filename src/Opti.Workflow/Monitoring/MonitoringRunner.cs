@@ -9,7 +9,7 @@ namespace Opti.Workflow.Monitoring;
 /// <summary>One passive x64 Windows monitoring session at a time.</summary>
 public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, IBrainForegroundEligibilityMonitoringService, IMonitoringLeaseObserver
 {
-    private static int _active;
+    private static readonly MonitoringLeaseGate Gate = new();
     // Result identity, not record equality; a clone/import cannot confer this local
     // source attestation. Only the exact existing ordinary worker path stamps it.
     private sealed record OrdinaryResultStamp(WindowsMonitoringService Source, MonitoringReadDomain Domain);
@@ -103,15 +103,17 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         BrainPressureCaptureCoordinator? capture, Func<TimeSpan, CancellationToken, Task>? delay = null,
         BrainOwnProcessRecorder? overhead = null, BrainGameEligibilityObserver? eligibility = null, MonitoringReadDomain? readDomain = null)
     {
+        BrainOwnWindowCpu? latestOwnCpu = null;
         Action<MonitoringResult>? acceptedWindow = capture is null && overhead is null && eligibility is null ? null : window =>
         {
             capture?.ConfirmAcceptedWindow(window);
             if (eligibility is not null) try { eligibility.ConfirmAcceptedWindow(window); } catch (Exception) { }
-            if (!cancellationToken.IsCancellationRequested) overhead?.Checkpoint();
+            latestOwnCpu = cancellationToken.IsCancellationRequested ? null : overhead?.Checkpoint();
         };
         var run = await new BrainObservationRunner(clock).RunAsync(budget,
             (windowProgress, token) => new MonitoringRunner(clock, delay, readDomain: readDomain).RunAsync(MonitoringDuration.Minutes5, tryStart, windowProgress, token, capture, eligibility),
-            progress, cancellationToken, acceptedWindow).ConfigureAwait(false);
+            progress, cancellationToken, acceptedWindow,
+            window => ReferenceEquals(readDomain?.Clock, clock) && BrainOwnExtensionBudget.ShouldStop(window, readDomain, latestOwnCpu)).ConfigureAwait(false);
         // Consume only an allowlisted historical aggregate. The private local identity capability
         // is deliberately retired before enrichment/UI; this path cannot approve or start a trial.
         if (eligibility is not null)
@@ -126,25 +128,20 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         return capture is null ? run : run.WithPressureCapture(capture.Complete(run));
     }
 
-    public async Task WaitUntilIdleAsync(CancellationToken cancellationToken)
-    {
-        // Observe the existing process-wide lease, including a late native read's cleanup.
-        // The caller supplies its own bounded cancellation token; this does not acquire a lease.
-        while (Volatile.Read(ref _active) != 0)
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-    }
+    // Observe the process-wide lease, including delayed native cleanup, without
+    // waking an idle timer every 100ms. This is not permission to acquire a worker.
+    public Task WaitUntilIdleAsync(CancellationToken cancellationToken) => Gate.WaitUntilIdleAsync(cancellationToken);
 
     private static async Task<T> WithWorker<T>(Func<MonitoringWorker, Task<T>> run)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Windows x64 monitoring is not available on this platform.");
-        if (Interlocked.CompareExchange(ref _active, 1, 0) != 0)
+        var lease = Gate.TryAcquire() ??
             throw new InvalidOperationException("A monitoring session or its previous native read is still active.");
         // One process-wide lease through the real provider's completion, even if an observer times out.
         MonitoringWorker worker;
-        try { worker = new MonitoringWorker(new WindowsMonitoringProbe(), () => Volatile.Write(ref _active, 0)); }
-        catch { Volatile.Write(ref _active, 0); throw; }
+        try { worker = new MonitoringWorker(new WindowsMonitoringProbe(), lease.Release); }
+        catch { lease.Release(); throw; }
         try { return await run(worker).ConfigureAwait(false); }
         finally { worker.Finish(); }
     }
@@ -249,12 +246,12 @@ internal sealed class MonitoringRunner(TimeProvider clock,
         IReadOnlyList<MonitoringMetricSummary> Snapshot() => Array.AsReadOnly(accumulators.Select(a => a.Snapshot(expected)).ToArray());
         void Report()
         {
-            // The startup observer explicitly consumes counters only. Keep the final
-            // aggregate and timing ledger intact; skip allocating interim metric records
-            // solely for a consumer which never reads them. Other progress sinks are unchanged.
+            // Only explicit internal counter-only sinks for the UI omit interim metric
+            // records. Final aggregate and timing ledger remain intact; arbitrary progress
+            // consumers retain their original detailed snapshots.
             try
             {
-                if (progress is StartupMonitoringProgress)
+                if (progress is ICounterOnlyMonitoringProgress)
                     progress.Report(new(duration, Elapsed(), expected, attempted, skipped, Array.Empty<MonitoringMetricSummary>()));
                 else
                     progress?.Report(new(duration, Elapsed(), expected, attempted, skipped, Snapshot()));

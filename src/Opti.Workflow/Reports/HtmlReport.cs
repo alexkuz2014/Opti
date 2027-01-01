@@ -489,13 +489,14 @@ public static class HtmlReport
 
     private static void AppendCharts(StringBuilder sb, IReadOnlyList<ChartSeries> series)
     {
+        var charts = SvgCharts.RenderBoth(series);
         sb.Append("<section><h2>Фреймтайм</h2>");
         sb.Append(Legend(series));
-        sb.Append(SvgCharts.FrameTimeLines(series));
+        sb.Append(charts.FrameTime);
         sb.Append("<p class=\"muted small\">Показан прогон, ближайший к медиане по среднему FPS. Пики вверх — это заметные глазу рывки.</p>");
         sb.Append("<h2>Распределение фреймтайма</h2>");
         sb.Append(Legend(series));
-        sb.Append(SvgCharts.Histogram(series));
+        sb.Append(charts.Distribution);
         sb.Append("<p class=\"muted small\">Чем уже и левее «горб», тем ровнее и быстрее кадры.</p></section>");
     }
 

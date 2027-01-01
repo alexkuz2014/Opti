@@ -4,15 +4,39 @@ public enum SteamCooperativePauseObservation
 {
     Unknown, ManualPauseOfSameUnfinishedDownload, AutomaticPauseOrGameLaunch, DownloadCompletedOrPatchPhaseChanged,
 }
+public enum SteamCooperativeLimitObservation
+{
+    Unknown, ManualLowerLimitOfSameContinuingNetworkDownload, AutomaticPauseOrGameLaunch, DownloadCompletedOrPatchPhaseChanged,
+}
+public enum SteamCooperativePersistenceObservation
+{
+    Unknown, SameUnfinishedDownloadStayedManuallyPaused, SameContinuingNetworkDownloadStayedAtLowerLimit,
+    ResumedCompletedOrPhaseChanged,
+}
 public enum SteamLatencyDirection { Read, Write }
-public enum SteamCooperativeOutcome { Unconfirmed, NoClearChange, FewerElevatedReadPolls, MoreElevatedReadPolls, FewerElevatedWritePolls, MoreElevatedWritePolls }
+public enum SteamCooperativeOutcome { Unconfirmed, NoClearChange, FewerElevatedReadPolls, MoreElevatedReadPolls, FewerElevatedWritePolls, MoreElevatedWritePolls, ReadActivityOnly, WriteActivityOnly, AwaitingPersistence }
+/// <summary>Observed operation activity among qualified polls, not operations counted, idle duration, or latency.</summary>
+public sealed record SteamActivityWindow(int KnownPolls, int ActivePolls, int LatencyMeasuredPolls)
+{
+    internal bool IsQualified => KnownPolls is >= 48 and <= 60 && ActivePolls >= 0 && ActivePolls <= KnownPolls &&
+        LatencyMeasuredPolls >= 0 && LatencyMeasuredPolls <= ActivePolls &&
+        KnownPolls - ActivePolls + LatencyMeasuredPolls >= 48 && LatencyMeasuredPolls * 100 >= ActivePolls * 80;
+}
+/// <summary>Separate evidence when post-window active latency has too few measurements to compare.</summary>
+public sealed record SteamActivityComparison(SteamActivityWindow Before, SteamActivityWindow After)
+{
+    public bool IsQualified => Before is { IsQualified: true, LatencyMeasuredPolls: >= 20 } &&
+        After is { IsQualified: true, LatencyMeasuredPolls: < 20 };
+}
 public sealed record SteamCooperativeGuide(string Title, string Instructions, Uri OfficialSupport);
 public sealed record SteamCooperativeComparison(SteamCooperativeOutcome Outcome,
     int? BeforeMeasured = null, int? BeforeElevated = null, int? AfterMeasured = null, int? AfterElevated = null,
-    SteamLatencyDirection? Direction = null)
+    SteamLatencyDirection? Direction = null, SteamActivityComparison? Activity = null)
 {
     public bool CanAttributeSteamCause => false;
     public bool CanAttributePauseEffect => false;
+    public bool CanAttributeRateLimitEffect => false;
+    public bool CanClaimNetworkLatencyBenefit => false;
     public bool CanClaimSharedPhysicalDiskContention => false;
     public bool CanClaimFpsBenefit => false;
     public bool CanClaimProtectedQualityMeasured => false;
@@ -20,11 +44,11 @@ public sealed record SteamCooperativeComparison(SteamCooperativeOutcome Outcome,
 
 /// <summary>Detached owner-bound cooperative Steam review over existing exact ordinary
 /// passive Windows worker results. No process access, Steam inspection or setting changes.
-/// The user confirms an active download, manual pause of the same unfinished download, comparable workload and protected apps.
+/// The user confirms an active download, manual pause or lower bandwidth limit of the same unfinished download, comparable workload and protected apps.
 /// One terminal comparison; the caller retires this object on owner/source/session changes.</summary>
 public sealed class SteamCooperativeReview
 {
-    private enum Stage { Idle, Approved, Paused, Retired }
+    private enum Stage { Idle, Approved, Paused, Evaluating, AwaitingPersistence, Retired }
     private readonly record struct ClockPoint(long Timestamp, DateTimeOffset Utc);
     private static readonly TimeSpan Fresh = TimeSpan.FromMinutes(2), MaxTrial = TimeSpan.FromMinutes(15);
     private readonly object _gate = new(), _owner;
@@ -34,8 +58,10 @@ public sealed class SteamCooperativeReview
     private readonly PassiveLatencySteamReview _review;
     private Stage _stage;
     private ClockPoint? _lastClock;
-    private ClockPoint _approved, _paused;
+    private ClockPoint _approved, _paused, _observed;
+    private SteamCooperativeComparison? _pendingComparison;
     private PassiveLatencySteamReview.OfferToken? _offer;
+    private bool _limitApproved;
 
     public SteamCooperativeReview(IMonitoringService source, TimeProvider clock, object owner)
     {
@@ -74,7 +100,7 @@ public sealed class SteamCooperativeReview
     private MonitoringReadDomain? ExactDomain(MonitoringResult result) =>
         result is not null && _source is WindowsMonitoringService windows ? windows.OrdinaryReadDomainFor(result, _clock) : null;
     private bool Current(object owner, Stage stage) => ReferenceEquals(owner,_owner) && _stage == stage;
-    private void RetireCore() { _stage = Stage.Retired; _offer = null; }
+    private void RetireCore() { _stage = Stage.Retired; _offer = null; _limitApproved = false; _pendingComparison = null; }
 
     /// <summary>Read-only pressure preview. A possible offer is not an observation that Steam is downloading.</summary>
     public bool CanOffer(object owner, MonitoringResult result) => PreviewDirection(owner,result) is not null;
@@ -84,24 +110,33 @@ public sealed class SteamCooperativeReview
         lock (_gate)
         {
             if (!Current(owner,Stage.Idle) || ExactDomain(result) is not { } domain) return null;
-            if (!TryClock(out _)) { RetireCore(); return null; }
-            return _review.PreviewPressure(owner,result,domain);
+            if (!TryClock(out _) || !Current(owner,Stage.Idle)) { RetireCore(); return null; }
+            var direction = _review.PreviewPressure(owner,result,domain);
+            return Current(owner,Stage.Idle) ? direction : null;
         }
     }
 
     /// <summary>Explicit human confirmation of active Steam download during the same workload and approval to see the guide.</summary>
     public SteamCooperativeGuide? ConfirmDownloadingAndApprove(object owner, MonitoringResult result)
+        => ConfirmAndApprove(owner, result, false);
+
+    /// <summary>Human attests an unfinished optional network download, not local patching or copying.</summary>
+    public SteamCooperativeGuide? ConfirmNetworkDownloadingAndApproveLimit(object owner, MonitoringResult result)
+        => ConfirmAndApprove(owner, result, true);
+
+    private SteamCooperativeGuide? ConfirmAndApprove(object owner, MonitoringResult result, bool limit)
     {
         lock (_gate)
         {
             if (!Current(owner,Stage.Idle) || ExactDomain(result) is not { } domain) return null;
-            if (!TryClock(out _)) { RetireCore(); return null; }
+            if (!TryClock(out _) || !Current(owner,Stage.Idle)) { RetireCore(); return null; }
             // One attempted confirmation for this exact owner. Even stale evidence cannot be retried under it.
-            var offer = _review.Offer(owner,result,domain,PassiveLatencySteamState.DownloadingDuringGame,true);
-            if (offer is null) { RetireCore(); return null; }
-            var guide = _review.Approve(owner,offer,true,PassiveLatencySteamState.DownloadingDuringGame);
-            if (guide is null || !TryClock(out _approved)) { RetireCore(); return null; }
-            _offer = offer; _stage = Stage.Approved;
+            var state = limit ? PassiveLatencySteamState.NetworkDownloadDuringGame : PassiveLatencySteamState.DownloadingDuringGame;
+            var offer = _review.Offer(owner,result,domain,state,true);
+            if (offer is null || !Current(owner,Stage.Idle)) { RetireCore(); return null; }
+            var guide = _review.Approve(owner,offer,true,state);
+            if (guide is null || !Current(owner,Stage.Idle) || !TryClock(out _approved) || !Current(owner,Stage.Idle)) { RetireCore(); return null; }
+            _offer = offer; _limitApproved = limit; _stage = Stage.Approved;
             return new(guide.Title,guide.Instructions,guide.OfficialSupport);
         }
     }
@@ -114,9 +149,23 @@ public sealed class SteamCooperativeReview
         lock (_gate)
         {
             if (!Current(owner,Stage.Approved)) return false;
-            if (observation != SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload ||
+            if (_limitApproved || observation != SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload ||
                 !userConfirmedSameWorkloadAndProtectedApps) { RetireCore(); return false; }
-            if (!TryClock(out var now) || !Aligned(_approved,now,Fresh)) { RetireCore(); return false; }
+            if (!TryClock(out var now) || !Current(owner,Stage.Approved) || !Aligned(_approved,now,Fresh)) { RetireCore(); return false; }
+            _paused = now; _stage = Stage.Paused; return true;
+        }
+    }
+
+    /// <summary>Explicit human observation that the previously confirmed same unfinished network
+    /// download continues under a manually lowered rate; not a measured Steam rate.</summary>
+    public bool ConfirmRateLimited(object owner, SteamCooperativeLimitObservation observation, bool userConfirmedSameWorkloadAndProtectedApps)
+    {
+        lock (_gate)
+        {
+            if (!Current(owner,Stage.Approved)) return false;
+            if (!_limitApproved || observation != SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload ||
+                !userConfirmedSameWorkloadAndProtectedApps) { RetireCore(); return false; }
+            if (!TryClock(out var now) || !Current(owner,Stage.Approved) || !Aligned(_approved,now,Fresh)) { RetireCore(); return false; }
             _paused = now; _stage = Stage.Paused; return true;
         }
     }
@@ -130,13 +179,13 @@ public sealed class SteamCooperativeReview
     }
 
     /// <summary>Only the next complete, fresh, same-source window begun strictly after the actual
-    /// human pause confirmation may be compared; partial/preconfirmation results do not consume it.</summary>
+    /// human change confirmation may be compared; partial/preconfirmation results do not consume it.</summary>
     public SteamCooperativeComparison? ObserveNext(object owner, MonitoringResult result)
     {
         lock (_gate)
         {
             if (!Current(owner,Stage.Paused) || _offer is not { } offer || ExactDomain(result) is not { } domain) return null;
-            if (!TryClock(out var now) || !Aligned(_approved,now,MaxTrial) || !Aligned(_paused,now,MaxTrial))
+            if (!TryClock(out var now) || !Current(owner,Stage.Paused) || !Aligned(_approved,now,MaxTrial) || !Aligned(_paused,now,MaxTrial))
             { RetireCore(); return new(SteamCooperativeOutcome.Unconfirmed); }
             if (!CompleteWindow(result,domain,out var ledger) ||
                 ledger is null || ledger.Frequency != _frequency) return null;
@@ -146,10 +195,13 @@ public sealed class SteamCooperativeReview
                 !Aligned(_paused,start,MaxTrial) || !Aligned(start,end,TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(5))) ||
                 !Aligned(end,now,Fresh)) return null;
             // Consume only once, immediately before the existing low-level terminal Verify.
-            RetireCore();
-            var compared = _review.Verify(owner,offer,result,domain,PassiveLatencySteamState.ManualPauseOfSameUnfinishedDownload,true,true);
-            if (!TryClock(out var terminal) || !Aligned(_approved,terminal,MaxTrial) || !Aligned(end,terminal,Fresh))
-                return new(SteamCooperativeOutcome.Unconfirmed);
+            var confirmedState = _limitApproved ? PassiveLatencySteamState.ManualLowerLimitOfSameContinuingNetworkDownload
+                : PassiveLatencySteamState.ManualPauseOfSameUnfinishedDownload;
+            _stage = Stage.Evaluating; _offer = null;
+            var compared = _review.Verify(owner,offer,result,domain,confirmedState,true,true);
+            if (!Current(owner,Stage.Evaluating) || !TryClock(out var terminal) || !Current(owner,Stage.Evaluating) ||
+                !Aligned(_approved,terminal,MaxTrial) || !Aligned(end,terminal,Fresh))
+            { RetireCore(); return new(SteamCooperativeOutcome.Unconfirmed); }
             var outcome = compared.Outcome switch
             {
                 PassiveLatencySteamOutcome.FewerElevatedReadPolls => SteamCooperativeOutcome.FewerElevatedReadPolls,
@@ -157,10 +209,37 @@ public sealed class SteamCooperativeReview
                 PassiveLatencySteamOutcome.FewerElevatedWritePolls => SteamCooperativeOutcome.FewerElevatedWritePolls,
                 PassiveLatencySteamOutcome.MoreElevatedWritePolls => SteamCooperativeOutcome.MoreElevatedWritePolls,
                 PassiveLatencySteamOutcome.NoClearChange => SteamCooperativeOutcome.NoClearChange,
+                PassiveLatencySteamOutcome.ReadActivityOnly => SteamCooperativeOutcome.ReadActivityOnly,
+                PassiveLatencySteamOutcome.WriteActivityOnly => SteamCooperativeOutcome.WriteActivityOnly,
                 _ => SteamCooperativeOutcome.Unconfirmed,
             };
-            return outcome == SteamCooperativeOutcome.Unconfirmed ? new(outcome) :
-                new(outcome,compared.BeforeMeasured,compared.BeforeElevated,compared.AfterMeasured,compared.AfterElevated,compared.Direction);
+            if (outcome == SteamCooperativeOutcome.Unconfirmed) { RetireCore(); return new(outcome); }
+            // The source only measured system activity. Hold the aggregate privately until
+            // the user attests the same optional download/phase and protected workload
+            // actually persisted throughout this complete window. Never expose a candidate
+            // as a named Steam comparison merely because disk latency fell.
+            _pendingComparison = new(outcome,compared.BeforeMeasured,compared.BeforeElevated,compared.AfterMeasured,compared.AfterElevated,compared.Direction,compared.Activity);
+            _observed = end; _stage = Stage.AwaitingPersistence;
+            return new(SteamCooperativeOutcome.AwaitingPersistence);
+        }
+    }
+
+    /// <summary>One-use explicit user attestation over the already completed window. This
+    /// does not verify Steam state, the physical disk, workload quality or causality.</summary>
+    public SteamCooperativeComparison? ConfirmPersistence(object owner, SteamCooperativePersistenceObservation observation,
+        bool userConfirmedSameWorkloadAndProtectedAppsThroughoutWindow)
+    {
+        lock (_gate)
+        {
+            if (!Current(owner,Stage.AwaitingPersistence) || _pendingComparison is not { } pending) return null;
+            var expected = _limitApproved ? SteamCooperativePersistenceObservation.SameContinuingNetworkDownloadStayedAtLowerLimit
+                : SteamCooperativePersistenceObservation.SameUnfinishedDownloadStayedManuallyPaused;
+            if (observation != expected || !userConfirmedSameWorkloadAndProtectedAppsThroughoutWindow ||
+                !TryClock(out var now) || !Current(owner,Stage.AwaitingPersistence) ||
+                !Aligned(_approved,now,MaxTrial) || !Aligned(_paused,now,MaxTrial) || !Aligned(_observed,now,Fresh))
+            { RetireCore(); return new(SteamCooperativeOutcome.Unconfirmed); }
+            RetireCore();
+            return pending;
         }
     }
 

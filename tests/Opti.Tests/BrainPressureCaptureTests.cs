@@ -239,7 +239,7 @@ public sealed class BrainPressureCaptureTests
         finally { Directory.Delete(dir, true); }
     }
 
-    private sealed class GpuSource(PressureClock clock, bool unavailable = false, bool singlePhysical = false) : IGpuResourceObservationService
+    private sealed class GpuSource(PressureClock clock, bool unavailable = false, bool singlePhysical = false, bool paired = false) : IGpuResourceObservationService
     {
         public int Calls;
         public Task<GpuAdapterMemoryObservation> ReadAsync(CancellationToken token = default)
@@ -253,6 +253,11 @@ public sealed class BrainPressureCaptureTests
                 var single = new GpuAdapterMemoryRow(1,1,GpuResourceVendor.Nvidia,false,
                     new(GpuResourceAvailability.Available,7L<<30,6L<<30),new(GpuResourceAvailability.Available,2L<<30,1L<<30))
                     { Capacity = new(8L<<30,0,16L<<30) };
+                if (paired)
+                {
+                    var first = clock.GetUtcNow();clock.Advance(TimeSpan.FromMilliseconds(250));
+                    single = single with { DedicatedPair = new(first,clock.GetUtcNow(),250,9L<<30,7L<<30), MemoryClock = new(clock.GetUtcNow(),2_000_000_000L) };
+                }
                 return Task.FromResult(new GpuAdapterMemoryObservation(GpuResourceAvailability.Available,GpuResourceReason.None,
                     clock.GetUtcNow(),new(1,1,0,0,1,1,1),[single]));
             }
@@ -269,6 +274,7 @@ public sealed class BrainPressureCaptureTests
     [Theory]
     [InlineData("measured")]
     [InlineData("single-physical")]
+    [InlineData("paired")]
     [InlineData("unsupported")]
     [InlineData("service-replaced")]
     [InlineData("declined")]
@@ -281,7 +287,7 @@ public sealed class BrainPressureCaptureTests
             var source = new PressureSource(_ => Task.FromResult<WorkloadResourceEvidence?>(Evidence(clock)));
             var monitor = new PressureBrainService(clock, i => Poll(i < 3), source, true);
             var host = Host(dir,clock,monitor,source);
-            var gpu = new GpuSource(clock,scenario=="unsupported",scenario=="single-physical");
+            var gpu = new GpuSource(clock,scenario=="unsupported",scenario is "single-physical" or "paired",scenario=="paired");
             var replacement = new GpuSource(clock);
             host.GpuResourceObservation = gpu;
             host.Profile.Gpus = [new(){ Name="PRIVATE_ADAPTER_1",Vendor=Opti.Core.Profile.GpuVendor.Amd, IsIntegrated=true,Luid="0000000000000041",DedicatedVramMb=128 },
@@ -298,6 +304,8 @@ public sealed class BrainPressureCaptureTests
             {
                 Assert.Contains("в ходе окна",copy);
                 Assert.Contains("память видеоадаптеров, одна попытка до четырёх секунд",copy);
+                Assert.Contains("возможны два коротких чтения",copy);
+                Assert.Contains("проверка частоты его памяти",copy);
                 if (scenario=="service-replaced") host.GpuResourceObservation = replacement;
                 return Task.FromResult(scenario!="declined");
             };
@@ -316,7 +324,7 @@ public sealed class BrainPressureCaptureTests
             {
                 var gpuCard = Assert.Single(main.QuickMonitor.BrainResolutionCards,c=>c.Title=="Память видеоадаптеров: отдельный снимок");
                 Assert.Equal("Сверьте память игры в Диспетчере задач.",gpuCard.CompactNextStep);
-                if (scenario=="single-physical")
+                if ((scenario is "single-physical" or "paired"))
                 {
                     var brief = Assert.Single(main.QuickMonitor.HomeBriefCards,c=>c.Title==gpuCard.Title);
                     Assert.Equal("Выделенная: 6 ГиБ из 8 ГиБ резидентно",brief.BriefObserved);
@@ -328,8 +336,8 @@ public sealed class BrainPressureCaptureTests
             var html = File.ReadAllText(Assert.Single(host.Opened));
             Assert.Equal(expected,html.Contains("Отдельный снимок памяти видеоадаптеров",StringComparison.Ordinal));
             Assert.DoesNotContain("PRIVATE_ADAPTER",html);
-            if (scenario is "measured" or "single-physical") Assert.Contains("Номинальная разница ёмкость",html);
-            if (scenario=="single-physical")
+            if (scenario is "measured" or "single-physical" or "paired") Assert.Contains("Номинальная разница ёмкость",html);
+            if ((scenario is "single-physical" or "paired"))
             {
                 string plain = System.Net.WebUtility.HtmlDecode(html);
                 Assert.Contains("commit 7 ГиБ, резидентно 6 ГиБ",plain);
@@ -337,6 +345,13 @@ public sealed class BrainPressureCaptureTests
                 Assert.Contains("не свободная или доступная для выделения память",plain);
                 Assert.Contains("не бюджет или VRAM игры",plain);
                 Assert.DoesNotContain("BriefObserved",html);
+                if (scenario=="paired")
+                {
+                    Assert.Contains("commit 9 ГиБ, резидентно 7 ГиБ",plain);
+                    Assert.Contains("не длительная нагрузка или освобождённая память",plain);
+                    Assert.True(plain.Split("частота памяти адаптера 2000000000 Гц",StringSplitOptions.None).Length>=3); // detailed receipt and technical passport
+                    Assert.Contains("не частота ядра",plain);
+                }
             }
             Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
 #if DEV
@@ -351,13 +366,20 @@ public sealed class BrainPressureCaptureTests
             {
                 Assert.True(receipt.GetProperty("separateFromMonitoringWindow").GetBoolean());
                 Assert.False(receipt.GetProperty("targetAssociated").GetBoolean());Assert.False(receipt.GetProperty("nativeFrameEvidence").GetBoolean());Assert.False(receipt.GetProperty("causeEstablished").GetBoolean());
-                Assert.Equal(scenario is "measured" or "single-physical"?"completeCompatibleList":"unavailable",receipt.GetProperty("state").GetString());
-                if (scenario is "measured" or "single-physical")
+                Assert.Equal(scenario is "measured" or "single-physical" or "paired"?"completeCompatibleList":"unavailable",receipt.GetProperty("state").GetString());
+                if (scenario is "measured" or "single-physical" or "paired")
                 {
-                    int ordinal = scenario=="single-physical"?1:2;
+                    int ordinal = (scenario is "single-physical" or "paired")?1:2;
                     var adapter=receipt.GetProperty("adapters").EnumerateArray().Single(a=>a.GetProperty("logicalOrdinal").GetInt32()==ordinal);
                     Assert.Equal(8L<<30,adapter.GetProperty("capacity").GetProperty("dedicatedAdapterBytes").GetInt64());
-                    Assert.Equal(scenario=="single-physical"?2L<<30:(8L<<30)-2048,adapter.GetProperty("nominalDedicatedDifferenceBytes").GetInt64());
+                    Assert.Equal((scenario is "single-physical" or "paired")?2L<<30:(8L<<30)-2048,adapter.GetProperty("nominalDedicatedDifferenceBytes").GetInt64());
+                    if (scenario=="paired")
+                    {
+                        var pair = adapter.GetProperty("dedicatedPair");
+                        Assert.Equal(7L<<30,pair.GetProperty("secondResidentBytes").GetInt64());
+                        Assert.Equal(9L<<30,pair.GetProperty("secondCommittedBytes").GetInt64());
+                        Assert.Equal(2_000_000_000L,adapter.GetProperty("memoryClock").GetProperty("frequencyHz").GetInt64());
+                    }
                 }
             }
             Assert.DoesNotContain("PRIVATE_ADAPTER",report.ToJson());

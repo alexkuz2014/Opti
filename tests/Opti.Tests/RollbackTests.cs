@@ -225,7 +225,8 @@ public class RollbackTests
 
             var profile = TestProfiles.Load("laptop-optimus");
             profile.Obs!.ConfigDir = dir;
-            profile.Obs.SceneFilesWithDisplayCapture = new() { scene };
+            Opti.Analysis.Collectors.ObsConfig.ReadSavedSceneCollections(profile.Obs);
+            Assert.True(ObsSceneReview.IsEligible(profile.Obs));
             var reg = new BackendRegistry(new IStateBackend[] { new FileBackend(Path.Combine(dir, "backups")) });
             var journal = new InMemoryChangeJournal();
             var rep = new ApplyService(reg, journal, null).Apply(profile, new[] { new ObsGameCaptureFix(() => false) }, UserGoal.Streaming);

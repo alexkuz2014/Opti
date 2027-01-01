@@ -39,27 +39,27 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         internal Task Delay(TimeSpan by,CancellationToken token)
         {token.ThrowIfCancellationRequested();Advance(by);return Task.CompletedTask;}
     }
-    private sealed class Probe(Clock clock,int elevated,bool write=false):IMonitoringProbe
+    private sealed class Probe(Clock clock,int elevated,bool write=false,int activeSlots=60,double cpu=40,int? missingCpuSlot=null,bool onAc=true):IMonitoringProbe
     {
         internal int Calls;
         public MonitoringSample Read(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();clock.Advance(TimeSpan.FromMilliseconds(20));int slot=Calls++;
             var s=MonitoringSample.Unknown();
-            s.PowerSource=PowerSourceReading.Ac;
-            s[MonitoringMetric.CpuPercent]=MetricReading.Valid(40);
+            s.PowerSource=onAc?PowerSourceReading.Ac:PowerSourceReading.Battery;
+            if(slot!=missingCpuSlot)s[MonitoringMetric.CpuPercent]=MetricReading.Valid(cpu);
             s[MonitoringMetric.MemoryUsedPercent]=MetricReading.Valid(50);
             s[MonitoringMetric.CommitUsedPercent]=MetricReading.Valid(50);
             s[MonitoringMetric.MemoryPagesInputPerSecond]=MetricReading.Valid(0);
             if(!write)
             {
-                s[MonitoringMetric.DiskReadOperationsPerSecond]=MetricReading.Valid(10);
-                s[MonitoringMetric.DiskAverageReadLatencyMilliseconds]=MetricReading.Valid(slot<elevated?40:5);
+                s[MonitoringMetric.DiskReadOperationsPerSecond]=MetricReading.Valid(slot<activeSlots?10:0);
+                if(slot<activeSlots)s[MonitoringMetric.DiskAverageReadLatencyMilliseconds]=MetricReading.Valid(slot<elevated?40:5);
             }
             else if(slot>0)
             {
-                s[MonitoringMetric.DiskWriteOperationsPerSecond]=MetricReading.Valid(10);
-                s[MonitoringMetric.DiskAverageWriteLatencyMilliseconds]=MetricReading.Valid(slot-1<elevated?40:5);
+                s[MonitoringMetric.DiskWriteOperationsPerSecond]=MetricReading.Valid(slot-1<activeSlots?10:0);
+                if(slot-1<activeSlots)s[MonitoringMetric.DiskAverageWriteLatencyMilliseconds]=MetricReading.Valid(slot-1<elevated?40:5);
             }
             return s;
         }
@@ -128,6 +128,8 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         Assert.False(q.CanConfirmSteamDownloading);Assert.False(q.CanConfirmSteamPaused);
         Assert.False(q.ConfirmSteamDownloadingCommand.CanExecute(null));
         Assert.False(q.ConfirmSteamPausedCommand.CanExecute(null));
+        Assert.False(q.ConfirmSteamPersistenceCommand.CanExecute(null));Assert.False(q.DeclineSteamPersistenceCommand.CanExecute(null));
+        await ForceAsync(q.ConfirmSteamPersistenceCommand);await ForceAsync(q.DeclineSteamPersistenceCommand);
         await ForceAsync(q.ConfirmSteamDownloadingCommand);
         Assert.False(q.HasSteamCooperativeCard);
         await ForceAsync(q.ConfirmSteamPausedCommand);
@@ -213,9 +215,9 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         Assert.NotNull(entry);Assert.Equal(typeof(void),entry.ReturnType);
         entry.Invoke(vm,new object?[]{source,owner,result});
     }
-    private static async Task<MonitoringResult> OwnedWindow(WindowsMonitoringService source,Clock clock,int elevated,bool write=false)
+    private static async Task<MonitoringResult> OwnedWindow(WindowsMonitoringService source,Clock clock,int elevated,bool write=false,int activeSlots=60,double cpu=40,int? missingCpuSlot=null,bool onAc=true)
     {
-        var probe=new Probe(clock,elevated,write);
+        var probe=new Probe(clock,elevated,write,activeSlots,cpu,missingCpuSlot,onAc);
         var released=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker=new MonitoringWorker(probe,()=>released.TrySetResult(),clock);
         try
@@ -329,6 +331,8 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
                     clock.Advance(TimeSpan.FromSeconds(1));
                     var after=await OwnedWindow(source,clock,afterElevated);
                     AcceptExactSteamWindow(q,source,main.Session,after);
+                    Assert.True(q.CanConfirmSteamPersistence);Assert.DoesNotContain("48/60 →",q.SteamCooperativeText);
+                    q.ConfirmSteamPersistenceCommand.Execute(null);Assert.False(q.CanConfirmSteamPersistence);
                     Assert.Contains($"48/60 → {afterElevated}/60",q.SteamCooperativeText);
                     Assert.Contains("не доказаны",q.SteamCooperativeText);
                     Assert.Contains(scenario switch
@@ -351,6 +355,295 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         {
             // Cancel before releasing the held wrapper so no replacement native
             // source acquisition can run even if a test assertion fails.
+            main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();
+            await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Theory]
+    [InlineData(false,"changed")]
+    [InlineData(true,"changed")]
+    [InlineData(false,"timeout")]
+    [InlineData(true,"dismiss")]
+    [InlineData(false,"owner")]
+    [InlineData(false,"reentrant-owner")]
+    [InlineData(true,"reentrant-owner")]
+    public async Task ActualSteamCardWithholdsResultIfPersistenceNotConfirmed(bool limit,string scenario)
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,main.Session,before);
+            if(limit){q.ConfirmSteamNetworkDownloadingCommand.Execute(null);q.ConfirmSteamLimitedCommand.Execute(null);}
+            else {q.ConfirmSteamDownloadingCommand.Execute(null);q.ConfirmSteamPausedCommand.Execute(null);}
+            clock.Advance(TimeSpan.FromSeconds(1));var after=await OwnedWindow(source,clock,12);
+            AcceptExactSteamWindow(q,source,main.Session,after);
+            Assert.True(q.CanConfirmSteamPersistence);Assert.DoesNotContain("48/60 →",q.SteamCooperativeText);
+            switch(scenario)
+            {
+                case "changed":q.DeclineSteamPersistenceCommand.Execute(null);Assert.Contains("условия всего окна не подтверждены",q.SteamCooperativeText);break;
+                case "timeout":clock.Advance(TimeSpan.FromMinutes(2).Add(TimeSpan.FromSeconds(1)));q.ConfirmSteamPersistenceCommand.Execute(null);Assert.Contains("истёк",q.SteamCooperativeText);break;
+                case "dismiss":q.DismissSteamCooperativeCommand.Execute(null);Assert.False(q.HasSteamCooperativeCard);Assert.Contains("лимит",main.Toast);break;
+                case "owner":var old=main.Session;main.Session=new TuneSession{Id="fixture-persistence-owner",CreatedAt=clock.GetUtcNow()};main.Session=old;break;
+                case "reentrant-owner":
+                    var original=main.Session;bool switched=false;
+                    // Final workflow time read after both UI eligibility clock brackets.
+                    clock.OnUtcRead(3,()=>{switched=true;main.Session=new TuneSession{Id="fixture-persistence-roundtrip",CreatedAt=clock.GetUtcNow()};main.Session=original;});
+                    q.ConfirmSteamPersistenceCommand.Execute(null);Assert.True(switched);break;
+            }
+            Assert.False(q.CanConfirmSteamPersistence);q.ConfirmSteamPersistenceCommand.Execute(null);
+            Assert.DoesNotContain("48/60 →",q.SteamCooperativeText??string.Empty);
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));Assert.Single(host.Opened);Assert.Equal(1,blocked.Calls);
+        }
+        finally{main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
+    }
+
+    [Fact]
+    public async Task ReentrantExpiryCheckCannotConsumeNewOwnersSteamOffer()
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,main.Session,before);
+            q.ConfirmSteamDownloadingCommand.Execute(null);q.ConfirmSteamPausedCommand.Execute(null);
+            clock.Advance(TimeSpan.FromSeconds(1));var after=await OwnedWindow(source,clock,48);
+            AcceptExactSteamWindow(q,source,main.Session,after);Assert.True(q.CanConfirmSteamPersistence);
+            var old=main.Session;bool switched=false;
+            clock.OnUtcRead(1,()=>
+            {
+                switched=true;main.Session=new TuneSession{Id="fixture-new-persistence-owner",CreatedAt=clock.GetUtcNow()};
+                AcceptExactSteamWindow(q,source,main.Session,after);
+            });
+            // Old context's expiry predicate returns unsuccessful after reentry. It
+            // must not dismiss, complete or show a result for the new offer.
+            AcceptExactSteamWindow(q,source,old,after);
+            Assert.True(switched);Assert.True(q.CanConfirmSteamDownloading);Assert.False(q.CanConfirmSteamPersistence);
+            Assert.DoesNotContain("истёк",q.SteamCooperativeText);Assert.DoesNotContain("48/60 →",q.SteamCooperativeText);
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally{main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
+    }
+
+    private const string RustDeskOfficial="https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/#custom-fps";
+    private static void AcceptExactRustDeskWindow(QuickMonitorViewModel vm,IMonitoringService source,TuneSession? owner,MonitoringResult result)
+    {
+        var entry=typeof(QuickMonitorViewModel).GetMethod("AcceptRustDeskCooperativeWindow",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(entry);entry.Invoke(vm,new object?[]{source,owner,result});
+    }
+
+    [Theory]
+    [InlineData("positive")]
+    [InlineData("different-power")]
+    [InlineData("missing-poll")]
+    [InlineData("wrong-choice")]
+    public async Task RustDeskCpuWorkflowRequiresExactCoveredWindowsAndManualSamePeerChoice(string scenario)
+    {
+        var clock=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new RustDeskCpuCooperativeReview(source,clock,owner);
+        var before=await OwnedWindow(source,clock,0,cpu:95,missingCpuSlot:0);
+        Assert.Null(review.Preview(new object(),before));Assert.Null(review.Preview(owner,before with {}));
+        var baseline=Assert.IsType<RustDeskCpuWindow>(review.Preview(owner,before));
+        Assert.Equal(59,baseline.CoveredPolls);Assert.Equal(59,baseline.HighCpuPolls);Assert.Equal(95,baseline.MeanCpuPercent);
+        var guide=Assert.IsType<RustDeskCpuGuide>(review.ConfirmSameCustomPeerAndApprove(owner,before,true));
+        Assert.Equal(RustDeskOfficial,guide.OfficialSupport.AbsoluteUri);Assert.Contains("уже выбран режим качества Custom",guide.Instructions);
+        Assert.Contains("именно этого пира",guide.Instructions);Assert.Contains("не меняет RustDesk",guide.Instructions);
+        if(scenario=="wrong-choice")
+        {
+            Assert.False(review.ConfirmOwnChoice(owner,RustDeskFpsChoice.ChangedPeerOrWorkloadOrNoChange,true));
+            Assert.False(review.ConfirmOwnChoice(owner,RustDeskFpsChoice.ManuallyLoweredExistingCustomPeerCap,true));return;
+        }
+        Assert.True(review.ConfirmOwnChoice(owner,RustDeskFpsChoice.ManuallyLoweredExistingCustomPeerCap,true));
+        Assert.Null(review.ObserveNext(owner,before));clock.Advance(TimeSpan.FromSeconds(1));
+        var after=await OwnedWindow(source,clock,0,cpu:45,missingCpuSlot:scenario=="missing-poll"?30:0,onAc:scenario!="different-power");
+        Assert.Null(review.ObserveNext(owner,after with {}));
+        var comparison=Assert.IsType<RustDeskCpuComparison>(review.ObserveNext(owner,after));
+        Assert.Equal(scenario=="positive",comparison.Comparable);
+        if(comparison.Comparable){Assert.Equal(45,comparison.After!.MeanCpuPercent);Assert.Equal(0,comparison.After.HighCpuPolls);Assert.Equal(59,comparison.After.CoveredPolls);}
+        Assert.False(comparison.CanAttributeRustDeskCause);Assert.False(comparison.CanVerifyPeerOrFpsSetting);Assert.False(comparison.CanAttributeSettingEffect);
+        Assert.False(comparison.CanClaimRemoteQualityMeasured);Assert.False(comparison.CanClaimGpuOrGameFpsBenefit);
+        var detached=System.Text.Json.JsonSerializer.Serialize(comparison);
+        Assert.DoesNotContain("PeerId",detached,StringComparison.OrdinalIgnoreCase);Assert.DoesNotContain("Address",detached,StringComparison.OrdinalIgnoreCase);Assert.DoesNotContain("Path",detached,StringComparison.OrdinalIgnoreCase);
+        Assert.Null(review.ObserveNext(owner,after));
+    }
+    [Theory]
+    [InlineData(45,null)]
+    [InlineData(95,30)]
+    public async Task RustDeskNoOfferForCalmOrIncompleteCpu(double cpu,int? missing)
+    {
+        var clock=new Clock();var source=new WindowsMonitoringService();var owner=new object();var review=new RustDeskCpuCooperativeReview(source,clock,owner);
+        var window=await OwnedWindow(source,clock,0,cpu:cpu,missingCpuSlot:missing);
+        Assert.Null(review.Preview(owner,window));Assert.Null(review.ConfirmSameCustomPeerAndApprove(owner,window,true));
+    }
+    [Theory]
+    [InlineData("compare")]
+    [InlineData("dismiss")]
+    [InlineData("owner-drift")]
+    [InlineData("foreign-receipt")]
+    [InlineData("steam-priority")]
+    [InlineData("expired")]
+    public async Task ActualRustDeskRouteKeepsConnectionAndUsesExistingWindowOnly(string scenario)
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,scenario=="steam-priority"?48:0,cpu:95,missingCpuSlot:0);
+            if(scenario=="steam-priority")
+            {
+                AcceptExactSteamWindow(q,source,main.Session,before);Assert.True(q.HasSteamCooperativeCard);
+                AcceptExactRustDeskWindow(q,source,main.Session,before);Assert.False(q.HasRustDeskCooperativeCard);
+                q.ConfirmRustDeskRunningCommand.Execute(null);Assert.Empty(host.Opened);Assert.True(q.HasSteamCooperativeCard);return;
+            }
+            AcceptExactRustDeskWindow(q,source,main.Session,scenario=="foreign-receipt"?before with {}:before);
+            if(scenario=="foreign-receipt")
+            {
+                Assert.False(q.HasRustDeskCooperativeCard);q.ConfirmRustDeskRunningCommand.Execute(null);Assert.Empty(host.Opened);return;
+            }
+            Assert.True(q.HasRustDeskCooperativeCard);Assert.True(q.CanConfirmRustDeskRunning);
+            Assert.False(q.HasSteamCooperativeCard);Assert.False(q.HasChromeCooperativeCard);
+            q.ConfirmRustDeskRunningCommand.Execute(null);Assert.Equal(new[]{RustDeskOfficial},host.Opened);
+            Assert.True(q.CanConfirmRustDeskChoice);Assert.Contains("не разрывайте соединение",q.RustDeskCooperativeText);
+            q.ConfirmRustDeskChoiceCommand.Execute(null);Assert.False(q.CanConfirmRustDeskChoice);
+            Assert.Contains("без нового теста",q.RustDeskCooperativeText);
+            if(scenario=="dismiss")
+            {
+                q.DismissRustDeskCooperativeCommand.Execute(null);Assert.False(q.HasRustDeskCooperativeCard);Assert.Contains("исходный FPS",main.Toast);
+            }
+            else if(scenario=="owner-drift")
+            {
+                var old=main.Session;main.Session=new TuneSession { Id="different-owner",CreatedAt=clock.GetUtcNow() };main.Session=old;
+                Assert.False(q.HasRustDeskCooperativeCard);
+            }
+            else if(scenario=="expired")
+            {
+                clock.Advance(TimeSpan.FromMinutes(16));var after=await OwnedWindow(source,clock,0,cpu:45,missingCpuSlot:0);
+                AcceptExactRustDeskWindow(q,source,main.Session,after);Assert.Contains("срок наблюдения истёк",q.RustDeskCooperativeText);
+                Assert.DoesNotContain("95 → 45",q.RustDeskCooperativeText);Assert.Contains("исходный FPS",q.RustDeskCooperativeText);
+            }
+            else
+            {
+                clock.Advance(TimeSpan.FromSeconds(1));var after=await OwnedWindow(source,clock,0,cpu:45,missingCpuSlot:0);
+                AcceptExactRustDeskWindow(q,source,main.Session,after);
+                Assert.Contains("95 → 45",q.RustDeskCooperativeText);Assert.Contains("59/59 → 0/59",q.RustDeskCooperativeText);
+                Assert.Contains("Сессия, лимит и качество RustDesk не измерялись",q.RustDeskCooperativeText);
+                Assert.Contains("не доказанная причина или эффект",q.RustDeskCooperativeText);Assert.Contains("исходный FPS",q.RustDeskCooperativeText);
+            }
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            Assert.False(host.Restarted);Assert.Equal(1,blocked.Calls);
+        }
+        finally {main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
+    }
+    [Fact]
+    public void RustDeskCardIsOnlyConditionalExistingBackgroundEntry()
+    {
+        var shell=XElement.Parse(Source("src/Opti.App/MainWindow.xaml"));var home=XElement.Parse(Source("src/Opti.App/Views/HomeView.xaml"));
+        var card=Id(shell,"RustDeskCooperativeCard");Assert.Contains("HasRustDeskCooperativeCard",(string?)card.Attribute("Visibility"));
+        Assert.Equal(3,card.Descendants().Count(e=>e.Attribute("Command") is not null));
+        Assert.Contains("CanConfirmRustDeskRunning",(string?)Id(card,"ConfirmRustDeskRunning").Attribute("Visibility"));
+        Assert.Contains("CanConfirmRustDeskChoice",(string?)Id(card,"ConfirmRustDeskChoice").Attribute("Visibility"));
+        Assert.Contains("Не менял качество, кодек, звук",(string?)Id(card,"ConfirmRustDeskChoice").Attribute("AutomationProperties.HelpText"));
+        Assert.DoesNotContain(home.Descendants(),e=>(string?)e.Attribute("AutomationProperties.AutomationId")=="RustDeskCooperativeCard");
+        var startup=Source("src/Opti.ViewModels/QuickMonitorViewModel.Startup.cs");
+        int accepted=startup.IndexOf("DiagnosticDecisionEngine.ValidatedDetails(result, null, now)",StringComparison.Ordinal);
+        int call=startup.IndexOf("AcceptRustDeskCooperativeWindow(service, windowOwner, result)",StringComparison.Ordinal);
+        Assert.True(accepted>=0&&call>accepted);Assert.Contains("if (!HasSteamCooperativeCard && !HasChromeCooperativeCard)",startup[accepted..call]);
+        var vm=Source("src/Opti.ViewModels/QuickMonitorViewModel.RustDesk.cs");Assert.Contains(RustDeskOfficial,vm);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(vm,@"\.OpenPath\s*\(").Cast<System.Text.RegularExpressions.Match>());
+        Assert.DoesNotContain("RunAsync(",vm);Assert.DoesNotContain("StartBrainCommand",vm);Assert.DoesNotContain("File.Write",vm);Assert.DoesNotContain("Process.Start",vm);
+    }
+
+    [Theory]
+    [InlineData("comparison")]
+    [InlineData("dismiss")]
+    [InlineData("owner-drift")]
+    public async Task ActualSteamCardSupportsManualRateLimitWithoutStoppingDownloadOrStartingExtraScan(string scenario)
+    {
+        const string reminder="После проверки при необходимости вручную верните запомненный лимит загрузки Steam.";
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();
+            await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,main.Session,before);
+            Assert.True(q.ConfirmSteamNetworkDownloadingCommand.CanExecute(null));
+            q.ConfirmSteamNetworkDownloadingCommand.Execute(null);
+            Assert.Equal(new[]{"https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63"},host.Opened);
+            Assert.False(q.CanConfirmSteamPaused);Assert.True(q.CanConfirmSteamLimited);
+            Assert.Contains("Не останавливайте загрузку",q.SteamCooperativeText);
+            q.ConfirmSteamPausedCommand.Execute(null);
+            Assert.True(q.CanConfirmSteamLimited); // wrong hidden command cannot consume the approved path
+            q.ConfirmSteamLimitedCommand.Execute(null);
+            Assert.False(q.CanConfirmSteamLimited);Assert.Contains(reminder,q.SteamCooperativeText);
+            if(scenario=="dismiss")
+            {
+                q.DismissSteamCooperativeCommand.Execute(null);
+                Assert.False(q.HasSteamCooperativeCard);Assert.Equal(reminder,main.Toast);
+            }
+            else if(scenario=="owner-drift")
+            {
+                var old=main.Session;main.Session=new TuneSession { Id="fixture-other",CreatedAt=clock.GetUtcNow() };main.Session=old;
+                Assert.False(q.HasSteamCooperativeCard);Assert.NotEqual(reminder,main.Toast);
+            }
+            else
+            {
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var after=await OwnedWindow(source,clock,12);AcceptExactSteamWindow(q,source,main.Session,after);
+                Assert.True(q.CanConfirmSteamPersistence);Assert.DoesNotContain("48/60 →",q.SteamCooperativeText);
+                Assert.Contains("Лимит",q.SteamPersistenceButtonText);q.ConfirmSteamPersistenceCommand.Execute(null);
+                Assert.Contains("48/60 → 12/60",q.SteamCooperativeText);
+                Assert.Contains("Состояние загрузки в следующем окне не измерялось",q.SteamCooperativeText);
+                Assert.Contains("влияние лимита",q.SteamCooperativeText);Assert.Contains("задержка сети и прирост FPS не доказаны",q.SteamCooperativeText);
+                Assert.Contains(reminder,q.SteamCooperativeText);Assert.DoesNotContain(ResumeReminder,q.SteamCooperativeText);
+            }
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));Assert.False(host.Restarted);Assert.Equal(1,blocked.Calls);
+        }
+        finally { main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Theory]
+    [InlineData(false,0)]
+    [InlineData(true,4)]
+    public async Task ActualSteamCardReportsQualifiedActivityWithoutClaimingLatencyOrPauseEffect(bool write,int activeSlots)
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;
+            q.StartStartupObservation();
+            await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48,write:write);
+            AcceptExactSteamWindow(q,source,main.Session,before);
+            Assert.True(q.HasSteamCooperativeCard);Assert.True(q.CanConfirmSteamDownloading);
+            q.ConfirmSteamDownloadingCommand.Execute(null);
+            Assert.True(q.CanConfirmSteamPaused);
+            q.ConfirmSteamPausedCommand.Execute(null);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var after=await OwnedWindow(source,clock,0,write:write,activeSlots:activeSlots);
+            AcceptExactSteamWindow(q,source,main.Session,after);
+            Assert.True(q.CanConfirmSteamPersistence);Assert.DoesNotContain("Активность",q.SteamCooperativeText);
+            q.ConfirmSteamPersistenceCommand.Execute(null);
+            int known=write?59:60;
+            Assert.Contains($"Активность {(write?"записи":"чтения")} по ПК: {known}/{known} → {activeSlots}/{known}",q.SteamCooperativeText);
+            Assert.Contains("недостаточно для сравнения задержек",q.SteamCooperativeText);
+            Assert.Contains("В следующем окне задержка измерена",q.SteamCooperativeText);
+            Assert.Contains("простой не равен 0 мс",q.SteamCooperativeText);
+            Assert.Contains("не доказаны",q.SteamCooperativeText);
+            Assert.Contains(ResumeReminder,q.SteamCooperativeText);
+            Assert.False(q.CanConfirmSteamPaused);Assert.False(q.CanConfirmSteamDownloading);
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));Assert.False(host.Restarted);
+            Assert.Equal(1,blocked.Calls);
+        }
+        finally
+        {
             main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();
             await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
@@ -380,6 +673,8 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
             clock.Advance(TimeSpan.FromSeconds(1));
             var after=await OwnedWindow(source,clock,12,write:true);
             AcceptExactSteamWindow(q,source,main.Session,after);
+            Assert.True(q.CanConfirmSteamPersistence);Assert.DoesNotContain("48/59 →",q.SteamCooperativeText);
+            q.ConfirmSteamPersistenceCommand.Execute(null);
             Assert.Contains("Повышенная задержка активной записи по ПК: 48/59 → 12/59",q.SteamCooperativeText);
             Assert.Contains("не доказаны",q.SteamCooperativeText);Assert.Contains(ResumeReminder,q.SteamCooperativeText);
             Assert.DoesNotContain("активного чтения",q.SteamCooperativeText);
@@ -457,10 +752,15 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         var card=Id(shell,"SteamCooperativeCard");
         Assert.Contains("HasSteamCooperativeCard",(string?)card.Attribute("Visibility"));
         Assert.Contains("SteamCooperativeText",(string?)Id(card,"SteamCooperativeText").Attribute("Text"));
-        var names=new[]{"ConfirmSteamDownloading","ConfirmSteamPaused","DismissSteamCooperative"};
+        var names=new[]{"ConfirmSteamDownloading","ConfirmSteamNetworkDownloading","ConfirmSteamPaused","ConfirmSteamLimited","ConfirmSteamPersistence","DeclineSteamPersistence","DismissSteamCooperative"};
         foreach(string name in names)
             Assert.Contains(name+"Command",(string?)Id(card,name).Attribute("Command"));
-        Assert.Equal(3,card.Descendants().Count(e=>e.Attribute("Command") is not null));
+        Assert.Equal(7,card.Descendants().Count(e=>e.Attribute("Command") is not null));
+        Assert.Contains("CanConfirmSteamPersistence",(string?)Id(card,"ConfirmSteamPersistence").Attribute("Visibility"));
+        Assert.Contains("CanConfirmSteamPersistence",(string?)Id(card,"DeclineSteamPersistence").Attribute("Visibility"));
+        Assert.Contains("CanConfirmSteamDownloading",(string?)Id(card,"ConfirmSteamNetworkDownloading").Attribute("Visibility"));
+        Assert.Contains("CanConfirmSteamLimited",(string?)Id(card,"ConfirmSteamLimited").Attribute("Visibility"));
+        Assert.Contains("та же незавершённая загрузка Steam продолжает получать данные по сети",(string?)Id(card,"ConfirmSteamLimited").Attribute("AutomationProperties.HelpText"));
         Assert.DoesNotContain(Official,card.ToString());
         Assert.DoesNotContain(home.Descendants(),e=>(string?)e.Attribute("AutomationProperties.AutomationId")=="SteamCooperativeCard");
         // The Home CTA is now the sole immutable displayed action; Steam remains a conditional shell card.
@@ -508,13 +808,17 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         Assert.Contains("CanConfirmSteamDownloading",click);
         Assert.Contains("ConfirmDownloadingAndApprove(c.Owner,result)",click);
         Assert.Contains(Official,click);
-        int publish=click.IndexOf("PublishSteamState(SteamStage.AwaitingPause",StringComparison.Ordinal);
+        Assert.Contains("limit ? SteamStage.AwaitingLimit : SteamStage.AwaitingPause",click);
+        Assert.Contains("ConfirmNetworkDownloadingAndApproveLimit(c.Owner,result)",click);
+        Assert.Contains("https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63",click);
+        int publish=click.IndexOf("PublishSteamState(awaiting",StringComparison.Ordinal);
         int open=click.IndexOf("main.Services.OpenPath(guide.OfficialSupport.AbsoluteUri)",StringComparison.Ordinal);
         Assert.True(publish>=0&&open>publish);
         Assert.Contains("SteamContextCurrent()",click[publish..open]);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(steam,@"\.OpenPath\s*\(").Cast<System.Text.RegularExpressions.Match>());
         Assert.Matches(@"ConfirmPaused\(\s*c\.Owner,\s*SteamCooperativePauseObservation\.ManualPauseOfSameUnfinishedDownload,\s*userConfirmedSameWorkloadAndProtectedApps:\s*true\s*\)",steam[paused..]);
         Assert.Contains("SteamStage.WaitingWindow",steam[paused..]);
+        Assert.Matches(@"ConfirmRateLimited\(\s*c\.Owner,\s*SteamCooperativeLimitObservation\.ManualLowerLimitOfSameContinuingNetworkDownload,\s*userConfirmedSameWorkloadAndProtectedApps:\s*true\s*\)",steam[paused..]);
         Assert.Contains("c.Review.ObserveNext(c.Owner,result)",steam);
         Assert.Contains("Повышенная задержка активного чтения по ПК",steam);
         Assert.Contains("В следующем окне",steam);

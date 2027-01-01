@@ -122,9 +122,10 @@ public sealed class DisplayRefreshSafetyTests
         Assert.False(f.Fix.IsApplicable(f.Profile));
     }
 
-    private sealed class ChangingRefresh : IStateBackend
+    private sealed class ChangingRefresh : IStateBackend, IScopedDisplayRefreshBackend
     {
         public ChangeType Type => ChangeType.Display;
+        public IStateBackend BindDisplayRefresh(DisplayRefreshScope scope) => this;
         public int Reads { get; private set; }
         public int Writes { get; private set; }
         public StateValue Read(string target) => StateValue.Str(++Reads == 1 ? "60" : "75");
@@ -142,6 +143,113 @@ public sealed class DisplayRefreshSafetyTests
         Assert.Equal(2, changed.Reads);
         Assert.Equal(0, changed.Writes);
         Assert.Empty(f.Journal.GetAll());
+    }
+
+    private sealed class ScopedFixtureBackend(string target, bool changeAfterFirstRead = false,
+        bool changeAfterWrite = false, bool throwWrite = false) : IStateBackend, IScopedDisplayRefreshBackend
+    {
+        public ChangeType Type => ChangeType.Display;
+        public DisplayRefreshScope? Scope { get; private set; }
+        public int Writes { get; private set; }
+        private int _reads;
+        private string hz = "60";
+        public IStateBackend BindDisplayRefresh(DisplayRefreshScope scope)
+        {
+            Assert.Equal(target, scope.Target);
+            Assert.Equal(1920, scope.Width);
+            Assert.Equal(1080, scope.Height);
+            Assert.Equal(32, scope.BitsPerPixel);
+            Assert.Equal(60, scope.BeforeHz);
+            Assert.Equal(144, scope.ProposedHz);
+            Assert.Equal(new string('A', 64), scope.ActivePathToken);
+            Scope = scope;
+            return this;
+        }
+        public StateValue Read(string key)
+        {
+            Assert.Equal(target, key);
+            Assert.NotNull(Scope);
+            if ((++_reads > 1 && changeAfterFirstRead) || (Writes != 0 && changeAfterWrite))
+                throw new IOException("Synthetic same-Hz mode or path drift");
+            return StateValue.Str(hz);
+        }
+        public void Write(string key, StateValue value)
+        {
+            Assert.Equal(target, key);
+            Assert.Equal(StateValue.Str("144"), value);
+            Assert.NotNull(Scope);
+            Writes++;
+            hz = value.Value!;
+            if (throwWrite) throw new IOException("Synthetic ambiguous call after write");
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, false, 0, FixOutcome.Failed)]
+    [InlineData(false, true, false, 1, FixOutcome.Unverified)]
+    [InlineData(false, true, true, 1, FixOutcome.Unverified)]
+    [InlineData(false, false, false, 1, FixOutcome.Applied)]
+    public void ScopedCorrectionUsesSameExactReviewForJournalWriteAndReadback(
+        bool changeBeforeJournal, bool changeAfterWrite, bool throwWrite, int writes, FixOutcome outcome)
+    {
+        var f = new Fixture(Screen());
+        var token = new string('A', 64);
+        f.Profile.Displays[0].CaptureLocalRefreshPathToken(token, token);
+        var backend = new ScopedFixtureBackend(f.Target, changeBeforeJournal, changeAfterWrite, throwWrite);
+        var report = new ApplyService(new BackendRegistry([backend]), f.Journal, null)
+            .Apply(f.Profile, [f.Fix], UserGoal.Smoothness);
+        Assert.Equal(writes, backend.Writes);
+        Assert.Equal(outcome, Assert.Single(report.Results).Outcome);
+        if (writes == 0) Assert.Empty(f.Journal.GetAll());
+        else
+        {
+            var record = Assert.Single(f.Journal.GetAll());
+            Assert.Equal(f.Target, record.Target);
+            Assert.Equal(StateValue.Str("60"), record.Previous);
+            Assert.Equal(StateValue.Str("144"), record.After);
+        }
+    }
+
+    [Fact]
+    public void LocalPathReceiptCannotBeLoadedOrSurviveRefreshedObservation()
+    {
+        var f = new Fixture(Screen());
+        var token = new string('A', 64);
+        var display = f.Profile.Displays[0];
+        display.CaptureLocalRefreshPathToken(token, token);
+        Assert.Equal(token, display.ActiveRefreshPathToken);
+        var json = Opti.Core.Json.OptiJson.Serialize(f.Profile);
+        Assert.DoesNotContain(token, json);
+        Assert.Null(Opti.Core.Json.OptiJson.Deserialize<SystemProfile>(json).Displays[0].ActiveRefreshPathToken);
+        display.CaptureLocalCompatibleRefreshObservation();
+        Assert.Null(display.ActiveRefreshPathToken);
+        display.CaptureLocalRefreshPathToken(token, new string('B', 64));
+        Assert.Null(display.ActiveRefreshPathToken);
+        Assert.False(display.CanReviewLocalRefreshCorrection);
+        Assert.False(f.Fix.IsApplicable(f.Profile));
+        Assert.DoesNotContain(FixIds.DisplayMaxHz, TestProfiles.Findings(f.Profile)
+            .Single(finding => finding.Id == "DISP_LOW_HZ").FixIds);
+        f.ExpectNoWrite(FixOutcome.Failed);
+    }
+
+    [Fact]
+    public void BackendWithoutScopedCapabilityCannotWriteNewCorrection()
+    {
+        var f = new Fixture(Screen());
+        var backend = new UnscopedRefresh();
+        var report = new ApplyService(new BackendRegistry([backend]), f.Journal, null)
+            .Apply(f.Profile, [f.Fix], UserGoal.Smoothness);
+        Assert.Equal(FixOutcome.Failed, Assert.Single(report.Results).Outcome);
+        Assert.Equal(0, backend.Writes);
+        Assert.Empty(f.Journal.GetAll());
+    }
+
+    private sealed class UnscopedRefresh : IStateBackend
+    {
+        public ChangeType Type => ChangeType.Display;
+        public int Writes { get; private set; }
+        public StateValue Read(string target) => StateValue.Str("60");
+        public void Write(string target, StateValue value) => Writes++;
     }
 
     [Fact]

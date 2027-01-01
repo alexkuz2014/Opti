@@ -41,6 +41,7 @@ public enum DiagnosticDecisionReason
     PressurePageReadsTogether, PressureWithoutPageReads, PageReadsWithoutHighPressure,
     ElevatedReadWithPressureAndPageReads, ElevatedReadWithoutPressureOrPageReads, ElevatedReadWithOtherMemorySignals,
     SingleGameGpuPreferenceNotSet,
+    RepeatedElevatedInterruptCpuShare,
 }
 public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations, SingleGameGpuPreference }
 
@@ -212,6 +213,14 @@ public static class DiagnosticDecisionEngine
     public static DiagnosticDecisionResult Evaluate(DiagnosticDecisionInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        return Evaluate(input, input.Observation);
+    }
+
+    // The local report supplies its exact original result when evaluating a bounded copy.
+    // No original source is recovered from a clone or imported report.
+    internal static DiagnosticDecisionResult Evaluate(DiagnosticDecisionInput input, MonitoringResult? exactInterruptSource)
+    {
+        ArgumentNullException.ThrowIfNull(input);
         var steps = new List<DiagnosticRecommendation>();
         void Add(DiagnosticDecisionStep step, DiagnosticStepPriority priority, params DiagnosticDecisionEvidence[] evidence)
         {
@@ -318,6 +327,20 @@ public static class DiagnosticDecisionEngine
             // These counters report CPU share, not latency or per-driver ISR/DPC duration.
             Observe(MonitoringMetric.DpcPercent, DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionStep.MeasureInterruptDurations, m => m.Average >= 10);
             Observe(MonitoringMetric.InterruptPercent, DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionStep.MeasureInterruptDurations, m => m.Average >= 10);
+            // Repeated elevated accepted reads can be obscured by a five-minute mean.
+            // Reuse the existing local sidecar only; the two counters are never summed.
+            if (exactInterruptSource is { } source && InterruptTimeEvidence.SameWindow(source, window.Result) &&
+                input.Scope != DiagnosticDecisionScope.ImportedReport && input.ImportedSummary is null)
+                foreach (var signal in InterruptTimeEvidence.Assess(source, now))
+                    if (window.CoveredMetric(signal.Metric) is { } covered &&
+                        InterruptTimeEvidence.MatchesBoundedMetric(source, covered) && covered.Average < InterruptTimeEvidence.ReviewPercent)
+                        Add(DiagnosticDecisionStep.MeasureInterruptDurations, DiagnosticStepPriority.NextMeasurement,
+                            new DiagnosticDecisionEvidence(DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare,
+                                DiagnosticEvidenceSource.PassiveMonitoring, DiagnosticEvidenceStrength.ObservedCoveredWindow,
+                                window.Result.StartedUtc, window.Result.EndedUtc, DiagnosticCoverageKind.MonitoringSlots,
+                                signal.CoveredSamples, signal.PlannedSamples, signal.Metric,
+                                WindowMaximum: signal.MaximumPercent, PatternSlots: signal.ElevatedSamples));
+
             bool ActiveRead(Window w) => w.CoveredMetric(MonitoringMetric.DiskReadOperationsPerSecond)?.Average > 0;
             bool ActiveWrite(Window w) => w.CoveredMetric(MonitoringMetric.DiskWriteOperationsPerSecond)?.Average > 0;
             Observe(MonitoringMetric.DiskQueueLength, DiagnosticDecisionReason.ActiveDiskQueue, DiagnosticDecisionStep.CheckActiveStorageIo,

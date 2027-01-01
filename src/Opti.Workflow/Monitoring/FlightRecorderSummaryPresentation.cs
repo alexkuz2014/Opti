@@ -40,7 +40,19 @@ public static class FlightRecorderSummaryPresentation
         string measured = facts.Count > 0 ? " Пики последнего окна: " + string.Join(" · ", facts) + "." : "";
         return $"История фона: {history.Windows.Count} окн. · {history.AttemptedSlots}/{history.PlannedSlots} опросов, пропущено {history.SkippedSlots}{gap}. " +
             $"Последнее {last.EndedUtc.ToLocalTime():HH:mm}, {TimeAge()} на момент открытия ({(fresh ? "свежее" : "историческое")}, {quality})." + measured +
-            SummarizeHistoricalPressure(history, last) + " Без кадров игры.";
+            SummarizeHistoricalPressure(history, last) + SummarizeHistoricalInterruptTime(history) + " Без кадров игры.";
+    }
+
+    private static string SummarizeHistoricalInterruptTime(FlightRecorderSummary history)
+    {
+        // Latest qualified historical cue; never turn an earlier observation into
+        // a current one when a later window is calm, partial or lacks exact reads.
+        var window = history.Windows.LastOrDefault(w => w.InterruptTimeSignals.Count > 0);
+        if (window is null) return "";
+        var signal = window.InterruptTimeSignals.OrderByDescending(s => s.ElevatedSamples).ThenBy(s => s.Metric).First();
+        return $"\nПовторная нагрузка {InterruptTimeEvidence.Label(signal.Metric)} (история всего ПК, {window.EndedUtc.ToLocalTime():HH:mm}): " +
+            $"≥10% CPU в {signal.ElevatedSamples}/{signal.CoveredSamples} подтверждённых опросах, " +
+            $"охват {signal.CoveredSamples}/{signal.PlannedSamples}. Отметьте время сбоя звука/ввода; это не длительность прерывания или виновный драйвер.";
     }
 
     private static string SummarizeHistoricalPressure(FlightRecorderSummary history, FlightRecorderWindowSummary last)

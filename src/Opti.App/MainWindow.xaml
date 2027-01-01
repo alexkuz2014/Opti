@@ -195,6 +195,11 @@
                                                         Visibility="{Binding QuickMonitor.CanConfirmSteamDownloading, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                                         AutomationProperties.AutomationId="ConfirmSteamDownloading"
                                                         AutomationProperties.HelpText="Подтверждаю, что в указанном окне Steam скачивал, игра и нужные программы работали. Открыть официальную инструкцию Steam; настройки не меняются."/>
+                                                <Button Content="Steam скачивает по сети — снизить скорость" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmSteamNetworkDownloadingCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmSteamDownloading, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmSteamNetworkDownloading"
+                                                        AutomationProperties.HelpText="Подтверждаю, что в указанном окне Steam получал данные по сети для необязательной незавершённой загрузки, а не устанавливал или копировал файлы. Игра и нужные программы работали. Открыть официальную инструкцию Steam по ручному ограничению скорости, без остановки загрузки; Opti настройки не меняет."/>
                                                 <Button Style="{StaticResource LinkButton}" Margin="0,2,12,0" HorizontalContentAlignment="Left"
                                                         Command="{Binding QuickMonitor.ConfirmSteamPausedCommand}" FocusVisualStyle="{StaticResource FocusRing}"
                                                         Visibility="{Binding QuickMonitor.CanConfirmSteamPaused, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
@@ -202,6 +207,22 @@
                                                         AutomationProperties.HelpText="Подтверждаю, что вручную нажал «Пауза» в загрузках Steam для той же незавершённой загрузки, игра и тот же рабочий сценарий с RustDesk, Spotify и OBS продолжаются. Не подтверждаю автоматическую паузу, запуск игры, завершение загрузки, установку или копирование. Opti использует только следующее подходящее фоновое окно.">
                                                     <TextBlock Text="Вручную приостановил ту же незавершённую загрузку; игра и программы работают" TextWrapping="Wrap"/>
                                                 </Button>
+                                                <Button Style="{StaticResource LinkButton}" Margin="0,2,12,0" HorizontalContentAlignment="Left"
+                                                        Command="{Binding QuickMonitor.ConfirmSteamLimitedCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmSteamLimited, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmSteamLimited" AutomationProperties.Name="Снизил лимит; та же загрузка продолжается по сети, сценарий тот же"
+                                                        AutomationProperties.HelpText="Подтверждаю, что запомнил прежний лимит, вручную снизил его, та же незавершённая загрузка Steam продолжает получать данные по сети, игра и тот же рабочий сценарий с RustDesk, Spotify и OBS продолжаются. Не подтверждаю автоматическую паузу, запуск игры, завершение загрузки, установку, копирование или неизменившийся лимит. Opti использует только следующее подходящее фоновое окно. После проверки при необходимости верну прежний лимит сам.">
+                                                    <TextBlock Text="Снизил лимит; та же загрузка продолжается по сети, сценарий тот же" TextWrapping="Wrap"/>
+                                                </Button>
+                                                <Button Content="{Binding QuickMonitor.SteamPersistenceButtonText}" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmSteamPersistenceCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmSteamPersistence, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmSteamPersistence"
+                                                        AutomationProperties.HelpText="{Binding QuickMonitor.SteamPersistenceHelpText}"/>
+                                                <Button Content="Условия изменились / не знаю" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.DeclineSteamPersistenceCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmSteamPersistence, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="DeclineSteamPersistence" AutomationProperties.HelpText="Завершить без сравнения Steam. Opti ничего не меняет."/>
                                                 <Button Content="Скрыть" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
                                                         Command="{Binding QuickMonitor.DismissSteamCooperativeCommand}" FocusVisualStyle="{StaticResource FocusRing}"
                                                         AutomationProperties.AutomationId="DismissSteamCooperative" AutomationProperties.Name="Скрыть решение Steam"/>
@@ -229,6 +250,30 @@
                                                 <Button Content="Скрыть" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
                                                         Command="{Binding QuickMonitor.DismissChromeCooperativeCommand}" FocusVisualStyle="{StaticResource FocusRing}"
                                                         AutomationProperties.AutomationId="DismissChromeCooperative" AutomationProperties.Name="Скрыть решение Chrome"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                        <!-- Optional RustDesk cooperative choice, never another primary action. -->
+                                        <StackPanel Margin="0,2,0,6" AutomationProperties.AutomationId="RustDeskCooperativeCard"
+                                                    Visibility="{Binding QuickMonitor.HasRustDeskCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                                            <TextBlock Text="{Binding QuickMonitor.RustDeskCooperativeText, NotifyOnTargetUpdated=True}" Style="{StaticResource Caption}"
+                                                       TextWrapping="Wrap" TargetUpdated="OnMonitorStatusUpdated" AutomationProperties.LiveSetting="Polite"
+                                                       AutomationProperties.AutomationId="RustDeskCooperativeText"/>
+                                            <WrapPanel>
+                                                <Button Content="RustDesk в Custom — снизить FPS сессии" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmRustDeskRunningCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmRustDeskRunning, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmRustDeskRunning"
+                                                        AutomationProperties.HelpText="Подтверждаю, что в указанном окне работала та же активная сессия RustDesk, уже в режиме качества Custom с FPS, который можно снизить. Игра и нужные программы работали. Открыть официальную инструкцию по ручной настройке FPS только этой сессии; Opti настройки не меняет."/>
+                                                <Button Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmRustDeskChoiceCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmRustDeskChoice, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmRustDeskChoice" AutomationProperties.Name="Снизил FPS этой сессии; сценарий тот же"
+                                                        AutomationProperties.HelpText="Подтверждаю, что запомнил исходный FPS, вручную снизил его только для той же активной сессии RustDesk в Custom. Не менял качество, кодек, звук, глобальные настройки, не прерывал соединение. Игра, Spotify и OBS и тот же рабочий сценарий продолжаются. Если FPS не менялся, сменился пир или сценарий, не подтверждаю.">
+                                                    <TextBlock Text="Снизил FPS этой сессии; сценарий тот же" TextWrapping="Wrap"/>
+                                                </Button>
+                                                <Button Content="Скрыть" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
+                                                        Command="{Binding QuickMonitor.DismissRustDeskCooperativeCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        AutomationProperties.AutomationId="DismissRustDeskCooperative" AutomationProperties.Name="Скрыть решение RustDesk"/>
                                             </WrapPanel>
                                         </StackPanel>
                                         <TextBlock Text="{Binding QuickMonitor.StartupObservationSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap"

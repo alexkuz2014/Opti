@@ -104,6 +104,10 @@ public sealed class ViewModelTests : IDisposable
             if (FullReportOpenResult == LocalReportOpenResult.Requested) Opened.Add(path);
             return FullReportOpenResult;
         }
+        public Func<Opti.Native.ActiveAcProcessorMaximum?>? AcProcessorMaximumReader { get; set; }
+        public int AcProcessorMaximumReads { get; private set; }
+        public Opti.Native.ActiveAcProcessorMaximum? ReadCurrentAcProcessorMaximum()
+        { AcProcessorMaximumReads++; return AcProcessorMaximumReader?.Invoke(); }
         public LocalReportOpenResult BrainSettingsOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public LocalReportOpenResult RequestOpenBrainSettings(string uri)
         {
@@ -111,6 +115,10 @@ public sealed class ViewModelTests : IDisposable
             if (BrainSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add(uri);
             return BrainSettingsOpenResult;
         }
+        public Func<Opti.Core.Profile.GameDvrConfigurationObservation?>? GameDvrConfigurationReader { get; set; }
+        public int GameDvrConfigurationReads { get; private set; }
+        public Opti.Core.Profile.GameDvrConfigurationObservation? ReadCurrentGameDvrConfiguration()
+        { GameDvrConfigurationReads++; return GameDvrConfigurationReader?.Invoke(); }
         public LocalReportOpenResult GameDvrSettingsOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public int GameDvrSettingsRequests { get; private set; }
         public LocalReportOpenResult RequestOpenGameDvrSettings()

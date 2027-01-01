@@ -1,6 +1,7 @@
 using Opti.Analysis.Collectors;
 using Opti.Core.Profile;
 using Opti.Native;
+using System.Text;
 
 namespace Opti.Tests;
 
@@ -65,14 +66,183 @@ public sealed class ActiveProcessorPowerPlanTests
         }
     }
 
-    // The following tests call the pure managed projection only, not the Windows collector.
+    [Fact]
+    public void ExplicitAcMaximumReadsOneFixedIndexAndBracketsSchemeAndSource()
+    {
+        var ac = new Queue<bool?>([true, true]);
+        var plans = new Queue<Guid?>([Scheme, Scheme]);
+        int reads = 0;
+        var result = ActiveProcessorPowerReader.ReadAcMaximum(ac.Dequeue, plans.Dequeue, (scheme, sub, setting, fromAc) =>
+        {
+            reads++;
+            Assert.Equal((Scheme, Subgroup, Max, true), (scheme, sub, setting, fromAc));
+            return 0; // A valid configured zero is not an unavailable reading.
+        });
+        Assert.Equal(new ActiveAcProcessorMaximum(Scheme, 0), result);
+        Assert.Equal(1, reads);
+        Assert.Empty(ac); Assert.Empty(plans);
+    }
+
+    [Theory]
+    [InlineData("unknown-ac")]
+    [InlineData("battery")]
+    [InlineData("scheme-drift")]
+    [InlineData("source-drift")]
+    [InlineData("unknown-value")]
+    [InlineData("out-of-range")]
+    public void ExplicitAcMaximumRefusesUnknownDriftWithoutRetryOrFallback(string failure)
+    {
+        var firstAc = failure == "unknown-ac" ? (bool?)null : failure != "battery";
+        var ac = new Queue<bool?>([firstAc, failure != "source-drift"]);
+        var plans = new Queue<Guid?>([Scheme, failure == "scheme-drift" ? Other : Scheme]);
+        int reads = 0;
+        var result = ActiveProcessorPowerReader.ReadAcMaximum(ac.Dequeue, plans.Dequeue, (_, _, _, _) =>
+        {
+            reads++;
+            return failure == "unknown-value" ? null : failure == "out-of-range" ? 101u : 100u;
+        });
+        Assert.Null(result);
+        Assert.Equal(firstAc == true ? 1 : 0, reads);
+    }
+
+    // The following tests exercise the exact production combined reader with a portable
+    // fixed ABI-shaped fixture. No Windows native call or power setting action is used.
+    private static Func<uint, byte[], (uint Code, uint Bytes)> Enumerate(params Guid[] rows) =>
+        (index, buffer) =>
+        {
+            Assert.Equal(16, buffer.Length);
+            if (index >= rows.Length) return (259, 16);
+            Assert.True(rows[index].TryWriteBytes(buffer));
+            return (0, 16);
+        };
+
+    private static Func<Guid, byte[]?, (uint Code, uint Bytes)> Name(byte[] bytes) =>
+        (scheme, buffer) =>
+        {
+            Assert.Equal(Scheme, scheme); // only the exact active scheme's name is read
+            if (buffer is null) return (0, (uint)bytes.Length);
+            Assert.Equal(bytes.Length, buffer.Length);
+            bytes.CopyTo(buffer, 0);
+            return (0, (uint)bytes.Length);
+        };
+
+    [Fact]
+    public void CompleteNativeInventoryUsesOneActiveSchemeBracketAndPreservesUnicodeName()
+    {
+        var active = new Queue<Guid?>([Scheme, Scheme]);
+        int settings = 0, enumerations = 0, names = 0;
+        var enumerate = Enumerate(Other, Scheme);
+        var name = Name(Encoding.Unicode.GetBytes("Схема (личная) ⚡\0"));
+        var result = ActiveProcessorPowerReader.ReadWithInventory(active.Dequeue,
+            (_, _, _, _) => { settings++; return 65; },
+            (index, buffer) => { enumerations++; return enumerate(index, buffer); },
+            (id, buffer) => { names++; return name(id, buffer); });
+
+        Assert.Empty(active);
+        Assert.Equal(4, settings);
+        Assert.Equal(3, enumerations); // two exact GUIDs, explicit end
+        Assert.Equal(2, names); // size probe + one bounded read
+        Assert.Equal(new ActiveProcessorPowerPlan(Scheme,65,65,65,65), result.Plan);
+        var list = Assert.IsType<PowerSchemeInventory>(result.Inventory);
+        Assert.Equal(Scheme, list.ActiveScheme);
+        Assert.Equal(new[] { Other, Scheme }, list.Schemes);
+        Assert.Equal("Схема (личная) ⚡", list.ActiveName);
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("empty-guid")]
+    [InlineData("missing-active")]
+    [InlineData("bad-length")]
+    [InlineData("provider-failure")]
+    [InlineData("no-terminal")]
+    public void PartialOrAmbiguousInventoryCannotGrantSchemeChoice(string mode)
+    {
+        var active = new Queue<Guid?>([Scheme, Scheme]);
+        int calls = 0;
+        var result = ActiveProcessorPowerReader.ReadWithInventory(active.Dequeue, (_, _, _, _) => 60,
+            (index, buffer) =>
+            {
+                calls++;
+                if (mode == "duplicate") return Enumerate(Scheme, Scheme)(index,buffer);
+                if (mode == "empty-guid") return Enumerate(Scheme, Guid.Empty)(index,buffer);
+                if (mode == "missing-active") return Enumerate(Other)(index,buffer);
+                if (index == 0) return Enumerate(Scheme)(index,buffer);
+                if (mode == "bad-length") return (0, 15);
+                if (mode == "provider-failure") return (5, 16);
+                // Unique rows forever: no terminal result within the bound.
+                Assert.True(new Guid((int)index, 0, 0, new byte[8]).TryWriteBytes(buffer));
+                return (0,16);
+            }, (_, _) => throw new InvalidOperationException("No name read without complete inventory."));
+        Assert.Empty(active);
+        Assert.Null(result.Inventory);
+        Assert.Equal(new ActiveProcessorPowerPlan(Scheme,60,60,60,60),result.Plan);
+        Assert.Equal(mode == "no-terminal" ? ActiveProcessorPowerReader.MaximumSchemes + 1 : 2, calls);
+    }
+
+    [Theory]
+    [InlineData("oversized")]
+    [InlineData("odd")]
+    [InlineData("missing-terminator")]
+    [InlineData("embedded-null")]
+    [InlineData("invalid-surrogate")]
+    [InlineData("changed-size")]
+    [InlineData("name-unavailable")]
+    public void NameMayBeUnavailableWithoutErasingCompleteInventory(string mode)
+    {
+        int calls = 0;
+        var result = ActiveProcessorPowerReader.ReadWithInventory(() => Scheme, (_, _, _, _) => 90,
+            Enumerate(Scheme, Other), (_, buffer) =>
+            {
+                calls++;
+                return mode switch
+                {
+                    "oversized" => (0, ActiveProcessorPowerReader.MaximumFriendlyNameBytes + 2u),
+                    "odd" => (0, 7),
+                    "missing-terminator" => Name(Encoding.Unicode.GetBytes("AB"))(Scheme,buffer),
+                    "embedded-null" => Name(Encoding.Unicode.GetBytes("A\0B\0"))(Scheme,buffer),
+                    "invalid-surrogate" => Name([0x00,0xd8,0,0])(Scheme,buffer),
+                    "changed-size" => buffer is null ? (0u, 4u) : (234u, 6u),
+                    _ => (5,0),
+                };
+            });
+        Assert.Equal(new ActiveProcessorPowerPlan(Scheme,90,90,90,90),result.Plan);
+        Assert.Equal(new[] { Scheme, Other }, result.Inventory!.Schemes);
+        Assert.Null(result.Inventory.ActiveName);
+        Assert.Equal(mode is "oversized" or "odd" or "name-unavailable" ? 1 : 2, calls);
+    }
+
+    [Fact]
+    public void ObservedActiveDriftInvalidatesTheEntireCombinedSnapshotWithoutRetry()
+    {
+        var active = new Queue<Guid?>([Scheme, Other]);
+        int settings = 0;
+        var result = ActiveProcessorPowerReader.ReadWithInventory(active.Dequeue,
+            (_, _, _, _) => { settings++; return 100; }, Enumerate(Scheme, Other), Name(Encoding.Unicode.GetBytes("A\0")));
+        Assert.Equal(default(ActivePowerInventorySnapshot), result);
+        Assert.Equal(4, settings);
+        Assert.Empty(active);
+    }
+
+    [Fact]
+    public void UnavailableSchemeSkipsSettingsAndInventory()
+    {
+        foreach (Guid? id in new Guid?[] { null, Guid.Empty })
+            Assert.Equal(default(ActivePowerInventorySnapshot), ActiveProcessorPowerReader.ReadWithInventory(
+                () => id, (_,_,_,_) => throw new InvalidOperationException(), (_,_) => throw new InvalidOperationException(),
+                (_,_) => throw new InvalidOperationException()));
+    }
+
+    // These are the production PowerCollector projection, not the Windows collector's platform call.
 #pragma warning disable CA1416
     [Fact]
-    public void CollectorUsesNativeIdentityAndSettingsWithOnlyExactAdvisoryListName()
+    public void CollectorProjectionUsesExactNativeIdentityAndSettingsWithOnlyQualifiedInventory()
     {
         var profile = new SystemProfile();
-        PowerCollector.ApplyActivePlan(profile.Power, new(Scheme, 100, 65, 50, 0),
-            $"Power Scheme GUID: {Other}  (Other) *\nPower Scheme GUID: {Scheme.ToString().ToUpperInvariant()}  (Balanced)");
+        var result = ActiveProcessorPowerReader.ReadWithInventory(() => Scheme,
+            (_, _, setting, ac) => (setting == Max,ac) switch { (true,true) => 100, (true,false) => 65, (false,true) => 50, _ => 0 },
+            Enumerate(Other, Scheme), Name(Encoding.Unicode.GetBytes("Balanced\0")));
+        PowerCollector.ApplyActivePlan(profile.Power, result.Plan, result.Inventory);
         Assert.Equal(Scheme.ToString(), profile.Power.ActiveSchemeGuid);
         Assert.Equal("Balanced", profile.Power.ActiveSchemeName);
         Assert.Equal(new[] { Other.ToString(), Scheme.ToString() }, profile.Power.AvailableSchemeGuids);
@@ -91,20 +261,20 @@ public sealed class ActiveProcessorPowerPlanTests
     }
 
     [Fact]
-    public void AdvisoryListCannotRestoreUnknownSchemeOrValuesAndDuplicateNameIsUnknown()
+    public void InventoryCannotRestoreUnknownSchemeOrCrossObservedPlan()
     {
+        var inventory = new PowerSchemeInventory(Scheme, [Scheme, Other], "A");
         var power = new PowerInfo();
-        PowerCollector.ApplyActivePlan(power, new(Scheme, 100, 40, 30, 0), $"{Scheme} (A)\n{Scheme} (B)");
-        Assert.Null(power.ActiveSchemeName);
-        Assert.Single(power.AvailableSchemeGuids);
-        PowerCollector.ApplyActivePlan(power, default, $"{Scheme} (A) *\n{Other} (B)");
+        PowerCollector.ApplyActivePlan(power, default, inventory);
         Assert.Null(power.ActiveSchemeGuid);
         Assert.Null(power.ActiveSchemeName);
         Assert.Null(power.AcMaxProcessorState);
-        Assert.Null(power.DcMaxProcessorState);
-        Assert.Null(power.AcCoreParkingMinCores);
-        Assert.Null(power.DcCoreParkingMinCores);
-        Assert.Equal(2, power.AvailableSchemeGuids.Count);
+        Assert.Empty(power.AvailableSchemeGuids);
+        PowerCollector.ApplyActivePlan(power, new(Other,100,95,10,0), inventory);
+        Assert.Equal(Other.ToString(),power.ActiveSchemeGuid);
+        Assert.Equal(100,power.AcMaxProcessorState);
+        Assert.Empty(power.AvailableSchemeGuids);
+        Assert.Null(power.ActiveSchemeName);
     }
 #pragma warning restore CA1416
 }

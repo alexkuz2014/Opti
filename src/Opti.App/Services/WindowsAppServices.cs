@@ -60,6 +60,8 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
     public int OsBuild => Environment.OSVersion.Version.Build;
     public Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() =>
         Opti.Analysis.Collectors.MemoryCollector.ReadCurrentPressure();
+    public Opti.Native.ActiveAcProcessorMaximum? ReadCurrentAcProcessorMaximum() =>
+        Opti.Native.ActiveProcessorPowerReader.ReadAcMaximum();
     public Opti.Native.CpuSetTopology? ReadCpuSetTopology() => Opti.Native.CpuSetTopologyNative.Read();
     public Opti.Core.Stutter.IStutterSampler? StutterSampler { get; } = new Opti.Analysis.Collectors.WmiStutterSampler();
     public Opti.Workflow.Monitoring.IMonitoringService? SystemMonitoring { get; } = new Opti.Workflow.Monitoring.WindowsMonitoringService();
@@ -169,6 +171,9 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         catch { return LocalReportOpenResult.Failed; }
     }
 
+    public Opti.Core.Profile.GameDvrConfigurationObservation? ReadCurrentGameDvrConfiguration() =>
+        Opti.Analysis.Collectors.GraphicsSettingsCollector.ReadCurrentGameDvrConfiguration();
+
     public LocalReportOpenResult RequestOpenGameDvrSettings()
     {
         try { Process.Start(new ProcessStartInfo("ms-settings:gaming-gamedvr") { UseShellExecute = true })?.Dispose(); return LocalReportOpenResult.Requested; }
@@ -200,6 +205,21 @@ public sealed class WindowsAppServices : IAppServices, IDisposable
         {
             Title = "Открыть отчёт Stuttometer",
             Filter = "Отчёты Stuttometer (*.json, *.txt)|*.json;*.txt",
+            Multiselect = false,
+            CheckFileExists = true,
+            DereferenceLinks = false,
+            AddToRecent = false,
+        };
+        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+    }
+
+    public string? ChooseGameExecutable()
+    {
+        if (Application.Current?.MainWindow is not { IsLoaded: true } owner) return null;
+        var dialog = new OpenFileDialog
+        {
+            Title = "Выберите исполняемый файл игры",
+            Filter = "Программы (*.exe)|*.exe",
             Multiselect = false,
             CheckFileExists = true,
             DereferenceLinks = false,

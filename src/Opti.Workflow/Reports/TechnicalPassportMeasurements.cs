@@ -27,7 +27,7 @@ internal sealed class TechnicalPassportMeasurements
         HardwareSnapshotCoverage? AcpiCoverage, double? WarmestAcpiZoneC);
     internal sealed record GpuSegment(GpuResourceAvailability Availability, long? CommittedBytes, long? ResidentBytes);
     internal sealed record GpuAdapter(int LogicalOrdinal, int PhysicalOrdinal, GpuSegment Dedicated, GpuSegment Shared,
-        GpuMemoryCapacityReading? Capacity, long? NominalDedicatedDifferenceBytes);
+        GpuMemoryCapacityReading? Capacity, long? NominalDedicatedDifferenceBytes, GpuDedicatedMemoryPair? DedicatedPair, GpuMemoryClockReading? MemoryClock);
     internal sealed record GpuPoint(BrainGpuResourceReport.Quality State, DateTimeOffset? CapturedUtc,
         BrainGpuResourceReport.CoverageSummary? Coverage, IReadOnlyList<GpuAdapter> Adapters);
 
@@ -115,7 +115,8 @@ internal sealed class TechnicalPassportMeasurements
         return new(receipt.State, captured.ToUniversalTime(), coverage with { },
             Array.AsReadOnly(adapters.Select(a => new GpuAdapter(a.LogicalOrdinal, a.PhysicalOrdinal,
                 Copy(a.Dedicated), Copy(a.Shared), a.Capacity is { } cap ? cap with { } : null,
-                a.NominalDedicatedDifferenceBytes)).ToArray()));
+                a.NominalDedicatedDifferenceBytes, a.DedicatedPair is { } pair ? pair with { } : null,
+                a.MemoryClock is { } clock ? clock with { } : null)).ToArray()));
     }
 }
 
@@ -255,7 +256,7 @@ internal static class TechnicalPassportMeasurementsHtml
             AppendHardware(b, evidence.Hardware);
             AppendGpu(b, evidence.Gpu);
         }
-        P(b, "Не подтверждены измерения реальной частоты/турбочастоты и мощности CPU, температуры пакета CPU, частоты/температуры/мощности GPU, оборотов вентиляторов, троттлинга, скорости отдельного диска или сети в бенчмарке и времени кадров игры.");
+        P(b, "Не подтверждены измерения реальной частоты/турбочастоты и мощности CPU, температуры пакета CPU, частоты ядра/температуры/мощности GPU, оборотов вентиляторов, троттлинга, скорости отдельного диска или сети в бенчмарке и времени кадров игры.");
         P(b, "Технический паспорт не доказывает причину фризов, прирост FPS или выполнение изменений; новых опросов и бенчмарков для него не запускается.");
         b.Append("</section>");
         string fragment = b.ToString();
@@ -308,8 +309,13 @@ internal static class TechnicalPassportMeasurementsHtml
                 "; общая — " + Segment(a.Shared) + "." +
                 (a.Capacity is { } cap ? " Ёмкость адаптера: выделенная " + Bytes(cap.DedicatedAdapterBytes) +
                     "; выделенная системная " + Bytes(cap.DedicatedSystemBytes) + "; предел общей системной " + Bytes(cap.SharedSystemLimitBytes) + "." : "") +
-                (a.NominalDedicatedDifferenceBytes is long d ? " Номинальная разница ёмкость − резидентно: " + Bytes(d) + "; не свободная память." : ""));
+                (a.NominalDedicatedDifferenceBytes is long d ? " Номинальная разница ёмкость − резидентно: " + Bytes(d) + "; не свободная память." : "") +
+                (a.DedicatedPair is { } pair ? " Две точки на одном удерживаемом адаптере (время завершения чтений): " + Utc(pair.FirstUtc) +
+                    " — " + Segment(a.Dedicated) + "; " + Utc(pair.SecondUtc) + " — commit " + Bytes(pair.SecondCommittedBytes) +
+                    ", резидентно " + Bytes(pair.SecondResidentBytes) + ". Не длительная нагрузка и не освобождённая память." : "") +
+                (a.MemoryClock is { } clock ? " " + BrainGpuResourceReport.MemoryClockText(clock) :
+                    a.DedicatedPair is not null ? " Частота памяти адаптера DXCore не подтверждена." : ""));
         b.Append("</ul>");
-        P(b, "Это учёт памяти адаптера в отдельный момент; ёмкость указана отдельно только для однозначной физической строки. Это не бюджет или VRAM игры. Строки и виды памяти не складываются; номера не связываются с другими снимками.");
+        P(b, "Это отдельные замеры памяти адаптера; ёмкость указана отдельно только для однозначной физической строки. Это не бюджет или VRAM игры. Строки и виды памяти не складываются; номера не связываются с другими снимками.");
     }
 }

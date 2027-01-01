@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Findings;
 using Opti.Core.Fixes;
+using Opti.Core.Network;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Workflow.Reports;
@@ -149,7 +150,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
     [ObservableProperty] private IReadOnlyList<NetworkProbeRow> _networkRows = Array.Empty<NetworkProbeRow>();
 
     // В сессии один снимок сети. Сравниваем только явный повтор анализа, не прогоны FPS и не открытие отчёта.
-    private sealed record NetworkSnapshot(string SessionId, Probe Gateway, Probe Target);
+    private sealed record NetworkSnapshot(string SessionId, Probe Gateway, Probe Target, IcmpRouteBracket? Route);
     private NetworkSnapshot? _network, _previous, _repeatFrom;
 
     private sealed record Probe(string? Address, double? Ping, double? Jitter, double? Loss)
@@ -185,9 +186,19 @@ public sealed partial class AnalysisViewModel : PageViewModel
         double? idle = q is { IdlePingMs: 0, IdleMaxPingMs: not 0 } ? null : q?.IdlePingMs;
         _network = new NetworkSnapshot(session.Id,
             Probe.Read(q?.Gateway, q?.GatewayPingMs, q?.GatewayJitterMs, q?.GatewayLossPercent),
-            Probe.Read(q?.Target, idle, q?.IdleJitterMs, q?.PacketLossPercent));
-        var gateway = _network.Gateway.Row("До роутера", _previous?.Gateway);
-        var target = _network.Target.Row("До адреса проверки", _previous?.Target);
+            Probe.Read(q?.Target, idle, q?.IdleJitterMs, q?.PacketLossPercent), IcmpRouteScope.ForExactResult(q));
+        static bool SameAddress(Probe current,Probe? previous) => current.Address is { } address &&
+            previous?.Address is { } old && address.Equals(old,StringComparison.OrdinalIgnoreCase);
+        var gatewayRoute = _network.Route?.CompareGateway(_previous?.Route) ?? IcmpRouteCoverage.Unavailable;
+        var targetRoute = _network.Route?.CompareTarget(_previous?.Route) ?? IcmpRouteCoverage.Unavailable;
+        // A known drift *within* either series has no stable stamp to compare. It is
+        // still disqualifying evidence for arrows to the same requested address.
+        if (SameAddress(_network.Target,_previous?.Target) && (_network.Route?.TargetCoverage == IcmpRouteCoverage.Changed ||
+            _previous?.Route?.TargetCoverage == IcmpRouteCoverage.Changed)) targetRoute = IcmpRouteCoverage.Changed;
+        if (SameAddress(_network.Gateway,_previous?.Gateway) && (_network.Route?.GatewayCoverage == IcmpRouteCoverage.Changed ||
+            _previous?.Route?.GatewayCoverage == IcmpRouteCoverage.Changed)) gatewayRoute = IcmpRouteCoverage.Changed;
+        var gateway = _network.Gateway.Row("До роутера", gatewayRoute == IcmpRouteCoverage.Changed ? null : _previous?.Gateway);
+        var target = _network.Target.Row("До адреса проверки", targetRoute == IcmpRouteCoverage.Changed ? null : _previous?.Target);
         NetworkRows = new[] { gateway, target };
         bool disabled = q is null && !Main.Services.Settings.NetworkCheckInAnalysis;
         NetworkSummary = disabled ? "Проверка сети отключена в настройках."
@@ -200,8 +211,14 @@ public sealed partial class AnalysisViewModel : PageViewModel
             : string.Equals(gateway.Address, target.Address, StringComparison.OrdinalIgnoreCase)
                 ? "Обе пробы указали одинаковый адрес. Это не измерение двух участков сети."
             : "Это результаты двух отдельных проб. Они не показывают место, причину сбоя или пинг в игре.";
-        NetworkComparison = gateway.Compared || target.Compared
-            ? "Стрелка: предыдущий анализ → повторный. Сравниваются только замеры до одного адреса. Маршрут мог измениться."
+        bool changedRoute = gatewayRoute == IcmpRouteCoverage.Changed || targetRoute == IcmpRouteCoverage.Changed;
+        bool comparedRoute = (!gateway.Compared || gatewayRoute == IcmpRouteCoverage.SampledStable) &&
+            (!target.Compared || targetRoute == IcmpRouteCoverage.SampledStable);
+        NetworkComparison = changedRoute ? "Локальный маршрут изменился; для этой пробы стрелка сравнения скрыта."
+            : gateway.Compared || target.Compared
+            ? comparedRoute
+                ? "Стрелка: предыдущий анализ → повторный. Локальный предпочтительный маршрут совпал в проверках; это не подтверждает путь пакетов или пинг игры."
+                : "Стрелка: предыдущий анализ → повторный. Только отдельные наблюдения до одного адреса; локальный маршрут не подтверждён."
             : _previous is not null ? "Нет двух замеров до одного адреса. Сравнение недоступно."
             : _network.Target.Ping.HasValue || _network.Gateway.Ping.HasValue ? "Для сравнения нажмите «Повторить анализ» с тем же адресом проверки." : null;
 

@@ -96,7 +96,6 @@ public sealed class PassiveLatencySteamReviewTests
     }
 
     [Theory]
-    [InlineData(false,true,true,true)] // idle reads, not zero latency
     [InlineData(true,false,true,true)] // power changed
     [InlineData(true,true,false,true)] // client pause not confirmed
     [InlineData(true,true,true,false)] // protected app continuity not reported
@@ -109,6 +108,25 @@ public sealed class PassiveLatencySteamReviewTests
         var after=await Window(c,0,ac,active);
         var result=Verify(review,owner,offer,after,paused?PassiveLatencySteamState.ManualPauseOfSameUnfinishedDownload:PassiveLatencySteamState.Unknown,true,protectedApps);
         Assert.Equal(PassiveLatencySteamOutcome.Unconfirmed,result.Outcome); Assert.Null(result.AfterMeasured);
+    }
+
+    [Fact]
+    public async Task QualifiedIdleReadWindowReportsActivityOnlyNotZeroLatency()
+    {
+        var c=NewClock();var owner=new object();var review=new PassiveLatencySteamReview(c,owner);
+        var before=await Window(c,48);var offer=Assert.IsType<PassiveLatencySteamReview.OfferToken>(Offer(review,owner,before));
+        Assert.NotNull(review.Approve(owner,offer,true,PassiveLatencySteamState.DownloadingDuringGame));
+        var after=await Window(c,0,active:false);
+        var result=Verify(review,owner,offer,after);
+        Assert.Equal(PassiveLatencySteamOutcome.ReadActivityOnly,result.Outcome);
+        Assert.Equal(SteamLatencyDirection.Read,result.Direction);
+        Assert.Null(result.BeforeMeasured);Assert.Null(result.BeforeElevated);Assert.Null(result.AfterMeasured);Assert.Null(result.AfterElevated);
+        var activity=Assert.IsType<SteamActivityComparison>(result.Activity);
+        Assert.True(activity.IsQualified);
+        Assert.Equal(new SteamActivityWindow(60,60,60),activity.Before);
+        Assert.Equal(new SteamActivityWindow(60,0,0),activity.After);
+        Assert.False(result.CanAttributePauseEffect);Assert.False(result.CanClaimSharedPhysicalDiskContention);
+        Assert.Equal(PassiveLatencySteamOutcome.Unconfirmed,Verify(review,owner,offer,after).Outcome);
     }
 
     [Fact]

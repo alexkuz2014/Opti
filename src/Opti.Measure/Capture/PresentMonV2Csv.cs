@@ -8,15 +8,53 @@ public enum PresentMonV2ClockColumn { CPUStartTime, CPUStartQPC, CPUStartQPCTime
 
 public enum PresentMonV2DisplayStatus { NotTracked, Missing, Incomplete, Zero, Measured }
 
+// Release builds may label NotSet and Repeated as Application. These are CSV labels,
+// never independently established rendered/generated/displayed frame identities.
+public enum PresentMonV2FrameLabel { NotTracked, Unknown, ApplicationOrUnclassified, DriverOrSdkGenerated, Repeated }
+public enum PresentMonV2LossStatus { NotTracked, Unknown, SampledZerosOnly, ReportedPositive }
+
+/// <summary>Session-wide *reported samples* only. Repeated counter values are not summed;
+/// zero snapshots do not establish terminal drain or complete capture.</summary>
+public sealed record PresentMonV2LossCoverage(PresentMonV2LossStatus Status, int RowsReportingPositive,
+    int RowsWithAllThreeCountersZero, int RowsUnknown);
+
+/// <summary>Detached row counts for one local ordinal stream. No frame rate, identity or capture authority.</summary>
+public sealed record PresentMonV2StreamCoverage(int Stream, int RowCount, int ApplicationOrUnclassifiedRows,
+    int DriverOrSdkGeneratedRows, int RepeatedRows, int UnknownFrameLabelRows, int FrameLabelNotTrackedRows,
+    int RowsWithMeasuredDisplayTiming);
+
 /// <summary>Одна строка в исходном порядке. Stream — локальный номер, не PID и не адрес swap chain.</summary>
 public sealed record PresentMonV2EvidenceRow(int Stream, decimal CpuFrameTimeMs, decimal CpuBusyMs, decimal CpuWaitMs,
-    PresentMonV2DisplayStatus DisplayStatus, decimal? CpuStartToDisplayMs, decimal? DisplayedTimeMs);
+    PresentMonV2DisplayStatus DisplayStatus, decimal? CpuStartToDisplayMs, decimal? DisplayedTimeMs)
+{
+    public PresentMonV2FrameLabel ReportedFrameLabel { get; init; }
+}
 
 /// <summary>Наблюдения из внешнего CSV. Не MeasurementRun и не вход для сравнения Opti.</summary>
 public sealed class PresentMonV2Evidence
 {
-    internal PresentMonV2Evidence(PresentMonV2ClockColumn clock, int streamCount, List<PresentMonV2EvidenceRow> rows)
-        => (CpuClockColumn, StreamCount, Rows) = (clock, streamCount, rows.AsReadOnly());
+    internal PresentMonV2Evidence(PresentMonV2ClockColumn clock, int streamCount, List<PresentMonV2EvidenceRow> rows,
+        PresentMonV2LossCoverage lossCoverage)
+    {
+        (CpuClockColumn, StreamCount, Rows, ReportedLossCoverage) = (clock, streamCount, rows.AsReadOnly(), lossCoverage);
+        var counters = new int[streamCount, 6];
+        foreach (var row in rows)
+        {
+            int stream = row.Stream - 1;
+            counters[stream, (int)row.ReportedFrameLabel]++;
+            if (row.DisplayStatus == PresentMonV2DisplayStatus.Measured) counters[stream, 5]++;
+        }
+        var coverage = new PresentMonV2StreamCoverage[streamCount];
+        for (int i = 0; i < streamCount; i++)
+        {
+            int untracked = counters[i, (int)PresentMonV2FrameLabel.NotTracked], unknown = counters[i, (int)PresentMonV2FrameLabel.Unknown];
+            int application = counters[i, (int)PresentMonV2FrameLabel.ApplicationOrUnclassified];
+            int generated = counters[i, (int)PresentMonV2FrameLabel.DriverOrSdkGenerated], repeated = counters[i, (int)PresentMonV2FrameLabel.Repeated];
+            coverage[i] = new(i + 1, untracked + unknown + application + generated + repeated, application,
+                generated, repeated, unknown, untracked, counters[i, 5]);
+        }
+        StreamCoverage = Array.AsReadOnly(coverage);
+    }
 
     public string Kind => "opti-presentmon-v2-evidence";
     public int SchemaVersion => 1;
@@ -27,6 +65,8 @@ public sealed class PresentMonV2Evidence
     public int RowsWithoutDisplayTiming => Rows.Count(r => r.DisplayStatus != PresentMonV2DisplayStatus.Measured);
     public int ZeroDisplayTimingRows => Rows.Count(r => r.DisplayStatus == PresentMonV2DisplayStatus.Zero);
     public IReadOnlyList<PresentMonV2EvidenceRow> Rows { get; }
+    public IReadOnlyList<PresentMonV2StreamCoverage> StreamCoverage { get; }
+    public PresentMonV2LossCoverage ReportedLossCoverage { get; }
 }
 
 /// <summary>Читает только CSV с ядром формата PresentMon --v2_metrics. Не запускает сборщик.</summary>
@@ -69,6 +109,13 @@ public static class PresentMonV2Csv
         bool tracksDisplay = columns.TryGetValue("DisplayLatency", out int latencyColumn);
         if (tracksDisplay != columns.TryGetValue("DisplayedTime", out int displayedColumn))
             throw Error(1, "DisplayLatency и DisplayedTime должны присутствовать вместе.");
+
+        int frameLabelColumn = columns.GetValueOrDefault("FrameType", -1);
+        int eventsLostColumn = columns.GetValueOrDefault("EtwEventsLost", -1);
+        int buffersLostColumn = columns.GetValueOrDefault("EtwBuffersLost", -1);
+        int overflowColumn = columns.GetValueOrDefault("OverflowedPresents", -1);
+        bool lossTracked = eventsLostColumn >= 0 || buffersLostColumn >= 0 || overflowColumn >= 0;
+        int lossPositiveRows = 0, lossZeroRows = 0, lossUnknownRows = 0;
 
         var rows = new List<PresentMonV2EvidenceRow>();
         var streams = new Dictionary<(string Application, uint Process, ulong SwapChain), int>();
@@ -123,12 +170,37 @@ public static class PresentMonV2Csv
                 }
             }
 
-            rows.Add(new(stream, cpuFrameMs, cpuBusyMs, cpuWaitMs, state, cpuToDisplayMs, displayedTimeMs));
+            var frameLabel = frameLabelColumn < 0 ? PresentMonV2FrameLabel.NotTracked : ReadFrameLabel(fields[frameLabelColumn]);
+            uint? eventsLost = ReadOptionalCounter(fields, eventsLostColumn), buffersLost = ReadOptionalCounter(fields, buffersLostColumn);
+            uint? overflow = ReadOptionalCounter(fields, overflowColumn);
+            // A positive known channel is informative even if another channel is absent or
+            // malformed. Neither missing counters nor partial zero snapshots become zero loss.
+            if (eventsLost is > 0 || buffersLost is > 0 || overflow is > 0) lossPositiveRows++;
+            else if (eventsLost == 0 && buffersLost == 0 && overflow == 0) lossZeroRows++;
+            else lossUnknownRows++;
+
+            rows.Add(new(stream, cpuFrameMs, cpuBusyMs, cpuWaitMs, state, cpuToDisplayMs, displayedTimeMs)
+                { ReportedFrameLabel = frameLabel });
         }
 
         if (rows.Count == 0) throw Error(1, "нет строк измерений.");
-        return new(clocks[0], streams.Count, rows);
+        var lossStatus = !lossTracked ? PresentMonV2LossStatus.NotTracked
+            : lossPositiveRows > 0 ? PresentMonV2LossStatus.ReportedPositive
+            : lossUnknownRows > 0 ? PresentMonV2LossStatus.Unknown : PresentMonV2LossStatus.SampledZerosOnly;
+        return new(clocks[0], streams.Count, rows, new(lossStatus, lossPositiveRows, lossZeroRows, lossUnknownRows));
     }
+
+    private static PresentMonV2FrameLabel ReadFrameLabel(string token) => token.Trim() switch
+    {
+        "Application" => PresentMonV2FrameLabel.ApplicationOrUnclassified,
+        "Intel XeSS-FG" or "AMD AFMF" or "AMD FSR-FG" => PresentMonV2FrameLabel.DriverOrSdkGenerated,
+        "Repeated" => PresentMonV2FrameLabel.Repeated,
+        _ => PresentMonV2FrameLabel.Unknown,
+    };
+
+    private static uint? ReadOptionalCounter(IReadOnlyList<string> fields, int column) =>
+        column >= 0 && uint.TryParse(fields[column].AsSpan().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out uint value)
+            ? value : null;
 
     private static decimal? ReadOptionalDuration(string field, int row, string column) =>
         field.AsSpan().Trim().Equals("NA", StringComparison.OrdinalIgnoreCase) ? null : ReadDuration(field, row, column);

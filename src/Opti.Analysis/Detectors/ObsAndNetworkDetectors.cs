@@ -33,14 +33,15 @@ public sealed class ObsDisplayCaptureHybridDetector : DetectorBase
             Explanation = "Запись об источнике не означает, что он включён или используется в текущей сцене. По ней нельзя определить, какая видеокарта обрабатывает кадры OBS или игры и есть ли потери FPS.",
             Evidence = { $"Файлов коллекций OBS с записью monitor_capture: {count}." },
             ManualSteps = { "Если проверяете запись, посмотрите список «Источники» в нужной сцене OBS и значок видимости рядом с «Захватом экрана»." },
-            Links = { Sources.ObsLaptops },
+            Links = { Sources.ObsLaptops, "https://obsproject.com/kb/game-capture-source" },
         };
-        // Как и в ObsGameCaptureFix, нужна ровно одна запись до фильтрации.
-        if (!obs.Running && files.Count == 1)
+        // Только полный локальный снимок единственного ненастроенного источника.
+        if (ObsSceneReview.IsEligible(obs))
         {
             finding.FixIds.Add(FixIds.ObsGameCapture);
             finding.ManualSteps.Add("Если нужен захват рабочего стола, не выбирайте замену на «Захват игры».");
         }
+        else finding.ManualSteps.Add("Если нужен только захват игры, проверьте отдельный источник «Захват игры» в OBS; не удаляйте рабочий захват экрана.");
         yield return finding;
     }
 }
@@ -225,7 +226,7 @@ public sealed class BufferbloatDetector : DetectorBase
             Title = "Во время скачивания пинг заметно вырос",
             Severity = Severity.Important,
             Explanation = "Задержка до контрольного адреса выросла во время загрузки. Одна из возможных причин — очередь пакетов (bufferbloat). " +
-                          "Тест показывает пинг только до указанного адреса и не определяет, где возникла задержка.",
+                          "Тест показывает пинг только до указанного адреса и не определяет, где возникла задержка. Путь скачивания и пинг игры не подтверждены.",
             Evidence = { $"Пинг до {q.Target}: в простое {q.IdlePingMs:0} мс, во время скачивания {loaded:0} мс (+{loaded - q.IdlePingMs:0} мс)" },
             ManualSteps =
             {

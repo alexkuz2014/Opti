@@ -4,6 +4,7 @@ using Opti.Analysis;
 using Opti.Analysis.Detectors;
 using Opti.Core.Fixes;
 using Opti.Core.Json;
+using Opti.Core.Network;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Fixes.Backends;
@@ -592,6 +593,8 @@ internal static class Commands
             try
             {
                 result.Profile.NetQuality = NetworkTest.RunAsync(OptiSettings.Load().NetworkTarget).GetAwaiter().GetResult();
+                if (result.Profile.NetQuality.LoadedPingMs is null)
+                    Console.WriteLine("Нагрузочный замер: нет данных. " + NetworkLoadExplanation(result.Profile.NetQuality));
             }
             catch (Exception ex) when (ex is InvalidOperationException or
                 System.Net.NetworkInformation.PingException or System.Net.Http.HttpRequestException)
@@ -1077,13 +1080,25 @@ internal static class Commands
             Console.WriteLine($"  До роутера ({q.Gateway}): {g:0.#} мс, {jitter}, {loss}");
         }
         else Console.WriteLine("  Нет данных для оценки участка до роутера.");
-        if (q.LoadedPingMs is { } l) Console.WriteLine($"  Под нагрузкой: {l:0.#} мс ({l - q.IdlePingMs:+0.#;-0.#;0} мс)");
+        if (q.LoadedPingMs is { } l)
+        {
+            Console.WriteLine($"  Под нагрузкой: {l:0.#} мс ({l - q.IdlePingMs:+0.#;-0.#;0} мс)");
+            Console.WriteLine("  Локальный предпочтительный маршрут ICMP совпал в проверках; путь скачивания и пинг игры не подтверждены.");
+        }
         else if (!a.Enabled("no-load"))
-            Console.WriteLine("  Под нагрузкой: нет данных (не удалось подтвердить загрузку во время замера или получить ответы).");
+            Console.WriteLine("  Под нагрузкой: нет данных. " + NetworkLoadExplanation(q));
         Output.PrintFindings(DetectorCatalog.RunAll(new SystemProfile { NetQuality = q },
             new Opti.Core.Findings.IDetector[] { new NetUnstableDetector(), new NetHighPingDetector(), new BufferbloatDetector() }));
         return 0;
     }
+
+    private static string NetworkLoadExplanation(NetworkQuality q) => IcmpRouteScope.LoadForExactResult(q) switch
+    {
+        IcmpLoadDisposition.RouteUnavailable => "Локальный маршрут IPv4 не подтверждён; нагрузочный замер не начат или прекращён. Для повтора нужен точный IPv4-адрес.",
+        IcmpLoadDisposition.RouteChanged => "Локальный маршрут IPv4 изменился; нагрузочный замер не начат или прекращён.",
+        IcmpLoadDisposition.InsufficientReplies => "Недостаточно исходных ответов ICMP; скачивание не начато.",
+        _ => "Не удалось подтвердить загрузку во время замера или получить ответы."
+    };
 
     public static async Task<int> Version(Args a)
     {

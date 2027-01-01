@@ -12,7 +12,7 @@ public sealed class DisplayMaxHzFix : FixBase
     public override FixCategory Category => FixCategory.Display;
 
     private static bool KnownMode(SystemProfile p, DisplayInfo d) =>
-        d.HasLocalCompatibleRefreshObservation
+        d.CanReviewLocalRefreshCorrection
         && !string.IsNullOrWhiteSpace(d.DeviceName) && d.DeviceName == d.DeviceName.Trim()
         && !d.DeviceName.Any(c => c == Targets.Sep || char.IsControl(c))
         && p.Displays.Count(other => string.Equals(other.DeviceName, d.DeviceName, StringComparison.OrdinalIgnoreCase)) == 1;
@@ -37,14 +37,9 @@ public sealed class DisplayMaxHzFix : FixBase
             throw new ChangeAbortedException("Не удалось однозначно определить экран и его режим. Повторите анализ.");
         }
 
-        static StateValue Hz(int value) => StateValue.Str(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        string target = Targets.DisplayRefresh(display.DeviceName);
-        int before = display.CurrentHz, max = display.CompatibleRefreshMaximumHz!.Value;
-        var current = ctx.Read(ChangeType.Display, target);
-        if (current == Hz(max) || current == Hz(max - 1)) return; // 59/60, 143/144 и т. п.
-        if (current != Hz(before))
-            throw new ChangeAbortedException("Частота экрана изменилась или недоступна. Повторите анализ перед изменением.");
-        ctx.SetIfCurrent(ChangeType.Display, target, current, Hz(max));
+        ctx.SetScopedDisplayRefresh(new(Targets.DisplayRefresh(display.DeviceName),
+            display.Width, display.Height, display.CompatibleRefreshModeBitsPerPixel!.Value,
+            display.CurrentHz, display.CompatibleRefreshMaximumHz!.Value, display.ActiveRefreshPathToken));
     }
 }
 

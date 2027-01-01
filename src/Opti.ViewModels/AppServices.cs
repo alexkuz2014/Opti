@@ -36,6 +36,7 @@ public interface IAppServices
     LocalReportOpenResult RequestOpenFullReport(string path, FullHtmlReportKind kind, string sessionId) => LocalReportOpenResult.Unavailable;
     LocalReportOpenResult RequestOpenBrainSettings(string uri) => LocalReportOpenResult.Unavailable;
     // Fixed manual navigation only; no URI input or setting mutation.
+    Opti.Core.Profile.GameDvrConfigurationObservation? ReadCurrentGameDvrConfiguration() => null;
     LocalReportOpenResult RequestOpenGameDvrSettings() => LocalReportOpenResult.Unavailable;
     // Explicit imported-audio review only. No endpoint, volume or URI input.
     LocalReportOpenResult RequestOpenStuttometerAudioMixer() => LocalReportOpenResult.Unavailable;
@@ -44,6 +45,8 @@ public interface IAppServices
     Task<bool> ConfirmAsync(string title, string message);
     /// <summary>Только выбор локального файла отчёта. Null при отмене или без интерфейса.</summary>
     string? ChooseStuttometerReport() => null;
+    /// <summary>Explicit local EXE selection for static runtime review, never a launch request.</summary>
+    string? ChooseGameExecutable() => null;
     Task<UpdateInfo?> CheckForUpdatesAsync();
     // Existing service compatibility: callers retain the lease until this returned task actually
     // completes even if an older implementation cannot cooperate with cancellation.
@@ -74,6 +77,8 @@ public interface IAppServices
     Opti.Core.Stutter.IStallProbe? StallProbe => null;
     /// <summary>Один локальный замер памяти по явной команде. Ничего не освобождает и не настраивает.</summary>
     Opti.Core.Profile.MemoryPressureSnapshot? ReadCurrentMemoryPressure() => null;
+    /// <summary>One explicitly requested, read-only AC processor cap observation; null is unavailable.</summary>
+    Opti.Native.ActiveAcProcessorMaximum? ReadCurrentAcProcessorMaximum() => null;
     Opti.Native.CpuSetTopology? ReadCpuSetTopology() => null;
     /// <summary>Явный запрет дополнительной записи в этой сборке; обычные счётчики не затрагиваются.</summary>
     string? DpcCaptureUnavailableReason => null;

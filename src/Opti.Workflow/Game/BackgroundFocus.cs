@@ -96,11 +96,15 @@ public sealed class BackgroundFocus
     }
 
     /// <summary>Только после явного подтверждения шага. Старый, чужой или уже использованный вариант не принимается.</summary>
-    public BackgroundFocusReceipt Start(BackgroundFocusChoice approved) => Start(approved, null);
+    public BackgroundFocusReceipt Start(BackgroundFocusChoice approved) => Start(approved, null, out _);
 
     // Для режима «Игра» контекст перепроверяется после открытия точного экземпляра, перед самой записью.
-    internal BackgroundFocusReceipt Start(BackgroundFocusChoice approved, Func<bool>? stillPlaying)
+    // The local caller must consume a game lifetime after any actual or uncertain setter
+    // path, even if a later readback or disposal throws. Refused is the only proven no-write result.
+    internal BackgroundFocusReceipt Start(BackgroundFocusChoice approved, Func<bool>? stillPlaying,
+        out bool mutationMayHaveStarted)
     {
+        mutationMayHaveStarted = false;
         lock (_gate)
         {
             if (_closed) return _receipt;
@@ -122,7 +126,9 @@ public sealed class BackgroundFocus
                     return Set(BackgroundFocusOutcome.NotStarted, approved);
 
                 var since = _clock.GetTimestamp();
+                mutationMayHaveStarted = true;
                 var result = Write(target.EnableFromSystemManaged);
+                if (result == BackgroundFocusWrite.Refused) mutationMayHaveStarted = false;
                 if (result != BackgroundFocusWrite.Accepted)
                     // Нет подтверждения записи: не присваиваем внешний EcoQoS и не делаем ответную запись.
                     return Set(result == BackgroundFocusWrite.Refused
@@ -137,9 +143,33 @@ public sealed class BackgroundFocus
             {
                 return _lease is { } active
                     ? Set(BackgroundFocusOutcome.ApplyUnconfirmed, active.Choice, followUp: BackgroundFocusFollowUp.Stop)
-                    : Set(BackgroundFocusOutcome.NotStarted, approved);
+                    : Set(mutationMayHaveStarted ? BackgroundFocusOutcome.ApplyUnconfirmed : BackgroundFocusOutcome.NotStarted, approved);
             }
             finally { try { target?.Dispose(); } finally { approval?.Dispose(); } }
+        }
+    }
+
+    // If an exception escaped after the narrow setter boundary, expose only
+    // uncertainty. No probing, second write, re-opening or assumed restoration.
+    // Preserve the actual held lease if it exists so ordinary stop/recovery
+    // can still act through its existing checked handle.
+    internal BackgroundFocusReceipt InterruptedStart(BackgroundFocusChoice approved)
+    {
+        lock (_gate)
+        {
+            if (_lease is not { } held)
+                return Set(BackgroundFocusOutcome.ApplyUnconfirmed, approved);
+            if (!ReferenceEquals(held.Choice, approved))
+                // Impossible on the normal single-lease route; if it occurs, do not
+                // attach another held lease to this approval or admit another start.
+                return Set(BackgroundFocusOutcome.ApplyUnconfirmed, approved);
+            if (held.Ending is not { } ending)
+                return Set(BackgroundFocusOutcome.ApplyUnconfirmed, held.Choice, followUp: BackgroundFocusFollowUp.Stop);
+
+            // An ending call may itself have reached the native restore before
+            // throwing. Unknown is not authority to perform a second restore.
+            held.RestoreAttempted = true;
+            return Set(BackgroundFocusOutcome.RestoreUnconfirmed, held.Choice, ending, BackgroundFocusFollowUp.CheckOnly);
         }
     }
 

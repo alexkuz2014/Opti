@@ -17,6 +17,8 @@ public sealed class BrainGpuResourceReport
         Segment Dedicated, Segment Shared)
     {
         public GpuMemoryCapacityReading? Capacity { get; init; }
+        public GpuDedicatedMemoryPair? DedicatedPair { get; init; }
+        public GpuMemoryClockReading? MemoryClock { get; init; }
         // A purely nominal arithmetic difference, NOT free/allocatable/reclaimable memory or budget.
         public long? NominalDedicatedDifferenceBytes => LogicalIntegrated == false &&
             Capacity is { DedicatedAdapterBytes: > 0 and <= MaxBytes, DedicatedSystemBytes: 0 } c &&
@@ -131,8 +133,12 @@ public sealed class BrainGpuResourceReport
             if (shared!.Availability == GpuResourceAvailability.Available) vs++;
             if (row.Capacity is { } capacity && new[] { capacity.DedicatedAdapterBytes, capacity.DedicatedSystemBytes,
                 capacity.SharedSystemLimitBytes }.Any(v => v is < 0 or > MaxBytes)) return Empty(Quality.Rejected);
+            if (row.DedicatedPair is { } pair && !ValidPair(pair, row, c, requestedUtc, captured))
+                return Empty(Quality.Rejected);
             mapped.Add(new Adapter(row.LogicalOrdinal, row.PhysicalOrdinal, row.LogicalVendor, row.LogicalIntegrated, dedicated, shared)
-                { Capacity = row.Capacity is { } cap ? cap with { } : null });
+                { Capacity = row.Capacity is { } cap ? cap with { } : null,
+                    DedicatedPair = row.DedicatedPair is { } acceptedPair ? acceptedPair with { } : null,
+                    MemoryClock = ValidMemoryClock(row, captured) ? row.MemoryClock! with { } : null });
         }
         var groups = mapped.GroupBy(r => r.LogicalOrdinal).ToArray();
         if (groups.Length != resolved || vd != c.ValidDedicated || vs != c.ValidShared || groups.Any(g =>
@@ -168,6 +174,34 @@ public sealed class BrainGpuResourceReport
             c.ExcludedSoftwareLogical, c.UnresolvedLogical, c.EnumeratedPhysical, vd, vs),
             Array.AsReadOnly(mapped.OrderBy(r => r.LogicalOrdinal).ThenBy(r => r.PhysicalOrdinal).ToArray()));
     }
+
+    private static bool ValidPair(GpuDedicatedMemoryPair pair, GpuAdapterMemoryRow row, GpuAdapterMemoryCoverage c,
+        DateTimeOffset requested, DateTimeOffset captured)
+    {
+        if (c is not { EnumeratedLogical: 1, ConfirmedHardwareLogical: 1, ExcludedSoftwareLogical: 0,
+                UnresolvedLogical: 0, EnumeratedPhysical: 1, ValidDedicated: 1, ValidShared: 1 } ||
+            row is not { LogicalOrdinal: 1, PhysicalOrdinal: 1, LogicalIntegrated: false,
+                Capacity: { DedicatedAdapterBytes: > 0 and <= MaxBytes, DedicatedSystemBytes: 0 },
+                Dedicated: { Availability: GpuResourceAvailability.Available }, Shared: { Availability: GpuResourceAvailability.Available } } ||
+            row.Dedicated.ResidentBytes > row.Capacity.DedicatedAdapterBytes ||
+            pair.SecondCommittedBytes is < 0 or > MaxBytes || pair.SecondResidentBytes < 0 ||
+            pair.SecondResidentBytes > row.Capacity.DedicatedAdapterBytes ||
+            !SafeDate(pair.FirstUtc) || !SafeDate(pair.SecondUtc) || pair.FirstUtc.Offset != TimeSpan.Zero || pair.SecondUtc.Offset != TimeSpan.Zero ||
+            pair.FirstUtc < requested || pair.SecondUtc > captured ||
+            !double.IsFinite(pair.ElapsedMilliseconds) || pair.ElapsedMilliseconds is < 200 or > 2000) return false;
+        var utcElapsed = (pair.SecondUtc - pair.FirstUtc).TotalMilliseconds;
+        return utcElapsed is >= 200 and <= 2000 && Math.Abs(utcElapsed - pair.ElapsedMilliseconds) <= 100;
+    }
+
+    // An unqualified optional clock point is omitted; it never invalidates memory coverage.
+    private static bool ValidMemoryClock(GpuAdapterMemoryRow row, DateTimeOffset captured) =>
+        row.DedicatedPair is { } pair && row.MemoryClock is { } clock &&
+        clock.FrequencyHz is > 0 and <= GpuMemoryClockReading.MaximumPlausibleHz && SafeDate(clock.CapturedUtc) && clock.CapturedUtc.Offset == TimeSpan.Zero &&
+        clock.CapturedUtc >= pair.SecondUtc && clock.CapturedUtc <= captured &&
+        clock.CapturedUtc - pair.FirstUtc <= TimeSpan.FromSeconds(2);
+
+    internal static string MemoryClockText(GpuMemoryClockReading reading) =>
+        $"DXCore: частота памяти адаптера {reading.FrequencyHz.ToString(Ru)} Гц, {reading.CapturedUtc:HH:mm:ss.fff} UTC (отдельная точка после окна; не частота ядра, эффективная скорость памяти или признак троттлинга).";
 
     private static bool TrySegment(GpuMemorySegmentReading? source, out Segment? segment)
     {
@@ -215,7 +249,10 @@ public sealed class BrainGpuResourceReport
               + (row.NominalDedicatedDifferenceBytes is long difference ? $" Номинальная разница ёмкость − резидентно: {Bytes(difference)} (не свободная или доступная для выделения память)." : "")
             : "Ёмкость для этой физической строки не подтверждена; логическую ёмкость связанных адаптеров не делим.";
     }
-    private const string Limits = "Это учёт памяти адаптера в отдельный момент, не бюджет или VRAM игры. Ёмкость и резидентность не показывают доступную для выделения память. GPU % и кадры не измерены; активный адаптер и причина рывка не установлены. Настройки и приложения не менялись.";
+    private const string Limits = "Это отдельные замеры памяти адаптера, не бюджет или VRAM игры. Ёмкость и резидентность не показывают доступную для выделения память. GPU % и кадры не измерены; активный адаптер и причина рывка не установлены. Настройки и приложения не менялись.";
+    private static string PairText(Adapter row) => row.DedicatedPair is { } pair
+        ? $"Два чтения выделенной памяти одного удерживаемого адаптера (время завершения чтений): {pair.FirstUtc:HH:mm:ss.fff} UTC — commit {Bytes(row.Dedicated.CommittedBytes!.Value)}, резидентно {Bytes(row.Dedicated.ResidentBytes!.Value)}; {pair.SecondUtc:HH:mm:ss.fff} UTC — commit {Bytes(pair.SecondCommittedBytes)}, резидентно {Bytes(pair.SecondResidentBytes)}. Две точки после окна, не длительная нагрузка или освобождённая память."
+        : "";
 
     public IEnumerable<string> DetailLines()
     {
@@ -224,7 +261,7 @@ public sealed class BrainGpuResourceReport
         if (CapturedUtc is { } time && Coverage is { } c && Adapters is { } rows)
         {
             yield return $"Снимок {time:dd.MM.yyyy HH:mm:ss.fff} UTC. Логических в списке: {c.EnumeratedLogical}, подтверждено аппаратных: {c.ConfirmedHardwareLogical}, не удалось подтвердить: {c.UnresolvedLogical}; физических строк: {c.EnumeratedPhysical}; выделенная память {c.ValidDedicated}/{c.EnumeratedPhysical}, общая {c.ValidShared}/{c.EnumeratedPhysical}.";
-            foreach (var row in rows) { yield return RowText(row); yield return CapacityText(row); }
+            foreach (var row in rows) { yield return RowText(row); yield return CapacityText(row); if (row.DedicatedPair is not null) { yield return PairText(row); yield return row.MemoryClock is { } clock ? MemoryClockText(clock) : "Частота памяти адаптера DXCore не подтверждена."; } }
             yield return "Номера действуют только в этом снимке; производитель относится к логическому адаптеру. Строки и виды памяти не складываются.";
         }
         yield return Limits;
@@ -256,8 +293,19 @@ public sealed class BrainGpuResourceReport
         string observed = measured.Length == 0 ? Status :
             string.Join(" ", measured.Take(2).Select(RowText)) + (measured.Length > 2 ? " Другие строки в подробностях." : "") +
             (State == Quality.Partial ? " Покрытие неполное." : "") + $" Снимок после окна, {CapturedUtc:HH:mm:ss} UTC.";
+        var paired = measured.SingleOrDefault(r => r.DedicatedPair is not null);
+        if (paired is not null)
+        {
+            observed += " " + PairText(paired);
+            if (paired.MemoryClock is { } clock) observed += " " + MemoryClockText(clock);
+        }
+        const string verify = "В той же сцене проверьте в Диспетчере задач выбранную игру, GPU и ядро GPU процесса; отдельно сверяйте память адаптеров.";
+        // High residency in both points is descriptive only. User must first verify the game's adapter;
+        // never characterize a second sample as sustained pressure or promise a benefit from a setting.
+        bool nearInBoth = paired is { DedicatedPair: { } p, Capacity: { DedicatedAdapterBytes: long cap } } &&
+            paired.Dedicated.ResidentBytes!.Value * 100 >= cap * 90 && p.SecondResidentBytes * 100 >= cap * 90;
         return new("Память видеоадаптеров: отдельный снимок", observed,
-            "В той же сцене проверьте в Диспетчере задач выбранную игру, GPU и ядро GPU процесса; отдельно сверяйте память адаптеров.",
+            nearInBoth ? verify + " Если это адаптер игры, отдельно попробуйте одну ступень качества текстур в самой игре и сравните ту же сцену. Не прерывайте запись или удалённую работу." : verify,
             "Номера адаптеров действуют только в этом снимке. Повторите тот же участок и сверяйте выбранное устройство в Windows; Opti не подтверждает совпадение адаптера между снимками. Память разных адаптеров не складывайте.", Limits)
         {
             BriefObserved = BriefObservation(),

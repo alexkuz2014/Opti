@@ -120,9 +120,14 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         private readonly InMemoryChangeJournal inner = new();
         internal Action? BeforeSave;
         internal bool ActiveLookupUnavailable;
-        public ChangeRecord? GetActiveLatest(ChangeType type, string target) => ActiveLookupUnavailable
-            ? throw new InvalidOperationException("Synthetic active journal lookup unavailable.")
-            : ((IChangeJournal)inner).GetActiveLatest(type, target);
+        internal Action<ChangeRecord?>? AfterActiveLookup;
+        public ChangeRecord? GetActiveLatest(ChangeType type, string target)
+        {
+            if (ActiveLookupUnavailable) throw new InvalidOperationException("Synthetic active journal lookup unavailable.");
+            var record = ((IChangeJournal)inner).GetActiveLatest(type, target);
+            AfterActiveLookup?.Invoke(record);
+            return record;
+        }
         public StateValue? GetActiveOriginal(ChangeType type, string target) => inner.GetActiveOriginal(type, target);
         public long Append(ChangeRecord record) => inner.Append(record);
         public void Remove(long recordId) => inner.Remove(recordId);
@@ -971,6 +976,72 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
         }
         finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrainCompletedGpuRowMustStillMatchBeforeGameModeDispatch(bool unreadable)
+    {
+        var journal = new SaveSessionMutation();
+        var callback = new ReadCallbackRegistry();
+        var (main, host, owner) = await ReviewBrain(gpuCandidate:true, guidedHome:true, readCallback:callback, journal:journal);
+        var external = StateValue.Str("GpuPreference=1;AutoHDREnable=1;");
+        try
+        {
+            Assert.Equal(new[] { FixIds.GpuPrefDgpu, FixIds.GameModeOn }, main.Strategy.SelectedFixes().Select(f => f.Id));
+            int mutation = 0, interRowReads = 0;
+            journal.AfterActiveLookup = record =>
+            {
+                // The first valid journal receipt is observed only after the actual
+                // setter's successful readback. Change the already written value,
+                // or make its next direct read unavailable, before the next row.
+                if (record?.Target != GpuTarget) return;
+                journal.AfterActiveLookup = null;
+                mutation++;
+                Assert.Equal(StateValue.Str("GpuPreference=2;"), host.Map[ChangeType.Registry].Read(GpuTarget));
+                Assert.Equal(GpuTarget, Assert.Single(host.Map[ChangeType.Registry].Writes).Target);
+                if (unreadable)
+                    callback.OnRead = target =>
+                    {
+                        if (target != GpuTarget) return;
+                        interRowReads++;
+                        throw new IOException("Synthetic inter-row current value unavailable.");
+                    };
+                else
+                {
+                    host.Map[ChangeType.Registry].Seed(GpuTarget, external);
+                    callback.OnRead = target => { if (target == GpuTarget) interRowReads++; };
+                }
+            };
+            await main.Strategy.ApplyCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(15));
+            callback.OnRead = null;
+            Assert.Equal(1, mutation);
+            Assert.Equal(1, interRowReads);
+            var page = Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.Equal("применено", page.Log[0].Status); // historical write/readback only
+            Assert.Equal("пропущено", page.Log[1].Status);
+            Assert.Equal(GpuTarget, Assert.Single(host.Journal.GetAll()).Target);
+            Assert.Equal(GpuTarget, Assert.Single(host.Map[ChangeType.Registry].Writes).Target);
+            Assert.Equal(unreadable ? StateValue.Str("GpuPreference=2;") : external, host.Map[ChangeType.Registry].Read(GpuTarget));
+            Assert.Equal(StateValue.DWord(0), host.Map[ChangeType.Registry].Read(GameModeTarget));
+            Assert.Equal(FixIds.GpuPrefDgpu, Assert.Single(owner.AppliedFixIds));
+            Assert.NotEmpty(owner.FailedFixes);
+            Assert.Equal(1, host.MonitoringAnalyses);
+            var receipt = Assert.IsType<AdaptiveRecheckReceipt>(main.QuickMonitor.AdaptiveRecheckForCurrentOwner());
+            Assert.Equal(AdaptiveRecheckState.ApplyUnconfirmed, receipt.State);
+            Assert.Null(receipt.RecheckedUtc);
+            Assert.Equal(AdaptiveSettingApplyState.ConfirmedWrite, receipt.Settings.Single(r => r.Kind == AdaptiveSettingKind.SingleGameGpuPreference).ApplyState);
+            Assert.Equal(AdaptiveSettingApplyState.Unconfirmed, receipt.Settings.Single(r => r.Kind == AdaptiveSettingKind.GameMode).ApplyState);
+            Assert.All(receipt.Settings, r => Assert.Equal(AdaptiveSettingReadbackState.NotChecked, r.ReadbackState));
+            Assert.False(receipt.CanClaimPerformanceEffect);
+            Assert.Equal("Открыть историю", page.ContinueText);
+            await page.ContinueCommand.ExecuteAsync(null);
+            Assert.Same(main.History, main.CurrentPage);
+            Assert.Single(host.Map[ChangeType.Registry].Writes);
+            Assert.False(host.Restarted);
+        }
+        finally { callback.OnRead = null; journal.AfterActiveLookup = null; main.QuickMonitor.Shutdown(); }
     }
 
     [Fact]

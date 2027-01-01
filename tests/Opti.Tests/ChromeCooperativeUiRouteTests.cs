@@ -286,8 +286,8 @@ public sealed class ChromeCooperativeUiRouteTests : IDisposable
         int validate=startup.IndexOf("DiagnosticDecisionEngine.ValidatedDetails(result, null, now)",StringComparison.Ordinal);
         int accept=startup.IndexOf("AcceptChromeCooperativeWindow(service, windowOwner, result)",StringComparison.Ordinal);
         Assert.True(validate>=0&&accept>validate);
-        Assert.Contains("if (!HasSteamCooperativeCard)",startup[validate..accept]);
-        Assert.Contains("if (!HasChromeCooperativeCard)",startup[validate..accept]);
+        Assert.Contains("if (!HasSteamCooperativeCard && !HasRustDeskCooperativeCard)",startup[validate..accept]);
+        Assert.Contains("if (!HasChromeCooperativeCard && !HasRustDeskCooperativeCard)",startup[validate..accept]);
         var file=Source("src/Opti.ViewModels/QuickMonitorViewModel.Chrome.cs");
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(file,@"\.OpenPath\s*\(").Cast<System.Text.RegularExpressions.Match>());
         Assert.Contains(Official,file);

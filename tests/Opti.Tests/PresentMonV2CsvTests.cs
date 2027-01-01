@@ -178,6 +178,76 @@ public sealed class PresentMonV2CsvTests
         Assert.Throws<InvalidDataException>(() => Parse(Header, row));
 
     [Fact]
+    public void FrameLabelsStayTypedPerStreamAndDoNotClaimApplicationRendering()
+    {
+        var evidence = Parse(Header + ",FrameType" + DisplayColumns,
+            Row + ",Application,20,16",
+            "fixture.exe,43,0x1,1.2345,10,7,3,Intel XeSS-FG,25,16",
+            Row + ",AMD AFMF,NA,NA",
+            Row + ",Repeated,NA,NA",
+            Row + ",private-unknown-label,20,16",
+            "fixture.exe,43,0x1,1.2345,10,7,3,AMD FSR-FG,25,16",
+            Row + ",NotSet,NA,NA");
+
+        Assert.Equal(new[] { PresentMonV2FrameLabel.ApplicationOrUnclassified, PresentMonV2FrameLabel.DriverOrSdkGenerated,
+            PresentMonV2FrameLabel.DriverOrSdkGenerated, PresentMonV2FrameLabel.Repeated, PresentMonV2FrameLabel.Unknown,
+            PresentMonV2FrameLabel.DriverOrSdkGenerated, PresentMonV2FrameLabel.Unknown }, evidence.Rows.Select(row => row.ReportedFrameLabel));
+        Assert.Equal(new PresentMonV2StreamCoverage(1, 5, 1, 1, 1, 2, 0, 2), evidence.StreamCoverage[0]);
+        Assert.Equal(new PresentMonV2StreamCoverage(2, 2, 0, 2, 0, 0, 0, 2), evidence.StreamCoverage[1]);
+        Assert.Equal(evidence.RowCount, evidence.StreamCoverage.Sum(stream => stream.RowCount));
+        Assert.Equal(PresentMonV2LossStatus.NotTracked, evidence.ReportedLossCoverage.Status);
+        var json = OptiJson.Serialize(evidence);
+        Assert.DoesNotContain("private-unknown-label", json);
+        Assert.DoesNotContain("fixture.exe", json);
+        Assert.DoesNotContain("fps", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ApplicationOrUnclassified", json);
+    }
+
+    [Theory]
+    [InlineData("", "", PresentMonV2LossStatus.NotTracked, 0, 0, 1)]
+    [InlineData(",EtwEventsLost", ",0", PresentMonV2LossStatus.Unknown, 0, 0, 1)]
+    [InlineData(",EtwEventsLost", ",27", PresentMonV2LossStatus.ReportedPositive, 1, 0, 0)]
+    [InlineData(",EtwEventsLost,EtwBuffersLost,OverflowedPresents", ",0,0,0", PresentMonV2LossStatus.SampledZerosOnly, 0, 1, 0)]
+    [InlineData(",EtwEventsLost,EtwBuffersLost,OverflowedPresents", ",0,NA,0", PresentMonV2LossStatus.Unknown, 0, 0, 1)]
+    [InlineData(",EtwEventsLost,EtwBuffersLost,OverflowedPresents", ",0,-1,0", PresentMonV2LossStatus.Unknown, 0, 0, 1)]
+    [InlineData(",EtwEventsLost,EtwBuffersLost,OverflowedPresents", ",0,4294967296,0", PresentMonV2LossStatus.Unknown, 0, 0, 1)]
+    [InlineData(",EtwEventsLost,EtwBuffersLost,OverflowedPresents", ",0,broken,1", PresentMonV2LossStatus.ReportedPositive, 1, 0, 0)]
+    [InlineData(",EtwEventsLost,EtwBuffersLost,OverflowedPresents", ",4294967295,0,0", PresentMonV2LossStatus.ReportedPositive, 1, 0, 0)]
+    public void OptionalLossSamplesNeverInferMissingCountersOrTerminalCompleteness(string columns, string rowSuffix,
+        PresentMonV2LossStatus expected, int positive, int zero, int unknown)
+    {
+        var evidence = Parse(Header + columns, Row + rowSuffix);
+        Assert.Equal(new PresentMonV2LossCoverage(expected, positive, zero, unknown), evidence.ReportedLossCoverage);
+        Assert.Equal(new PresentMonV2StreamCoverage(1, 1, 0, 0, 0, 0, 1, 0), Assert.Single(evidence.StreamCoverage));
+        Assert.Equal(PresentMonV2FrameLabel.NotTracked, Assert.Single(evidence.Rows).ReportedFrameLabel);
+    }
+
+    [Fact]
+    public void PositiveSessionSnapshotDominatesLaterZeroAndUnknownWithoutSummingRepeatedCounters()
+    {
+        const string loss = ",EtwEventsLost,EtwBuffersLost,OverflowedPresents";
+        var evidence = Parse(Header + loss,
+            Row + ",123456789,0,0",
+            "fixture.exe,43,0x2,1.2345,10,7,3,123456789,0,0",
+            Row + ",0,0,0",
+            Row + ",0,private-loss-token,0");
+        Assert.Equal(new PresentMonV2LossCoverage(PresentMonV2LossStatus.ReportedPositive, 2, 1, 1), evidence.ReportedLossCoverage);
+        Assert.Equal(2, evidence.StreamCoverage.Count);
+        var json = OptiJson.Serialize(evidence);
+        Assert.DoesNotContain("123456789", json);
+        Assert.DoesNotContain("private-loss-token", json);
+        Assert.DoesNotContain("fixture.exe", json);
+    }
+
+    [Theory]
+    [InlineData("FrameType")]
+    [InlineData("EtwEventsLost")]
+    [InlineData("EtwBuffersLost")]
+    [InlineData("OverflowedPresents")]
+    public void DuplicateOptionalCoverageHeadersAreRejectedRatherThanSelectingOne(string column) =>
+        Assert.Throws<InvalidDataException>(() => Parse(Header + "," + column + "," + column.ToLowerInvariant(), Row + ",0,1"));
+
+    [Fact]
     public void LimitsRejectEntireInputWithoutReturningAPartialCapture()
     {
         Assert.Throws<InvalidDataException>(() => Parse(Header));

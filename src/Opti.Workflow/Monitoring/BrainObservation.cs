@@ -13,6 +13,7 @@ public enum BrainObservationReason
     InitialObservation, RecoverableCoverageGap, VerifyEmergingTrend, QualifiedSystemEvidence,
     NeedSelectedTarget, RepeatedTrendObserved, TrendNotRepeated, CoverageUnavailable, RadarUnavailable,
     InvalidWindow, ExtensionNotApproved, BudgetReached, Cancelled, TimedOut, ProviderUnavailable,
+    OwnResourceBudgetReached,
 }
 
 public sealed record BrainObservationPlan(bool ContinueObservation, BrainObservationReason Reason);
@@ -206,6 +207,7 @@ public static class BrainObservationPlanner
         BrainObservationReason.InvalidWindow => "Время или качество окна не подтверждено; дальнейшее наблюдение остановлено.",
         BrainObservationReason.ExtensionNotApproved => "Дополнительное наблюдение не было разрешено.",
         BrainObservationReason.BudgetReached => "Достигнута согласованная граница времени наблюдения.",
+        BrainObservationReason.OwnResourceBudgetReached => "Дополнительные окна не запущены: подтверждена высокая нагрузка и превышен бюджет всего процесса Opti. Причина фризов не доказана.",
         BrainObservationReason.Cancelled => "Наблюдение остановлено пользователем.",
         BrainObservationReason.TimedOut => "Время чтения истекло; повтор не запущен.",
         _ => "Источник наблюдения недоступен; автоматический повтор не запускается.",
@@ -216,10 +218,12 @@ internal sealed class BrainObservationRunner(TimeProvider clock)
 {
     private sealed class InlineProgress(Action<MonitoringProgress> callback) : IProgress<MonitoringProgress>
     { public void Report(MonitoringProgress value) => callback(value); }
+    private sealed class CounterOnlyInlineProgress(Action<MonitoringProgress> callback) : ICounterOnlyMonitoringProgress
+    { public void Report(MonitoringProgress value) => callback(value); }
 
     internal async Task<BrainObservationResult> RunAsync(BrainObservationBudget budget,
         Func<IProgress<MonitoringProgress>?, CancellationToken, Task<MonitoringResult>> windowProvider,
-        IProgress<BrainObservationProgress>? progress, CancellationToken token, Action<MonitoringResult>? acceptedWindow = null)
+        IProgress<BrainObservationProgress>? progress, CancellationToken token, Action<MonitoringResult>? acceptedWindow = null, Func<MonitoringResult, bool>? stopOptionalExtension = null)
     {
         var completed = new List<MonitoringResult>(12);
         var startUtc = clock.GetUtcNow();
@@ -260,7 +264,11 @@ internal sealed class BrainObservationRunner(TimeProvider clock)
             MonitoringResult result;
             try
             {
-                task = Task.Run(() => windowProvider(new InlineProgress(Report), cts.Token), CancellationToken.None);
+                // Only our exact UI sink (or no downstream consumer) requests counters only.
+                // The public generic progress contract still receives every detailed snapshot.
+                IProgress<MonitoringProgress> windowSink = progress is null or BrainMonitoringUiProgress
+                    ? new CounterOnlyInlineProgress(Report) : new InlineProgress(Report);
+                task = Task.Run(() => windowProvider(windowSink, cts.Token), CancellationToken.None);
                 result = await task.WaitAsync(remaining, clock, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -292,6 +300,11 @@ internal sealed class BrainObservationRunner(TimeProvider clock)
             acceptedWindow?.Invoke(result);
             var plan = BrainObservationPlanner.Decide(completed, budget, clock.GetUtcNow(), Elapsed());
             if (!plan.ContinueObservation) return Finish(plan.Reason);
+            // Do not cancel the accepted window or deny a mandatory observation. The
+            // planner has requested another explicitly approved, optional whole window.
+            if (token.IsCancellationRequested) return Finish(BrainObservationReason.Cancelled);
+            if (budget.ExtensionApproved && stopOptionalExtension?.Invoke(result) == true)
+                return Finish(BrainObservationReason.OwnResourceBudgetReached);
             next = plan.Reason;
         }
         return Finish(BrainObservationReason.BudgetReached);

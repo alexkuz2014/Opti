@@ -215,10 +215,12 @@ public sealed class GpuDisplayCollector : ICollector
         var targets = DisplayNative.GetTargets();
         foreach (var d in DisplayNative.GetDisplays())
         {
+            var refreshPathBefore = DisplayNative.GetSingleActivePathToken(d.DeviceName);
             var mode = DisplayNative.GetCurrentMode(d.DeviceName);
             if (mode is null) continue;
             var modes = DisplayNative.GetModes(d.DeviceName);
             var display = DisplayRefreshObservation.FromModes(d.DeviceName, mode, modes, DisplayNative.GetCurrentMode(d.DeviceName));
+            display.CaptureLocalRefreshPathToken(refreshPathBefore, DisplayNative.GetSingleActivePathToken(d.DeviceName));
             var t = targets.FirstOrDefault(x => string.Equals(x.GdiDeviceName, d.DeviceName, StringComparison.OrdinalIgnoreCase));
             display.FriendlyName = t?.FriendlyName;
             display.IsPrimary = d.IsPrimary;

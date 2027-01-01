@@ -253,6 +253,59 @@ public sealed class NetworkLoadEvidenceTests
         Assert.Empty(Findings(new NetworkQuality { Target = "target.test", IdlePingMs = idle, LoadedPingMs = loaded, PacketLossPercent = loss }));
     }
 
+    private static IcmpRouteStamp RouteStamp(string address,uint index=1,bool gateway=false) => new(address,index,index,"192.0.2.2",
+        address=="gateway.test" || !gateway ? "0.0.0.0" : "gateway.test","0.0.0.0",0,10,3,1);
+
+    [Fact]
+    public async Task UnknownPreferredRouteNeverStartsHttpButTargetStillMeasured()
+    {
+        using var f = new Fixture { Route = _ => null, Gateway = new([1,1,1,1],0) };
+        var q = await f.RunAsync();
+        Assert.Equal(12,q.IdlePingMs);
+        Assert.Null(q.Gateway);
+        Assert.Null(q.LoadedPingMs);
+        Assert.Empty(f.Requests);
+        Assert.Equal(IcmpLoadDisposition.RouteUnavailable,IcmpRouteScope.LoadForExactResult(q));
+    }
+
+    [Fact]
+    public async Task PreferredRouteDriftBeforeHttpPreventsWastefulDownload()
+    {
+        int reads=0;
+        using var f = new Fixture { Route = address => RouteStamp(address,++reads<=2 ? 1u : 2u) };
+        var q = await f.RunAsync();
+        Assert.Empty(f.Requests);
+        Assert.Null(q.LoadedPingMs);
+        Assert.Equal(IcmpLoadDisposition.RouteChanged,IcmpRouteScope.LoadForExactResult(q));
+    }
+
+    [Fact]
+    public async Task RouteDriftDuringTransferWarmupStopsBeforeAnyLoadedProbe()
+    {
+        bool drift=false;
+        using var f = new Fixture();
+        f.Route = address => RouteStamp(address,drift?2u:1u);
+        f.Delay = (_,_) => {drift=true;return Task.CompletedTask;};
+        var q = await f.RunAsync();
+        Assert.NotEmpty(f.Requests);
+        Assert.Equal(0,f.LoadedProbes);
+        Assert.Null(q.LoadedPingMs);
+        Assert.Equal(IcmpLoadDisposition.RouteChanged,IcmpRouteScope.LoadForExactResult(q));
+    }
+
+    [Fact]
+    public async Task RouteDriftDuringLoadedReplyRetiresComparisonAndStopsOwnedTransfer()
+    {
+        using var f = new Fixture();
+        f.Route = address => RouteStamp(address,f.LoadedProbes==0 ? 1u : 2u);
+        f.Delay = (_,_) => f.Bodies[0].SendAsync();
+        var q = await f.RunAsync();
+        Assert.NotEmpty(f.Requests);
+        Assert.Equal(1,f.LoadedProbes);
+        Assert.Null(q.LoadedPingMs);
+        Assert.Equal(IcmpLoadDisposition.RouteChanged,IcmpRouteScope.LoadForExactResult(q));
+    }
+
     private sealed class Fixture : HttpMessageHandler
     {
         public PingProbe.Series Idle = new([12, 12, 12, 12], 0);
@@ -263,6 +316,9 @@ public sealed class NetworkLoadEvidenceTests
         public Func<HttpResponseMessage>? Response;
         public Func<int, double?> Reply = _ => 180;
         public Func<int, CancellationToken, Task>? Delay;
+        public Func<string,IcmpRouteStamp?>? Route;
+        public IcmpRouteStamp DefaultRoute(string address) => RouteStamp(address,1,Gateway is not null);
+
         public Body AddBody() { var body = new Body(); Bodies.Add(body); return body; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -275,7 +331,7 @@ public sealed class NetworkLoadEvidenceTests
         {
             using var http = new HttpClient(this, disposeHandler: false);
             return await NetworkTest.RunAsync("target.test", loadUrl, Idle.Sent, ct,
-                Gateway is null ? null : "gateway.test", http, Ping, Delay ?? ((_, _) => Task.CompletedTask));
+                http, Ping, Delay ?? ((_, _) => Task.CompletedTask), Route ?? DefaultRoute);
         }
 
         private Task<PingProbe.Series> Ping(string address, int count, CancellationToken ct)

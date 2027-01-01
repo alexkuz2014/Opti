@@ -175,9 +175,49 @@ public sealed class DisplayInfo
     /// <summary>Called after a qualified local enumeration by the collector (or a deliberate test fixture).
     /// Never call for a loaded/imported profile; JSON cannot set this private receipt. Bind the exact observed
     /// values and logical device so changing the model later does not silently retain eligibility.</summary>
-    public void CaptureLocalCompatibleRefreshObservation() => _localRefreshMode =
-        CompatibleRefreshMaximumHz is int max && CompatibleRefreshModeBitsPerPixel is int bits && !string.IsNullOrWhiteSpace(DeviceName)
+    public void CaptureLocalCompatibleRefreshObservation()
+    {
+        _pathReceiptMode = null;
+        _activeRefreshPathToken = null;
+        _localRefreshMode = CompatibleRefreshMaximumHz is int max && CompatibleRefreshModeBitsPerPixel is int bits && !string.IsNullOrWhiteSpace(DeviceName)
             ? new(DeviceName, Width, Height, CurrentHz, max, bits) : null;
+    }
+
+    // Physical active-path digest is local only, bound to the exact compatibility observation.
+    // Unknown or multi-path topology is not permission for a fresh native correction.
+    private LocalRefreshMode? _pathReceiptMode;
+    private string? _activeRefreshPathToken;
+    private bool _refreshPathCaptureAttempted;
+    [JsonIgnore]
+    public string? ActiveRefreshPathToken
+    {
+        get
+        {
+            if (!HasLocalCompatibleRefreshObservation || !ReferenceEquals(_pathReceiptMode, _localRefreshMode))
+            {
+                _activeRefreshPathToken = null;
+                _pathReceiptMode = null;
+            }
+            return _activeRefreshPathToken;
+        }
+    }
+
+    // Ordinary synthetic emulation still models a qualified mode. A native collector
+    // always attempts path custody; if it is unavailable the finding is manual only.
+    [JsonIgnore]
+    public bool CanReviewLocalRefreshCorrection => HasLocalCompatibleRefreshObservation &&
+        (!_refreshPathCaptureAttempted || ActiveRefreshPathToken is not null);
+
+    public void CaptureLocalRefreshPathToken(string? before, string? after)
+    {
+        _refreshPathCaptureAttempted = true;
+        _pathReceiptMode = null;
+        _activeRefreshPathToken = null;
+        if (!HasLocalCompatibleRefreshObservation || before is not { Length: 64 } ||
+            !before.All(Uri.IsHexDigit) || !string.Equals(before, after, StringComparison.Ordinal)) return;
+        _pathReceiptMode = _localRefreshMode;
+        _activeRefreshPathToken = before;
+    }
 
     public bool IsPrimary { get; set; }
     public bool? IsInternal { get; set; }

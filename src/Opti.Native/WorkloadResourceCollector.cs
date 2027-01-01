@@ -32,14 +32,14 @@ internal static class WorkloadResourceCollector
         }
     }
 
-    internal static WorkloadResourceClass? ClassifyBasename(string? name)
-    {
-        bool Is(string expected) => string.Equals(name, expected, StringComparison.OrdinalIgnoreCase);
-        return Is("chrome.exe") ? WorkloadResourceClass.Chrome : Is("rustdesk.exe") ? WorkloadResourceClass.RustDesk :
-            Is("obs64.exe") || Is("obs32.exe") ? WorkloadResourceClass.Obs :
-            Is("steam.exe") || Is("steamwebhelper.exe") ? WorkloadResourceClass.Steam :
-            Is("spotify.exe") ? WorkloadResourceClass.Spotify : null;
-    }
+    internal static WorkloadResourceClass? ClassifyBasename(string? name) => ClassifyBasename(name.AsSpan());
+
+    internal static WorkloadResourceClass? ClassifyBasename(ReadOnlySpan<char> name) =>
+        name.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase) ? WorkloadResourceClass.Chrome :
+        name.Equals("rustdesk.exe", StringComparison.OrdinalIgnoreCase) ? WorkloadResourceClass.RustDesk :
+        name.Equals("obs64.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("obs32.exe", StringComparison.OrdinalIgnoreCase) ? WorkloadResourceClass.Obs :
+        name.Equals("steam.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("steamwebhelper.exe", StringComparison.OrdinalIgnoreCase) ? WorkloadResourceClass.Steam :
+        name.Equals("spotify.exe", StringComparison.OrdinalIgnoreCase) ? WorkloadResourceClass.Spotify : null;
 
     internal static bool SourceError(Exception ex) => ex is Win32Exception or InvalidOperationException or ArgumentException or
         UnauthorizedAccessException or NotSupportedException or IOException or System.Security.SecurityException or
@@ -197,7 +197,7 @@ internal static class WorkloadResourceCollector
         if (verified.Lifetime is not { } final) return (null, Failure(verified.Failure));
         if (final != life) return (null, WorkloadPairOutcome.LifetimeChangedOrNew);
         if (h.ReadClass() != pair.Candidate.Class) return (null, WorkloadPairOutcome.AmbiguousClass);
-        // Classification lookup uses only a basename; verify liveness once more after that separate read.
+        // Classification returns only a bounded basename class. Verify liveness once more after that read.
         var lastCheck = h.ReadIdentity();
         if (lastCheck.Lifetime is not { } last) return (null, Failure(lastCheck.Failure));
         if (last != life) return (null, WorkloadPairOutcome.LifetimeChangedOrNew);

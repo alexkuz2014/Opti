@@ -16,7 +16,7 @@ public sealed class SteamCooperativeReviewTests
         { token.ThrowIfCancellationRequested(); Advance(by); return Task.CompletedTask; }
     }
 
-    private sealed class Probe(Clock clock, int elevated, bool onAc = true, bool active = true, Action<int>? onRead = null, int? writeElevated = null, int writeMissing = 1, bool writeActive = true) : IMonitoringProbe
+    private sealed class Probe(Clock clock, int elevated, bool onAc = true, bool active = true, Action<int>? onRead = null, int? writeElevated = null, int writeMissing = 1, bool writeActive = true, int readActiveSlots = 60, int writeActiveSlots = 60, int readMissing = 0, bool missingActiveLatency = false, bool invalidIdleLatency = false) : IMonitoringProbe
     {
         internal int Calls, Disposals;
         public MonitoringSample Read(CancellationToken token)
@@ -28,15 +28,22 @@ public sealed class SteamCooperativeReviewTests
             sample[MonitoringMetric.MemoryUsedPercent] = MetricReading.Valid(50);
             sample[MonitoringMetric.CommitUsedPercent] = MetricReading.Valid(50);
             sample[MonitoringMetric.MemoryPagesInputPerSecond] = MetricReading.Valid(0);
-            sample[MonitoringMetric.DiskReadOperationsPerSecond] = MetricReading.Valid(active ? 10 : 0);
-            if (active) sample[MonitoringMetric.DiskAverageReadLatencyMilliseconds] = MetricReading.Valid(slot < elevated ? 40 : 5);
+            if (slot >= readMissing)
+            {
+                bool reading = active && slot - readMissing < readActiveSlots;
+                sample[MonitoringMetric.DiskReadOperationsPerSecond] = MetricReading.Valid(reading ? 10 : 0);
+                if ((reading && !missingActiveLatency) || (!reading && invalidIdleLatency))
+                    sample[MonitoringMetric.DiskAverageReadLatencyMilliseconds] = MetricReading.Valid(slot < elevated ? 40 : 5);
+            }
             // The first PDH formatted rate is unavailable; write latency after
             // warmup exists only for a valid positive operation count.
             if (writeElevated is int w && slot >= writeMissing)
             {
-                sample[MonitoringMetric.DiskWriteOperationsPerSecond] = MetricReading.Valid(writeActive ? 10 : 0);
-                if (writeActive) sample[MonitoringMetric.DiskAverageWriteLatencyMilliseconds] =
-                    MetricReading.Valid(slot-writeMissing < w ? 40 : 5);
+                bool writing = writeActive && slot - writeMissing < writeActiveSlots;
+                sample[MonitoringMetric.DiskWriteOperationsPerSecond] = MetricReading.Valid(writing ? 10 : 0);
+                if ((writing && !missingActiveLatency) || (!writing && invalidIdleLatency))
+                    sample[MonitoringMetric.DiskAverageWriteLatencyMilliseconds] =
+                        MetricReading.Valid(slot-writeMissing < w ? 40 : 5);
             }
             return sample;
         }
@@ -48,9 +55,9 @@ public sealed class SteamCooperativeReviewTests
     // Real managed worker and actual task-bound read brackets, deterministic virtual clock.
     // No OS/Steam provider or invocation. Exactly one worker per existing observation window.
     private static async Task<WindowRead> Window(Clock clock, int elevated, WindowsMonitoringService? source = null, bool onAc = true, bool active = true,
-        CancellationToken cancellationToken = default, bool dispatchOnly = false, Action<int>? onRead = null, int? writeElevated = null, int writeMissing = 1, bool writeActive = true)
+        CancellationToken cancellationToken = default, bool dispatchOnly = false, Action<int>? onRead = null, int? writeElevated = null, int writeMissing = 1, bool writeActive = true, int readActiveSlots = 60, int writeActiveSlots = 60, int readMissing = 0, bool missingActiveLatency = false, bool invalidIdleLatency = false)
     {
-        var probe = new Probe(clock, elevated, onAc, active, onRead,writeElevated,writeMissing,writeActive);
+        var probe = new Probe(clock, elevated, onAc, active, onRead,writeElevated,writeMissing,writeActive,readActiveSlots,writeActiveSlots,readMissing,missingActiveLatency,invalidIdleLatency);
         if (dispatchOnly)
         {
             using var holder = probe;
@@ -77,6 +84,20 @@ public sealed class SteamCooperativeReviewTests
         }
     }
 
+    private static SteamCooperativeComparison Attest(SteamCooperativeReview review,object owner,MonitoringResult result,bool limit=false)
+    {
+        var pending=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,result));
+        Assert.Equal(SteamCooperativeOutcome.AwaitingPersistence,pending.Outcome);
+        Assert.Null(pending.BeforeMeasured);Assert.Null(pending.AfterMeasured);Assert.Null(pending.Activity);Assert.Null(pending.Direction);
+        Assert.Null(review.ObserveNext(owner,result)); // first qualifying window consumed, no replacement
+        var observed=limit?SteamCooperativePersistenceObservation.SameContinuingNetworkDownloadStayedAtLowerLimit:
+            SteamCooperativePersistenceObservation.SameUnfinishedDownloadStayedManuallyPaused;
+        Assert.Null(review.ConfirmPersistence(new object(),observed,true));
+        var comparison=Assert.IsType<SteamCooperativeComparison>(review.ConfirmPersistence(owner,observed,true));
+        Assert.Null(review.ConfirmPersistence(owner,observed,true));
+        return comparison;
+    }
+
     [Fact]
     public async Task ProductionStampedWindowOnlyOffersHumanActionAndMeasuresNextWindowWithoutExtraPolls()
     {
@@ -101,7 +122,7 @@ public sealed class SteamCooperativeReviewTests
         Assert.False(review.ConfirmPaused(owner, SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload, true));
         c.Advance(TimeSpan.FromSeconds(1)); // strict start after human confirmation, no additional dispatch
         var after = await Window(c, 12, source);
-        var comparison = Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner, after.Result));
+        var comparison = Attest(review,owner,after.Result);
         Assert.Equal(SteamCooperativeOutcome.FewerElevatedReadPolls, comparison.Outcome);
         Assert.Equal(SteamLatencyDirection.Read,comparison.Direction);
         Assert.Equal(60, comparison.BeforeMeasured); Assert.Equal(48, comparison.BeforeElevated);
@@ -123,6 +144,63 @@ public sealed class SteamCooperativeReviewTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualRateLimitKeepsDownloadRunningAndUsesSameExactWindow(bool write)
+    {
+        var c=new Clock(); var source=new WindowsMonitoringService(); var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner);
+        var baseline=await Window(c,48,source,active:!write,writeElevated:write?48:null);
+        Assert.Null(review.ConfirmNetworkDownloadingAndApproveLimit(new object(),baseline.Result));
+        Assert.Null(review.ConfirmNetworkDownloadingAndApproveLimit(owner,baseline.Result with {}));
+        var guide=Assert.IsType<SteamCooperativeGuide>(review.ConfirmNetworkDownloadingAndApproveLimit(owner,baseline.Result));
+        Assert.Equal("https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63",guide.OfficialSupport.AbsoluteUri);
+        Assert.Contains("ещё получает данные по сети",guide.Instructions);
+        Assert.Contains("Не останавливайте загрузку",guide.Instructions);
+        Assert.Contains("запомните прежний лимит",guide.Instructions);
+        Assert.Null(review.ConfirmDownloadingAndApprove(owner,baseline.Result));
+        Assert.True(review.ConfirmRateLimited(owner,SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,true));
+        Assert.False(review.ConfirmRateLimited(owner,SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,true));
+        c.Advance(TimeSpan.FromSeconds(1));
+        var after=await Window(c,12,source,active:!write,writeElevated:write?12:null);
+        var comparison=Attest(review,owner,after.Result,limit:true);
+        Assert.Equal(write?SteamCooperativeOutcome.FewerElevatedWritePolls:SteamCooperativeOutcome.FewerElevatedReadPolls,comparison.Outcome);
+        Assert.False(comparison.CanAttributeSteamCause);Assert.False(comparison.CanClaimSharedPhysicalDiskContention);
+        Assert.False(comparison.CanAttributeRateLimitEffect);Assert.False(comparison.CanClaimNetworkLatencyBenefit);
+        Assert.False(comparison.CanClaimFpsBenefit);Assert.False(comparison.CanClaimProtectedQualityMeasured);
+        Assert.Null(review.ObserveNext(owner,after.Result));
+        Assert.Equal(60,baseline.Probe.Calls);Assert.Equal(60,after.Probe.Calls);
+    }
+
+    [Theory]
+    [InlineData(SteamCooperativeLimitObservation.Unknown,true)]
+    [InlineData(SteamCooperativeLimitObservation.AutomaticPauseOrGameLaunch,true)]
+    [InlineData(SteamCooperativeLimitObservation.DownloadCompletedOrPatchPhaseChanged,true)]
+    [InlineData(SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,false)]
+    public async Task RateLimitRefusesUnknownChangedPhaseOrWorkload(SteamCooperativeLimitObservation observation,bool same)
+    {
+        var c=new Clock(); var source=new WindowsMonitoringService(); var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner); var before=await Window(c,48,source);
+        Assert.NotNull(review.ConfirmNetworkDownloadingAndApproveLimit(owner,before.Result));
+        Assert.False(review.ConfirmRateLimited(owner,observation,same));
+        Assert.False(review.ConfirmRateLimited(owner,SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,true));
+        Assert.Null(review.ObserveNext(owner,before.Result));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RateLimitAndPauseApprovalsCannotBeInterchanged(bool limit)
+    {
+        var c=new Clock(); var source=new WindowsMonitoringService(); var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner); var before=await Window(c,48,source);
+        Assert.NotNull(limit ? review.ConfirmNetworkDownloadingAndApproveLimit(owner,before.Result) : review.ConfirmDownloadingAndApprove(owner,before.Result));
+        Assert.False(limit ? review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true) :
+            review.ConfirmRateLimited(owner,SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,true));
+        Assert.False(review.ConfirmRateLimited(owner,SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,true));
+    }
+
+    [Theory]
     [InlineData(12,SteamCooperativeOutcome.FewerElevatedWritePolls)]
     [InlineData(40,SteamCooperativeOutcome.NoClearChange)]
     [InlineData(59,SteamCooperativeOutcome.MoreElevatedWritePolls)]
@@ -138,7 +216,7 @@ public sealed class SteamCooperativeReviewTests
         Assert.True(review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
         c.Advance(TimeSpan.FromSeconds(1));
         var after=await Window(c,48,source,writeElevated:afterElevated);
-        var compared=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,after.Result));
+        var compared=Attest(review,owner,after.Result);
         Assert.Equal(expected,compared.Outcome);Assert.Equal(SteamLatencyDirection.Write,compared.Direction);
         Assert.Equal(59,compared.BeforeMeasured);Assert.Equal(47,compared.BeforeElevated);
         Assert.Equal(59,compared.AfterMeasured);Assert.Equal(afterElevated,compared.AfterElevated);
@@ -150,10 +228,9 @@ public sealed class SteamCooperativeReviewTests
 
     [Theory]
     [InlineData("missing")]
-    [InlineData("idle")]
     [InlineData("switched-read")]
     [InlineData("power")]
-    public async Task FirstPostPauseWindowDoesNotReplaceMissingWriteEvidenceWithReadOrIdle(string scenario)
+    public async Task FirstPostPauseWindowDoesNotReplaceMissingWriteEvidenceWithRead(string scenario)
     {
         var c=new Clock();var source=new WindowsMonitoringService();var owner=new object();
         var review=new SteamCooperativeReview(source,c,owner);
@@ -162,10 +239,64 @@ public sealed class SteamCooperativeReviewTests
         Assert.True(review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
         c.Advance(TimeSpan.FromSeconds(1));
         var after=await Window(c,0,source,onAc:scenario!="power",writeElevated:scenario=="switched-read"?null:12,
-            writeMissing:scenario=="missing"?13:1,writeActive:scenario!="idle");
+            writeMissing:scenario=="missing"?13:1);
         var compared=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,after.Result));
         Assert.Equal(SteamCooperativeOutcome.Unconfirmed,compared.Outcome);Assert.Null(compared.Direction);
         Assert.Null(compared.AfterMeasured);
+        Assert.Null(review.ObserveNext(owner,after.Result));
+    }
+
+    [Theory]
+    [InlineData(false,0)]
+    [InlineData(false,4)]
+    [InlineData(true,0)]
+    [InlineData(true,4)]
+    public async Task QualifiedIdleOrFewActivePollsProduceSeparateActivityReceipt(bool write,int activeSlots)
+    {
+        var c=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner);
+        var before=await Window(c,48,source,active:!write,writeElevated:write?48:null);
+        Assert.NotNull(review.ConfirmDownloadingAndApprove(owner,before.Result));
+        Assert.True(review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
+        c.Advance(TimeSpan.FromSeconds(1));
+        var after=await Window(c,0,source,active:!write,writeElevated:write?0:null,
+            readActiveSlots:activeSlots,writeActiveSlots:activeSlots);
+        var result=Attest(review,owner,after.Result);
+        Assert.Equal(write?SteamCooperativeOutcome.WriteActivityOnly:SteamCooperativeOutcome.ReadActivityOnly,result.Outcome);
+        Assert.Equal(write?SteamLatencyDirection.Write:SteamLatencyDirection.Read,result.Direction);
+        Assert.Null(result.BeforeMeasured);Assert.Null(result.BeforeElevated);Assert.Null(result.AfterMeasured);Assert.Null(result.AfterElevated);
+        var activity=Assert.IsType<SteamActivityComparison>(result.Activity);
+        int known=write?59:60;
+        Assert.True(activity.IsQualified);
+        Assert.Equal(new SteamActivityWindow(known,known,known),activity.Before);
+        Assert.Equal(new SteamActivityWindow(known,activeSlots,activeSlots),activity.After);
+        Assert.False(result.CanAttributeSteamCause);Assert.False(result.CanAttributePauseEffect);
+        Assert.False(result.CanClaimSharedPhysicalDiskContention);Assert.False(result.CanClaimFpsBenefit);
+        Assert.Equal(60,before.Probe.Calls);Assert.Equal(60,after.Probe.Calls);
+        Assert.Null(review.ObserveNext(owner,after.Result));
+    }
+
+    [Theory]
+    [InlineData(false,"missing-activity")]
+    [InlineData(false,"missing-latency")]
+    [InlineData(false,"invalid-idle")]
+    [InlineData(true,"missing-activity")]
+    [InlineData(true,"missing-latency")]
+    [InlineData(true,"invalid-idle")]
+    public async Task IncompleteOrContradictoryOperationContextRemainsUnconfirmed(bool write,string fault)
+    {
+        var c=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new SteamCooperativeReview(source,c,owner);
+        var before=await Window(c,48,source,active:!write,writeElevated:write?48:null);
+        Assert.NotNull(review.ConfirmDownloadingAndApprove(owner,before.Result));
+        Assert.True(review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
+        c.Advance(TimeSpan.FromSeconds(1));
+        var after=await Window(c,0,source,active:!write,writeElevated:write?0:null,
+            readActiveSlots:4,writeActiveSlots:4,readMissing:fault=="missing-activity"?13:0,writeMissing:fault=="missing-activity"?13:1,
+            missingActiveLatency:fault=="missing-latency",invalidIdleLatency:fault=="invalid-idle");
+        var result=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,after.Result));
+        Assert.Equal(SteamCooperativeOutcome.Unconfirmed,result.Outcome);
+        Assert.Null(result.Activity);Assert.Null(result.AfterMeasured);Assert.Null(result.Direction);
         Assert.Null(review.ObserveNext(owner,after.Result));
     }
 
@@ -336,6 +467,42 @@ public sealed class SteamCooperativeReviewTests
         Assert.Null(review.ObserveNext(owner, later.Result)); Assert.Null(review.ObserveNext(owner, later.Result));
         Assert.False(review.CanOffer(owner, later.Result)); Assert.Null(review.ConfirmDownloadingAndApprove(owner, later.Result));
         Assert.Equal(60, before.Probe.Calls); Assert.Equal(60, later.Probe.Calls);
+    }
+
+    [Theory]
+    [InlineData(false, "unknown")]
+    [InlineData(false, "phase-change")]
+    [InlineData(false, "resumed")]
+    [InlineData(false, "wrong-mode")]
+    [InlineData(true, "wrong-mode")]
+    [InlineData(true, "workload-changed")]
+    [InlineData(true, "late")]
+    [InlineData(false, "retired")]
+    public async Task ImprovedCountersNeverPublishWithoutExactPostWindowPersistence(bool limit,string scenario)
+    {
+        var clock=new Clock();var source=new WindowsMonitoringService();var owner=new object();
+        var review=new SteamCooperativeReview(source,clock,owner);var before=await Window(clock,48,source);
+        Assert.NotNull(limit?review.ConfirmNetworkDownloadingAndApproveLimit(owner,before.Result):review.ConfirmDownloadingAndApprove(owner,before.Result));
+        Assert.True(limit?review.ConfirmRateLimited(owner,SteamCooperativeLimitObservation.ManualLowerLimitOfSameContinuingNetworkDownload,true):
+            review.ConfirmPaused(owner,SteamCooperativePauseObservation.ManualPauseOfSameUnfinishedDownload,true));
+        clock.Advance(TimeSpan.FromSeconds(1));var after=await Window(clock,12,source);
+        var pending=Assert.IsType<SteamCooperativeComparison>(review.ObserveNext(owner,after.Result));
+        Assert.Equal(SteamCooperativeOutcome.AwaitingPersistence,pending.Outcome);Assert.Null(pending.BeforeMeasured);Assert.Null(pending.AfterMeasured);
+        var expected=limit?SteamCooperativePersistenceObservation.SameContinuingNetworkDownloadStayedAtLowerLimit:SteamCooperativePersistenceObservation.SameUnfinishedDownloadStayedManuallyPaused;
+        var reported=scenario switch
+        {
+            "unknown"=>SteamCooperativePersistenceObservation.Unknown,
+            "phase-change" or "resumed"=>SteamCooperativePersistenceObservation.ResumedCompletedOrPhaseChanged,
+            "wrong-mode"=>limit?SteamCooperativePersistenceObservation.SameUnfinishedDownloadStayedManuallyPaused:SteamCooperativePersistenceObservation.SameContinuingNetworkDownloadStayedAtLowerLimit,
+            _=>expected
+        };
+        if(scenario=="late")clock.Advance(TimeSpan.FromMinutes(2).Add(TimeSpan.FromSeconds(1)));
+        if(scenario=="retired")review.Retire();
+        var result=review.ConfirmPersistence(owner,reported,scenario!="workload-changed");
+        if(scenario=="retired")Assert.Null(result);
+        else { Assert.NotNull(result);Assert.Equal(SteamCooperativeOutcome.Unconfirmed,result.Outcome);Assert.Null(result.AfterMeasured); }
+        Assert.Null(review.ConfirmPersistence(owner,expected,true));Assert.Null(review.ObserveNext(owner,after.Result));
+        Assert.Equal(60,before.Probe.Calls);Assert.Equal(60,after.Probe.Calls);
     }
 
 }

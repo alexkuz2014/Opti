@@ -145,7 +145,7 @@ public sealed class BrainMonitoringReport
             BrainObservationReason.RepeatedTrendObserved or BrainObservationReason.TrendNotRepeated or
             BrainObservationReason.CoverageUnavailable or BrainObservationReason.RadarUnavailable or
             BrainObservationReason.InvalidWindow or BrainObservationReason.ExtensionNotApproved or
-            BrainObservationReason.BudgetReached or BrainObservationReason.Cancelled or
+            BrainObservationReason.BudgetReached or BrainObservationReason.OwnResourceBudgetReached or BrainObservationReason.Cancelled or
             BrainObservationReason.TimedOut or BrainObservationReason.ProviderUnavailable => (BrainObservationReason?)observation.Reason,
             _ => null,
         };

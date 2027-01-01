@@ -4,7 +4,7 @@ using System.Runtime.Versioning;
 
 namespace Opti.Native;
 
-/// <summary>One read-only DXCore adapter-wide memory snapshot, using only the Windows system DLL.
+/// <summary>One read-only DXCore adapter-wide memory acquisition; a qualified single adapter may include a second short read.
 /// No device creation, process query, driver/counter install, vendor executable or setter.</summary>
 public static class WindowsGpuAdapterMemoryNative
 {
@@ -20,7 +20,13 @@ public static class WindowsGpuAdapterMemoryNative
             cancellationToken.ThrowIfCancellationRequested();
             if (Stopwatch.GetElapsedTime(start) > NativeBudget) throw new GpuMemoryBudgetElapsed();
         }
-        try { return ReadWindows(Check); }
+        void WaitBeforePair()
+        {
+            // The one optional pause is bounded and immediately interruptible by the original token.
+            if (cancellationToken.WaitHandle.WaitOne(250)) cancellationToken.ThrowIfCancellationRequested();
+            Check();
+        }
+        try { return ReadWindows(Check, WaitBeforePair, () => Stopwatch.GetElapsedTime(start) <= TimeSpan.FromSeconds(1.5)); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (GpuMemoryBudgetElapsed) { return GpuAdapterMemoryObservation.Unknown(GpuResourceReason.BudgetElapsed); }
         catch (GpuMemoryTopologyChanged) { return GpuAdapterMemoryObservation.Unknown(GpuResourceReason.TopologyChanged); }
@@ -30,7 +36,7 @@ public static class WindowsGpuAdapterMemoryNative
     }
 
     [SupportedOSPlatform("windows")]
-    private static GpuAdapterMemoryObservation ReadWindows(Action check)
+    private static GpuAdapterMemoryObservation ReadWindows(Action check, Action waitBeforePair, Func<bool> hasPairBudget)
     {
         check();
         // S_OK and S_FALSE are both successful initialization and both require balance.
@@ -46,7 +52,7 @@ public static class WindowsGpuAdapterMemoryNative
                 if (session is null) return status == GpuResourceAvailability.Unavailable
                     ? GpuAdapterMemoryObservation.Unavailable(GpuResourceReason.ApiUnavailable)
                     : GpuAdapterMemoryObservation.Failed();
-                return GpuAdapterMemoryCollector.Collect(session, check, () => DateTimeOffset.UtcNow);
+                return GpuAdapterMemoryCollector.Collect(session, check, () => DateTimeOffset.UtcNow, TimeProvider.System, waitBeforePair, hasPairBudget);
             }
         }
         finally { NativeAbi.CoUninitialize(); }
@@ -63,7 +69,10 @@ public static class WindowsGpuAdapterMemoryNative
         private static readonly Guid AdapterId = new("f0db4c7f-fe5a-42a2-bd62-f2a6cf6fc83e");
         private static readonly Guid D3D12Graphics = new("0c9ece4d-2f6e-4f01-8c96-e89e331b47b1");
         internal enum Property : uint { InstanceLuid = 0, HardwareId = 3, DedicatedAdapterMemory = 7, DedicatedSystemMemory = 8, SharedSystemMemory = 9, IsHardware = 11, IsIntegrated = 12, HardwareIdParts = 14, PhysicalAdapterCount = 15 }
-        internal const uint AdapterMemoryUsageBytes = 2;
+        internal const uint AdapterMemoryUsageBytes = 2, AdapterMemoryFrequencyHertz = 10;
+        // Official Microsoft DirectX-Headers dxcore_interface.h: physical input uint32_t,
+        // DXCoreFrequencyQueryOutput three uint64_t fields. Only current memory clock is used.
+        [StructLayout(LayoutKind.Sequential)] internal struct MemoryFrequencyOutput { public ulong Frequency, MaxFrequency, MaxOverclockedFrequency; }
         [StructLayout(LayoutKind.Sequential)] internal struct MemoryInput { public uint PhysicalAdapterIndex, MemoryType; }
         [StructLayout(LayoutKind.Sequential)] internal struct MemoryOutput { public ulong Committed, Resident; }
         [StructLayout(LayoutKind.Sequential)] internal struct HardwareId { public uint Vendor, Device, Subsystem, Revision; }
@@ -147,6 +156,19 @@ public static class WindowsGpuAdapterMemoryNative
             CheckRemoval(status); Check(adapter, check);
             return GpuAdapterMemoryCollector.DecodeMemory(status == 0 ? GpuResourceAvailability.Available : Classify(status), output.Committed, output.Resident);
         }
+        internal static long? ReadMemoryClock(ComLease adapter, uint physical, Action check)
+        {
+            var p = adapter.Pointer;
+            Check(adapter, check);
+            var supported = ((delegate* unmanaged[Stdcall]<nint, uint, byte>)Slot(p, 8))(p, AdapterMemoryFrequencyHertz);
+            Check(adapter, check);
+            if (supported != 1) return null;
+            var output = new MemoryFrequencyOutput { Frequency = ulong.MaxValue, MaxFrequency = ulong.MaxValue, MaxOverclockedFrequency = ulong.MaxValue };
+            int status = ((delegate* unmanaged[Stdcall]<nint, uint, nuint, void*, nuint, void*, int>)Slot(p, 9))(p,
+                AdapterMemoryFrequencyHertz, (nuint)sizeof(uint), &physical, (nuint)sizeof(MemoryFrequencyOutput), &output);
+            CheckRemoval(status); Check(adapter, check);
+            return GpuAdapterMemoryCollector.DecodeMemoryClock(status == 0 ? GpuResourceAvailability.Available : Classify(status), output.Frequency);
+        }
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("dxcore.dll", ExactSpelling = true)] private static extern int DXCoreCreateAdapterFactory(Guid* riid, nint* factory);
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -228,6 +250,7 @@ public static class WindowsGpuAdapterMemoryNative
                 Read(NativeAbi.Property.SharedSystemMemory));
         }
         public GpuMemorySegmentReading ReadSegment(uint physicalIndex, bool shared) => NativeAbi.ReadMemory(adapter, physicalIndex, shared, check);
+        public long? ReadMemoryClock(uint physicalIndex) => NativeAbi.ReadMemoryClock(adapter, physicalIndex, check);
         public void Dispose() => adapter.Dispose();
     }
 }

@@ -17,10 +17,17 @@ public sealed record CpuSetEntry(uint Id, ushort Group, byte LogicalIndex, byte 
     // Не используем занятые, припаркованные, realtime или неизвестные наборы. Права на резервацию
     // не выводим из расположения ядра и не меняем её, даже если набор принадлежит приложению.
     public bool CanSelect => Flags == CpuSetFlags.None;
+
+    // Group-relative index from Windows, not a physical CCD, cache size or V-Cache label.
+    public byte LastLevelCacheIndex { get; init; }
 }
 
 public sealed record CpuSetClass(byte EfficiencyClass, int LogicalProcessors, int Cores, int AvailableLogicalProcessors);
-public sealed record CpuSetGroup(ushort Group, int LogicalProcessors, int Cores, ImmutableArray<CpuSetClass> Classes);
+public sealed record CpuSetCacheDomain(byte Index, int LogicalProcessors, int Cores, int AvailableLogicalProcessors);
+public sealed record CpuSetGroup(ushort Group, int LogicalProcessors, int Cores, ImmutableArray<CpuSetClass> Classes)
+{
+    public ImmutableArray<CpuSetCacheDomain> CacheDomains { get; init; } = [];
+}
 
 public sealed class CpuSetTopology
 {
@@ -36,7 +43,13 @@ public sealed class CpuSetTopology
             g.Select(e => e.CoreIndex).Distinct().Count(),
             g.GroupBy(e => e.EfficiencyClass).OrderBy(cls => cls.Key)
                 .Select(cls => new CpuSetClass(cls.Key, cls.Count(), cls.Select(e => e.CoreIndex).Distinct().Count(),
-                    cls.Count(e => e.CanSelect))).ToImmutableArray())).ToImmutableArray();
+                    cls.Count(e => e.CanSelect))).ToImmutableArray())
+            {
+                CacheDomains = g.GroupBy(e => e.LastLevelCacheIndex).OrderBy(cache => cache.Key)
+                    .Select(cache => new CpuSetCacheDomain(cache.Key, cache.Count(),
+                        cache.Select(e => e.CoreIndex).Distinct().Count(), cache.Count(e => e.CanSelect)))
+                    .ToImmutableArray()
+            }).ToImmutableArray();
     }
 }
 
@@ -98,7 +111,7 @@ public static class CpuSetTopologyNative
         var remaining = activePerGroup.ToArray();
         var ids = new HashSet<uint>();
         var logical = new HashSet<(ushort, byte)>();
-        var cores = new Dictionary<(ushort, byte), (byte EfficiencyClass, byte NumaNode)>();
+        var cores = new Dictionary<(ushort, byte), (byte EfficiencyClass, byte NumaNode, byte LastLevelCacheIndex)>();
         var entries = new List<CpuSetEntry>();
         while (!data.IsEmpty)
         {
@@ -111,15 +124,17 @@ public static class CpuSetTopologyNative
                 if (size < SetRecordSize) return null;
                 uint id = BinaryPrimitives.ReadUInt32LittleEndian(data[8..]);
                 ushort group = BinaryPrimitives.ReadUInt16LittleEndian(data[12..]);
-                byte index = data[14], core = data[15], node = data[17], cls = data[18];
+                byte index = data[14], core = data[15], cache = data[16], node = data[17], cls = data[18];
                 if (group >= remaining.Length || index >= 64 || remaining[group] == 0 ||
                     !ids.Add(id) || !logical.Add((group, index))) return null;
 
-                var identity = (cls, node);
+                // SMT siblings report one shared group-relative cache index. Reject contradictions.
+                var identity = (cls, node, cache);
                 if (cores.TryGetValue((group, core), out var prior) && prior != identity) return null;
                 cores[(group, core)] = identity;
                 --remaining[group];
-                entries.Add(new(id, group, index, core, node, cls, (CpuSetFlags)data[19]));
+                entries.Add(new(id, group, index, core, node, cls, (CpuSetFlags)data[19])
+                    { LastLevelCacheIndex = cache });
             }
             data = data[(int)size..];
         }

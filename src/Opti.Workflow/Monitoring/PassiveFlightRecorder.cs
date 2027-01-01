@@ -25,6 +25,7 @@ public sealed record FlightRecorderWindowSummary(DateTimeOffset StartedUtc, Date
     // Fixed five-minute aggregate from the same accepted system polls, not an event trace.
     // NotRecorded/Invalid/Partial never means that no pressure occurred.
     public CongestionRadarResult? Congestion { get; init; }
+    internal IReadOnlyList<InterruptTimeSignal> InterruptTimeSignals { get; init; } = [];
     public bool CanAuthorizeAction => false;
     public bool HasTargetFrameEvidence => false;
 }
@@ -143,7 +144,7 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
             congestion = new(CongestionCoverage.Invalid, null, null, null, []);
         }
         var summary = new FlightRecorderWindowSummary(result.StartedUtc, result.EndedUtc, result.ExpectedSamples,
-            result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows)) { Congestion = congestion };
+            result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows)) { Congestion = congestion, InterruptTimeSignals = InterruptTimeEvidence.Assess(result, now) };
         Prune();
         _history.Add(new(summary, stamp, exactScope));
         _latestAcceptedSinceResume = summary;

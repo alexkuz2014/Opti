@@ -5,12 +5,13 @@ internal enum PassiveLatencySteamState
 {
     Unknown, DownloadingDuringGame, ManualPauseOfSameUnfinishedDownload,
     AutomaticPauseOrGameLaunch, DownloadCompletedOrPatchPhaseChanged,
+    NetworkDownloadDuringGame, ManualLowerLimitOfSameContinuingNetworkDownload,
 }
-internal enum PassiveLatencySteamOutcome { Unconfirmed, NoClearChange, FewerElevatedReadPolls, MoreElevatedReadPolls, FewerElevatedWritePolls, MoreElevatedWritePolls }
+internal enum PassiveLatencySteamOutcome { Unconfirmed, NoClearChange, FewerElevatedReadPolls, MoreElevatedReadPolls, FewerElevatedWritePolls, MoreElevatedWritePolls, ReadActivityOnly, WriteActivityOnly }
 internal sealed record PassiveLatencySteamGuidance(string Title, string Instructions, Uri OfficialSupport);
 internal sealed record PassiveLatencySteamComparison(PassiveLatencySteamOutcome Outcome,
     int? BeforeMeasured = null, int? BeforeElevated = null, int? AfterMeasured = null, int? AfterElevated = null,
-    SteamLatencyDirection? Direction = null)
+    SteamLatencyDirection? Direction = null, SteamActivityComparison? Activity = null)
 {
     public bool CanAttributeSteamCause => false;
     public bool CanAttributePauseEffect => false;
@@ -20,14 +21,15 @@ internal sealed record PassiveLatencySteamComparison(PassiveLatencySteamOutcome 
 }
 
 /// <summary>One local, user-assisted, reversible action route. Existing accepted passive windows
-/// may justify a user-controlled manual pause of the same unfinished download, not automatic process/network manipulation. No command,
+/// may justify a user-controlled manual pause or lower bandwidth limit of the same unfinished download, not automatic process/network manipulation. No command,
 /// file, launcher, account, process name, hidden API or URL from input is accepted.</summary>
 internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner)
 {
     internal sealed record OfferToken(int Measured, int Elevated, SteamLatencyDirection Direction);
     private readonly record struct ClockPoint(long Timestamp, DateTimeOffset Utc, long Frequency);
-    private sealed record Observation(ClockPoint Start, ClockPoint End, int Measured, int Elevated, bool Ac, SteamLatencyDirection Direction);
+    private sealed record Observation(ClockPoint Start, ClockPoint End, int Measured, int Elevated, bool Ac, SteamLatencyDirection Direction, SteamActivityWindow? Activity);
     internal static readonly Uri OfficialSupport = new("https://help.steampowered.com/en/faqs/view/71AB-698D-57EB-178C");
+    internal static readonly Uri RateLimitSupport = new("https://help.steampowered.com/en/faqs/view/163C-7C89-406E-2F63");
     private static readonly TimeSpan Fresh = TimeSpan.FromMinutes(2), MaxTrial = TimeSpan.FromMinutes(15);
     private const double WriteLatencyReviewMilliseconds = 20; // review threshold, not a component fault limit
     private readonly object _gate = new();
@@ -36,6 +38,7 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
     private ClockPoint _offered, _approvedPoint;
     private ClockPoint? _lastClock;
     private bool _approved, _finished, _clockInvalid;
+    private PassiveLatencySteamState _offeredState;
 
     private static bool Aligned(ClockPoint from, ClockPoint to, TimeSpan maximum)
     {
@@ -63,7 +66,7 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
         catch (Exception) { _clockInvalid = _finished = true; return false; }
     }
 
-    private Observation? MeasureRead(MonitoringResult window, MonitoringReadDomain domain, ClockPoint now)
+    private Observation? MeasureRead(MonitoringResult window, MonitoringReadDomain domain, ClockPoint now, bool allowActivityOnly = false)
     {
         if (!ReferenceEquals(domain.Clock,clock) || window.Duration != MonitoringDuration.Minutes5 || window.Cancelled ||
             MonitoringTimingLedger.ForExactResult(window) is not { } ledger || !ledger.MatchesClockOwner(domain) ||
@@ -74,13 +77,15 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
         if (!Aligned(start,end,TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(5))) || !Aligned(end,now,Fresh)) return null;
         var measurement = MemoryReadEvidence.Assess(window, now.Utc);
         var power = PowerSourceEvidence.Assess(window, now.Utc);
-        if (!measurement.HasReadCoverage || measurement.ActiveReadLatencyCoveredSlots is not (>= 20 and <= 60) ||
+        if (!measurement.HasReadCoverage || measurement.ActiveReadLatencyCoveredSlots is not (>= 0 and <= 60) ||
+            (!allowActivityOnly && measurement.ActiveReadLatencyCoveredSlots < 20) ||
             measurement.Rows is not { } rows || power.Coverage != PowerSourceCoverage.Complete ||
             power.Counts is not { } counts || (counts.AcSamples > 0) == (counts.BatterySamples > 0)) return null;
         // Reconstruct the existing joint polling receipt from the exact local ledger's
         // completed, actual-read bracketed metrics; dispatch-only or copied results cannot qualify.
         // Intervals preceding PDH reads are still not event timestamps or per-process activity.
         var reconstructed = new int[4,5];
+        bool activityConsistent = true;
         for (int i=0;i<ledger.Slots.Count;i++)
         {
             var slot=ledger.Slots[i];
@@ -93,6 +98,12 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
                 return m.Availability==MonitoringAvailability.Available && m.Value.HasValue &&
                     MetricAccumulator.IsValidValue(metric,value) && value<=1e15;
             }
+            bool hasOperations = Read(MonitoringMetric.DiskReadOperationsPerSecond,out double ops);
+            bool hasLatency = Read(MonitoringMetric.DiskAverageReadLatencyMilliseconds,out double latency);
+            // Idle/missing operation readings cannot carry measured active latency.
+            // Keep the historical latency path intact, but do not use inconsistent
+            // readings for the new activity-only evidence.
+            if (hasLatency && (!hasOperations || ops == 0)) activityConsistent = false;
             if (!Read(MonitoringMetric.MemoryUsedPercent,out double ram) || !Read(MonitoringMetric.CommitUsedPercent,out double commit) ||
                 !Read(MonitoringMetric.MemoryPagesInputPerSecond,out double pages)) continue;
             int pattern=(int)((MemoryReadEvidence.Pressure(ram,commit),pages>0) switch
@@ -100,8 +111,8 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
                 (true,true)=>MemoryPagePattern.PressureAndInput, (true,false)=>MemoryPagePattern.PressureWithoutInput,
                 (false,true)=>MemoryPagePattern.InputWithoutPressure, _=>MemoryPagePattern.NeitherAboveReviewThreshold,
             });
-            int state=!Read(MonitoringMetric.DiskReadOperationsPerSecond,out double ops)?0 : ops==0?1 :
-                !Read(MonitoringMetric.DiskAverageReadLatencyMilliseconds,out double latency)?2 :
+            int state=!hasOperations?0 : ops==0?1 :
+                !hasLatency?2 :
                 latency<MemoryReadEvidence.ReadLatencyReviewMilliseconds?3:4;
             reconstructed[pattern,state]++;
         }
@@ -114,7 +125,12 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
         }
         int measured = rows.Sum(r => r.ActiveReadLatencySlots), elevated = rows.Sum(r => r.ActiveReadElevatedSlots);
         if (elevated < 0 || elevated > measured) return null;
-        return new(start,end,measured,elevated,counts.AcSamples > 0,SteamLatencyDirection.Read);
+        // These are the exact reconstructed joint memory/read context polls,
+        // not an assumed physical disk or process attribution.
+        int active = rows.Sum(r => r.ActiveReadSlots), known = active + rows.Sum(r => r.NoReadSlots);
+        var activity = new SteamActivityWindow(known,active,measured);
+        return new(start,end,measured,elevated,counts.AcSamples > 0,SteamLatencyDirection.Read,
+            activityConsistent && activity.IsQualified ? activity : null);
     }
 
     // Write latency is already supplied by the existing ordinary Windows probe.
@@ -123,7 +139,7 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
     // Unlike the historical read path, this route does not need memory-page counters.
     // Require >=80% qualified context and >=80% latency coverage among known
     // active slots, allowing the ordinary PDH warmup gap without treating it as zero.
-    private Observation? MeasureWrite(MonitoringResult window, MonitoringReadDomain domain, ClockPoint now)
+    private Observation? MeasureWrite(MonitoringResult window, MonitoringReadDomain domain, ClockPoint now, bool allowActivityOnly = false)
     {
         if (!ReferenceEquals(domain.Clock,clock) || window.Duration != MonitoringDuration.Minutes5 || window.Cancelled ||
             MonitoringTimingLedger.ForExactResult(window) is not { } ledger || !ledger.MatchesClockOwner(domain) ||
@@ -164,10 +180,10 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
         }
         // The exact aggregate must agree with the local active-slot count. A latency
         // value on an idle poll is not accepted as active-write evidence.
-        if (measured is < 20 or > 60 || opsSummary.ValidSamples != known ||
+        if (measured is < 0 or > 60 || (!allowActivityOnly && measured < 20) || opsSummary.ValidSamples != known ||
             latencySummary.ValidSamples != measured || idle + measured < 48 ||
             measured*100 < active*80 || elevated < 0 || elevated > measured) return null;
-        return new(start,end,measured,elevated,counts.AcSamples > 0,SteamLatencyDirection.Write);
+        return new(start,end,measured,elevated,counts.AcSamples > 0,SteamLatencyDirection.Write,new(known,active,measured));
     }
 
     private static bool Qualifies(Observation? observed) => observed is not null &&
@@ -204,7 +220,7 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
         lock (_gate)
         {
             if (owner is null || !ReferenceEquals(owner,currentOwner) || _offer is not null || _finished ||
-                confirmedClientState != PassiveLatencySteamState.DownloadingDuringGame || !sameActiveWorkloadReported) return null;
+                confirmedClientState is not (PassiveLatencySteamState.DownloadingDuringGame or PassiveLatencySteamState.NetworkDownloadDuringGame) || !sameActiveWorkloadReported) return null;
             try
             {
                 if (!TryClock(out var now)) return null; var observed = SelectBaseline(baseline,domain,now);
@@ -212,6 +228,7 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
                 // active polls in one direction. No component-fault inference.
                 if (observed is null) return null;
                 if (!TryClock(out _offered) || !Aligned(observed.End,_offered,Fresh)) return null; _baseline = observed;
+                _offeredState = confirmedClientState;
                 return _offer = new(observed.Measured, observed.Elevated, observed.Direction);
             }
             catch (Exception) { return null; }
@@ -228,9 +245,12 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
             _finished = true;
             try
             {
-                if (!accepted || !TryClock(out var now) || !Aligned(_offered,now,Fresh) || currentClientState != PassiveLatencySteamState.DownloadingDuringGame ||
+                if (!accepted || !TryClock(out var now) || !Aligned(_offered,now,Fresh) || currentClientState != _offeredState ||
                     _baseline is not { } b || !Aligned(b.End,now,Fresh)) return null;
                 _approved = true; _finished = false; _approvedPoint = now;
+                if (_offeredState == PassiveLatencySteamState.NetworkDownloadDuringGame)
+                    return new("Ограничить скорость загрузки Steam вручную",
+                        "Только если та же необязательная загрузка Steam ещё получает данные по сети (не установка или копирование): запомните прежний лимит, вручную задайте меньший в настройках скачивания Steam. Не останавливайте загрузку, игру, OBS, RustDesk или Spotify. Подтвердите только если загрузка продолжает получать данные с новым лимитом; если она завершилась, приостановилась или сменилась фаза, не подтверждайте. После сравнения при необходимости вручную верните запомненный лимит. Лимит действует на загрузки клиента Steam, не на игру. Opti самостоятельно ничего не меняет.", RateLimitSupport);
                 return new("Приостановить текущую загрузку Steam вручную",
                     "Откройте раздел «Загрузки» в Steam, вручную поставьте на паузу ту же незавершённую загрузку и убедитесь, что она осталась незавершённой. Если Steam приостановил загрузку автоматически при запуске игры, загрузка завершилась или перешла к установке, копированию либо другой фазе, не подтверждайте проверку. Сохраните тот же игровой сценарий, RustDesk, Spotify и OBS оставьте работающими. После проверки при желании вручную возобновите загрузку. Opti самостоятельно ничего не меняет.", OfficialSupport);
             }
@@ -249,11 +269,24 @@ internal sealed class PassiveLatencySteamReview(TimeProvider clock, object owner
             try
             {
                 if (!TryClock(out var now) || !Aligned(_approvedPoint,now,MaxTrial) ||
-                    confirmedClientState != PassiveLatencySteamState.ManualPauseOfSameUnfinishedDownload || !sameActiveWorkloadReported || !protectedAppsContinuedReported ||
+                    confirmedClientState != (_offeredState == PassiveLatencySteamState.NetworkDownloadDuringGame
+                        ? PassiveLatencySteamState.ManualLowerLimitOfSameContinuingNetworkDownload
+                        : PassiveLatencySteamState.ManualPauseOfSameUnfinishedDownload) || !sameActiveWorkloadReported || !protectedAppsContinuedReported ||
                     _baseline is not { } b) return Unknown();
-                var a = b.Direction == SteamLatencyDirection.Read ? MeasureRead(after,domain,now) : MeasureWrite(after,domain,now);
+                var a = b.Direction == SteamLatencyDirection.Read ? MeasureRead(after,domain,now,allowActivityOnly:true) : MeasureWrite(after,domain,now,allowActivityOnly:true);
                 if (a is null || a.Ac != b.Ac || !Aligned(_approvedPoint,a.Start,MaxTrial) || !Aligned(b.End,a.Start,MaxTrial) ||
                     !TryClock(out var terminal) || !Aligned(_approvedPoint,terminal,MaxTrial) || !Aligned(a.End,terminal,Fresh)) return Unknown();
+                if (a.Measured < 20)
+                {
+                    if (b.Activity is not { } beforeActivity || a.Activity is not { } afterActivity) return Unknown();
+                    var activity = new SteamActivityComparison(beforeActivity,afterActivity);
+                    if (!activity.IsQualified) return Unknown();
+                    // Zero/few active latency polls do not mean measured zero
+                    // latency. Return operation-activity counts in a separate
+                    // receipt; all latency comparison fields remain absent.
+                    return new(b.Direction == SteamLatencyDirection.Read ? PassiveLatencySteamOutcome.ReadActivityOnly :
+                        PassiveLatencySteamOutcome.WriteActivityOnly, Direction:b.Direction, Activity:activity);
+                }
                 // System-wide covered active poll percentages of the same direction, not per-process
                 // activity, one physical disk, causal pause effect, latency p95 or game frames.
                 // 20 percentage points is a conservative presentation margin, not statistical significance.

@@ -21,11 +21,27 @@ public sealed record GpuMemorySegmentReading
 // A null field is unconfirmed; a successful zero is preserved (including dedicated system memory).
 public sealed record GpuMemoryCapacityReading(long? DedicatedAdapterBytes, long? DedicatedSystemBytes, long? SharedSystemLimitBytes);
 
+/// <summary>Two dedicated-segment reads of the same single physical adapter under one held lease.
+/// First values remain in the row; second values are independent measurements, not freed bytes,
+/// a game budget, a sustained pressure assessment or a time series.</summary>
+public sealed record GpuDedicatedMemoryPair(DateTimeOffset FirstUtc, DateTimeOffset SecondUtc,
+    double ElapsedMilliseconds, long SecondCommittedBytes, long SecondResidentBytes);
+
+/// <summary>One reported memory clock point on the same held physical adapter, in Hz.
+/// Not GPU core clock, effective DDR rate, utilization, throttle status or a clock under game load.</summary>
+public sealed record GpuMemoryClockReading(DateTimeOffset CapturedUtc, long FrequencyHz)
+{
+    // Sanity bound only; not a hardware maximum or effective data rate.
+    public const long MaximumPlausibleHz = 100_000_000_000;
+}
+
 public sealed record GpuAdapterMemoryRow(int LogicalOrdinal, int PhysicalOrdinal, GpuResourceVendor LogicalVendor,
     bool? LogicalIntegrated, GpuMemorySegmentReading Dedicated, GpuMemorySegmentReading Shared)
 {
     // Only attached for one physical adapter under the held logical adapter. Never divide linked capacity.
     public GpuMemoryCapacityReading? Capacity { get; init; }
+    public GpuDedicatedMemoryPair? DedicatedPair { get; init; }
+    public GpuMemoryClockReading? MemoryClock { get; init; }
 }
 
 /// <summary>Coverage is limited to the DXCore D3D12 graphics-compatible adapter list (not all installed GPUs).
@@ -72,6 +88,7 @@ internal interface IGpuMemoryAdapter : IDisposable
     GpuResourceValue<bool> ReadIsIntegrated();
     GpuMemorySegmentReading ReadSegment(uint physicalIndex, bool shared);
     GpuMemoryCapacityReading? ReadCapacity() => null;
+    long? ReadMemoryClock(uint physicalIndex) => null;
 }
 internal interface IGpuMemorySession : IDisposable
 {
@@ -96,6 +113,11 @@ internal static class GpuAdapterMemoryCollector
         return new(GpuResourceAvailability.Available, (long)committed, (long)resident);
     }
 
+    // Conservative sanity bound, not a purported hardware maximum or effective data rate.
+    internal const long MaximumMemoryClockHz = GpuMemoryClockReading.MaximumPlausibleHz;
+    internal static long? DecodeMemoryClock(GpuResourceAvailability status, ulong hz)
+        => status == GpuResourceAvailability.Available && hz is > 0 and <= (ulong)MaximumMemoryClockHz ? (long)hz : null;
+
     internal static long? DecodeCapacity(GpuResourceValue<ulong> source) =>
         source.HasValue && source.Value is <= MaximumMemoryBytes ? (long)source.Value.Value : null;
 
@@ -115,7 +137,8 @@ internal static class GpuAdapterMemoryCollector
             ? DecodeMemory(GpuResourceAvailability.Available, (ulong)committed, (ulong)resident) : new(GpuResourceAvailability.Unknown);
     }
 
-    internal static GpuAdapterMemoryObservation Collect(IGpuMemorySession session, Action checkBudget, Func<DateTimeOffset> utcNow)
+    internal static GpuAdapterMemoryObservation Collect(IGpuMemorySession session, Action checkBudget, Func<DateTimeOffset> utcNow,
+        TimeProvider? pairClock = null, Action? waitBeforePair = null, Func<bool>? hasPairBudget = null)
     {
         try
         {
@@ -154,12 +177,61 @@ internal static class GpuAdapterMemoryCollector
                 for (uint physical = 0; physical < count.Value; physical++)
                 {
                     var dedicated = Normalize(adapter.ReadSegment(physical, shared: false)); Check(adapter);
+                    bool canPair = logical == 1 && count.Value == 1 && integrated.HasValue && integrated.Value == false &&
+                        pairClock is not null && waitBeforePair is not null && dedicated.Availability == GpuResourceAvailability.Available;
+                    var firstUtc = canPair ? utcNow().ToUniversalTime() : default;
+                    var firstStamp = canPair ? pairClock!.GetTimestamp() : 0;
                     var shared = Normalize(adapter.ReadSegment(physical, shared: true)); Check(adapter);
                     var capacity = count.Value == 1 ? NormalizeCapacity(adapter.ReadCapacity()) : null;
                     Check(adapter);
+                    GpuDedicatedMemoryPair? pair = null;
+                    // One optional second dedicated read only. No linked/multi-adapter pairing, no fallback
+                    // identity, no global or process budget, and no separate acquisition or polling.
+                    if (canPair && capacity is { DedicatedAdapterBytes: > 0 } c && c.DedicatedSystemBytes == 0 &&
+                        dedicated.ResidentBytes <= c.DedicatedAdapterBytes && shared.Availability == GpuResourceAvailability.Available &&
+                        (hasPairBudget?.Invoke() ?? true))
+                    {
+                        waitBeforePair!();
+                        Check(adapter);
+                        var secondKey = adapter.ReadLifetimeKey(); Check(adapter);
+                        var secondCount = adapter.ReadPhysicalCount(); Check(adapter);
+                        var secondCapacity = NormalizeCapacity(adapter.ReadCapacity()); Check(adapter);
+                        if (secondKey.HasValue && secondKey.Value != key.Value ||
+                            secondCount.HasValue && secondCount.Value != count.Value ||
+                            secondCapacity is not null && secondCapacity != capacity)
+                            throw new GpuMemoryTopologyChanged();
+                        if (secondKey.HasValue && secondCount.HasValue && secondCapacity == capacity)
+                        {
+                            var second = Normalize(adapter.ReadSegment(physical, shared: false)); Check(adapter);
+                            var secondUtc = utcNow().ToUniversalTime();
+                            var secondStamp = pairClock!.GetTimestamp();
+                            var elapsed = pairClock.GetElapsedTime(firstStamp, secondStamp).TotalMilliseconds;
+                            var utcElapsed = (secondUtc - firstUtc).TotalMilliseconds;
+                            if (second.Availability == GpuResourceAvailability.Available &&
+                                second.ResidentBytes <= c.DedicatedAdapterBytes &&
+                                double.IsFinite(elapsed) && elapsed is >= 200 and <= 2000 &&
+                                utcElapsed is >= 200 and <= 2000 && Math.Abs(utcElapsed - elapsed) <= 100)
+                                pair = new(firstUtc, secondUtc, elapsed, second.CommittedBytes!.Value, second.ResidentBytes!.Value);
+                        }
+                    }
+                    // One extra supported read only after the qualified same-held discrete pair,
+                    // while its original time budget still permits it. Unknown/invalid optional data
+                    // does not change the already measured memory coverage. No second sleep or retry.
+                    GpuMemoryClockReading? memoryClock = null;
+                    if (pair is not null && hasPairBudget?.Invoke() == true)
+                    {
+                        var hz = adapter.ReadMemoryClock(physical); Check(adapter);
+                        var clockUtc = utcNow().ToUniversalTime();
+                        var clockElapsed = pairClock!.GetElapsedTime(firstStamp, pairClock.GetTimestamp()).TotalMilliseconds;
+                        var clockUtcElapsed = (clockUtc - firstUtc).TotalMilliseconds;
+                        if (hz is > 0 and <= MaximumMemoryClockHz && clockUtc >= pair.SecondUtc &&
+                            double.IsFinite(clockElapsed) && clockElapsed >= pair.ElapsedMilliseconds && clockElapsed <= 2000 &&
+                            clockUtcElapsed is >= 200 and <= 2000 && Math.Abs(clockUtcElapsed - clockElapsed) <= 100)
+                            memoryClock = new(clockUtc, hz.Value);
+                    }
                     rows.Add(new((int)i + 1, (int)physical + 1,
                         vendor.HasValue && Enum.IsDefined(vendor.Value!.Value) ? vendor.Value.Value : GpuResourceVendor.Unknown,
-                        integrated.HasValue ? integrated.Value : null, dedicated, shared) { Capacity = capacity });
+                        integrated.HasValue ? integrated.Value : null, dedicated, shared) { Capacity = capacity, DedicatedPair = pair, MemoryClock = memoryClock });
                 }
             }
             Check();

@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using Xunit.Abstractions;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text;
 using Opti.Native;
 
 namespace Opti.Tests;
@@ -25,7 +26,8 @@ public sealed class WorkloadResourceEvidenceTests(ITestOutputHelper output)
     private sealed class Handle(Clock clock, WorkloadCandidate candidate, WorkloadCounters first, WorkloadCounters last)
         : IWorkloadResourceHandle
     {
-        public int Reads, Disposals;
+        public int Reads, Disposals, ClassReads;
+        public StringBuilder? HeldImagePath, HeldImagePathAfterFirst;
         public WorkloadPairOutcome? FailureAfterFirst;
         public bool NewAtFirst, ChangedAfterFirst, DifferentClassAfterFirst, SlowRead;
         public Action? OnFirstRead;
@@ -37,8 +39,14 @@ public sealed class WorkloadResourceEvidenceTests(ITestOutputHelper output)
             return new(new(candidate.Pid, NewAtFirst || Reads >= 1 && ChangedAfterFirst
                 ? clock.Epoch.AddSeconds(1).ToFileTime() : Born), WorkloadPairOutcome.Paired);
         }
-        public WorkloadResourceClass? ReadClass() =>
-            Reads >= 1 && DifferentClassAfterFirst ? null : candidate.Class;
+        public WorkloadResourceClass? ReadClass()
+        {
+            ClassReads++;
+            if (Reads >= 1 && DifferentClassAfterFirst) return null;
+            var image = Reads >= 1 && HeldImagePathAfterFirst is not null ? HeldImagePathAfterFirst : HeldImagePath;
+            return image is not null
+                ? ProcessMemoryNative.ClassifyHeldWorkloadImagePath(image, (uint)image.Length) : candidate.Class;
+        }
         public WorkloadCounters ReadCounters()
         {
             var n = Reads++;
@@ -111,6 +119,101 @@ public sealed class WorkloadResourceEvidenceTests(ITestOutputHelper output)
     [InlineData(null)]
     public void UnknownOrRawPathIsNotAClass(string? name) =>
         Assert.Null(WorkloadResourceCollector.ClassifyBasename(name));
+
+    [Theory]
+    [InlineData(@"C:\Apps\Chrome.EXE", WorkloadResourceClass.Chrome)]
+    [InlineData(@"C:\Apps\RustDesk.exe", WorkloadResourceClass.RustDesk)]
+    [InlineData(@"C:\OBS\obs64.exe", WorkloadResourceClass.Obs)]
+    [InlineData(@"D:\Tools\obs32.exe", WorkloadResourceClass.Obs)]
+    [InlineData(@"\\server\share\steamwebhelper.exe", WorkloadResourceClass.Steam)]
+    [InlineData(@"\\?\C:\Steam\steam.exe", WorkloadResourceClass.Steam)]
+    [InlineData(@"C:\Music\Spotify.exe", WorkloadResourceClass.Spotify)]
+    public void HeldImageClassOnlyUsesCompleteFixedLeaf(string path, WorkloadResourceClass expected)
+        => Assert.Equal(expected, ProcessMemoryNative.ClassifyHeldWorkloadImagePath(new StringBuilder(path), (uint)path.Length));
+
+    [Theory]
+    [InlineData(@"chrome.exe")]
+    [InlineData(@"C:chrome.exe")]
+    [InlineData(@"C:/Apps/chrome.exe")]
+    [InlineData(@"C:\Apps\chrome.exe.helper")]
+    [InlineData(@"C:\Apps\chrome.exe ")]
+    [InlineData(@"C:\Apps\chrome.exe:stream")]
+    [InlineData(@"C:\Apps\chrome.exe\")]
+    [InlineData(@"\\server\chrome.exe")]
+    [InlineData(@"\\\share\chrome.exe")]
+    [InlineData("C:\\Apps\\\0chrome.exe")]
+    public void HeldImageClassFailsClosedForMalformedOrUnknownLeaf(string path)
+        => Assert.Null(ProcessMemoryNative.ClassifyHeldWorkloadImagePath(new StringBuilder(path), (uint)path.Length));
+
+    [Fact]
+    public void HeldImageClassRejectsReportedLengthMismatchAndBound()
+    {
+        var image = new StringBuilder(@"C:\Apps\chrome.exe");
+        Assert.Null(ProcessMemoryNative.ClassifyHeldWorkloadImagePath(image, (uint)image.Length - 1));
+        Assert.Null(ProcessMemoryNative.ClassifyHeldWorkloadImagePath(image, (uint)image.Length + 1));
+        Assert.Null(ProcessMemoryNative.ClassifyHeldWorkloadImagePath(null, 10));
+        var large = new StringBuilder("C:\\" + new string('a', 4082) + "\\chrome.exe");
+        Assert.True(large.Length >= ProcessMemoryNative.MaximumHeldImageNameChars);
+        Assert.Null(ProcessMemoryNative.ClassifyHeldWorkloadImagePath(large, (uint)large.Length));
+    }
+
+    [Fact]
+    public async Task HeldImageClassPreservesBothExactEndpointChecksAndRejectsChange()
+    {
+        var clock = new Clock(); var candidate = Candidate(938421); var source = new Source(clock, candidate);
+        var handle = new Handle(clock, candidate, DefaultFirst, DefaultLast)
+        { HeldImagePath = new StringBuilder(@"C:\Apps\chrome.exe") };
+        source.Handles.Add(candidate.Pid, handle);
+        var accepted = await Read(source, clock);
+        Assert.Equal(WorkloadResourceState.CompleteInitialCohort, accepted.State);
+        Assert.Equal(1, Count(Group(accepted), WorkloadPairOutcome.Paired));
+        Assert.Equal(4, handle.ClassReads); // two exact boundary reads at each endpoint retained
+        Assert.Equal(2, handle.Reads);
+        Assert.Equal(1, handle.Disposals);
+        Assert.Single(source.Opened); // one original handle, never added or reacquired by the collector
+
+        clock = new Clock(); source = new Source(clock, candidate);
+        handle = new Handle(clock, candidate, DefaultFirst, DefaultLast)
+        { HeldImagePath = new StringBuilder(@"C:\Apps\chrome.exe"), HeldImagePathAfterFirst = new StringBuilder(@"C:\Apps\other.exe") };
+        source.Handles.Add(candidate.Pid, handle);
+        var rejected = await Read(source, clock);
+        Assert.Equal(WorkloadResourceState.Partial, rejected.State);
+        Assert.Equal(1, Count(Group(rejected), WorkloadPairOutcome.AmbiguousClass));
+        Assert.Equal(2, handle.ClassReads);
+        Assert.Equal(1, handle.Reads);
+        Assert.Equal(1, handle.Disposals);
+        Assert.Single(source.Opened);
+    }
+
+    [Fact]
+    public void BoundedSyntheticImageClassificationDoesNotMaterializePathOrLeafStrings()
+    {
+        // Controlled comparison of the same already-present native-buffer-shaped data,
+        // not an actual Windows API latency, ProcessName implementation or game FPS test.
+        var input = new StringBuilder(@"C:\Synthetic\" + new string('a', 180) + @"\steamwebhelper.exe");
+        const int repeats = 10000;
+        WorkloadResourceClass? Materialize()
+        {
+            string full = input.ToString();
+            return WorkloadResourceCollector.ClassifyBasename(full[(full.LastIndexOf('\\') + 1)..]);
+        }
+        WorkloadResourceClass? Direct() => ProcessMemoryNative.ClassifyHeldWorkloadImagePath(input, (uint)input.Length);
+        Assert.Equal(WorkloadResourceClass.Steam, Materialize());
+        Assert.Equal(WorkloadResourceClass.Steam, Direct());
+        for (int i = 0; i < 100; i++) { _ = Materialize(); _ = Direct(); }
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int materialized = 0;
+        for (int i = 0; i < repeats; i++) if (Materialize() == WorkloadResourceClass.Steam) materialized++;
+        long oldBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        int direct = 0;
+        for (int i = 0; i < repeats; i++) if (Direct() == WorkloadResourceClass.Steam) direct++;
+        long newBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(repeats, materialized);
+        Assert.Equal(materialized, direct);
+        Assert.True(newBytes < oldBytes / 10, "Direct fixed-leaf helper should eliminate the per-call materialized strings.");
+        output.WriteLine($"OPTI_HELD_WORKLOAD_BUFFER_SYNTHETIC calls={repeats} materializedBytes={oldBytes} directBytes={newBytes}");
+    }
 
     [Fact]
     public async Task ActualPairedLifecycleNormalizesCpuAndKeepsIoAndPrivateMemoryDistinct()

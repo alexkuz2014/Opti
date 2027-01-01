@@ -251,11 +251,7 @@ public sealed class ObsCollector : ICollector
             if (GraphicsSettingsCollector.ReadExePreferences().TryGetValue(obs.ExePath, out var pref)) obs.GpuPreference = pref;
         }
 
-        var scenes = Path.Combine(configDir, "basic", "scenes");
-        if (Directory.Exists(scenes))
-            foreach (var f in Directory.EnumerateFiles(scenes, "*.json"))
-                if (ObsConfig.SceneHasDisplayCapture(File.ReadAllText(f))) obs.SceneFilesWithDisplayCapture.Add(f);
-        obs.UsesDisplayCapture = obs.SceneFilesWithDisplayCapture.Count > 0;
+        ObsConfig.ReadSavedSceneCollections(obs);
 
         ObsConfig.ReadSelectedProfileConfiguration(configDir, obs);
         p.Obs = obs;
@@ -265,6 +261,43 @@ public sealed class ObsCollector : ICollector
 /// <summary>Разбор конфигов OBS (без привязки к Windows — покрыт тестами).</summary>
 public static class ObsConfig
 {
+    /// <summary>Bounded read-only collection inventory. Incomplete enumeration can retain
+    /// a factual saved-source finding, but cannot confer authority to edit any scene.</summary>
+    public static void ReadSavedSceneCollections(ObsInfo obs)
+    {
+        ObsSceneReview.Retire(obs);
+        obs.SceneFilesWithDisplayCapture.Clear();
+        obs.UsesDisplayCapture = false;
+        if (obs.ConfigDir is not { } config || !Path.IsPathFullyQualified(config)) return;
+        string? candidate = null;
+        byte[]? candidateBytes = null;
+        bool complete = true;
+        try
+        {
+            var scenes = Path.GetFullPath(Path.Combine(config, "basic", "scenes"));
+            if (!ObsSceneReview.OrdinaryPath(scenes, true)) return;
+            var files = Directory.EnumerateFiles(scenes, "*.json").Take(ObsSceneReview.MaximumCollections + 1).ToArray();
+            if (files.Length > ObsSceneReview.MaximumCollections) complete = false;
+            int totalBytes = 0;
+            foreach (var file in files.Take(ObsSceneReview.MaximumCollections))
+            {
+                int remaining = ObsSceneReview.MaximumTotalSceneBytes - totalBytes;
+                if (remaining <= 0) { complete = false; break; }
+                // Bound total allocated/read payload even if a file fails mid-read.
+                var bytes = ObsSceneReview.ReadBoundedFile(file, remaining, out int charged);
+                totalBytes += charged;
+                if (!ObsSceneReview.TryInspect(ObsSceneReview.Decode(bytes), out bool display)) { complete = false; continue; }
+                if (!display) continue;
+                obs.SceneFilesWithDisplayCapture.Add(file);
+                if (obs.SceneFilesWithDisplayCapture.Count == 1) { candidate = file; candidateBytes = bytes; }
+                else { candidate = null; candidateBytes = null; }
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException) { complete = false; }
+        obs.UsesDisplayCapture = obs.SceneFilesWithDisplayCapture.Count > 0;
+        if (complete && candidate is not null) ObsSceneReview.Capture(obs, candidate, candidateBytes);
+    }
+
     public static bool SceneHasDisplayCapture(string json)
     {
         try

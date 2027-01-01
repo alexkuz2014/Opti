@@ -180,8 +180,10 @@ public sealed partial class QuickMonitorViewModel
     {
         CancelPendingWorkloadFollowup();
         CancelPendingGpuFollowup();
+        ClearPowerReadback();
         _brainAdviceReceipt = null;
         _pageFileAdviceBinding = null;
+        ClearGameDvrReadback();
         _gameDvrRequestedReceipt = null;
         _brainReserveReview = null;
         _brainHardwareReview = null;
@@ -189,7 +191,9 @@ public sealed partial class QuickMonitorViewModel
         try { timer?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
-    private bool CanOpenBrainHardwareSettings() => BrainHardwareSettingsUri() is not null;
+    private bool CanOpenBrainHardwareSettings() => _powerReadback is not null
+        ? CurrentPowerReadback() is { Waiting: true }
+        : BrainHardwareSettingsUri() is not null;
     public bool HasBrainHardwareSettings => CanOpenBrainHardwareSettings();
 
     private string? BrainHardwareSettingsUri()
@@ -260,64 +264,23 @@ public sealed partial class QuickMonitorViewModel
     [RelayCommand(CanExecute = nameof(CanOpenBrainHardwareSettings))]
     private void OpenBrainHardwareSettings()
     {
+        // A second explicit click reads only the original qualified AC setting.
+        // Never reopen or consume an old power receipt as a different review.
+        if (_powerReadback is not null)
+        {
+            CompletePowerReadback();
+            return;
+        }
         // Never auto-open or accept input URI/command parameters; recheck current owner and freshness at the click.
         if (BrainHardwareSettingsUri() is not { } uri) { NotifyBrainOutcome(); return; }
+        var power = uri == "ms-settings:powersleep" ? BeginPowerReadback() : null;
+        if (power is { Lost: true }) { NotifyBrainOutcome(); return; }
         LocalReportOpenResult opened;
         try { opened = main.Services.RequestOpenBrainSettings(uri); }
         catch (Exception) { opened = LocalReportOpenResult.Failed; }
+        if (power is not null) FinishPowerSettingsRequest(power, opened);
         if (opened != LocalReportOpenResult.Requested)
             main.ShowMessage("Не удалось открыть параметры Windows. Совет остаётся в подробностях проверки.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
-    }
-
-    private BrainAdviceReceipt? CurrentGameDvrAdvice()
-    {
-        if (_brainAdviceReceipt is not { } receipt || ReferenceEquals(_gameDvrRequestedReceipt, receipt) ||
-            CurrentBrainHardwareAdvice() is null || !receipt.Profile.Graphics.HasLocalGameDvrConfiguredHint ||
-            !main.CanPrepareMonitoringPlan(receipt.Owner) || _lastDecision?.StabilityStop != false ||
-            _brainOverallReliability?.HasEarlierStabilityCue == true ||
-            _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid) return null;
-        return receipt;
-    }
-    private bool CanOpenGameDvrSettings() => !_gameDvrConsentPending && CurrentGameDvrAdvice() is not null;
-    public bool HasGameDvrSettings => CanOpenGameDvrSettings();
-
-    [RelayCommand(CanExecute = nameof(CanOpenGameDvrSettings))]
-    private async Task OpenGameDvrSettingsAsync()
-    {
-        if (!CanOpenGameDvrSettings() || CurrentGameDvrAdvice() is not { } receipt) { NotifyBrainOutcome(); return; }
-        _gameDvrConsentPending = true;
-        int contextChanged = 0;
-        // A modal can allow a navigation/owner round trip before the reply. A
-        // later matching page/session must not revive the command's consent.
-        System.ComponentModel.PropertyChangedEventHandler observeContext = (_, change) =>
-        {
-            if (string.IsNullOrEmpty(change.PropertyName) || change.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
-                Interlocked.Exchange(ref contextChanged, 1);
-        };
-        main.PropertyChanged += observeContext;
-        try
-        {
-            NotifyBrainOutcome();
-            if (Volatile.Read(ref contextChanged) != 0 || !ReferenceEquals(CurrentGameDvrAdvice(), receipt)) return;
-            bool agreed = await main.Services.ConfirmAsync("Проверить фоновую запись Windows?",
-                "Если вам нужны недавние игровые клипы, нажмите «Нет». Если запись последних моментов не нужна и текущая запись Windows завершена и сохранена, нажмите «Да». Несохранённый буфер может исчезнуть при ручном отключении. Opti только откроет параметры Windows; OBS и настройки записи не меняются автоматически.");
-            if (!agreed || Volatile.Read(ref contextChanged) != 0 || !ReferenceEquals(CurrentGameDvrAdvice(), receipt)) return;
-            // Single request for the current accepted receipt, including failure. No setter or apply receipt.
-            _gameDvrRequestedReceipt = receipt;
-            LocalReportOpenResult opened = main.Services.RequestOpenGameDvrSettings();
-            if (opened != LocalReportOpenResult.Requested)
-                main.ShowMessage("Не удалось открыть параметры записи Windows. Настройки не изменены.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
-        }
-        catch (Exception)
-        {
-            if (!_shutdown) main.ShowMessage("Не удалось подтвердить или открыть параметры записи Windows. Настройки не изменены.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
-        }
-        finally
-        {
-            main.PropertyChanged -= observeContext;
-            _gameDvrConsentPending = false;
-            NotifyBrainOutcome();
-        }
     }
 
     private void RefreshBrainAdviceOwnership()
@@ -325,6 +288,8 @@ public sealed partial class QuickMonitorViewModel
         if (_brainAdviceReceipt is { } receipt && (_shutdown || !ReferenceEquals(main.Session, receipt.Owner) ||
             !ReferenceEquals(_planSession, receipt.Owner) || !ReferenceEquals(receipt.Owner.Profile, receipt.Profile))) ClearBrainAdvice();
         _ = CurrentPageFilePressureAdvice();
+        _ = CurrentPowerReadback();
+        _ = CurrentGameDvrReadback();
         NotifyBrainOutcome();
     }
 
@@ -346,9 +311,15 @@ public sealed partial class QuickMonitorViewModel
                 await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
                 if (_shutdown || !ReferenceEquals(_brainAdviceExpiry, cts)) return;
                 bool pageFileVisible = CurrentPageFilePressureAdvice() is not null;
+                // The power readback can expire while a different evidence link remains.
+                // Publish its retirement even when that independent link keeps this timer alive.
+                bool powerRetired = _powerReadback is { Waiting: true } pendingPower && CurrentPowerReadback() is null;
+                if (powerRetired && _powerReadback is { } retiredPower) retiredPower.Waiting = false;
+                bool captureRetired = _gameDvrReadback is { Waiting: true } && CurrentGameDvrReadback() is null;
+                if (captureRetired && _gameDvrReadback is { } retiredCapture) retiredCapture.Waiting = false;
                 bool anyLink = HasBrainHardwareSettings || HasBrainDriverSupport || HasGameDvrSettings || _gameDvrConsentPending;
                 if (!pageFileVisible && !anyLink) { NotifyBrainOutcome(); return; }
-                if (pageFileWasVisible && !pageFileVisible) NotifyBrainOutcome();
+                if (pageFileWasVisible && !pageFileVisible || powerRetired || captureRetired) NotifyBrainOutcome();
                 pageFileWasVisible = pageFileVisible;
             }
         }
@@ -400,7 +371,7 @@ public sealed partial class QuickMonitorViewModel
                     ? "Если высокие показатели повторяются, в ходе окна отдельно прочитаем счётчики известных групп процессов; если не измерили — при необходимости после окна. Одна попытка до девяти секунд."
                     : "При необходимости после окна отдельно прочитаем счётчики известных групп процессов, одна попытка до девяти секунд.");
             if (gpu is not null)
-                resourceReads.Add("При необходимости прочитаем память видеоадаптеров, одна попытка до четырёх секунд (адаптер может проснуться).");
+                resourceReads.Add("При необходимости прочитаем память видеоадаптеров, одна попытка до четырёх секунд; для одного подтверждённого адаптера возможны два коротких чтения и проверка частоты его памяти (адаптер может проснуться).");
             if (resourceReads.Count > 0) lines.Add("• " + string.Join(" ", resourceReads));
             var localReads = new List<string>(4);
             if (service is IBrainForegroundEligibilityMonitoringService { CanObserveForegroundEligibility: true })
@@ -466,10 +437,12 @@ public sealed partial class QuickMonitorViewModel
         OnPropertyChanged(nameof(LastBrainDecision));
         OnPropertyChanged(nameof(BrainResolutionCards));
         OnPropertyChanged(nameof(HasBrainHardwareSettings));
+        OnPropertyChanged(nameof(BrainHardwareSettingsLinkText));
         OpenBrainHardwareSettingsCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(HasBrainDriverSupport));
         OpenBrainDriverSupportCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(HasGameDvrSettings));
+        OnPropertyChanged(nameof(GameDvrSettingsLinkText));
         OpenGameDvrSettingsCommand.NotifyCanExecuteChanged();
     }
 

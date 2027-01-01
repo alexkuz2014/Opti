@@ -125,7 +125,10 @@ public sealed partial class ResourcesViewModel(MainViewModel main) : PageViewMod
         var summary = $"{observed.Cores} ядер / {observed.LogicalProcessors} логических процессоров. Групп: {observed.Groups.Length}.\n"
             + string.Join("\n", observed.Groups.Select(g =>
                 $"Группа {g.Group}: {g.Cores} ядер / {g.LogicalProcessors} логических процессоров. Классы Windows: "
-                + string.Join("; ", g.Classes.Select(c => $"{c.EfficiencyClass}: {c.LogicalProcessors} лог. процессоров")) + "."));
+                + string.Join("; ", g.Classes.Select(c => $"{c.EfficiencyClass}: {c.LogicalProcessors} лог. процессоров")) + "."
+                + $" Групп общего кэша: {g.CacheDomains.Length}"
+                + (g.CacheDomains.Length > 1 ? " (лог. процессоров: "
+                    + string.Join("/", g.CacheDomains.Select(cache => cache.LogicalProcessors)) + ")" : "") + "."));
         PublishFacts(_facts with { Cpu = summary, CpuStatus = "Показания на момент запроса. Настройки процессов не менялись." },
             owner, profile, revision, page);
     }

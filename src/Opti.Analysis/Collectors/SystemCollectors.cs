@@ -224,8 +224,8 @@ public sealed partial class PowerCollector : ICollector
         p.Power.PowerModeOverlay = PowerNative.GetOverlayMode();
         p.Power.ModernStandby = PowerNative.GetCapabilities().ModernStandby;
 
-        var list = ProcessRunner.Instance.RunConsoleUtf8("powercfg /list");
-        ApplyActivePlan(p.Power, ActiveProcessorPowerReader.Read(), list.Ok ? list.StdOut : null);
+        var snapshot = ActiveProcessorPowerReader.ReadWithInventory();
+        ApplyActivePlan(p.Power, snapshot.Plan, snapshot.Inventory);
         ReadBatteryHealth(p, ProcessRunner.Instance.RunPowerShell);
         p.Power.PowerThrottlingDisabledGlobally = Reg.Int(@"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff") == 1;
     }
@@ -292,22 +292,21 @@ public sealed partial class PowerCollector : ICollector
         return pct > 0 ? Math.Min(100, pct) : null;
     }
 
-    /// <summary>Plan settings are native observations; the independent list supplies only inventory/name.</summary>
-    internal static void ApplyActivePlan(PowerInfo power, ActiveProcessorPowerPlan plan, string? schemeList)
+    /// <summary>Only a complete native inventory of this observed active scheme supplies its list/name.
+    /// Empty inventory means unavailable, not proof that no alternative scheme exists.</summary>
+    internal static void ApplyActivePlan(PowerInfo power, ActiveProcessorPowerPlan plan, PowerSchemeInventory? inventory)
     {
-        var rows = SchemeRegex().Matches(schemeList ?? "").Cast<Match>().ToArray();
-        power.AvailableSchemeGuids = rows.Select(x => x.Groups[1].Value.ToLowerInvariant()).Distinct().ToList();
         power.ActiveSchemeGuid = plan.Scheme is Guid g && g != Guid.Empty ? g.ToString() : null;
-        var matching = rows.Where(x => x.Groups[1].Value.Equals(power.ActiveSchemeGuid, StringComparison.OrdinalIgnoreCase)).ToArray();
-        power.ActiveSchemeName = matching is [var match] && match.Groups[2].Success ? match.Groups[2].Value : null;
+        bool exact = plan.Scheme is Guid scheme && scheme != Guid.Empty && inventory is { } known &&
+            known.ActiveScheme == scheme && known.Schemes.Contains(scheme);
+        power.AvailableSchemeGuids = exact ? inventory!.Schemes.Select(id => id.ToString()).ToList() : [];
+        power.ActiveSchemeName = exact ? inventory!.ActiveName : null;
         power.AcMaxProcessorState = power.ActiveSchemeGuid is not null ? plan.AcMaxProcessorState : null;
         power.DcMaxProcessorState = power.ActiveSchemeGuid is not null ? plan.DcMaxProcessorState : null;
         power.AcCoreParkingMinCores = power.ActiveSchemeGuid is not null ? plan.AcCoreParkingMinCores : null;
         power.DcCoreParkingMinCores = power.ActiveSchemeGuid is not null ? plan.DcCoreParkingMinCores : null;
     }
 
-    [GeneratedRegex(@"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*(?:\(([^)]*)\))?")]
-    private static partial Regex SchemeRegex();
 }
 
 [SupportedOSPlatform("windows")]
@@ -379,9 +378,19 @@ public sealed class GraphicsSettingsCollector : ICollector
             ParseWindowedFlags(Reg.Str(UserGpuPrefs, "DirectXUserGlobalSettings"));
 
         g.GameModeEnabled = WindowsGameModePreferenceNative.Read().Enabled; // Наблюдаемое значение настройки, не фактический режим игры.
-        g.CaptureLocalGameDvrSettings(GameDvrDword(@"System\GameConfigStore", "GameDVR_Enabled"),
+        var capture = ReadCurrentGameDvrConfiguration();
+        g.CaptureLocalGameDvrSettings(capture?.GameDvr, capture?.AppCapture, capture?.HistoricalCapture);
+    }
+
+    public static GameDvrConfigurationObservation? ReadCurrentGameDvrConfiguration()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        static GameDvrConfigurationObservation Read() => new(GameDvrDword(@"System\GameConfigStore", "GameDVR_Enabled"),
             GameDvrDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
             GameDvrDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled"));
+        // A bounded duplicate observation rejects visible drift, not an atomic registry snapshot.
+        var first = Read();
+        return first.IsComplete && first == Read() ? first : null;
     }
 
     // Fixed read-only hint, not a supported global capture authority. Do not materialize wrong-kind data.

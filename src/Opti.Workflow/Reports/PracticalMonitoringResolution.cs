@@ -62,7 +62,7 @@ public static class PracticalMonitoringResolution
                 boundedReliability=reliability with { Sources=bounded.ToArray() };
             }
             var completed=observation with { Metrics=metrics,MemoryReadSlots=joint };
-            return DiagnosticDecisionEngine.Evaluate(new(completed,boundedReliability,null,completed.EndedUtc,DiagnosticDecisionScope.SystemMonitorAll));
+            return DiagnosticDecisionEngine.Evaluate(new(completed,boundedReliability,null,completed.EndedUtc,DiagnosticDecisionScope.SystemMonitorAll), observation);
         }
         catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or IndexOutOfRangeException or OverflowException)
         { return null; }
@@ -114,8 +114,9 @@ public static class PracticalMonitoringResolution
                     "В той же сцене проверьте, на какой накопитель идёт запись, свободное место и операции чтения/записи. Если подтверждён накопитель записи, выберите достаточный свободный и более быстрый локальный накопитель только для следующей пробной записи.",
                     "Сравните IOPS, задержку операций и очередь при работающей записи; не отключайте удалённую сессию или музыку.",
                     "Перенос места записи и снижение качества — отдельный выбор. Существующие записи не перемещаются и не удаляются."),
-                DiagnosticDecisionStep.MeasureInterruptDurations when Reason(DiagnosticDecisionReason.HighMeanInterruptCpuShare)=>new("Прерывания и звук",
-                    "Покрытые счётчики показывают долю CPU на прерывания, но не длительность отдельного прерывания.",
+                DiagnosticDecisionStep.MeasureInterruptDurations when Reason(DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare)=>new("Прерывания и звук",
+                    "Покрытые счётчики показывают долю CPU на прерывания, но не длительность отдельного прерывания." +
+                    (Reason(DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare) ? " Повышенные показания повторились в группах, между которыми был подтверждённый более низкий опрос." : ""),
                     "Отметьте момент сбоя звука/ввода или удалённой сессии, проверьте официальные драйверы соответствующего устройства. Не отключайте звук, сеть и рабочие устройства ради теста.",
                     "Повторите сцену в тех же условиях; длительность DPC/ISR и конкретный источник требуют отдельного подтверждённого измерения.",
                     "Нет доказательства виновного драйвера; Opti не меняет драйверы по этому измерению."),
@@ -148,6 +149,13 @@ public static class PracticalMonitoringResolution
 
     private static string? Reading(DiagnosticDecisionEvidence e)
     {
+        if (e.Reason == DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare &&
+            e.CoverageKind == DiagnosticCoverageKind.MonitoringSlots &&
+            e.Metric is MonitoringMetric.DpcPercent or MonitoringMetric.InterruptPercent &&
+            e.Expected is >= 12 and <= 720 && e.Covered is { } coveredBurst && coveredBurst <= e.Expected &&
+            coveredBurst * 100 >= e.Expected * 80 && e.PatternSlots is >= 3 && e.PatternSlots <= coveredBurst &&
+            e.WindowMaximum is double peak && double.IsFinite(peak) && peak is >= 10 and <= 100)
+            return $"{InterruptTimeEvidence.Label(e.Metric.Value)}: ≥10% CPU в {e.PatternSlots}/{coveredBurst} подтверждённых опросах, максимум {peak.ToString("0.##",CultureInfo.GetCultureInfo("ru-RU"))}%, охват {coveredBurst}/{e.Expected}";
         if(e.CoverageKind!=DiagnosticCoverageKind.MonitoringSlots || e.Covered is not int covered || e.Expected is not int expected
             || covered<=0 || expected is <1 or >720 || covered>expected || e.WindowAverage is not double value
             || !double.IsFinite(value) || value<0 || value>1e12)return null;

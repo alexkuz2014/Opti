@@ -34,7 +34,7 @@ public sealed partial class TuneWorkflow
             plan.Fixes.Any(p => ReferenceEquals(p.Fix, f) && AutoFixPolicy.IsUnattended(p)));
     }
 
-    private bool MatchesBrainBaseline(string target, StateValue expected)
+    private bool MatchesBrainRegistryValue(string target, StateValue expected)
     {
         // The per-game backend distinguishes a readable existing parent with no
         // value from an unavailable/opaque preference. Every error is unavailable.
@@ -61,10 +61,10 @@ public sealed partial class TuneWorkflow
             {
                 if (fix is GameModeOnFix)
                     gameModeUnavailable = profile.Graphics.GameModeEnabled != false ||
-                        !MatchesBrainBaseline(BrainGameModeTarget, StateValue.DWord(0));
+                        !MatchesBrainRegistryValue(BrainGameModeTarget, StateValue.DWord(0));
                 else if (fix is GpuPreferenceDgpuFix)
                     gpuUnavailable = BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is not { } path ||
-                        !MatchesBrainBaseline(Targets.Reg(GpuPreferenceDgpuFix.Key, path), StateValue.Missing);
+                        !MatchesBrainRegistryValue(Targets.Reg(GpuPreferenceDgpuFix.Key, path), StateValue.Missing);
             }
             // Revalidate the exact owner/profile, saved bytes, selection and policy
             // after the live reads. No claim of atomicity if an unobserved change/revert occurs.
@@ -178,12 +178,12 @@ public sealed partial class TuneWorkflow
                     setting.FixId != fix.Id) return false;
                 if (fix is GameModeOnFix && setting.Kind == AdaptiveSettingKind.GameMode &&
                     setting.Target == BrainGameModeTarget && profile.Graphics.GameModeEnabled == false &&
-                    MatchesBrainBaseline(setting.Target, StateValue.DWord(0))) continue;
+                    MatchesBrainRegistryValue(setting.Target, StateValue.DWord(0))) continue;
                 if (fix is GpuPreferenceDgpuFix && setting.Kind == AdaptiveSettingKind.SingleGameGpuPreference &&
                     BrainGpuPreferenceTarget.ReviewPath(profile, session.Goal) is { } target &&
                     string.Equals(target, setting.GamePath, StringComparison.Ordinal) &&
                     setting.Target == Targets.Reg(GpuPreferenceDgpuFix.Key, target) &&
-                    MatchesBrainBaseline(setting.Target, StateValue.Missing)) continue;
+                    MatchesBrainRegistryValue(setting.Target, StateValue.Missing)) continue;
                 return false;
             }
             Store.AssertCanApply(session);
@@ -255,8 +255,10 @@ public sealed partial class TuneWorkflow
     }
 
     // Called after each actual backend result, before any subsequent Brain row.
-    // No new setting read or write: confirm exact row, journal custody and the
-    // remaining approved plan without asking the already changed value to be missing.
+    // Confirm exact row, journal custody and the remaining approved plan. If
+    // another setting is about to be written, also observe the completed row's
+    // exact current value: a journal receipt alone does not establish that the
+    // user or Windows has not changed it since the first readback.
     private bool ExactBrainApplyRow(AdaptiveSettingApproval approval, IReadOnlyList<IFix> fixes, FixApplyResult row)
     {
         var owner = approval.Owner;
@@ -264,8 +266,15 @@ public sealed partial class TuneWorkflow
             !AdaptiveSettingRecheck.Fresh(approval.BeforeCollectedUtc, DateTimeOffset.UtcNow) ||
             !owner.AutomaticApplyPending || owner.Stage >= SessionStage.Applied || owner.Outcome == SessionOutcome.RolledBack || owner.FailedFixes.Count != 0 || owner.AppliedFixIds.Count != 0 ||
             approval.Settings.SingleOrDefault(s => s.FixId == row.FixId) is not { } setting ||
-            ExactActiveBrainWrite(approval, setting, row) is null ||
+            ExactActiveBrainWrite(approval, setting, row) is not { } change ||
             !fixes.Select(f => f.Id).SequenceEqual(approval.Settings.Select(s => s.FixId), StringComparer.Ordinal)) return false;
+        // Brain currently admits at most two known registry rows. The last row
+        // still uses the existing independent post-apply check; only the earlier
+        // one gets a bounded inter-row observation. No rescan, retry, or rollback
+        // is performed here. Both snapshots are best effort, not atomic custody.
+        if (approval.Settings.Count == 2 && setting == approval.Settings[0] &&
+            (setting.Type != ChangeType.Registry || !MatchesBrainRegistryValue(setting.Target, change.After) ||
+             ExactActiveBrainWrite(approval, setting, row) is null)) return false;
         Store.AssertCanApply(owner);
         var plan = BuildPlan(owner);
         return fixes.All(f => plan.Fixes.Any(p => ReferenceEquals(p.Fix, f) && AutoFixPolicy.IsUnattended(p))) &&

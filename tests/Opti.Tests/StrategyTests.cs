@@ -103,7 +103,8 @@ public class StrategyTests
     public void ObsFixes_InPlanForStreaming()
     {
         var plan = Plan("laptop-optimus", UserGoal.Streaming);
-        Assert.Contains(plan.Fixes, f => f.Fix.Id == FixIds.ObsGameCapture && f.Selected);
+        Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.ObsGameCapture); // imported profile: advice only
+        Assert.Contains(plan.AdviceOnly, f => f.Id == "OBS_DISPLAY_CAPTURE_HYBRID");
         Assert.Contains(plan.Fixes, f => f.Fix.Id == FixIds.ObsNoAdmin && f.Selected);
         Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.GameDvrOff);
         var capture = Assert.Single(plan.AdviceOnly, f => f.Id == "GAME_DVR_ON");

@@ -107,14 +107,19 @@ public sealed class ResourcePageEvidenceTests : IDisposable
     [Fact]
     public void ExplicitCpuReadShowsGroupsWithoutChangingTheProfileOrInventingCoreTypes()
     {
-        var data = new byte[64];
+        var data = new byte[96];
         data[0] = 32;
         data[8] = 1;
         data[32] = 32;
         data[40] = 2;
         data[44] = 1;
         data[50] = 7;
-        var topology = Opti.Native.CpuSetTopologyNative.Decode(data, [1u, 1u]);
+        data[64] = 32;
+        data[72] = 3;
+        data[78] = 1;
+        data[79] = 1;
+        data[80] = 3; // same group, different cache index
+        var topology = Opti.Native.CpuSetTopologyNative.Decode(data, [2u, 1u]);
         Assert.NotNull(topology);
         int reads = 0;
         var svc = new ViewModelTests.FakeServices(_dir.FullName, "fresh-install",
@@ -139,7 +144,10 @@ public sealed class ResourcePageEvidenceTests : IDisposable
         Assert.Contains("Групп: 2", main.Resources.CpuSummary);
         Assert.Contains("Группа 1: 1", main.Resources.CpuSummary);
         Assert.Contains("Классы Windows: 7:", main.Resources.CpuSummary);
+        Assert.Contains("Групп общего кэша: 1", main.Resources.CpuSummary);
+        Assert.Contains("Групп общего кэша: 2 (лог. процессоров: 1/1)", main.Resources.CpuSummary);
         Assert.DoesNotContain("P-ядра", main.Resources.CpuSummary);
+        Assert.DoesNotContain("CCD", main.Resources.CpuSummary);
         Assert.Equal(8, main.Session!.Profile!.Cpu.Cores);
         main.Resources.RefreshCpuTopologyCommand.Execute(null);
         Assert.Equal(2, reads);

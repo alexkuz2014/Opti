@@ -151,6 +151,7 @@ public sealed class QuietMonitorLayoutTests
         Before(detail,hardware);
         Assert.Equal("{StaticResource LinkButton}",(string?)hardware.Attribute("Style"));
         Assert.Equal("{Binding Main.QuickMonitor.OpenBrainHardwareSettingsCommand}",(string?)hardware.Attribute("Command"));
+        Assert.Contains("BrainHardwareSettingsLinkText", (string?)hardware.Attribute("Content"));
         Assert.Contains("HasBrainHardwareSettings",(string?)hardware.Attribute("Visibility"));
         Assert.Contains("Ничего не меняется автоматически",(string?)hardware.Attribute("AutomationProperties.HelpText"));
         Assert.Null(hardware.Attribute("CommandParameter"));

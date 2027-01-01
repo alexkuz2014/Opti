@@ -70,9 +70,25 @@ public sealed class ChangeContext
     public ChangeRecord? SetIfCurrent(ChangeType type, string target, StateValue expected, StateValue value) =>
         SetCore(type, target, value, null, expected ?? throw new ArgumentNullException(nameof(expected)));
 
-    private ChangeRecord? SetCore(ChangeType type, string target, StateValue value, long? restoreDriftId, StateValue? expected)
+    /// <summary>New display corrections retain the existing journal address and Hz values.
+    /// The bound backend must verify the live reviewed resolution/depth/path; legacy rollback
+    /// records remain Hz-only and are not represented as possessing this scope.</summary>
+    public ChangeRecord? SetScopedDisplayRefresh(DisplayRefreshScope scope)
     {
-        var backend = _backends.Get(type);
+        if (_backends.Get(ChangeType.Display) is not IScopedDisplayRefreshBackend scoped)
+            throw new ChangeAbortedException("Не удалось независимо проверить текущий режим экрана.");
+        var backend = scoped.BindDisplayRefresh(scope);
+        static StateValue Hz(int value) => StateValue.Str(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var current = backend.Read(scope.Target);
+        if (current == Hz(scope.ProposedHz) || current == Hz(scope.ProposedHz - 1)) return null;
+        if (current != Hz(scope.BeforeHz))
+            throw new ChangeAbortedException("Частота экрана изменилась или недоступна. Повторите анализ перед изменением.");
+        return SetCore(ChangeType.Display, scope.Target, Hz(scope.ProposedHz), null, current, backend);
+    }
+
+    private ChangeRecord? SetCore(ChangeType type, string target, StateValue value, long? restoreDriftId, StateValue? expected, IStateBackend? boundBackend = null)
+    {
+        var backend = boundBackend ?? _backends.Get(type);
         StateValue current;
         try { current = backend.Read(target); }
         catch (Exception ex)
@@ -138,6 +154,10 @@ public sealed class ChangeContext
             {
                 _records.Add(record);
                 _unverified.Add(record);
+                // A failed scoped display write may have reached Windows before the loss of
+                // mode/path custody. Never fall into automatic compensation through the old
+                // unscoped Hz-only backend. Retain the uncertain journal intent for review.
+                if (boundBackend is not null) return record;
             }
             throw new ChangeAbortedException(message, ex);
         }

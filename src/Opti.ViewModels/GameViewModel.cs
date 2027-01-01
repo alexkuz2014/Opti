@@ -310,6 +310,12 @@ public sealed partial class GameViewModel : PageViewModel
             _ when !Main.Services.Settings.ThrottleBackground => null,
             _ when !status.Available => "Режим недоступен. Нужна поддержка EcoQoS в Windows 11.",
             _ when Main.Stutter.IsRunning => "Идёт проверка фризов. Новые изменения фона приостановлены.",
+            _ when status.Suppression == ThrottleSuppression.AlreadyTriedGameLifetime =>
+                "Для этого запуска игры режим уже проверялся. Повторных изменений нет.",
+            _ when status.Suppression == ThrottleSuppression.ExternalTargetPolicy =>
+                "Внешний выбор режима фонового приложения сохранён.",
+            _ when status.Suppression == ThrottleSuppression.HistoryFull =>
+                "Лимит временных заявок достигнут. Новых изменений нет.",
             _ when status.GameRunning => $"{status.GameName}: проверяем нагрузку. Оснований для изменения пока нет.",
             _ => "Нет подтверждённых показаний для игры на переднем плане. Настройки не менялись.",
         };

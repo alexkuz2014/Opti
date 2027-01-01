@@ -31,7 +31,7 @@ internal static class DevShareBrain
         bool AppIdentityOrActivityEstablished, bool DiskOrNetworkAttributionEstablished, bool CauseEstablished);
     internal sealed record GpuSegment(GpuResourceAvailability Availability, long? CommittedBytes, long? ResidentBytes);
     internal sealed record GpuAdapter(int LogicalOrdinal, int PhysicalOrdinal, GpuResourceVendor LogicalVendor, bool? LogicalIntegrated, GpuSegment Dedicated, GpuSegment Shared,
-        GpuMemoryCapacityReading? Capacity, long? NominalDedicatedDifferenceBytes);
+        GpuMemoryCapacityReading? Capacity, long? NominalDedicatedDifferenceBytes, GpuDedicatedMemoryPair? DedicatedPair, GpuMemoryClockReading? MemoryClock);
     internal sealed record GpuCoverage(int EnumeratedLogical, int ConfirmedHardwareLogical, int ExcludedSoftwareLogical, int UnresolvedLogical, int EnumeratedPhysical, int ValidDedicated, int ValidShared);
     internal sealed record GpuSummary(BrainGpuResourceReport.Quality State, GpuResourceReason? Reason, DateTimeOffset? CapturedUtc,
         GpuCoverage? Coverage, IReadOnlyList<GpuAdapter>? Adapters, bool SeparateFromMonitoringWindow, bool TargetAssociated, bool NativeFrameEvidence, bool CauseEstablished);
@@ -132,7 +132,8 @@ internal static class DevShareBrain
             c.ExcludedSoftwareLogical, c.UnresolvedLogical, c.EnumeratedPhysical, c.ValidDedicated, c.ValidShared),
             g.Adapters?.Select(a => new GpuAdapter(a.LogicalOrdinal, a.PhysicalOrdinal, a.LogicalVendor, a.LogicalIntegrated,
                 Segment(a.Dedicated), Segment(a.Shared), a.Capacity is { } cap ? cap with { } : null,
-                a.NominalDedicatedDifferenceBytes)).ToArray(), true, false, false, false);
+                a.NominalDedicatedDifferenceBytes, a.DedicatedPair is { } pair ? pair with { } : null,
+                a.MemoryClock is { } clock ? clock with { } : null)).ToArray(), true, false, false, false);
     }
     private static WorkloadSummary ProjectWorkload(BrainWorkloadResourceReport w)
     {

@@ -54,7 +54,7 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
     private readonly TimeSpan _maximumDuration;
     private readonly int _maximumIntermediate;
     private readonly IOwnProcessCounterSource? _source;
-    private record Point(long Timestamp, OwnProcessCounterReading Reading);
+    private record Point(long Timestamp, long Frequency, OwnProcessCounterReading Reading);
     private Point? _first, _previous;
     private long? _previousTimestamp;
     private long _maxPrivate;
@@ -75,10 +75,13 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
         if (_source is null) return null;
         try
         {
+            long frequency = _clock.TimestampFrequency;
             long before = _clock.GetTimestamp();
             var value = _source.Read();
             long after = _clock.GetTimestamp();
-            if (after < before || _previousTimestamp is long last && before < last)
+            if (frequency <= 0 || _clock.TimestampFrequency != frequency ||
+                _previous is { } prior && prior.Frequency != frequency ||
+                after < before || _previousTimestamp is long last && before < last)
             { _inconsistent = true; return null; }
             _previousTimestamp = after;
             if (value.Identity is null || _previous is { } p &&
@@ -89,7 +92,7 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
             var readElapsed = _clock.GetElapsedTime(before, after);
             if (value.CpuTicks < 0 || value.PrivateBytes <= 0 || readElapsed < TimeSpan.Zero ||
                 readElapsed > TimeSpan.FromSeconds(1)) return null;
-            var point = new Point(after, value);
+            var point = new Point(after, frequency, value);
             _previous = point;
             _maxPrivate = Math.Max(_maxPrivate, value.PrivateBytes);
             _valid++;
@@ -98,11 +101,23 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
         catch (Exception) { return null; } // no raw exception, process identity or other data
     }
 
-    internal void Checkpoint()
+    internal BrainOwnWindowCpu? Checkpoint()
     {
-        if (_finished || _intermediate >= _maximumIntermediate) return;
+        if (_finished || _intermediate >= _maximumIntermediate) return null;
         _intermediate++;
-        _ = Read();
+        var previous = _previous;
+        var current = Read();
+        if (_inconsistent || previous is not { } first || current is not { } last) return null;
+        try
+        {
+            var elapsed = _clock.GetElapsedTime(first.Timestamp, last.Timestamp);
+            if (elapsed < TimeSpan.FromMinutes(5) || elapsed > TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(10))) return null;
+            var rate = TimeSpan.FromTicks(last.Reading.CpuTicks - first.Reading.CpuTicks).TotalMilliseconds / elapsed.TotalSeconds;
+            if (!double.IsFinite(rate) || rate < 0) return null;
+            if (first.Frequency != last.Frequency || _clock.TimestampFrequency != last.Frequency) return null;
+            return new(first.Timestamp, last.Timestamp, last.Frequency, rate, first.Reading.PrivateBytes, last.Reading.PrivateBytes);
+        }
+        catch (Exception) { return null; }
     }
 
     internal BrainOwnProcessOverhead Complete(BrainObservationResult run, bool cancelled)
