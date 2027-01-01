@@ -368,6 +368,44 @@ public sealed class BrainObservationTests
                 .Select(s => new ReliabilitySourceSummary(s, ReliabilityQueryState.CompleteRetained, [])).ToArray()));
     }
 
+    private sealed class DnsMetadataEvents(int during) : IReliabilityEvidenceService
+    {
+        public int Calls;
+        public Task<ReliabilityResult> ReadAsync(DateTimeOffset start,DateTimeOffset end,CancellationToken token=default)
+        {
+            Calls++;
+            return Task.FromResult(new ReliabilityResult(end,start,end,Enum.GetValues<ReliabilitySource>().Select(s=>
+                new ReliabilitySourceSummary(s,ReliabilityQueryState.CompleteRetained,
+                    s==ReliabilitySource.DnsClient?[new(1014,Math.Max(1,during),Math.Max(1,during),during,during>0?end:start.AddMinutes(-1))]:[])).ToArray()));
+        }
+    }
+
+    [Theory]
+    [InlineData(0,false)]
+    [InlineData(1,false)]
+    [InlineData(2,true)]
+    public async Task ActualConsentedBrainShowsRepeatedDnsMetadataWithoutNetworkOrSettingsMutation(int during,bool expected)
+    {
+        var folder=Directory.CreateTempSubdirectory("opti-dns-metadata-fixture-").FullName;
+        var clock=new Clock(DateTimeOffset.UtcNow);
+        var monitor=new LegacyService(clock);
+        var source=new DnsMetadataEvents(during);
+        var host=WorkloadHost(folder,clock,monitor,null!);
+        host.ReliabilityEvidence=source;
+        int consent=0;host.Confirm=(_,_)=>{consent++;return Task.FromResult(true);};
+        var main=new MainViewModel(host);
+        try
+        {
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(1,consent);Assert.Equal(1,source.Calls);Assert.Equal(1,monitor.Calls);
+            Assert.Equal(expected,main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="DNS: повторные записи Windows"));
+            if(expected)Assert.Contains(main.QuickMonitor.HomeBriefCards,c=>c.Title=="DNS: повторные записи Windows");
+            Assert.Contains("DNS Client",main.QuickMonitor.DetailText);
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally {main.QuickMonitor.Shutdown();Directory.Delete(folder,true);}
+    }
+
     private sealed class PairedEvents(ReliabilitySource source, bool invalid = false) : IBrainReliabilityEvidenceService
     {
         public int LastOnlyCalls, PairedCalls;
@@ -596,7 +634,7 @@ public sealed class BrainObservationTests
                 Assert.Equal(0, row.GetProperty("finalWindowRecords").GetInt32());
                 Assert.Equal(1, row.GetProperty("overallRecords").GetInt32());
                 Assert.Equal(17, row.GetProperty("eventId").GetInt32());
-                Assert.Equal(scenario == "complete" ? 11 : 10, overall.GetProperty("completeSources").GetInt32());
+                Assert.Equal(scenario == "complete" ? WindowsReliabilityEvidence.MaximumSourceRows : WindowsReliabilityEvidence.MaximumSourceRows - 1, overall.GetProperty("completeSources").GetInt32());
                 Assert.Contains("до последнего окна 1, в последнем 0, во всём интервале 1", html);
                 Assert.Contains("Сначала проверьте стабильность", html);
             }
@@ -1626,7 +1664,7 @@ public sealed class BrainObservationTests
         }
     }
 
-    private sealed class ControlledHardware(Clock clock) : IHardwareBehaviorSnapshotService
+    private sealed class ControlledHardware(Clock clock,bool critical=false) : IHardwareBehaviorSnapshotService
     {
         public int Calls;
         public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1641,7 +1679,9 @@ public sealed class BrainObservationTests
             return new(begin,clock.GetUtcNow(),
                 Opti.Core.Profile.HardwareSnapshotCoverage.Available,[new(1,3200,4500)],
                 Opti.Core.Profile.HardwareSnapshotCoverage.Partial,[new(1,Opti.Core.Profile.DiskMediaType.Ssd,
-                    Opti.Core.Profile.HardwareDiskBus.Nvme,Opti.Core.Profile.HardwareDiskHealth.Warning,[Opti.Core.Profile.HardwareDiskOperation.Ok],
+                    Opti.Core.Profile.HardwareDiskBus.Nvme,
+                    critical?Opti.Core.Profile.HardwareDiskHealth.Healthy:Opti.Core.Profile.HardwareDiskHealth.Warning,
+                    [critical?Opti.Core.Profile.HardwareDiskOperation.FailedMedia:Opti.Core.Profile.HardwareDiskOperation.Ok],
                     Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,null,null)],
                 Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,
                 Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null);
@@ -1678,6 +1718,8 @@ public sealed class BrainObservationTests
 
     [Theory]
     [InlineData("accepted")]
+    [InlineData("accepted-critical")]
+    [InlineData("accepted-critical-loaded")]
     [InlineData("stop")]
     [InlineData("owner")]
     [InlineData("source")]
@@ -1686,8 +1728,11 @@ public sealed class BrainObservationTests
     {
         var dir=Directory.CreateTempSubdirectory("opti-hardware-route-").FullName;
         var clock=new Clock(DateTimeOffset.UtcNow);
-        var monitor=new LegacyService(clock);
-        var hardware=new ControlledHardware(clock);
+        bool loaded=scenario=="accepted-critical-loaded";
+        bool critical=scenario is "accepted-critical" or "accepted-critical-loaded";
+        var monitor=new LegacyService(clock,sample:loaded ? _=>Sample(94,93,89,24,21,28) : null);
+        bool accepted=scenario=="accepted"||critical;
+        var hardware=new ControlledHardware(clock,critical:critical);
         var host=HardwareIdleHost(dir,clock,monitor);host.HardwareBehaviorSnapshot=hardware;
         int confirmations=0;
         host.Confirm=(_,copy)=>{confirmations++;Assert.Contains("аппаратные датчики",copy);Assert.Equal(0,hardware.Calls);return Task.FromResult(true);};
@@ -1706,12 +1751,26 @@ public sealed class BrainObservationTests
             hardware.Release.TrySetResult();
             await work.WaitAsync(TimeSpan.FromSeconds(4));
             if(scenario=="stop")Assert.True(token.IsCancellationRequested);
-            Assert.Equal(scenario=="accepted",main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="Проверить накопитель"));
-            Assert.Equal(scenario=="accepted",(main.QuickMonitor.DetailText??"").Contains("Отдельный аппаратный снимок после системного окна",StringComparison.Ordinal));
+            Assert.Equal(accepted,main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="Проверить накопитель"));
+            if(accepted)
+            {
+                var card=Assert.Single(main.QuickMonitor.BrainResolutionCards,c=>c.Title=="Проверить накопитель");
+                Assert.Equal(critical?Opti.Core.Findings.Severity.Critical:Opti.Core.Findings.Severity.Important,card.DisplaySeverity);
+                Assert.Contains(card,main.QuickMonitor.HomeBriefCards);
+                Assert.InRange(main.QuickMonitor.BrainResolutionCards.Count,1,4);
+                if(loaded)
+                {
+                    Assert.Equal(4,main.QuickMonitor.BrainResolutionCards.Count);
+                    Assert.Equal(card,main.QuickMonitor.HomeBriefCards[0]);
+                }
+                Assert.Contains("Windows:",card.BriefObserved);
+                Assert.Contains("резервная копия",card.CompactNextStep);
+            }
+            Assert.Equal(accepted,(main.QuickMonitor.DetailText??"").Contains("Отдельный аппаратный снимок после системного окна",StringComparison.Ordinal));
 #if DEV
             var dev=Assert.Single(host.DevMonitoringReceipts);
-            Assert.Equal(scenario=="accepted",dev.Brain?.HardwareBehavior is not null);
-            if(scenario=="accepted")Assert.False(dev.Brain!.HardwareBehavior!.CanAuthorizeAction);
+            Assert.Equal(accepted,dev.Brain?.HardwareBehavior is not null);
+            if(accepted)Assert.False(dev.Brain!.HardwareBehavior!.CanAuthorizeAction);
 #endif
             Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
         }

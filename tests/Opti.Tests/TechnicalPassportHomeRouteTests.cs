@@ -115,6 +115,134 @@ public sealed class TechnicalPassportHomeRouteTests : IDisposable
         return html;
     }
 
+    private const string ConnectivityHeading = "Состояние Интернета по данным Windows (NCSI)";
+    private const string ConnectivityCard = "Статус Интернета в Windows";
+
+    private static AnalysisResult ConnectivityReceipt(DateTimeOffset now, string variant)
+    {
+        var profile = TechnicalPassportPrivacyRegressionTests.GoodProfile(now);
+        var row = new NetAdapterInfo { IsUp = true, Kind = NetAdapterKind.Ethernet,
+            WindowsIpv4Connectivity = WindowsConnectivityLevel.LocalNetwork,
+            WindowsIpv6Connectivity = WindowsConnectivityLevel.NoTraffic };
+        profile.Network = [row]; // Dedicated monitoring source emits anonymous rows; no raw identity retained.
+        profile.NetSettings.WindowsConnectivityStatus = variant switch
+        {
+            "missing-status" => null,
+            "unavailable-status" => WindowsConnectivitySnapshotStatus.Unavailable,
+            _ => WindowsConnectivitySnapshotStatus.InventoryCaptured,
+        };
+        if (variant == "unknown-family") row.WindowsIpv6Connectivity = null;
+        if (variant == "internet") row.WindowsIpv6Connectivity = WindowsConnectivityLevel.Internet;
+        if (variant == "unknown-adapter") profile.Network.Add(new() { IsUp = true, Kind = NetAdapterKind.Other });
+        if (variant == "invalid-enum") row.WindowsIpv6Connectivity = (WindowsConnectivityLevel)999;
+        if (variant == "identity-leak") row.InterfaceGuid = TechnicalPassportPrivacyRegressionTests.PrivateGuid;
+        if (variant == "duplicate-row") profile.Network.Add(row);
+        var analysis = TechnicalPassportPrivacyRegressionTests.Receipt(profile);
+        if (variant != "ambiguous-source") analysis.Timings.RemoveAll(t => t.Name == "Сеть");
+        if (variant != "missing-source") analysis.Timings.Add(new("Состояние сети Windows", TimeSpan.FromMilliseconds(10),
+            variant == "source-error" ? "unavailable" : null));
+        return analysis;
+    }
+
+    [Theory]
+    [InlineData("known-no-internet", true, true)]
+    [InlineData("unknown-family", false, true)]
+    [InlineData("internet", false, true)]
+    [InlineData("unknown-adapter", false, true)]
+    [InlineData("invalid-enum", false, true)]
+    [InlineData("identity-leak", false, false)]
+    [InlineData("duplicate-row", false, false)]
+    [InlineData("source-error", false, false)]
+    [InlineData("ambiguous-source", false, false)]
+    [InlineData("missing-source", false, false)]
+    [InlineData("missing-status", false, false)]
+    [InlineData("unavailable-status", false, false)]
+    public async Task ActualHomeWindowsConnectivityAdviceRequiresCompleteExactAcceptedStatus(string variant, bool advice, bool inventory)
+    {
+        var (main, host, clock, monitor, _, consents) = Make();
+        host.MonitoringAnalysisFixture = _ => Task.FromResult<AnalysisResult?>(ConnectivityReceipt(clock.GetUtcNow(), variant));
+        try
+        {
+            await Complete(main, host);
+            var cards = main.QuickMonitor.BrainResolutionCards.Where(c => c.Title == ConnectivityCard).ToArray();
+            if (advice)
+            {
+                var card = Assert.Single(cards);
+                Assert.Contains("Это состояние Windows, а не измерение", card.Observed);
+                Assert.Contains("Параметры → Сеть и Интернет", card.NextTest);
+                Assert.Contains("Не прерывайте", card.NextTest);
+                Assert.Contains("Нет доказательства проблемы провайдера", card.Tradeoff);
+                Assert.Null(card.DisplaySeverity);
+                Assert.Contains(main.QuickMonitor.HomeBriefCards, c => c.Title == ConnectivityCard);
+            }
+            else Assert.Empty(cards);
+            string html = WebUtility.HtmlDecode(await Export(main, host));
+            Assert.Equal(inventory, html.Contains(ConnectivityHeading, StringComparison.Ordinal));
+            Assert.Equal(!inventory, html.Contains("Состояние Интернета по данным Windows: нет подтверждённых данных.", StringComparison.Ordinal));
+            if (inventory)
+            {
+                Assert.Contains("IPv4", html); Assert.Contains("IPv6", html);
+                Assert.Contains("не проверка доступности Интернета", html);
+                Assert.Contains("Для этой классификации Opti не отправлял пробный трафик", html);
+            }
+            if (variant is "unknown-family" or "invalid-enum")
+                Assert.Contains("<td>IPv6</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td>", html);
+            if (variant == "internet")
+                Assert.Contains("<td>IPv6</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td>", html);
+            Assert.Equal(advice, html.Contains("В принятом снимке Windows не сообщила статус Internet", StringComparison.Ordinal));
+            Assert.Equal(1, monitor.Calls); Assert.Equal(1, host.MonitoringAnalyses); Assert.Equal(1, consents());
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task AcceptedWindowsConnectivitySnapshotDoesNotReadChangedProfileOrResurrectAfterOwnerLoss()
+    {
+        var (main, host, clock, monitor, _, _) = Make();
+        AnalysisResult? accepted = null;
+        host.MonitoringAnalysisFixture = _ => Task.FromResult<AnalysisResult?>(accepted = ConnectivityReceipt(clock.GetUtcNow(), "known-no-internet"));
+        try
+        {
+            await Complete(main, host);
+            var owner = Assert.IsType<TuneSession>(main.Session);
+            var initial = Assert.Single(main.QuickMonitor.BrainResolutionCards.Where(c => c.Title == ConnectivityCard));
+            string first = await Export(main, host);
+            Assert.Contains(ConnectivityHeading, first);
+            Assert.NotNull(accepted);
+            accepted.Profile.Network[0].WindowsIpv4Connectivity = WindowsConnectivityLevel.Internet;
+            accepted.Profile.Network[0].Name = TechnicalPassportPrivacyRegressionTests.Marker;
+            Assert.Equal(initial, Assert.Single(main.QuickMonitor.BrainResolutionCards.Where(c => c.Title == ConnectivityCard)));
+            Assert.Contains(ConnectivityHeading, await Export(main, host)); // Detached exact snapshot, not mutable profile.
+            main.Session = null;
+            Assert.DoesNotContain(main.QuickMonitor.BrainResolutionCards, c => c.Title == ConnectivityCard);
+            Assert.DoesNotContain(ConnectivityHeading, await Export(main, host));
+            main.Session = owner;
+            Assert.DoesNotContain(main.QuickMonitor.BrainResolutionCards, c => c.Title == ConnectivityCard);
+            Assert.DoesNotContain(ConnectivityHeading, await Export(main, host));
+            Assert.Equal(1, monitor.Calls); Assert.Equal(1, host.MonitoringAnalyses);
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public void FullInventoryRequiresUniquePhysicalIdentityButDoesNotRenderIt()
+    {
+        var profile = TechnicalPassportPrivacyRegressionTests.GoodProfile(DateTimeOffset.UtcNow);
+        var row = profile.Network[0];
+        profile.NetSettings.WindowsConnectivityStatus = WindowsConnectivitySnapshotStatus.InventoryCaptured;
+        row.WindowsIpv4Connectivity = WindowsConnectivityLevel.Subnet;
+        row.WindowsIpv6Connectivity = WindowsConnectivityLevel.Disconnected;
+        var analysis = TechnicalPassportPrivacyRegressionTests.Receipt(profile);
+        var inventory = Assert.IsType<TechnicalPassportInventory>(TechnicalPassportInventory.Capture(analysis));
+        Assert.NotNull(inventory.ConnectivityPracticalCard());
+        TechnicalPassportPrivacyRegressionTests.AssertNoPrivateOrActiveContent(TechnicalPassportPrivacyRegressionTests.Fragment(inventory));
+        profile.Network.Add(new() { IsUp = true, InterfaceGuid = row.InterfaceGuid, WindowsIpv4Connectivity = WindowsConnectivityLevel.Subnet,
+            WindowsIpv6Connectivity = WindowsConnectivityLevel.Disconnected });
+        var conflicted = Assert.IsType<TechnicalPassportInventory>(TechnicalPassportInventory.Capture(analysis));
+        Assert.Null(conflicted.ConnectivityPracticalCard());
+        Assert.Contains("<td>IPv4</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>2</td>", TechnicalPassportPrivacyRegressionTests.Fragment(conflicted));
+    }
+
     [Fact]
     public async Task ActualHomeBrainExportsOnlyAcceptedImmutableInventoryWithoutExtraReads()
     {

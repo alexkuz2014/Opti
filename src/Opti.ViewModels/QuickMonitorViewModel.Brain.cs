@@ -67,6 +67,11 @@ public sealed partial class QuickMonitorViewModel
                 BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
             if (strongHardware && cards.Count < 4) cards.Add(HardwareCard(hardware!));
             if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
+            // Same accepted local analysis only. The detached Windows connectivity status is
+            // advisory and never replaces an existing stability/cooling path or enables a setting.
+            if (cards.Count < 4 && !_shutdown && !IsRunning && !IsStopping && _acceptedPassport is { } passport &&
+                passport.Matches(observation, main.Session, main.Services.SystemMonitoring) &&
+                passport.Inventory?.ConnectivityPracticalCard() is { } connectivity) cards.Add(connectivity);
             var measuredProcesses = _lastBrainReport?.IdleProcesses?.CategorizedCards(includeLocalNames:true) ?? [];
             var shownProcessCategories = new HashSet<BrainIdleProcessResolution.PressureCategory>();
             if (_lastBrainReport?.IdleTrend is { } idle)

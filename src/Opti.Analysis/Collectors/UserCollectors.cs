@@ -475,21 +475,25 @@ public sealed partial class NetworkCollector : ICollector
 
     public void Collect(SystemProfile p)
     {
+        p.NetSettings.WindowsConnectivityStatus = WindowsConnectivitySnapshotStatus.Unavailable;
         string script =
             "$pm = @{}; Get-NetAdapterPowerManagement -ErrorAction SilentlyContinue | ForEach-Object { $pm[$_.Name] = [string]$_.AllowComputerToTurnOffDevice };" +
             "$rss = @{}; Get-NetAdapterRss -ErrorAction SilentlyContinue | ForEach-Object { $rss[$_.Name] = [string]$_.Enabled };" +
             "$kw = @(" + EnergyKeywordsPs + "); $adv = @{};" +
             "Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $kw -contains $_.RegistryKeyword } | ForEach-Object {" +
             " $v = [string]($_.RegistryValue | Select-Object -First 1); if ($v -ne '' -and $v -ne '0') { if (-not $adv.ContainsKey($_.Name)) { $adv[$_.Name] = @() }; $adv[$_.Name] += $_.RegistryKeyword } };" +
-            "Get-NetAdapter -Physical | ForEach-Object { [pscustomobject]@{ Name=$_.Name; Desc=$_.InterfaceDescription; Status=[string]$_.Status;" +
+            WindowsConnectivitySnapshot.ConnectionProfileProjection +
+            "$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Name=$_.Name; Desc=$_.InterfaceDescription; Status=[string]$_.Status;" +
             " Speed=$_.ReceiveLinkSpeed; Driver=$_.DriverVersionString; DriverDate=$_.DriverDate; Media=[string]$_.PhysicalMediaType; Pm=$pm[$_.Name];" +
-            " Guid=[string]$_.InterfaceGuid; Rss=$rss[$_.Name]; Eco=@($adv[$_.Name] | Where-Object { $_ }) } } | ConvertTo-Json -Compress -Depth 4";
+            " Guid=[string]$_.InterfaceGuid; Index=$_.InterfaceIndex; Oper=$_.InterfaceOperationalStatus; Rss=$rss[$_.Name]; Eco=@($adv[$_.Name] | Where-Object { $_ }) } });" +
+            "[pscustomobject]@{ Adapters=$adapters; NcsiBefore=$ncsiBefore; NcsiProfiles=$ncsiProfiles } | ConvertTo-Json -Compress -Depth 5";
         var r = ProcessRunner.Instance.RunPowerShell(script, TimeSpan.FromSeconds(30));
         if (!r.Ok) { p.CollectorErrors.Add("Get-NetAdapter: " + r.StdErr.Trim()); return; }
         if (string.IsNullOrWhiteSpace(r.StdOut)) return;
         using var doc = JsonDocument.Parse(r.StdOut);
-        var items = doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.EnumerateArray().ToList() : new() { doc.RootElement };
-        foreach (var e in items)
+        var connectivity = WindowsConnectivitySnapshot.Read(doc.RootElement);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("Adapters", out var adapterRows) || adapterRows.ValueKind != JsonValueKind.Array) return;
+        foreach (var e in adapterRows.EnumerateArray())
         {
             string? S(string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
             var media = S("Media") ?? "";
@@ -504,6 +508,12 @@ public sealed partial class NetworkCollector : ICollector
                 AllowComputerToTurnOff = S("Pm") switch { "Enabled" => true, "Disabled" => false, _ => null },
                 InterfaceGuid = S("Guid") is { Length: > 0 } guid ? guid : null,
             };
+            if (adapter.IsUp && Guid.TryParse(adapter.InterfaceGuid, out Guid interfaceId) &&
+                connectivity.TryGetValue(interfaceId, out var levels))
+            {
+                adapter.WindowsIpv4Connectivity = levels.Ipv4;
+                adapter.WindowsIpv6Connectivity = levels.Ipv6;
+            }
             if (e.TryGetProperty("Eco", out var eco) && eco.ValueKind == JsonValueKind.Array)
                 adapter.EnergySavingKeywords = eco.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).Distinct().ToList();
             adapter.NagleDisabled = ReadNagleDisabled(adapter.InterfaceGuid);
@@ -511,18 +521,37 @@ public sealed partial class NetworkCollector : ICollector
             p.Network.Add(adapter);
         }
 
-        var wifi = p.Network.FirstOrDefault(n => n.Kind == NetAdapterKind.WiFi && n.IsUp);
-        if (wifi is not null)
-        {
-            var w = ProcessRunner.Instance.RunConsoleUtf8("netsh wlan show interfaces");
-            wifi.WifiBandGhz = ParseWifiBand(w.StdOut);
-            wifi.WifiSignalPercent = ParseWifiSignal(w.StdOut);
-            wifi.WifiChannel = ChannelRegex().Match(w.StdOut) is { Success: true } cm && int.TryParse(cm.Groups[1].Value, out var chn) ? chn : null;
-            try { p.NetSettings.WifiNeighbors = Opti.Core.Network.WifiScan.Parse(ProcessRunner.Instance.RunConsoleUtf8("netsh wlan show networks mode=bssid", TimeSpan.FromSeconds(15)).StdOut); }
-            catch { /* сканирование недоступно — соседей не оцениваем */ }
-            wifi.WifiRadioType = ParseWifiRadio(w.StdOut);
-        }
+        p.NetSettings.WindowsConnectivityStatus = WindowsConnectivitySnapshotStatus.InventoryCaptured;
+        CollectWifiQuality(p, WifiLinkQualityNative.Read);
         CollectSettings(p);
+    }
+
+    // Match the exact physical interface GUID. Never fall back to another adapter or to nearby networks.
+    internal static void CollectWifiQuality(SystemProfile profile, Func<Guid, WifiLinkQuality?> read)
+    {
+        var candidates = profile.Network.Where(n => n.Kind == NetAdapterKind.WiFi && n.IsUp).ToArray();
+        profile.NetSettings.WifiNeighbors.Clear(); // no location-sensitive neighbour scan
+        foreach (var adapter in profile.Network.Where(n => n.Kind == NetAdapterKind.WiFi))
+        {
+            adapter.WifiBandGhz = null;
+            adapter.WifiSignalPercent = null;
+            adapter.WifiChannel = null;
+            adapter.WifiRadioType = null;
+        }
+        if (candidates.Length > 16) return;
+        foreach (var adapter in candidates)
+        {
+            if (!Guid.TryParse(adapter.InterfaceGuid, out Guid id) || id == Guid.Empty ||
+                profile.Network.Count(n => Guid.TryParse(n.InterfaceGuid, out Guid other) && other == id) != 1) continue;
+            if (read(id) is not { SignalPercent: >= 0 and <= 100 } observation ||
+                !adapter.IsUp || adapter.Kind != NetAdapterKind.WiFi ||
+                !Guid.TryParse(adapter.InterfaceGuid, out Guid after) || after != id ||
+                !profile.Network.Contains(adapter) ||
+                profile.Network.Count(n => Guid.TryParse(n.InterfaceGuid, out Guid other) && other == id) != 1) continue;
+            adapter.WifiSignalPercent = observation.SignalPercent;
+            adapter.WifiBandGhz = observation.BandGhz is 2.4 or 5 or 6 ? observation.BandGhz : null;
+            adapter.WifiRadioType = observation.RadioType is "802.11a" or "802.11b" or "802.11g" or "802.11n" or "802.11ac" or "802.11ax" or "802.11be" ? observation.RadioType : null;
+        }
     }
 
     /// <summary>Ключевые слова энергосберегающих функций сетевых драйверов (Intel, Realtek, Killer…).</summary>
@@ -589,13 +618,9 @@ public sealed partial class NetworkCollector : ICollector
     public static double? ParseWifiBand(string netshOutput)
     {
         var m = BandRegex().Match(netshOutput);
-        if (m.Success && double.TryParse(m.Groups[1].Value.Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var ghz))
-            return ghz;
-        var ch = ChannelRegex().Match(netshOutput);
-        if (ch.Success && int.TryParse(ch.Groups[1].Value, out var c)) return c <= 14 ? 2.4 : 5;
-        return null;
+        return m.Success && double.TryParse(m.Groups[1].Value.Replace(',', '.'), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var ghz) && ghz is 2.4 or 5 or 6 ? ghz : null;
     }
 
     [GeneratedRegex(@":\s*(\d+(?:[.,]\d+)?)\s*(?:GHz|ГГц)", RegexOptions.IgnoreCase)] private static partial Regex BandRegex();
-    [GeneratedRegex(@"^\s*(?:Channel|Канал)\s*:\s*(\d+)\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)] private static partial Regex ChannelRegex();
 }

@@ -153,8 +153,11 @@ public sealed class BrainMonitoringReport
         // Even a cancelled system window can have a valid, explicitly partial pair.
         var ownProcess = includeOwnProcessOverhead && SafeDate(terminalUtc) && SafeDate(final.EndedUtc) &&
             final.EndedUtc <= terminalUtc ? observation.OwnProcessOverhead : null;
+        if (ownProcess?.ExtensionSkip is { } skip &&
+            (reason != BrainObservationReason.OwnResourceBudgetReached || !observation.ExtensionApproved || !skip.Matches(final)))
+            ownProcess = ownProcess.WithoutExtensionSkip();
         BrainMonitoringReport Unconfirmed() => new(final, finalReliability, ReceiptQuality.Unconfirmed,
-            reason, null, null, null, null, null, null, null, null, ownProcessOverhead: ownProcess,
+            reason, null, null, null, null, null, null, null, null, ownProcessOverhead: ownProcess?.WithoutExtensionSkip(),
             gameEligibility: includeGameEligibility ? BrainGameEligibilityEvidence.Assess(observation.GameEligibility, final, false) : null);
         int count = observation.CompletedWindows;
         var budget = new BrainObservationBudget(observation.ExtensionApproved);
@@ -221,12 +224,12 @@ public sealed class BrainMonitoringReport
         if (whole.Coverage is not (BrainReliabilityCoverage.Partial or BrainReliabilityCoverage.CompleteRetained) ||
             !whole.MatchesSource(observation, reliability) || whole.OverallStartedUtc != start ||
             whole.LastWindowStartedUtc != final.StartedUtc || whole.EndedUtc != end ||
-            whole.CompleteSources is not int complete || whole.Earlier is not { Count: <= 55 } earlier)
+            whole.CompleteSources is not int complete || whole.Earlier is not { Count: <= WindowsReliabilityEvidence.MaximumOverallEventRows } earlier)
             return Invalid();
         var validated = DiagnosticDecisionEngine.ValidatedReliabilityScope(reliability, final.StartedUtc, end, now);
         if (!validated.Aligned || validated.Sources.Count != reliability!.Sources.Count ||
             complete != validated.Sources.Values.Count(r => r.State == ReliabilityQueryState.CompleteRetained) ||
-            complete < 0 || complete > 11 || (complete == 11) != (whole.Coverage == BrainReliabilityCoverage.CompleteRetained))
+            complete < 0 || complete > WindowsReliabilityEvidence.MaximumSourceRows || (complete == WindowsReliabilityEvidence.MaximumSourceRows) != (whole.Coverage == BrainReliabilityCoverage.CompleteRetained))
             return Invalid();
         var rows = new List<RetainedEventCount>(earlier.Count);
         var seen = new HashSet<(ReliabilitySource, int)>();

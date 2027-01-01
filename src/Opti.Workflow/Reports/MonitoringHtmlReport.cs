@@ -19,7 +19,7 @@ public static class MonitoringHtmlReport
     private const int MaximumLegacyUtf8Bytes = 64 * 1024, MaximumPassportFragmentUtf8Bytes = 24 * 1024;
     public const int MaximumUtf8Bytes = MaximumLegacyUtf8Bytes + 2 * MaximumPassportFragmentUtf8Bytes +
         TechnicalPassportNamedActionsHtml.MaximumUtf8Bytes;
-    private const int MaximumMetrics = 18, MaximumSources = 11, MaximumReviewCount = 10000;
+    private const int MaximumMetrics = 18, MaximumSources = WindowsReliabilityEvidence.MaximumSourceRows, MaximumReviewCount = 10000;
     // Rendering quality/bounds guard, not a purported hardware limit.
     private const double MaximumNumericValue = 1e15;
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
@@ -51,7 +51,8 @@ public static class MonitoringHtmlReport
         (ReliabilitySource.Display, "Графика / дисплей"), (ReliabilitySource.KernelPower, "Питание / запуск системы"),
         (ReliabilitySource.UnexpectedShutdown, "Неожиданное завершение"), (ReliabilitySource.ResourceExhaustion, "Исчерпание ресурсов"),
         (ReliabilitySource.AppCrash, "Сбои приложений"), (ReliabilitySource.AppHang, "Зависания приложений"),
-        (ReliabilitySource.WindowsErrorReporting, "Отчёты Windows об ошибках")
+        (ReliabilitySource.WindowsErrorReporting, "Отчёты Windows об ошибках"),
+        (ReliabilitySource.DnsClient, "DNS Client (код 1014)")
     ];
 
     public static string Build(MonitoringResult result, ReliabilityResult? reliability = null,
@@ -198,6 +199,19 @@ public static class MonitoringHtmlReport
         html.Append(".</p>");
         if (own.ObservationInterrupted)
             html.Append("<p class=\"note\">Наблюдение не завершено штатно. Доступная пара отражает только время до возврата источника; завершение всех фоновых чтений из неё не следует.</p>");
+        if (own.ExtensionSkip is { } skip)
+        {
+            html.Append("<h4>Защита от собственной дополнительной нагрузки Opti</h4><p>");
+            Text(html, skip.ShortText + " Одно следующее пятиминутное окно не запущено: 60 запланированных опросов не выполнено. Завершённое окно сохранено.");
+            html.Append("</p><dl class=\"summary\">");
+            Field(html, "Подтверждённые точки в завершённом окне", Int(skip.CoveredSlots) + " из " + Int(skip.ExpectedSlots));
+            Field(html, "Минимум трёх последних подтверждённых опросов", skip.MinimumTailPercent.ToString("0.##", Ru) + " %");
+            if (skip.OwnCpuMillisecondsPerSecond is double cpu)
+                Field(html, "CPU всего процесса Opti в точках границ окна", cpu.ToString("0.###", Ru) + " мс/с");
+            if (skip.OwnPrivateGrowthBytes is long bytes)
+                Field(html, "Рост частной памяти всего процесса Opti", (bytes / 1048576d).ToString("0.###", Ru) + " МиБ");
+            html.Append("</dl><p class=\"note\">Настройки и приложения не менялись. Не измерены сэкономленное процессорное время, освобождённая ОЗУ или прирост FPS.</p>");
+        }
         if (own.State == BrainOwnProcessOverhead.ReceiptState.Unavailable)
         {
             html.Append("<p class=\"note\">Нагрузка процесса не подтверждена: подходящей пары чтений нет. Неизвестное значение не равно нулю.</p>");
@@ -297,7 +311,7 @@ public static class MonitoringHtmlReport
             else
             {
                 html.Append("<p>");
-                Text(html, "Источники с чтением доступных записей: " + Int(events.CompleteSources!.Value) + " из 11. Сохранность всего периода неизвестна.");
+                Text(html, "Источники с чтением доступных записей: " + Int(events.CompleteSources!.Value) + " из " + Int(WindowsReliabilityEvidence.MaximumSourceRows) + ". Сохранность всего периода неизвестна.");
                 html.Append("</p>");
                 if (events.Earlier!.Count == 0)
                     html.Append("<p>В полученных записях не найдено подходящих событий до начала последнего окна внутри общего интервала; это не подтверждает отсутствие сбоев.</p>");
@@ -448,6 +462,8 @@ public static class MonitoringHtmlReport
         if (!Enum.IsDefined(row.State) || row.Events is null) return null;
         int count = row.Events.Count;
         if (count is < 0 or > 5) return null;
+        if (row.Source == ReliabilitySource.DnsClient && count > 0 &&
+            row.State is ReliabilityQueryState.Unavailable or ReliabilityQueryState.AccessDenied) return null;
         var frozen = new List<ReliabilityEventCount>(count);
         var seenIds = new HashSet<int>();
         int total = 0;

@@ -104,6 +104,7 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         BrainOwnProcessRecorder? overhead = null, BrainGameEligibilityObserver? eligibility = null, MonitoringReadDomain? readDomain = null)
     {
         BrainOwnWindowCpu? latestOwnCpu = null;
+        BrainOwnExtensionSkipReceipt? evaluatedSkip = null;
         Action<MonitoringResult>? acceptedWindow = capture is null && overhead is null && eligibility is null ? null : window =>
         {
             capture?.ConfirmAcceptedWindow(window);
@@ -113,7 +114,14 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         var run = await new BrainObservationRunner(clock).RunAsync(budget,
             (windowProgress, token) => new MonitoringRunner(clock, delay, readDomain: readDomain).RunAsync(MonitoringDuration.Minutes5, tryStart, windowProgress, token, capture, eligibility),
             progress, cancellationToken, acceptedWindow,
-            window => ReferenceEquals(readDomain?.Clock, clock) && BrainOwnExtensionBudget.ShouldStop(window, readDomain, latestOwnCpu)).ConfigureAwait(false);
+            window =>
+            {
+                evaluatedSkip = ReferenceEquals(readDomain?.Clock, clock) ? BrainOwnExtensionBudget.Evaluate(window, readDomain, latestOwnCpu) : null;
+                return evaluatedSkip is not null;
+            }).ConfigureAwait(false);
+        if (run.Reason == BrainObservationReason.OwnResourceBudgetReached && run.ExtensionApproved &&
+            evaluatedSkip is { } skipped && skipped.Matches(run.LastWindow))
+            overhead?.RecordActualExtensionSkip(skipped);
         // Consume only an allowlisted historical aggregate. The private local identity capability
         // is deliberately retired before enrichment/UI; this path cannot approve or start a trial.
         if (eligibility is not null)

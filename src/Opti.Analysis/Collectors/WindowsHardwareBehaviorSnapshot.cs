@@ -82,7 +82,7 @@ public static class WindowsHardwareBehaviorSnapshot
             IReadOnlyList<HardwareDiskOperation>? operational=r.Operational is {Length:>0 and <=16} values?
                 Array.AsReadOnly(values.Select(v=>v switch {2=>HardwareDiskOperation.Ok,3=>HardwareDiskOperation.Degraded,5=>HardwareDiskOperation.PredictiveFailure,
                     6=>HardwareDiskOperation.Error,7=>HardwareDiskOperation.NonRecoverableError,12=>HardwareDiskOperation.NoContact,
-                    13=>HardwareDiskOperation.LostCommunication,_=>HardwareDiskOperation.Unknown}).ToArray()):null;
+                    13=>HardwareDiskOperation.LostCommunication,0xD004=>HardwareDiskOperation.FailedMedia,_=>HardwareDiskOperation.Unknown}).ToArray()):null;
             var coverage=r.RelationCoverage is HardwareSnapshotCoverage.Available?HardwareSnapshotCoverage.Failed:r.RelationCoverage;
             int? temp=null,limit=null,wear=null;
             ulong? reads=null,writes=null; var errorCoverage=coverage;

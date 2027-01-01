@@ -419,6 +419,72 @@ public sealed partial class StrategyViewModel : PageViewModel
         return "План изменился. Проверьте выбор и подтвердите его заново.";
     }
 
+    /// <summary>Presentation only for a future, explicitly selected Game Mode inline consent.
+    /// No command accepts this token and native qualification is not released.</summary>
+    public sealed class GameModeInlineConsentPreview
+    {
+        internal GameModeInlineConsentPreview() { }
+        public string Title => "Включить игровой режим";
+        public string Transition => "Выключен → включён";
+        public string Scope => "Общая настройка Windows для игр. Влияние на FPS не измерено.";
+        public string Reversal => "Перед записью сохраняется прежнее значение; откат не перезаписывает обнаруженные внешние изменения.";
+        public bool InlineApplyAvailable => false;
+    }
+
+    // Explicit invocation only, never from a property binding or passive observer.
+    // This verifies the current one-row proposal, not future permission or a write.
+    // Mixed batches (even with a deselected GPU row) and ordinary plans stay on
+    // their existing confirmation route. There is deliberately no inline dispatcher.
+    public GameModeInlineConsentPreview? PrepareGameModeInlineConsent()
+    {
+        if (_session is not { BrainReviewOnly: true, MonitoringReviewOnly: true } owner ||
+            !ReferenceEquals(Main.Session, owner) || !ReferenceEquals(Main.CurrentPage, this) ||
+            Fixes.Count != 1 || Fixes[0].Fix is not GameModeOnFix) return null;
+        var row = Fixes[0];
+        int changed = 0;
+        void Retire() => Interlocked.Exchange(ref changed, 1);
+        System.ComponentModel.PropertyChangedEventHandler observeMain = (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session)) Retire();
+        };
+        System.ComponentModel.PropertyChangedEventHandler observeRow = (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(FixItem.IsSelected)) Retire();
+        };
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler observeRows = (_, _) => Retire();
+        Main.PropertyChanged += observeMain;
+        row.PropertyChanged += observeRow;
+        Fixes.CollectionChanged += observeRows;
+        try
+        {
+            bool Current() => Volatile.Read(ref changed) == 0 && ReferenceEquals(Main.Session, owner) &&
+                ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(_session, owner) &&
+                Main.Home.HistoryIssue is null && Main.History.RecoveryNotice is null &&
+                !Main.QuickMonitor.HasTrialRecoveryAttention && Main.CanBeginMonitoring() &&
+                Fixes.Count == 1 && ReferenceEquals(Fixes[0], row) && row.HasSelectedAction &&
+                Main.QuickMonitor.ReviewedDefaultFixIdsFor(owner) is { Count: 1 } ids && ids.Contains(FixIds.GameModeOn) && CanApply();
+            if (!Current() || CaptureManualApproval(owner) is not { } exact || exact.Fixes is not [var setting] ||
+                setting.Fix is not GameModeOnFix || setting.BrainRow?.Mechanism != AdaptiveMechanism.WindowsGameMode ||
+                setting.Options is { Values.Length: > 0 } || setting.RequiresReboot || setting.TouchesBcd) return null;
+            var selection = new[] { setting.Fix };
+            if (Main.Services.Workflow.CheckBrainSelectionBeforeConsent(owner, selection,
+                    Main.QuickMonitor.ReviewedDefaultFixIdsFor(owner), Main.Services.MonitoringClock.GetUtcNow()) != BrainSettingPreflight.Current ||
+                !Current() || !StillOwnsManualApproval(exact) || Volatile.Read(ref changed) != 0)
+                return null;
+            return new GameModeInlineConsentPreview();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or JsonException or NotSupportedException or OverflowException)
+        {
+            return null;
+        }
+        finally
+        {
+            Main.PropertyChanged -= observeMain;
+            row.PropertyChanged -= observeRow;
+            Fixes.CollectionChanged -= observeRows;
+        }
+    }
+
     private async Task<bool> ConfirmAsync(string title, string message)
     {
         _confirming = true;

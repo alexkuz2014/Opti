@@ -19,7 +19,7 @@ public enum DiagnosticDecisionStep
     ReviewStabilityFirst, ReviewRetainedReliability, RepeatProblemScene, CaptureSelectedTargetFrames,
     CheckMemoryAndCommit, CompareBrowserMemory, CheckCpuAndBackground, MeasureInterruptDurations,
     CheckActiveStorageIo, ReviewDisplayReset, ReviewApplicationStability, ReviewUnexpectedShutdown,
-    MeasureNetworkLatencySeparately, ReviewVerifiedConfiguration,
+    MeasureNetworkLatencySeparately, ReviewVerifiedConfiguration, ReviewDnsClientEvents,
 }
 public enum DiagnosticStepPriority { StabilityFirst, CoverageFirst, NextMeasurement, Context, ConfigurationReview }
 public enum DiagnosticEvidenceSource { WorkflowScope, PassiveMonitoring, RetainedWindowsEvents, StaticProcessMemory, ImportedClassifier, CurrentConfiguration, JointPollingReceipt }
@@ -41,7 +41,7 @@ public enum DiagnosticDecisionReason
     PressurePageReadsTogether, PressureWithoutPageReads, PageReadsWithoutHighPressure,
     ElevatedReadWithPressureAndPageReads, ElevatedReadWithoutPressureOrPageReads, ElevatedReadWithOtherMemorySignals,
     SingleGameGpuPreferenceNotSet,
-    RepeatedElevatedInterruptCpuShare,
+    RepeatedElevatedInterruptCpuShare, DnsClientEventClue,
 }
 public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations, SingleGameGpuPreference }
 
@@ -130,6 +130,8 @@ public static class DiagnosticRecommendationText
             "Сверьте обстоятельства выключения или перезапуска, питание и доступные журналы. Не считайте запись Kernel-Power доказательством конкретной неисправности."),
         DiagnosticDecisionStep.MeasureNetworkLatencySeparately => ("Если проблема с сетью — измерьте задержку отдельно",
             "Пассивная скорость передачи не равна пингу. Только по явному выбору тестовой цели проверьте задержку и потери; не подставляйте внешнюю цель автоматически."),
+        DiagnosticDecisionStep.ReviewDnsClientEvents => ("Проверьте события DNS клиента",
+            "Сверьте время повторных записей DNS Client 1014 с проблемой подключения. Проверьте текущий адаптер и согласованные настройки DNS; событие не измеряет пинг игры. Не меняйте DNS, VPN или прокси ради исчезновения записи."),
         DiagnosticDecisionStep.ReviewVerifiedConfiguration => ("Просмотрите подтверждённое отличие настроек",
             "Это кандидаты для просмотра текущих значений, не разрешение на изменение. Нужны отдельно выбранные действия, исходный сопоставимый замер, актуальная проверка значения, подтверждение и проверяемый откат."),
         _ => ("Повторите диагностику", "Нет подтверждённого следующего действия."),
@@ -248,6 +250,17 @@ public static class DiagnosticDecisionEngine
             foreach (var row in reliability.Sources.Values.OrderBy(r => r.Source))
             foreach (var e in row.Events.OrderBy(e => e.EventId))
             {
+                // DNS metadata is not an application crash or stability fault. Two or more
+                // retained records in the exact current window justify only a contextual clue.
+                // A failed/expired read, a single or earlier record remains in the details only.
+                if (row.Source == ReliabilitySource.DnsClient)
+                {
+                    if (window is { CanObserve: true } && e.EventId == 1014 && e.CountDuring >= 2 &&
+                        row.State is ReliabilityQueryState.CompleteRetained or ReliabilityQueryState.PartialLimit)
+                        Add(DiagnosticDecisionStep.ReviewDnsClientEvents, DiagnosticStepPriority.Context,
+                            Event(DiagnosticDecisionReason.DnsClientEventClue, row, e, reportedReliability, during: true));
+                    continue;
+                }
                 if (e.CountDuring > 0)
                 {
                     bool critical = StabilitySources.Contains(row.Source);

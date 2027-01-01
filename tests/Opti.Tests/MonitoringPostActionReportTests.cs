@@ -293,7 +293,7 @@ public sealed class MonitoringPostActionReportTests
             (ReliabilitySource.Hardware,[1,17,18,19,20]),(ReliabilitySource.Disk,[7,11,51,153,157]),(ReliabilitySource.StorageController,[129]),
             (ReliabilitySource.FileSystem,[55,98]),(ReliabilitySource.Display,[4101]),(ReliabilitySource.KernelPower,[41]),
             (ReliabilitySource.UnexpectedShutdown,[6008]),(ReliabilitySource.AppCrash,[1000]),(ReliabilitySource.AppHang,[1002]),
-            (ReliabilitySource.WindowsErrorReporting,[1001]),(ReliabilitySource.ResourceExhaustion,[2004]),
+            (ReliabilitySource.WindowsErrorReporting,[1001]),(ReliabilitySource.ResourceExhaustion,[2004]), (ReliabilitySource.DnsClient,[1014]),
         };
         var events=new ReliabilityResult(monitor.EndedUtc,monitor.StartedUtc,monitor.EndedUtc,all.Select(r=>new ReliabilitySourceSummary(r.Source,
             ReliabilityQueryState.CompleteRetained,r.Ids.Select(id=>new ReliabilityEventCount(id,1,1,1,monitor.EndedUtc)).ToArray())).ToArray());

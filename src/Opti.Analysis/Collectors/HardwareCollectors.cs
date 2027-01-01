@@ -298,6 +298,10 @@ public sealed partial class MemoryCollector : ICollector
         {
             return query() is { } reading ? new MemoryPressureSnapshot(clock.GetUtcNow(),
                 reading.PhysicalTotalBytes, reading.PhysicalAvailableBytes, reading.CommitTotalBytes, reading.CommitLimitBytes)
+                {
+                    CommitPeakBytes = reading.CommitPeakBytes, SystemCacheBytes = reading.SystemCacheBytes,
+                    KernelPagedBytes = reading.KernelPagedBytes, KernelNonpagedBytes = reading.KernelNonpagedBytes,
+                }
                 : null;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException

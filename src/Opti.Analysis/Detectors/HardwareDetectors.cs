@@ -112,6 +112,17 @@ public sealed class RamPressureDetector : DetectorBase
             f.Evidence.Add($"Доступно {m.AvailableMb} МБ из {m.TotalMb} МБ");
         if (committed.HasValue)
             f.Evidence.Add($"Выделено (commit) {Mb(reading!.CommitTotalBytes!.Value)} МБ из текущего предела {Mb(reading.CommitLimitBytes!.Value)} МБ ({committed:0.#} %).");
+        // A pool point is not a leak or a reason to clear memory. Only the already existing
+        // physical-pressure finding gets the manual comparison route, when the same snapshot
+        // contains bounded actual pool values.
+        if (lowRam && exactPhysical && reading is { CapturedAt: var captured } &&
+            p.CollectedAt != default && captured >= p.CollectedAt && captured - p.CollectedAt <= TimeSpan.FromMinutes(10) &&
+            reading.Supplement() is { KernelNonpagedBytes: long nonpaged })
+        {
+            f.Evidence.Add($"Невыгружаемый пул ядра в том же снимке: {Mb(nonpaged)} МБ. Один замер не подтверждает утечку.");
+            f.ManualSteps.Add("В Диспетчере задач → Производительность → Память сравните невыгружаемый пул при той же нагрузке. Если он продолжает расти, смотрите официальную диагностику PoolMon для специалиста; кэш и драйверы автоматически не меняются.");
+            f.Links.Add("https://learn.microsoft.com/windows-hardware/drivers/debugger/using-poolmon-to-find-a-kernel-mode-memory-leak");
+        }
         if (m.ProcessMemory is not null)
         {
             foreach (var line in ProcessMemoryEvidence.Describe(m.ProcessMemory)) f.Evidence.Add(line);

@@ -18,9 +18,16 @@ public sealed partial class QuickMonitorViewModel
         !IsAdaptiveRechecking && !IsTrialActive && !ShowGlobalTrialStatus && _brainObservation?.Reason == BrainObservationReason.QualifiedSystemEvidence
         ? "Проверка завершена." : BrainObservationText;
 
-    // Last observed guidance only: the existing order and content remain authoritative.
-    // The full bounded cards (including warnings and tradeoffs) stay in the details.
-    public IReadOnlyList<PracticalResolutionCard> HomeBriefCards => BrainResolutionCards.Take(3).ToArray();
+    // Historical guidance only. Explicit provider-qualified severity is presentation
+    // priority, never approval authority. LINQ ordering is stable within a severity;
+    // all bounded cards and their evidence remain in the full details, unchanged.
+    public IReadOnlyList<PracticalResolutionCard> HomeBriefCards => BrainResolutionCards
+        .OrderByDescending(card => card.DisplaySeverity switch
+        {
+            Opti.Core.Findings.Severity.Critical => 2,
+            Opti.Core.Findings.Severity.Important => 1,
+            _ => 0,
+        }).Take(3).ToArray();
 
     // The compact Home result renders HomeObservationSummary only when practical
     // cards exist; otherwise it renders ResultText. Authorize hiding a duplicate

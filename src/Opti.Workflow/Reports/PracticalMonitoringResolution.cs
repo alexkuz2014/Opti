@@ -16,6 +16,10 @@ public sealed record PracticalResolutionCard(string Title,string Observed,string
     // Optional bounded, typed observation for the brief Home row; never action authority.
     [System.Text.Json.Serialization.JsonIgnore]
     public string? BriefObserved { get; init; }
+
+    // Presentation only; never inferred from title/color and never serialized as action authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Opti.Core.Findings.Severity? DisplaySeverity { get; init; }
 }
 
 /// <summary>Practical guidance for an active game + browser/remote/audio/recording workload. Fixed text,
@@ -124,6 +128,17 @@ public static class PracticalMonitoringResolution
                     "В доступном журнале есть относящийся к отображению сигнал, не доказанная причина игры.",
                     "Сверьте время сбоев с OBS и игрой, проверьте версию графического драйвера по официальным источникам. Для пробы уменьшите только один параметр качества графики или частоты записи, если согласны.",
                     "Сравните повтор той же сцены и ошибки рендера OBS; не принимайте событие за измерение FPS.","Качество/частота записи остаются выбором пользователя; нет автоматической установки драйверов."),
+                DiagnosticDecisionStep.ReviewDnsClientEvents when evidence.FirstOrDefault(e=>Event(e)&&
+                    e.Reason==DiagnosticDecisionReason.DnsClientEventClue&&e.EventSource==ReliabilitySource.DnsClient&&e.EventId==1014&&
+                    e.RetainedRecordCount is >=2 and <=WindowsReliabilityEvidence.MaximumRecordsPerSource&&
+                    e.EventSourceCoverage is ReliabilityQueryState.CompleteRetained or ReliabilityQueryState.PartialLimit) is { } dns
+                    =>new("DNS: повторные записи Windows",
+                        $"В этом наблюдении найдено {dns.RetainedRecordCount} записей DNS Client 1014." +
+                        (dns.EventSourceCoverage==ReliabilityQueryState.PartialLimit?" Выборка неполная.":""),
+                        "Если в это время были сбои подключения, проверьте текущий адаптер и согласованные настройки DNS с администратором или провайдером.",
+                        "Это совпадение по времени, не доказательство сбоев конкретного сервера, игры или WAN. Пинг и потери не измерялись этим чтением.",
+                        "Это чтение не отправляет внешних запросов и не меняет DNS, VPN, прокси или маршруты.")
+                    {BriefObserved=$"DNS 1014: {dns.RetainedRecordCount} записей"},
                 _=>null,
             };
             if(card is not null)
@@ -139,6 +154,7 @@ public static class PracticalMonitoringResolution
                     DiagnosticDecisionStep.CheckActiveStorageIo=>"При той же нагрузке проверьте накопитель записи и свободное место.",
                     DiagnosticDecisionStep.MeasureInterruptDurations=>"Отметьте время сбоя; проверьте официальные драйверы устройства.",
                     DiagnosticDecisionStep.ReviewDisplayReset=>"Сверьте время сбоя и проверьте официальный драйвер.",
+                    DiagnosticDecisionStep.ReviewDnsClientEvents=>"Сверьте время сбоя подключения и настройки DNS.",
                     _=>null,
                 }};
                 result.Add(card);

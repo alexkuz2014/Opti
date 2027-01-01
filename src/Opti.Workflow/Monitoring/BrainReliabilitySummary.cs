@@ -107,6 +107,7 @@ public sealed class BrainReliabilitySummary
                 ReliabilitySource.Display => "дисплей", ReliabilitySource.KernelPower => "питание / запуск",
                 ReliabilitySource.UnexpectedShutdown => "неожиданное завершение", ReliabilitySource.AppCrash => "сбои приложений",
                 ReliabilitySource.AppHang => "зависания", ReliabilitySource.WindowsErrorReporting => "отчёты об ошибках",
+                ReliabilitySource.DnsClient => "DNS Client",
                 _ => "исчерпание ресурсов",
             };
             yield return $"{label}, код {row.EventId}: до последнего окна {row.EarlierRecords}, в последнем {row.FinalWindowRecords}, во всём интервале {row.OverallRecords}." +

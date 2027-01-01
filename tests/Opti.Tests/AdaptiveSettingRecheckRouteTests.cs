@@ -841,6 +841,98 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task SoleGameModeInlinePreparesReadOnlyPreviewButStillRequiresExistingApplyConsent()
+    {
+        var (main, host, owner) = await ReviewBrain(guidedHome: true);
+        try
+        {
+            int consent = 0;
+            host.Confirm = (_, _) => { consent++; return Task.FromResult(false); };
+            var original = File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            var preview = Assert.IsType<StrategyViewModel.GameModeInlineConsentPreview>(main.Strategy.PrepareGameModeInlineConsent());
+            Assert.False(preview.InlineApplyAvailable);
+            Assert.Equal("Выключен → включён", preview.Transition);
+            Assert.Contains("FPS не измерено", preview.Scope);
+            Assert.NotSame(preview, main.Strategy.PrepareGameModeInlineConsent());
+            Assert.Equal(0, consent);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            Assert.Equal(original, File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+            await main.Strategy.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(1, consent);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            Assert.Equal(original, File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData("mixed")]
+    [InlineData("mixed-deselected")]
+    [InlineData("deselected")]
+    [InlineData("excluded")]
+    [InlineData("current-value")]
+    [InlineData("opaque-value")]
+    [InlineData("recovery")]
+    [InlineData("page")]
+    public async Task GameModeInlinePreviewRejectsUnqualifiedCurrentRoute(string reason)
+    {
+        var (main, host, owner) = await ReviewBrain(gpuCandidate: reason.StartsWith("mixed", StringComparison.Ordinal), guidedHome: true);
+        try
+        {
+            if (reason == "mixed-deselected") main.Strategy.Fixes.Single(r => r.Id == FixIds.GpuPrefDgpu).IsSelected = false;
+            if (reason == "deselected") main.Strategy.Fixes.Single().IsSelected = false;
+            if (reason == "excluded") host.Settings.ExcludedFixIds.Add(FixIds.GameModeOn);
+            if (reason == "current-value") host.Map[ChangeType.Registry].Seed(GameModeTarget, StateValue.DWord(1));
+            if (reason == "opaque-value") host.Map[ChangeType.Registry].Seed(GameModeTarget, StateValue.Str("0"));
+            if (reason == "recovery") main.Home.ReportHistoryIssue();
+            if (reason == "page") main.NavigateToCommand.Execute(main.Nav[0]);
+            var original = File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            Assert.Null(main.Strategy.PrepareGameModeInlineConsent());
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            Assert.Equal(original, File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { main.QuickMonitor.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GameModeInlinePreviewRejectsObservedRoundTripDuringLiveRead(bool pageRoundTrip)
+    {
+        var callback = new ReadCallbackRegistry();
+        var (main, host, owner) = await ReviewBrain(guidedHome: true, readCallback: callback);
+        try
+        {
+            int changed = 0;
+            callback.OnRead = target =>
+            {
+                if (target != GameModeTarget || Interlocked.Exchange(ref changed, 1) != 0) return;
+                if (pageRoundTrip)
+                {
+                    main.NavigateToCommand.Execute(main.Nav[0]);
+                    main.NavigateToCommand.Execute(main.Nav[2]);
+                }
+                else
+                {
+                    var row = main.Strategy.Fixes.Single();
+                    row.IsSelected = false;
+                    row.IsSelected = true;
+                }
+            };
+            var original = File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id));
+            Assert.Null(main.Strategy.PrepareGameModeInlineConsent());
+            Assert.Equal(1, changed);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            Assert.Equal(original, File.ReadAllBytes(host.Workflow.Store.PathOf(owner.Id)));
+        }
+        finally { callback.OnRead = null; main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
     public async Task GuidedHomePresentsCompatibleBatchWithoutIntermediateClickAndUsesOneApplyConsent()
     {
         var (main, host, owner) = await ReviewBrain(gpuCandidate: true, guidedHome: true);

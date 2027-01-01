@@ -270,6 +270,52 @@ public sealed class DiagnosticDecisionEngineTests
             Assert.Contains(All(result), e => e.Reason == reason && e.Strength == DiagnosticEvidenceStrength.TemporalEventClue);
     }
 
+    [Theory]
+    [InlineData(2,2,1014,ReliabilityQueryState.CompleteRetained,true)]
+    [InlineData(128,128,1014,ReliabilityQueryState.PartialLimit,true)]
+    [InlineData(1,1,1014,ReliabilityQueryState.CompleteRetained,false)]
+    [InlineData(2,0,1014,ReliabilityQueryState.CompleteRetained,false)]
+    [InlineData(2,2,1000,ReliabilityQueryState.CompleteRetained,false)]
+    [InlineData(2,2,1014,ReliabilityQueryState.Failed,false)]
+    [InlineData(2,2,1014,ReliabilityQueryState.Cancelled,false)]
+    [InlineData(2,2,1014,ReliabilityQueryState.AccessDenied,false)]
+    [InlineData(129,129,1014,ReliabilityQueryState.PartialLimit,false)]
+    public void DnsClientReviewRequiresRepeatedCurrentBoundedMetadata(int count,int during,int id,ReliabilityQueryState state,bool expected)
+    {
+        var o=Observe();
+        var events=Events(o,new ReliabilitySourceSummary(ReliabilitySource.DnsClient,state,
+            [new(id,count,count,during,during>0?End:End.AddHours(-1))]));
+        var decision=Evaluate(o,events);
+        Assert.False(decision.StabilityStop);Assert.False(decision.CanApplyAutomatically);Assert.Empty(decision.ReviewCandidates);
+        Assert.DoesNotContain(All(decision),e=>e.Reason==DiagnosticDecisionReason.ApplicationClue);
+        Assert.Equal(expected,decision.NextSteps.Any(s=>s.Step==DiagnosticDecisionStep.ReviewDnsClientEvents));
+        var cards=Opti.Workflow.Reports.PracticalMonitoringResolution.Project(o,events);
+        var card=cards.SingleOrDefault(c=>c.Title=="DNS: повторные записи Windows");
+        Assert.Equal(expected,card is not null);
+        if(card is not null)
+        {
+            Assert.Contains(count.ToString(),card.BriefObserved);Assert.Contains("Пинг и потери не измерялись",card.CheckResult);
+            Assert.Contains("не меняет DNS",card.Tradeoff);
+            Assert.Null(card.DisplaySeverity);
+            Assert.Equal(state==ReliabilityQueryState.PartialLimit,card.Observed.Contains("Выборка неполная"));
+        }
+    }
+
+    [Fact]
+    public void DnsClientNeverCreatesAProposedActionFromCancelledOrOtherWindow()
+    {
+        var o=Observe();
+        var events=Events(o,new ReliabilitySourceSummary(ReliabilitySource.DnsClient,ReliabilityQueryState.CompleteRetained,[new(1014,2,2,2,End)]));
+        foreach(var result in new[]{Evaluate(o with {Cancelled=true},events),
+            Evaluate(o,events with {MonitoringStartedUtc=o.StartedUtc.AddSeconds(-1)})})
+            Assert.DoesNotContain(result.NextSteps,s=>s.Step==DiagnosticDecisionStep.ReviewDnsClientEvents);
+        // Existing hardware stability remains higher priority.
+        var withHardware=Events(o,new ReliabilitySourceSummary(ReliabilitySource.DnsClient,ReliabilityQueryState.CompleteRetained,[new(1014,2,2,2,End)]),
+            Event(ReliabilitySource.Hardware,17));
+        Assert.True(Evaluate(o,withHardware).StabilityStop);
+        Assert.DoesNotContain(Opti.Workflow.Reports.PracticalMonitoringResolution.Project(o,withHardware),c=>c.Title=="DNS: повторные записи Windows");
+    }
+
     private const long GiB = 1024L * 1024 * 1024;
     private static ProcessMemorySnapshot Memory(bool residentKnown) => new(End.AddSeconds(5), 40, true, true, false, false,
         2, 2, 2, residentKnown ? 1 : 0, 2, 2, [new BrowserMemoryGroup(BrowserMemoryKind.Chrome, 2, 2, 2,

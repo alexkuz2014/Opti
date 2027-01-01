@@ -25,6 +25,103 @@ public sealed class WindowsReliabilityEvidenceTests
         Assert.False(WindowsReliabilityEvidence.IsAllowed(ReliabilitySource.AppCrash, 2004));
     }
     [Fact]
+    public void DnsClientAppendedLast_OnlyExactProviderCodeAndBoundedMetadata()
+    {
+        Assert.Equal(WindowsReliabilityEvidence.MaximumSourceRows,WindowsReliabilityEvidence.KnownSources.Count);
+        Assert.Equal(WindowsReliabilityEvidence.KnownSources.Count,Enum.GetValues<ReliabilitySource>().Length);
+        Assert.Equal(ReliabilitySource.DnsClient,WindowsReliabilityEvidence.KnownSources[^1]);
+        var query=WindowsReliabilityEvidence.Queries[^1];
+        Assert.Contains("Provider[@Name='Microsoft-Windows-DNS-Client']",query);
+        Assert.Contains("EventID=1014",query);
+        Assert.DoesNotContain("EventData",query);
+        Assert.DoesNotContain("1014",string.Join("\n",WindowsReliabilityEvidence.Queries.Take(WindowsReliabilityEvidence.Queries.Count-1)));
+        Assert.True(WindowsReliabilityEvidence.IsAllowed(ReliabilitySource.DnsClient,1014));
+        Assert.False(WindowsReliabilityEvidence.IsAllowed(ReliabilitySource.AppCrash,1014));
+        Assert.False(WindowsReliabilityEvidence.IsAllowed(ReliabilitySource.DnsClient,1000));
+        var end=DateTimeOffset.UtcNow;var a=new ReliabilityCounts(ReliabilitySource.DnsClient,end.AddMinutes(-5),end);
+        Assert.False(a.Accept(1000,end));
+        Assert.False(a.Accept(1014,end.AddTicks(1)));
+        Assert.True(a.Accept(1014,end.AddDays(-2)));
+        for(int i=1;i<WindowsReliabilityEvidence.MaximumRecordsPerSource;i++)Assert.True(a.Accept(1014,end));
+        Assert.False(a.Accept(1014,end));
+        var row=Assert.Single(a.Finish());
+        Assert.Equal(128,row.Count7d);Assert.Equal(127,row.CountDuring);
+    }
+
+    private static ReliabilitySourceSummary[] LegacyRows(DateTimeOffset through, ReliabilityEventCount[] hardware)=>
+        WindowsReliabilityEvidence.KnownSources.Take(WindowsReliabilityEvidence.MaximumSourceRows-1).Select(source=>
+            new ReliabilitySourceSummary(source,ReliabilityQueryState.CompleteRetained,source==ReliabilitySource.Hardware?hardware:[])).ToArray();
+
+    [Fact]
+    public void FrozenLegacyPairRequiresAllPriorRulesAndCannotAcquireLateMutation()
+    {
+        var end=DateTimeOffset.UtcNow;var start=end.AddMinutes(-5);var whole=start.AddMinutes(-5);
+        var events=new[]{new ReliabilityEventCount(17,2,2,1,end)};
+        var final=LegacyRows(end,events);var overall=LegacyRows(end,[new(17,2,2,2,end)]);
+        Assert.Null(WindowsReliabilityEvidence.CaptureLegacyBeforeDns(start,end,whole,final[..^1],overall));
+        Assert.Null(WindowsReliabilityEvidence.CaptureLegacyBeforeDns(start,end,whole,final,null));
+        Assert.Null(WindowsReliabilityEvidence.CaptureLegacyBeforeDns(start,end,whole,final.Reverse().ToArray(),overall));
+        var accepted=Assert.IsType<BrainReliabilityResult>(WindowsReliabilityEvidence.CaptureLegacyBeforeDns(start,end,whole,final,overall));
+        events[0]=new(17,99,99,99,end);final[0]=new(ReliabilitySource.Hardware,ReliabilityQueryState.Failed,[]);
+        overall[0]=new(ReliabilitySource.Hardware,ReliabilityQueryState.Failed,[]);
+        Assert.Equal(start,accepted.LastWindow.MonitoringStartedUtc);Assert.Equal(whole,accepted.Overall!.MonitoringStartedUtc);
+        Assert.Equal(1,Assert.Single(accepted.LastWindow.Sources[0].Events).CountDuring);
+        Assert.Equal(2,Assert.Single(accepted.Overall.Sources[0].Events).CountDuring);
+        foreach(var result in new[]{accepted.LastWindow,accepted.Overall})
+        {
+            Assert.Equal(WindowsReliabilityEvidence.MaximumSourceRows,result!.Sources.Count);
+            var dns=result.Sources[^1];Assert.Equal(ReliabilitySource.DnsClient,dns.Source);
+            Assert.Equal(ReliabilityQueryState.BudgetExceeded,dns.State);Assert.Empty(dns.Events);
+        }
+    }
+
+    [Theory]
+    [InlineData("dns-timeout")]
+    [InlineData("pre-dns-timeout")]
+    [InlineData("caller-cancelled")]
+    [InlineData("fault")]
+    [InlineData("success")]
+    public async Task OptionalTimeoutReturnsOnlyAlreadyFrozenLegacyAndNeverLateDns(string scenario)
+    {
+        var end=DateTimeOffset.UtcNow;var start=end.AddMinutes(-5);
+        var legacy=WindowsReliabilityEvidence.CaptureLegacyBeforeDns(start,end,null,LegacyRows(end,[new(17,1,1,1,end)]),null)!;
+        BrainReliabilityResult NoData(ReliabilityQueryState state)=>new(new(end,start,end,
+            WindowsReliabilityEvidence.KnownSources.Select(s=>new ReliabilitySourceSummary(s,state,[])).ToArray()),null);
+        var worker=new TaskCompletionSource<BrainReliabilityResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fallback=new TaskCompletionSource<BrainReliabilityResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var caller=new CancellationTokenSource();
+        using var workerCts=CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
+        if(scenario!="pre-dns-timeout")fallback.SetResult(legacy);
+        if(scenario=="caller-cancelled")caller.Cancel();
+        var completed=new BrainReliabilityResult(legacy.LastWindow with {Sources=legacy.LastWindow.Sources.Take(WindowsReliabilityEvidence.MaximumSourceRows-1)
+            .Append(new(ReliabilitySource.DnsClient,ReliabilityQueryState.CompleteRetained,[new(1014,2,2,2,end)])).ToArray()},null);
+        if(scenario=="success")worker.SetResult(completed);
+        if(scenario=="fault")worker.SetException(new InvalidOperationException("synthetic read failure"));
+        var result=await WindowsReliabilityEvidence.AwaitReadAsync(worker.Task,fallback.Task,TimeSpan.Zero,workerCts,caller.Token,NoData);
+        if(scenario=="success")
+        {
+            Assert.Same(completed,result);Assert.False(workerCts.IsCancellationRequested);return;
+        }
+        Assert.True(workerCts.IsCancellationRequested);
+        if(scenario=="dns-timeout")
+        {
+            Assert.Same(legacy,result);Assert.NotEmpty(result.LastWindow.Sources[0].Events);
+        }
+        else
+        {
+            Assert.All(result.LastWindow.Sources,row=>Assert.Empty(row.Events));
+            var state=scenario switch {"caller-cancelled"=>ReliabilityQueryState.Cancelled,"fault"=>ReliabilityQueryState.Failed,_=>ReliabilityQueryState.BudgetExceeded};
+            Assert.All(result.LastWindow.Sources,row=>Assert.Equal(state,row.State));
+        }
+        // The helper returns without waiting for a blocked worker, while the actual caller
+        // retains the process-wide lease through the worker continuation.
+        if(scenario!="fault")Assert.False(worker.Task.IsCompleted);
+        if(!fallback.Task.IsCompleted)fallback.SetResult(legacy);
+        worker.TrySetResult(completed);
+        Assert.Empty(result.LastWindow.Sources[^1].Events);
+    }
+
+    [Fact]
     public void FixedBound_MatchingEventsAreLowerBound()
     {
         var now = DateTimeOffset.UtcNow;

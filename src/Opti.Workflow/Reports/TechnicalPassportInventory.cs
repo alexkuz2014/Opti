@@ -32,11 +32,16 @@ public sealed class TechnicalPassportInventory
     internal long? RamTotalMiB { get; }
     internal long? RamAvailableMiB { get; }
     internal PageFileSnapshot? PageFile { get; }
+    internal MemoryPressureSnapshot? MemorySupplement { get; }
     internal ReadOnlyCollection<GpuRow>? Gpus { get; }
     internal ReadOnlyCollection<RamRow>? Ram { get; }
     internal ReadOnlyCollection<DiskRow>? Disks { get; }
     internal ReadOnlyCollection<DisplayRow>? Displays { get; }
     internal ReadOnlyCollection<DriverRow>? Drivers { get; }
+    internal WindowsConnectivityInventory? Connectivity { get; }
+
+    /// <summary>Read-only guidance from the detached, accepted Windows connectivity classification.</summary>
+    public PracticalResolutionCard? ConnectivityPracticalCard() => Connectivity?.CompactCard();
 
     internal const int MaximumGpus = 8, MaximumRamModules = 16, MaximumDisks = 16,
         MaximumDisplays = 8, MaximumDriverRows = 32;
@@ -45,12 +50,12 @@ public sealed class TechnicalPassportInventory
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private TechnicalPassportInventory(CpuRow? cpu, PlatformRow? platform, OsRow? os,
-        long? total, long? available, PageFileSnapshot? pageFile, ReadOnlyCollection<GpuRow>? gpus,
+        long? total, long? available, PageFileSnapshot? pageFile, MemoryPressureSnapshot? memorySupplement, ReadOnlyCollection<GpuRow>? gpus,
         ReadOnlyCollection<RamRow>? ram, ReadOnlyCollection<DiskRow>? disks,
-        ReadOnlyCollection<DisplayRow>? displays, ReadOnlyCollection<DriverRow>? drivers)
+        ReadOnlyCollection<DisplayRow>? displays, ReadOnlyCollection<DriverRow>? drivers, WindowsConnectivityInventory? connectivity)
     {
-        Cpu = cpu; Platform = platform; Os = os; RamTotalMiB = total; RamAvailableMiB = available; PageFile = pageFile;
-        Gpus = gpus; Ram = ram; Disks = disks; Displays = displays; Drivers = drivers;
+        Cpu = cpu; Platform = platform; Os = os; RamTotalMiB = total; RamAvailableMiB = available; PageFile = pageFile; MemorySupplement = memorySupplement;
+        Gpus = gpus; Ram = ram; Disks = disks; Displays = displays; Drivers = drivers; Connectivity = connectivity;
     }
 
     /// <summary>Requires the exact accepted local AnalysisResult, bound by the caller at publication.
@@ -80,7 +85,12 @@ public sealed class TechnicalPassportInventory
         var ramOk = Source("Память");
         var pageFileOk = Source("Драйверы и настройки ввода");
         var diskOk = Source("Диски");
-        if (!deviceOk && !driversOk && !cpuOk && !osOk && !graphicsOk && !ramOk && !diskOk && !pageFileOk) return null;
+        var networkSources = timings.Where(t => t.Name is "Сеть" or "Состояние сети Windows").Take(2).ToArray();
+        bool networkOk = networkSources is [var networkTiming] && Source(networkTiming.Name) &&
+            p.NetSettings is { WindowsConnectivityStatus: WindowsConnectivitySnapshotStatus.InventoryCaptured } &&
+            NoSubError("Get-NetAdapter:") && NoSubError("Состояние сети Windows:");
+        var connectivity = networkOk ? WindowsConnectivityInventory.Capture(p, networkSources[0].Name == "Состояние сети Windows") : null;
+        if (!deviceOk && !driversOk && !cpuOk && !osOk && !graphicsOk && !ramOk && !diskOk && !pageFileOk && connectivity is null) return null;
 
         CpuRow? cpu = null;
         if (cpuOk && p.Cpu is { } c)
@@ -123,6 +133,10 @@ public sealed class TechnicalPassportInventory
                 ramRows = Array.AsReadOnly(modules.Select(m => new RamRow(Long(m.CapacityMb, 1, MaximumMiB),
                     Int(m.ConfiguredSpeed, 1, 50000), Int(m.RatedSpeed, 1, 50000))).ToArray());
         }
+        MemoryPressureSnapshot? memorySupplement = null;
+        if (ramOk && NoSubError("Память:") && p.Memory?.Pressure is { } pressure && p.CollectedAt != default &&
+            pressure.CapturedAt >= p.CollectedAt && pressure.CapturedAt - p.CollectedAt <= TimeSpan.FromMinutes(10))
+            memorySupplement = pressure.Supplement();
         PageFileSnapshot? pageFile = null;
         if (pageFileOk && p.Memory?.PageFile is { IsValid: true } pf && p.CollectedAt != default &&
             pf.StartedUtc >= p.CollectedAt && pf.EndedUtc - p.CollectedAt <= TimeSpan.FromMinutes(10))
@@ -167,7 +181,7 @@ public sealed class TechnicalPassportInventory
                 .ThenBy(x => x.Version, StringComparer.Ordinal).ToArray();
             if (rows.Length <= MaximumDriverRows) drivers = Array.AsReadOnly(rows);
         }
-        return new(cpu, platform, os, ramTotal, ramAvailable, pageFile, gpus, ramRows, disks, displays, drivers);
+        return new(cpu, platform, os, ramTotal, ramAvailable, pageFile, memorySupplement, gpus, ramRows, disks, displays, drivers, connectivity);
     }
 
     private static int? Int(int? x, int min, int max) => x.HasValue && x >= min && x <= max ? x : null;
@@ -351,6 +365,17 @@ public static class TechnicalPassportInventoryHtml
             [new[] { N(inventory.RamTotalMiB), N(inventory.RamAvailableMiB) }]);
         Table(b, "Модули ОЗУ", ["МиБ", "Настроено МТ/с", "Номинал МТ/с"],
             inventory.Ram?.Select(r => new[] { N(r.CapacityMiB), N(r.ConfiguredMt), N(r.RatedMt) }) ?? []);
+        if (inventory.MemorySupplement is { } memory)
+        {
+            string MiB(long? bytes) => bytes is long n
+                ? n is > 0 and < 10486 ? "< 0.01" : (n / 1048576d).ToString("0.##", CultureInfo.InvariantCulture)
+                : Unknown;
+            b.Append("<p class=\"note\">Дополнительные показатели памяти: один замер K32GetPerformanceInfo, ")
+                .Append(memory.CapturedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(" UTC.</p>");
+            Table(b, "Память Windows (МиБ)", ["Пик commit с перезагрузки", "Системный кэш", "Выгружаемый пул ядра", "Невыгружаемый пул ядра"],
+                [new[] { MiB(memory.CommitPeakBytes), MiB(memory.SystemCacheBytes), MiB(memory.KernelPagedBytes), MiB(memory.KernelNonpagedBytes) }]);
+            b.Append("<p class=\"note\">Пик не относится к конкретному игровому сеансу. Системный кэш включает standby и рабочий набор системы; пересекается с доступной ОЗУ. Пулы — отдельные значения, не доказательство утечки. Освобождаемый объём не определён.</p>");
+        }
         if (inventory.PageFile is { } pf)
         {
             b.Append("<p class=\"note\">Файл подкачки: отдельный снимок WMI, ")
@@ -373,6 +398,19 @@ public static class TechnicalPassportInventoryHtml
             inventory.Displays?.Select(x => new[] { N(x.Width), N(x.Height), N(x.CurrentHz), N(x.CompatibleMaximumHz) }) ?? []);
         Table(b, "Драйверы (Win32_PnPSignedDriver)", ["Категория", "Версия (уникальные пары)"],
             inventory.Drivers?.Select(x => new[] { DriverCategoryLabel(x.Category), S(x.Version) }) ?? []);
+        if (inventory.Connectivity is { } connectivity)
+        {
+            string[] Family(string label, WindowsConnectivityInventory.Family row) =>
+                [label, N(row.Disconnected), N(row.NoTraffic), N(row.Subnet), N(row.LocalNetwork), N(row.Internet), N(row.Unknown)];
+            Table(b, "Состояние Интернета по данным Windows (NCSI)",
+                ["Семейство", "Disconnected", "NoTraffic", "Subnet", "LocalNetwork", "Internet", "Неизвестно"],
+                [Family("IPv4", connectivity.Ipv4), Family("IPv6", connectivity.Ipv6)]);
+            b.Append("<p class=\"note\">Поднятые физические интерфейсы в снимке: ").Append(N(connectivity.ActivePhysicalAdapters))
+                .Append(". Это классификация Windows для каждого семейства, не проверка доступности Интернета, пинг, потери, скорость, DNS, игровой маршрут или измерение FPS. Нули только в категориях учтённых строк; неизвестные показаны отдельно. Для этой классификации Opti не отправлял пробный трафик.</p>");
+            if (inventory.ConnectivityPracticalCard() is { } choice)
+                b.Append("<p>").Append(WebUtility.HtmlEncode(choice.Observed)).Append(" ").Append(WebUtility.HtmlEncode(choice.NextTest)).Append("</p>");
+        }
+        else b.Append("<p class=\"note\">Состояние Интернета по данным Windows: нет подтверждённых данных.</p>");
         b.Append("</section>");
         // Do not truncate dynamic markup or claim exhaustive inventory if the bounded fragment cannot fit.
         if (Encoding.UTF8.GetByteCount(b.ToString()) > MaximumFragmentUtf8Bytes)

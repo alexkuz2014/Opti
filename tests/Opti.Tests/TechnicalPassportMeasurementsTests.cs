@@ -89,6 +89,21 @@ public sealed class TechnicalPassportMeasurementsTests
     }
 
     [Fact]
+    public void UncorrectedStorageCountsRenderExactCumulativeFactsIncludingUInt64AndUnknown()
+    {
+        var w=Window();
+        var hardware=Hardware();
+        hardware=hardware with {Disks=[hardware.Disks![0] with
+        {OperationalStatus=[HardwareDiskOperation.FailedMedia], UncorrectedErrors=new(HardwareSnapshotCoverage.Partial,(ulong)long.MaxValue+1,null)}]};
+        var report=TechnicalPassportMeasurements.Capture(w,null,Brain(w,hardware,null));
+        var html=System.Net.WebUtility.HtmlDecode(Render(report));
+        Assert.Contains("отказ носителя",html); Assert.Contains("9223372036854775808",html);
+        Assert.Contains("запись —",html); Assert.Contains("Не новые ошибки за окно",html);
+        Assert.Contains("Между снимками устройство не сопоставлено",html);
+        Assert.DoesNotContain("private-",html);
+    }
+
+    [Fact]
     public void FullWindowReportsOnlyQualifiedSampleValuesAndScopes()
     {
         var w=Window(); var p=TechnicalPassportMeasurements.Capture(w,null,null);

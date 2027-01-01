@@ -1,6 +1,7 @@
 <UserControl x:Class="Opti.App.Views.HomeView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" AutomationProperties.Name="Главная">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:findings="clr-namespace:Opti.Core.Findings;assembly=Opti.Core" AutomationProperties.Name="Главная">
     <UserControl.Resources>
         <Style x:Key="HomeIconLine" TargetType="Path">
             <Setter Property="Stroke" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
@@ -274,9 +275,29 @@
                                         <ColumnDefinition Width="2*"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="{Binding Title}" Style="{StaticResource Body}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                    <TextBlock Grid.Column="0" TextWrapping="Wrap" VerticalAlignment="Center"
+                                               AutomationProperties.AutomationId="BrainBriefTitle"
                                                AutomationProperties.HelpText="{Binding CompactNextStep}" ToolTip="{Binding CompactNextStep}"
-                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                                <Setter Property="Text" Value="{Binding Title}"/>
+                                                <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding DisplaySeverity}" Value="{x:Static findings:Severity.Critical}">
+                                                        <Setter Property="Text" Value="{Binding Title, StringFormat='! Критично: {0}'}"/>
+                                                        <Setter Property="AutomationProperties.Name" Value="{Binding Title, StringFormat='Критично: {0}'}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource OptiToneBadBrush}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding DisplaySeverity}" Value="{x:Static findings:Severity.Important}">
+                                                        <Setter Property="Text" Value="{Binding Title, StringFormat='Важно: {0}'}"/>
+                                                        <Setter Property="AutomationProperties.Name" Value="{Binding Title, StringFormat='Важно: {0}'}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource OptiToneWarnBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                     <TextBlock Grid.Column="1" Text="{Binding BriefObserved}" Style="{StaticResource Secondary}" TextWrapping="Wrap"
                                                TextAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0"
                                                Visibility="{Binding BriefObserved, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>

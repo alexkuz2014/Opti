@@ -260,7 +260,7 @@ public sealed class QuietMonitorLayoutTests
         var separator=Assert.Single(cards.Descendants(),e=>e.Name.LocalName=="Border");
         Assert.Equal("0,0,0,1",(string?)separator.Attribute("BorderThickness"));
         Assert.Null(separator.Attribute("Background"));
-        var briefTitle=Assert.Single(cards.Descendants(),e=>(string?)e.Attribute("Text")=="{Binding Title}");
+        var briefTitle=Id(cards,"BrainBriefTitle");
         Assert.Equal("{Binding CompactNextStep}",(string?)briefTitle.Attribute("AutomationProperties.HelpText"));
         var evidence=Id(details,"BrainFullResolutionList");
         Assert.Equal("{Binding Main.QuickMonitor.BrainResolutionCards}",(string?)evidence.Attribute("ItemsSource"));

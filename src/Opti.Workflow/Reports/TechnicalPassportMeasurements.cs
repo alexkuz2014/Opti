@@ -17,7 +17,7 @@ internal sealed class TechnicalPassportMeasurements
     internal sealed record CpuClock(int Ordinal, int? CurrentReportedMhz, int? MaximumReportedMhz);
     internal sealed record DiskHealth(int Ordinal, DiskMediaType Media, HardwareDiskBus Bus,
         HardwareDiskHealth? Health, IReadOnlyList<HardwareDiskOperation> Operations, HardwareSnapshotCoverage Coverage,
-        int? TemperatureC, int? ReportedLimitC, int? WearPercent);
+        int? TemperatureC, int? ReportedLimitC, int? WearPercent, HardwareDiskUncorrectedErrors? UncorrectedErrors);
     internal sealed record HardwarePoint(BrainHardwareBehaviorResolution.Quality State,
         DateTimeOffset? StartedUtc, DateTimeOffset? EndedUtc,
         HardwareSnapshotCoverage? CpuCoverage, IReadOnlyList<CpuClock> CpuClocks,
@@ -98,7 +98,8 @@ internal sealed class TechnicalPassportMeasurements
             s.DiskCoverage, Array.AsReadOnly((s.Disks ?? []).Select(d =>
                 new DiskHealth(d.Ordinal, d.MediaType, d.Bus, d.Health,
                     Array.AsReadOnly((d.OperationalStatus ?? []).Distinct().ToArray()),
-                    d.ReliabilityCoverage, d.TemperatureC, d.ReportedTemperatureLimitC, d.WearPercent)).ToArray()),
+                    d.ReliabilityCoverage, d.TemperatureC, d.ReportedTemperatureLimitC, d.WearPercent,
+                    d.UncorrectedErrors is { } errors ? errors with { } : null)).ToArray()),
             s.MemoryCoverage, s.Memory is { } m ? m with { } : null,
             s.PowerCoverage, s.Power is { } p ? p with { } : null, s.AcpiCoverage, s.WarmestAcpiZoneC);
     }
@@ -130,6 +131,7 @@ internal static class TechnicalPassportMeasurementsHtml
     private const string Start = "<section aria-labelledby=\"passport-measured-title\"><h2 id=\"passport-measured-title\">Технический паспорт: измерения и покрытие</h2>";
     private static string N(double? v) => v is double n ? n.ToString("G9", Ru) : "—";
     private static string I(int? v) => v is int n ? n.ToString(Ru) : "—";
+    private static string Counter(ulong? v) => v is ulong n ? n.ToString("0", Ru) : "—";
     private static string IntValue(int? v, string unit) => v is int n ? I(n) + " " + unit : "—";
     private static string Bytes(long? b) => b is long n ? n.ToString(Ru) + " Б" : "—";
     private static string Utc(DateTimeOffset v) => v.ToUniversalTime().ToString("dd.MM.yyyy HH:mm:ss.fff 'UTC'", Ru);
@@ -218,6 +220,7 @@ internal static class TechnicalPassportMeasurementsHtml
         HardwareDiskOperation.PredictiveFailure => "прогноз отказа", HardwareDiskOperation.Error => "ошибка",
         HardwareDiskOperation.NonRecoverableError => "неустранимая ошибка",
         HardwareDiskOperation.NoContact => "нет связи", HardwareDiskOperation.LostCommunication => "связь потеряна",
+        HardwareDiskOperation.FailedMedia => "отказ носителя",
         _ => "неизвестно",
     };
     private static string Segment(TechnicalPassportMeasurements.GpuSegment s) =>
@@ -278,10 +281,16 @@ internal static class TechnicalPassportMeasurementsHtml
                 ", максимальная " + IntValue(c.MaximumReportedMhz, "МГц") + ".");
         Item(b, "Физические накопители: " + Availability(h.DiskCoverage) + ". Состояние/износ не отражают скорость чтения или записи.");
         foreach (var d in h.Disks)
+        {
             Item(b, "Накопитель №" + I(d.Ordinal) + ": " + DiskType(d.Media) + ", " + Bus(d.Bus) +
                 "; состояние Windows " + Health(d.Health) + "; рабочие состояния " +
                 (d.Operations.Count > 0 ? string.Join(", ", d.Operations.Select(Operation)) : Unknown) +
                 "; счётчики надёжности " + Availability(d.Coverage) + ": температура " + IntValue(d.TemperatureC, "°C") + ", сообщённая граница " + IntValue(d.ReportedLimitC, "°C") + ", износ " + IntValue(d.WearPercent, "%") + ".");
+            if (d.UncorrectedErrors is { } errors)
+                Item(b, "Накопитель №" + I(d.Ordinal) + ": накопленные неисправленные ошибки, сообщённые устройством (" +
+                    Availability(errors.Coverage) + "); чтение " + Counter(errors.Reads) + ", запись " + Counter(errors.Writes) +
+                    ". Не новые ошибки за окно. Между снимками устройство не сопоставлено; это не прогноз отказа.");
+        }
         Item(b, "ОЗУ/commit: " + Availability(h.MemoryCoverage) + (h.Memory is { } m ?
             "; физическая доступно " + Bytes(m.PhysicalAvailableBytes) + " из " + Bytes(m.PhysicalTotalBytes) +
             "; commit " + Bytes(m.CommitTotalBytes) + " из " + Bytes(m.CommitLimitBytes) : "") + ".");

@@ -62,7 +62,12 @@ public sealed class BrainObservationResult
             LastWindow.CongestionRadar is null);
     public bool CanClaimNativeTargetFrames => false;
     public bool CanApplyAutomatically => false;
-    public string Summary => $"Завершено пятиминутных окон: {CompletedWindows}. {BrainObservationPlanner.ReasonText(Reason)}";
+    public string Summary => $"Завершено пятиминутных окон: {CompletedWindows}. " +
+        (Reason == BrainObservationReason.OwnResourceBudgetReached && ExtensionApproved && CompletedWindows > 0 &&
+            LastWindow is { Cancelled: false } final && OverallEndedUtc == final.EndedUtc &&
+            OwnProcessOverhead?.ExtensionSkip is { } skip && skip.Matches(final)
+            ? skip.ShortText + " Настройки не изменены. Причина фризов не доказана."
+            : BrainObservationPlanner.ReasonText(Reason));
 }
 
 /// <summary>Optional continuous-lease Brain capability. The Windows service uses one existing worker
@@ -207,7 +212,7 @@ public static class BrainObservationPlanner
         BrainObservationReason.InvalidWindow => "Время или качество окна не подтверждено; дальнейшее наблюдение остановлено.",
         BrainObservationReason.ExtensionNotApproved => "Дополнительное наблюдение не было разрешено.",
         BrainObservationReason.BudgetReached => "Достигнута согласованная граница времени наблюдения.",
-        BrainObservationReason.OwnResourceBudgetReached => "Дополнительные окна не запущены: подтверждена высокая нагрузка и превышен бюджет всего процесса Opti. Причина фризов не доказана.",
+        BrainObservationReason.OwnResourceBudgetReached => "Продление остановлено по бюджету процесса Opti. Причина фризов не доказана.",
         BrainObservationReason.Cancelled => "Наблюдение остановлено пользователем.",
         BrainObservationReason.TimedOut => "Время чтения истекло; повтор не запущен.",
         _ => "Источник наблюдения недоступен; автоматический повтор не запускается.",

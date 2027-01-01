@@ -47,6 +47,17 @@ public sealed class HardwareBehaviorSnapshotTests
         Assert.Equal(HardwareSnapshotCoverage.Failed,ProjectDisk([Disk("A",null),Disk("a",null)]).State);
         Assert.Equal(HardwareSnapshotCoverage.LimitReached,ProjectDisk(Enumerable.Range(0,17).Select(i=>Disk(i.ToString(),null)).ToArray()).State);
     }
+    [Theory]
+    [InlineData(5,HardwareDiskOperation.PredictiveFailure)]
+    [InlineData(7,HardwareDiskOperation.NonRecoverableError)]
+    [InlineData(0xD004,HardwareDiskOperation.FailedMedia)]
+    [InlineData(0xD007,HardwareDiskOperation.Unknown)]
+    public void ExactProviderOperationalStatusCodesRemainTyped(int code,HardwareDiskOperation expected)
+    {
+        var r=ProjectDisk([Disk("private-A",[new("private-A",48,70,0)]) with {Operational=[(ushort)code]}]);
+        Assert.Equal(expected,Assert.Single(Assert.Single(r.Data!).OperationalStatus!));
+        Assert.DoesNotContain("private-A",JsonSerializer.Serialize(r.Data));
+    }
     [Fact]
     public void UncorrectedCounterUsesUInt64WithoutSignedTruncationOrSentinel()
     {

@@ -4,6 +4,33 @@ namespace Opti.Workflow.Monitoring;
 // not PC capacity; private bytes are commit, not resident RAM. Neither isolates Brain.
 internal readonly record struct BrainOwnWindowCpu(long StartTick, long EndTick, long Frequency, double CpuMillisecondsPerSecond, long FirstPrivateBytes, long LastPrivateBytes);
 
+/// <summary>One actually suppressed next optional observation window. Aggregate evidence
+/// from the accepted preceding window only; no raw timestamps, process identity or benefit.
+/// This is not permission to change settings or applications.</summary>
+public sealed class BrainOwnExtensionSkipReceipt
+{
+    public enum TriggerKind { CpuPressure, CommitPressure }
+    private readonly MonitoringResult _exactWindow;
+    internal BrainOwnExtensionSkipReceipt(MonitoringResult exactWindow, TriggerKind trigger, int coveredSlots,
+        double minimumTailPercent, double? ownCpuMillisecondsPerSecond = null, long? ownPrivateGrowthBytes = null)
+        => (_exactWindow, Trigger, CoveredSlots, MinimumTailPercent, OwnCpuMillisecondsPerSecond, OwnPrivateGrowthBytes)
+            = (exactWindow, trigger, coveredSlots, minimumTailPercent, ownCpuMillisecondsPerSecond, ownPrivateGrowthBytes);
+
+    public TriggerKind Trigger { get; }
+    public int CoveredSlots { get; }
+    public int ExpectedSlots => 60;
+    public int ConsecutiveTailSlots => 3;
+    public double MinimumTailPercent { get; }
+    public double? OwnCpuMillisecondsPerSecond { get; }
+    public long? OwnPrivateGrowthBytes { get; }
+    public int NextWindowsSkipped => 1;
+    public int NextScheduledSlotsNotRun => 60;
+    internal bool Matches(MonitoringResult? window) => ReferenceEquals(_exactWindow, window);
+    internal string ShortText => Trigger == TriggerKind.CpuPressure
+        ? "Opti не запустил следующее окно: высокая нагрузка ЦП и бюджет собственного процесса."
+        : "Opti не запустил следующее окно: высокий commit и рост частной памяти собственного процесса.";
+}
+
 internal static class BrainOwnExtensionBudget
 {
     // Fixed conservative policy: an optional extra window is not worth continuing
@@ -18,14 +45,14 @@ internal static class BrainOwnExtensionBudget
     internal const double HighCommitPercent = 90;
     internal const long OwnPrivateGrowthBudgetBytes = 64L * 1024 * 1024;
     private static readonly TimeSpan TailCadenceMin = TimeSpan.FromSeconds(4), TailCadenceMax = TimeSpan.FromSeconds(6);
-    internal static bool ShouldStop(MonitoringResult window, MonitoringReadDomain? domain, BrainOwnWindowCpu? own)
+    internal static BrainOwnExtensionSkipReceipt? Evaluate(MonitoringResult window, MonitoringReadDomain? domain, BrainOwnWindowCpu? own)
     {
         if (domain is null || own is not { } pair || !double.IsFinite(pair.CpuMillisecondsPerSecond) || pair.CpuMillisecondsPerSecond < 0 ||
             window.Cancelled ||
             window.Duration != MonitoringDuration.Minutes5 || window.ExpectedSamples != 60 ||
             window.AttemptedSamples < 48 || window.SamplingInterval != MonitoringRunner.Interval ||
             MonitoringTimingLedger.ForExactResult(window) is not { } ledger || !ledger.MatchesClockOwner(domain) ||
-            ledger.Slots.Count != 60 || ledger.Frequency <= 0 || pair.Frequency != ledger.Frequency) return false;
+            ledger.Slots.Count != 60 || ledger.Frequency <= 0 || pair.Frequency != ledger.Frequency) return null;
         try
         {
             var clock = domain.Clock;
@@ -35,19 +62,29 @@ internal static class BrainOwnExtensionBudget
                 clock.GetElapsedTime(pair.StartTick, ledger.StartTick) > TimeSpan.FromSeconds(5) ||
                 clock.GetElapsedTime(ledger.EndTick, pair.EndTick) > TimeSpan.FromSeconds(2) ||
                 clock.GetElapsedTime(ledger.EndTick, now) > TimeSpan.FromSeconds(2) ||
-                clock.GetElapsedTime(ledger.StartTick, ledger.EndTick) != window.Elapsed) return false;
+                clock.GetElapsedTime(ledger.StartTick, ledger.EndTick) != window.Elapsed) return null;
             var age = clock.GetUtcNow() - window.EndedUtc;
             if (age < TimeSpan.Zero || age > TimeSpan.FromSeconds(2) ||
-                (age - clock.GetElapsedTime(ledger.EndTick, now)).Duration() > TimeSpan.FromSeconds(1)) return false;
+                (age - clock.GetElapsedTime(ledger.EndTick, now)).Duration() > TimeSpan.FromSeconds(1)) return null;
             bool cpuOverBudget = pair.CpuMillisecondsPerSecond >= OwnCpuBudgetMillisecondsPerSecond;
             bool memoryOverBudget = pair.FirstPrivateBytes > 0 && pair.LastPrivateBytes >= pair.FirstPrivateBytes &&
                 pair.LastPrivateBytes - pair.FirstPrivateBytes >= OwnPrivateGrowthBudgetBytes;
-            return (cpuOverBudget && CoveredTail(MonitoringMetric.CpuPercent, MonitoringTimeMeaning.IntervalBoundsUnconfirmed, HighCpuPercent)) ||
-                (memoryOverBudget && CoveredTail(MonitoringMetric.CommitUsedPercent, MonitoringTimeMeaning.InstantaneousWithinRead, HighCommitPercent));
+            // Preserve the existing short-circuit decision order. Only the branch that
+            // actually authorized suppression is retained; no inferred second trigger.
+            if (cpuOverBudget && CoveredTail(MonitoringMetric.CpuPercent,
+                    MonitoringTimeMeaning.IntervalBoundsUnconfirmed, HighCpuPercent) is { } cpu)
+                return new(window, BrainOwnExtensionSkipReceipt.TriggerKind.CpuPressure, cpu.Covered,
+                    cpu.Minimum, ownCpuMillisecondsPerSecond: pair.CpuMillisecondsPerSecond);
+            if (memoryOverBudget && CoveredTail(MonitoringMetric.CommitUsedPercent,
+                    MonitoringTimeMeaning.InstantaneousWithinRead, HighCommitPercent) is { } memory)
+                return new(window, BrainOwnExtensionSkipReceipt.TriggerKind.CommitPressure, memory.Covered,
+                    memory.Minimum, ownPrivateGrowthBytes: pair.LastPrivateBytes - pair.FirstPrivateBytes);
+            return null;
 
-            bool CoveredTail(MonitoringMetric metric, MonitoringTimeMeaning meaning, double threshold)
+            (int Covered, double Minimum)? CoveredTail(MonitoringMetric metric, MonitoringTimeMeaning meaning, double threshold)
             {
                 int covered = 0;
+                double minimum = 100;
                 long? previousTailRead = null;
                 for (int i = 0; i < ledger.Slots.Count; i++)
                 {
@@ -57,19 +94,21 @@ internal static class BrainOwnExtensionBudget
                     if (i < 57) continue;
                     // Three successive actual reads near the end. No dispatch-only
                     // receipt or missing/low sample can turn unknown into pressure.
-                    if (value is null || value.Value < threshold || slot.ActualRead is not { } actual) return false;
+                    if (value is null || value.Value < threshold || slot.ActualRead is not { } actual) return null;
                     if (previousTailRead is long prior)
                     {
                         var cadence = clock.GetElapsedTime(prior, actual.End);
-                        if (cadence < TailCadenceMin || cadence > TailCadenceMax) return false;
+                        if (cadence < TailCadenceMin || cadence > TailCadenceMax) return null;
                     }
+                    minimum = Math.Min(minimum, value.Value);
                     previousTailRead = actual.End;
                 }
                 return covered >= 48 && previousTailRead is long last && now >= last &&
-                    clock.GetElapsedTime(last, now) <= TimeSpan.FromSeconds(7) && clock.TimestampFrequency == ledger.Frequency;
+                    clock.GetElapsedTime(last, now) <= TimeSpan.FromSeconds(7) && clock.TimestampFrequency == ledger.Frequency
+                    ? (covered, minimum) : null;
             }
         }
-        catch (Exception) { return false; } // unknown cannot suppress an approved optional extension
+        catch (Exception) { return null; } // unknown cannot suppress an approved optional extension
     }
 
     private static double? AcceptedMetric(MonitoringTimedSlot slot, int index, MonitoringTimingLedger ledger, MonitoringMetric metric, MonitoringTimeMeaning meaning)

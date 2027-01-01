@@ -563,6 +563,12 @@ public sealed class ObsInfo
 
 public enum NetAdapterKind { Unknown, Ethernet, WiFi, Other }
 
+/// <summary>Локально сообщённое Windows состояние NCSI; не результат сетевого теста Opti.</summary>
+public enum WindowsConnectivityLevel { Disconnected, NoTraffic, Subnet, LocalNetwork, Internet }
+
+/// <summary>Доступность снимка интерфейсов, не доказательство доступа в интернет.</summary>
+public enum WindowsConnectivitySnapshotStatus { Unavailable, InventoryCaptured }
+
 public sealed class NetAdapterInfo
 {
     public string Name { get; set; } = "";
@@ -577,13 +583,17 @@ public sealed class NetAdapterInfo
     public bool? AllowComputerToTurnOff { get; set; }
     /// <summary>Для Wi-Fi: диапазон, ГГц (2.4/5/6).</summary>
     public double? WifiBandGhz { get; set; }
-    /// <summary>Уровень сигнала Wi-Fi, 0–100 % (netsh wlan show interfaces).</summary>
+    /// <summary>Уровень сигнала Wi-Fi, 0–100 % по GUID подключённого интерфейса; null если недоступен.</summary>
     public int? WifiSignalPercent { get; set; }
     public int? WifiChannel { get; set; }
     /// <summary>Стандарт Wi-Fi: «802.11n», «802.11ac», «802.11ax»…</summary>
     public string? WifiRadioType { get; set; }
     /// <summary>GUID интерфейса — для параметров TCP/IP этого адаптера.</summary>
     public string? InterfaceGuid { get; set; }
+    /// <summary>Состояние IPv4 по Windows для этого интерфейса; null если не удалось подтвердить.</summary>
+    public WindowsConnectivityLevel? WindowsIpv4Connectivity { get; set; }
+    /// <summary>Состояние IPv6 по Windows для этого интерфейса; null если не удалось подтвердить.</summary>
+    public WindowsConnectivityLevel? WindowsIpv6Connectivity { get; set; }
     /// <summary>Включённые энергосберегающие функции драйвера (ключевые слова: *EEE, EnableGreenEthernet…).</summary>
     public List<string> EnergySavingKeywords { get; set; } = new();
     /// <summary>Алгоритм Нейгла отключён для этого интерфейса (TcpAckFrequency=1 и TCPNoDelay=1).</summary>
@@ -636,7 +646,9 @@ public sealed class WifiNeighbor
 
 public sealed class NetSettingsInfo
 {
-    /// <summary>Соседние сети Wi-Fi, видимые адаптеру (канал и уровень сигнала).</summary>
+    /// <summary>Необязательный локальный снимок Windows; null если этот источник не запрашивался.</summary>
+    public WindowsConnectivitySnapshotStatus? WindowsConnectivityStatus { get; set; }
+    /// <summary>Импортированные сведения о соседних сетях Wi-Fi; автоматическое сканирование не выполняется.</summary>
     public List<WifiNeighbor> WifiNeighbors { get; set; } = new();
     public List<ServiceCheck> Services { get; set; } = new();
     /// <summary>Активные VPN-/туннельные адаптеры.</summary>

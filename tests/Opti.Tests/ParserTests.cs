@@ -167,9 +167,10 @@ public class ParserTests
     [Theory]
     [InlineData("    Band                   : 5 GHz", 5.0)]
     [InlineData("    Диапазон               : 2,4 ГГц", 2.4)]
-    [InlineData("    Channel                : 6", 2.4)]
-    [InlineData("    Channel                : 149", 5.0)]
-    public void WifiBand_Parsed(string netsh, double ghz)
+    [InlineData("    Channel                : 6", null)]
+    [InlineData("    Channel                : 149", null)]
+    [InlineData("    Band                   : 6 GHz", 6.0)]
+    public void WifiBand_Parsed(string netsh, double? ghz)
     {
 #pragma warning disable CA1416
         Assert.Equal(ghz, NetworkCollector.ParseWifiBand(netsh));

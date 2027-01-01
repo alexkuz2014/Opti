@@ -4,7 +4,7 @@ using System.Runtime.Versioning;
 
 namespace Opti.Workflow.Monitoring;
 
-public enum ReliabilitySource { Hardware, Disk, StorageController, FileSystem, Display, KernelPower, UnexpectedShutdown, AppCrash, AppHang, WindowsErrorReporting, ResourceExhaustion }
+public enum ReliabilitySource { Hardware, Disk, StorageController, FileSystem, Display, KernelPower, UnexpectedShutdown, AppCrash, AppHang, WindowsErrorReporting, ResourceExhaustion, DnsClient }
 public enum ReliabilityQueryState { CompleteRetained, PartialLimit, AccessDenied, Unavailable, Failed, Cancelled, BudgetExceeded }
 public sealed record ReliabilityEventCount(int EventId, int Count7d, int Count24h, int CountDuring, DateTimeOffset? LatestUtc);
 public sealed record ReliabilitySourceSummary(ReliabilitySource Source, ReliabilityQueryState State, IReadOnlyList<ReliabilityEventCount> Events);
@@ -30,6 +30,8 @@ public interface IBrainReliabilityEvidenceService : IReliabilityEvidenceService
 public sealed class WindowsReliabilityEvidence : IBrainReliabilityEvidenceService
 {
     internal const int MaximumRecordsPerSource = 128;
+    internal const int MaximumSourceRows = 12; // prior 11 fixed sources plus DNS metadata
+    internal const int MaximumOverallEventRows = 56; // prior 55 bound plus exactly one new ID
     private static readonly TimeSpan ReadBudget = TimeSpan.FromSeconds(7);
     private static int _busy;
     private sealed record Rule(ReliabilitySource Source, string Channel, string[] Providers, int[] Ids)
@@ -52,6 +54,9 @@ public sealed class WindowsReliabilityEvidence : IBrainReliabilityEvidenceServic
         new(ReliabilitySource.AppCrash, "Application", ["Application Error"], [1000]),
         new(ReliabilitySource.AppHang, "Application", ["Application Hang"], [1002]),
         new(ReliabilitySource.WindowsErrorReporting, "Application", ["Windows Error Reporting"], [1001]),
+        // Last only: the existing consented read budget, order and per-source limit are unchanged.
+        // Exact System provider and code, no EventData (which may contain private domain names).
+        new(ReliabilitySource.DnsClient, "System", ["Microsoft-Windows-DNS-Client"], [1014]),
     ];
     public static bool IsAllowed(ReliabilitySource source, int eventId) => Rules.Any(r => r.Source == source && r.Ids.Contains(eventId));
     internal static IReadOnlyList<string> Queries => Rules.Select(r => r.Query).ToArray();
@@ -88,13 +93,15 @@ public sealed class WindowsReliabilityEvidence : IBrainReliabilityEvidenceServic
         // Same fixed bound and process-wide lease, including native cleanup. The optional wider
         // counter is in managed memory only and observes exactly the same accepted metadata rows.
         var workerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var legacyBeforeDns = new TaskCompletionSource<BrainReliabilityResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = Task.Run(() => OperatingSystem.IsWindows()
-            ? ReadWindows(start, through, overall, workerCts.Token)
+            ? ReadWindows(start, through, overall, workerCts.Token, snapshot => legacyBeforeDns.TrySetResult(snapshot))
             : NoData(ReliabilityQueryState.Unavailable));
-        try { return await worker.WaitAsync(ReadBudget + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false); }
-        catch (TimeoutException) { workerCts.Cancel(); return NoData(ReliabilityQueryState.BudgetExceeded); }
-        catch (OperationCanceledException) { workerCts.Cancel(); return NoData(ReliabilityQueryState.Cancelled); }
-        catch (Exception) { workerCts.Cancel(); return NoData(ReliabilityQueryState.Failed); }
+        try
+        {
+            return await AwaitReadAsync(worker, legacyBeforeDns.Task, ReadBudget + TimeSpan.FromSeconds(2),
+                workerCts, cancellationToken, NoData).ConfigureAwait(false);
+        }
         finally
         {
             _ = worker.ContinueWith(task =>
@@ -106,11 +113,58 @@ public sealed class WindowsReliabilityEvidence : IBrainReliabilityEvidenceServic
         }
     }
 
+    // Only the optional last DNS query may fall back to already completed legacy rows.
+    // The fallback is not a second query or an extension of the budget. The caller retains
+    // the native worker lease until actual cleanup; a late DNS result cannot replace this return.
+    internal static async Task<BrainReliabilityResult> AwaitReadAsync(Task<BrainReliabilityResult> worker,
+        Task<BrainReliabilityResult> legacyBeforeDns, TimeSpan budget, CancellationTokenSource workerCts,
+        CancellationToken caller, Func<ReliabilityQueryState, BrainReliabilityResult> noData)
+    {
+        try { return await worker.WaitAsync(budget, caller).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            // Capture before cancellation; a newly published late snapshot cannot become a fallback.
+            var completed = legacyBeforeDns.IsCompletedSuccessfully ? legacyBeforeDns.Result : null;
+            workerCts.Cancel();
+            return caller.IsCancellationRequested ? noData(ReliabilityQueryState.Cancelled)
+                : completed ?? noData(ReliabilityQueryState.BudgetExceeded);
+        }
+        catch (OperationCanceledException) { workerCts.Cancel(); return noData(ReliabilityQueryState.Cancelled); }
+        catch (Exception) { workerCts.Cancel(); return noData(ReliabilityQueryState.Failed); }
+    }
+
+    // One immutable pair of exact scopes, only when ALL prior fixed rules have finished.
+    // In particular a timeout during any prior rule never manufactures a positive fallback.
+    internal static BrainReliabilityResult? CaptureLegacyBeforeDns(DateTimeOffset start, DateTimeOffset through,
+        DateTimeOffset? overall, IReadOnlyList<ReliabilitySourceSummary> rows, IReadOnlyList<ReliabilitySourceSummary>? overallRows)
+    {
+        IReadOnlyList<ReliabilitySourceSummary>? Freeze(IReadOnlyList<ReliabilitySourceSummary> source)
+        {
+            if (source.Count != Rules.Length - 1 || Rules[^1].Source != ReliabilitySource.DnsClient) return null;
+            var frozen = new ReliabilitySourceSummary[Rules.Length];
+            for (int i = 0; i < source.Count; i++)
+            {
+                var row = source[i];
+                if (row.Source != Rules[i].Source || row.Events.Count > Rules[i].Ids.Length) return null;
+                frozen[i] = row with { Events = Array.AsReadOnly(row.Events.ToArray()) };
+            }
+            frozen[^1] = new(ReliabilitySource.DnsClient, ReliabilityQueryState.BudgetExceeded, []);
+            return Array.AsReadOnly(frozen);
+        }
+        var final = Freeze(rows);
+        if (final is null || overall.HasValue != (overallRows is not null)) return null;
+        IReadOnlyList<ReliabilitySourceSummary>? whole = overallRows is null ? null : Freeze(overallRows);
+        if (overall.HasValue && whole is null) return null;
+        return new(new(through, start, through, final), overall is { } first
+            ? new(through, first, through, whole!) : null);
+    }
+
     private static ReliabilityResult Unavailable(DateTimeOffset start, DateTimeOffset through, ReliabilityQueryState state) =>
         new(through, start, through, Rules.Select(r => new ReliabilitySourceSummary(r.Source, state, [])).ToArray());
 
     [SupportedOSPlatform("windows")]
-    private static BrainReliabilityResult ReadWindows(DateTimeOffset start, DateTimeOffset through, DateTimeOffset? overall, CancellationToken ct)
+    private static BrainReliabilityResult ReadWindows(DateTimeOffset start, DateTimeOffset through, DateTimeOffset? overall, CancellationToken ct,
+        Action<BrainReliabilityResult> publishLegacyBeforeDns)
     {
         var stopwatch = Stopwatch.StartNew();
         var rows = new List<ReliabilitySourceSummary>(Rules.Length);
@@ -118,6 +172,20 @@ public sealed class WindowsReliabilityEvidence : IBrainReliabilityEvidenceServic
         foreach (var rule in Rules)
         {
             if (ct.IsCancellationRequested || stopwatch.Elapsed >= ReadBudget)
+            {
+                var unavailable = new ReliabilitySourceSummary(rule.Source,
+                    ct.IsCancellationRequested ? ReliabilityQueryState.Cancelled : ReliabilityQueryState.BudgetExceeded, []);
+                rows.Add(unavailable);
+                overallRows?.Add(unavailable);
+                continue;
+            }
+            // The optional native reader may block. Freeze the completed prior rows before
+            // entering that last query, within the unchanged budget/cancellation boundary.
+            if (rule.Source == ReliabilitySource.DnsClient &&
+                CaptureLegacyBeforeDns(start, through, overall, rows, overallRows) is { } legacy &&
+                !ct.IsCancellationRequested && stopwatch.Elapsed < ReadBudget)
+                publishLegacyBeforeDns(legacy);
+            if (rule.Source == ReliabilitySource.DnsClient && (ct.IsCancellationRequested || stopwatch.Elapsed >= ReadBudget))
             {
                 var unavailable = new ReliabilitySourceSummary(rule.Source,
                     ct.IsCancellationRequested ? ReliabilityQueryState.Cancelled : ReliabilityQueryState.BudgetExceeded, []);

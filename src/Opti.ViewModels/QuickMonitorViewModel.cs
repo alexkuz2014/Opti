@@ -794,6 +794,7 @@ internal static class MonitoringPresentation
         ReliabilitySource.AppHang => "зависания приложений",
         ReliabilitySource.WindowsErrorReporting => "отчёты об ошибках приложений",
         ReliabilitySource.ResourceExhaustion => "исчерпание памяти",
+        ReliabilitySource.DnsClient => "DNS Client (код 1014)",
         _ => "события Windows",
     };
 

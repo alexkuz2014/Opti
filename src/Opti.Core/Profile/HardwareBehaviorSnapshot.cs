@@ -3,7 +3,7 @@ namespace Opti.Core.Profile;
 public enum HardwareSnapshotCoverage { Unknown, Available, Partial, Unavailable, Failed, LimitReached, BudgetElapsed, Busy }
 public enum HardwareDiskHealth { Healthy, Warning, Unhealthy }
 public enum HardwareDiskBus { Unknown, Sata, Sas, Nvme, Usb, Virtual }
-public enum HardwareDiskOperation { Unknown, Ok, Degraded, PredictiveFailure, Error, NonRecoverableError, NoContact, LostCommunication }
+public enum HardwareDiskOperation { Unknown, Ok, Degraded, PredictiveFailure, Error, NonRecoverableError, NoContact, LostCommunication, FailedMedia }
 
 /// <summary>SMBIOS/WMI reported speed, not measured per-core frequency, maximum boost or throttling.</summary>
 public sealed record HardwareCpuClock(int Ordinal, int? ReportedCurrentMhz, int? ReportedMaximumMhz);

@@ -162,6 +162,23 @@ public sealed class MonitoringHtmlReportTests
     }
 
     [Fact]
+    public void DnsClientMetadataUsesExactBoundedRowsAndNoPrivatePayload()
+    {
+        var row=new ReliabilitySourceSummary(ReliabilitySource.DnsClient,ReliabilityQueryState.PartialLimit,[new(1014,4,3,2,End)]);
+        var html=Plain(MonitoringHtmlReport.Build(Complete(),Events(row)));
+        // Existing HTML table formats all integral values in ru-RU (grouped event code included).
+        // The fixed source label and typed DEV code preserve the exact 1014 identifier.
+        string formattedId=1014.ToString("N0",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+        string exactRow=$"DNS Client (код 1014)</th><td>{formattedId}</td><td>4</td><td>3</td><td>2</td>";
+        Assert.Contains(exactRow,html);
+        Assert.DoesNotContain("Microsoft-Windows-DNS-Client",html);
+        Assert.DoesNotContain("domainName",html,StringComparison.OrdinalIgnoreCase);
+        var denied=Plain(MonitoringHtmlReport.Build(Complete(),Events(row with {State=ReliabilityQueryState.AccessDenied})));
+        Assert.DoesNotContain(exactRow,denied);
+        Assert.Contains("DNS Client (код 1014)</th>",denied);
+    }
+
+    [Fact]
     public void ReviewCountsNeverInventBeforeAfterAndInconsistentActionReceiptIsOmitted()
     {
         var good = Plain(MonitoringHtmlReport.Build(Complete(), findings: new(2, 3, 4, 5), reviewedActions: new(3, 1, 1, 1, 1)));

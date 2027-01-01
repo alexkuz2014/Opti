@@ -185,7 +185,7 @@ public sealed class BrowserMemoryReportTests
             (ReliabilitySource.Hardware, [1,17,18,19,20]), (ReliabilitySource.Disk, [7,11,51,153,157]),
             (ReliabilitySource.StorageController, [129]), (ReliabilitySource.FileSystem, [55,98]), (ReliabilitySource.Display, [4101]),
             (ReliabilitySource.KernelPower, [41]), (ReliabilitySource.UnexpectedShutdown, [6008]), (ReliabilitySource.AppCrash, [1000]),
-            (ReliabilitySource.AppHang, [1002]), (ReliabilitySource.WindowsErrorReporting, [1001]), (ReliabilitySource.ResourceExhaustion, [2004]),
+            (ReliabilitySource.AppHang, [1002]), (ReliabilitySource.WindowsErrorReporting, [1001]), (ReliabilitySource.ResourceExhaustion, [2004]), (ReliabilitySource.DnsClient,[1014]),
         };
         var events = new ReliabilityResult(End, monitor.StartedUtc, End, all.Select(row => new ReliabilitySourceSummary(row.Source,
             ReliabilityQueryState.CompleteRetained, row.Ids.Select(id => new ReliabilityEventCount(id, 1, 1, 1, End)).ToArray())).ToArray());
