@@ -1,0 +1,320 @@
+# INERT SOURCE-ONLY TEMPLATE. Bind exact reviewed manifest and merge before installation.
+# Install the sole workflow first; only the separate exact manifest addition may trigger it.
+name: Opti 2.4.1 exact retained-byte stable promotion
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-manifests/v2.4.1.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: opti-v2-4-1-exact-one-shot-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    if: >-
+      true && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.repository_id == '1449877776' &&
+      github.run_attempt == 1 && github.actor_id == '75032967' &&
+      github.actor == 'alexkuz2014' && github.triggering_actor == 'alexkuz2014'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      APPROVED_MERGE: '8cbce6344c893d0e9a3d9051142dc045e5bca196'
+      MANIFEST_BLOB: '005edb3c82c43feb1f08bd224290b4aee03a700f'
+      MANIFEST_SHA256: 'd195ac48dbe3c37a62ec2ddba37cb4f925a941c73dfcd870b638ef24c8d6e013'
+      TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact owner push and retained candidate; draft-first publication
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'  # Exact retained UTF-8 notice/receipt verification on Windows.
+        run: |
+          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+          $api='https://api.github.com/repos/alexkuz2014/Opti'
+          $tag='v2.4.1'; $branch='dots/opti-2.4.1-rc-20270102'
+          $workflow='.github/workflows/stable-241-release-promotion.yml'
+          $manifestPath='.github/release-manifests/v2.4.1.json'
+          $packageName='Opti-2.4.1-candidate-win-x64-fdd.zip'
+          $receiptName='stable-241-candidate-receipt.json'
+          $noticePath='notice-materials/NOTICE-MANIFEST.json'
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          function Need([bool]$Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
+          function Sha([object]$Value,[int]$Digits) { return $Value -is [string] -and $Value -cmatch ('\A[0-9a-f]{'+$Digits+'}\z') -and $Value -cnotmatch ('\A0{'+$Digits+'}\z') }
+          function Id([object]$Value) { return $Value -is [string] -and $Value -cmatch '\A[1-9][0-9]{0,18}\z' }
+          function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+          function GitValue([string[]]$Arguments) {
+              $v=& git @Arguments 2>$null
+              if ($LASTEXITCODE -ne 0) { throw 'Exact Git identity check failed.' }
+              return ($v | Out-String).Trim()
+          }
+          function ReadApi([string]$Path) {
+              $uri=if ($Path) { "$api/$Path" } else { $api }
+              try { return (Invoke-RestMethod -Uri $uri -Headers $headers -Method Get -MaximumRedirection 0 -ErrorAction Stop) }
+              catch { throw 'Authenticated GitHub read failed.' }
+          }
+          function ReadJsonText([string]$Path) {
+              try { $response=Invoke-WebRequest -Uri "$api/$Path" -Headers $headers -MaximumRedirection 0 -ErrorAction Stop }
+              catch { throw 'Authenticated GitHub list read failed.' }
+              Need ($response.StatusCode -eq 200 -and $response.RawContentLength -gt 0 -and $response.RawContentLength -le 2MB) 'Expected bounded authenticated JSON response.'
+              # Return text, never an array through a PowerShell function pipeline.
+              if ($response.Content -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($response.Content) }
+              return [string]$response.Content
+          }
+          function RequireAbsent([string]$Path) {
+              try { $null=Invoke-RestMethod -Uri "$api/$Path" -Headers $headers -Method Get -MaximumRedirection 0 -ErrorAction Stop }
+              catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return }; throw 'Could not verify absence.' }
+              throw 'Tag or release already exists; no overwrite, retry or delete.'
+          }
+          function Download([string]$Uri,[hashtable]$DownloadHeaders,[string]$Output,[string]$Sha256,[long]$Size) {
+              Need (-not (Test-Path -LiteralPath $Output)) 'Require fresh download destination.'
+              # The standard PowerShell redirect handling strips Authorization; never use PreserveAuthorizationOnRedirect.
+              try { $null=Invoke-WebRequest -Uri $Uri -Headers $DownloadHeaders -OutFile $Output -MaximumRedirection 5 -ErrorAction Stop }
+              catch { throw 'Exact package or release asset download failed.' }
+              Need ((Get-Item -LiteralPath $Output).Length -eq $Size -and (Hash $Output) -ceq $Sha256) 'Downloaded bytes differ.'
+          }
+          function WriteApi([string]$Path,[string]$Method,[hashtable]$Body) {
+              try { return (Invoke-RestMethod -Uri "$api/$Path" -Method $Method -Headers $headers -ContentType 'application/json' -MaximumRedirection 0 -Body ($Body|ConvertTo-Json -Compress) -ErrorAction Stop) }
+              catch { throw 'Create-only release operation failed; inspect current state, no retry.' }
+          }
+          Need ($IsWindows -and $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and
+              $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64' -and
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq [Runtime.InteropServices.Architecture]::X64 -and
+              $env:GITHUB_REPOSITORY -ceq 'alexkuz2014/Opti' -and $env:GITHUB_REPOSITORY_ID -ceq '1449877776' -and
+              $env:GITHUB_REF -ceq 'refs/heads/main' -and $env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and
+              $env:GITHUB_ACTOR_ID -ceq '75032967' -and $env:GITHUB_ACTOR -ceq 'alexkuz2014' -and $env:TRIGGERING_ACTOR -ceq 'alexkuz2014' -and
+              (Id $env:GITHUB_RUN_ID) -and (Sha $env:GITHUB_SHA 40) -and (Sha $env:APPROVED_MERGE 40) -and
+              (Sha $env:MANIFEST_BLOB 40) -and (Sha $env:MANIFEST_SHA256 64) -and $env:GITHUB_EVENT_PATH -and $env:RUNNER_TEMP) 'Wrong bound hosted owner-push context.'
+          $install=GitValue @('show','-s','--format=%P','HEAD')
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          Need ((Sha $install 40) -and [string]$event.repository.id -ceq '1449877776' -and
+              [string]$event.sender.id -ceq '75032967' -and $event.sender.type -ceq 'User' -and $event.sender.login -ceq 'alexkuz2014' -and
+              $event.ref -ceq 'refs/heads/main' -and $event.before -ceq $install -and $event.after -ceq $env:GITHUB_SHA -and
+              $event.created -is [bool] -and -not $event.created -and $event.deleted -is [bool] -and -not $event.deleted -and
+              $event.forced -is [bool] -and -not $event.forced) 'Not the exact non-forced owner manifest push.'
+          Need ((GitValue @('rev-parse','HEAD')) -ceq $env:GITHUB_SHA -and
+              (GitValue @('show','-s','--format=%P',$install)) -ceq $env:APPROVED_MERGE -and
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$env:APPROVED_MERGE,$install)) -ceq "A`t$workflow" -and
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$install,$env:GITHUB_SHA)) -ceq "A`t$manifestPath" -and
+              (GitValue @('rev-parse',"${install}:$workflow")) -ceq (GitValue @('rev-parse',"HEAD:$workflow")) -and
+              (GitValue @('rev-parse',"HEAD:$manifestPath")) -ceq $env:MANIFEST_BLOB -and
+              (GitValue @('status','--porcelain','--untracked-files=normal')) -ceq '') 'Exact sole workflow then manifest addition differs.'
+          Need ((Get-Item -LiteralPath $manifestPath).Length -le 16384 -and (Hash $manifestPath) -ceq $env:MANIFEST_SHA256) 'Exact approved manifest bytes differ.'
+          $m=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          Need ($m.schema -ceq 'opti.stable.release-manifest.2.4.1.v1' -and $m.version -ceq '2.4.1' -and
+              $m.authorization -ceq 'exact-owner-approved-package' -and $m.audience -ceq 'public-github-release' -and
+              $m.ownerId -ceq '75032967' -and $m.repositoryId -ceq '1449877776' -and $m.branch -ceq $branch -and
+              $m.mergeCommit -ceq $env:APPROVED_MERGE -and $m.stage.runAttempt -ceq '1' -and
+              (Id $m.stage.runId) -and (Id $m.stage.workflowId) -and (Id $m.artifact.id) -and
+              $m.artifact.name -is [string] -and $m.artifact.name -cmatch '\Aopti-[A-Za-z0-9._-]{1,180}\z' -and
+              $m.stage.workflowPath -is [string] -and $m.stage.workflowPath -cmatch '\A\.github/workflows/[A-Za-z0-9_-]+\.yml\z' -and
+              $m.package.name -ceq $packageName -and ($m.artifact.size -is [long] -or $m.artifact.size -is [int]) -and $m.artifact.size -gt 0 -and $m.artifact.size -le 100MB -and
+              ($m.package.size -is [long] -or $m.package.size -is [int]) -and $m.package.size -gt 0 -and $m.package.size -le 64MB -and
+              $m.rightsB64 -is [string] -and $m.rightsB64.Length -le 8192) 'Exact approved release manifest fields differ.'
+          foreach ($value in @($m.source.commit,$m.source.tree,$m.originalBase,$m.stage.controlCommit,$m.stage.controlTree,$m.stage.workflowBlob)) {
+              Need (Sha $value 40) 'Invalid manifest source identity.'
+          }
+          foreach ($value in @($m.artifact.sha256,$m.package.sha256,$m.receiptSha256,$m.noticeManifestSha256,$m.rightsSha256)) {
+              Need (Sha $value 64) 'Invalid manifest digest.'
+          }
+          Need ((GitValue @('show','-s','--format=%P',$env:APPROVED_MERGE)) -ceq "$($m.originalBase) $($m.source.commit)" -and
+              (GitValue @('rev-parse',"$($m.source.commit)^{tree}")) -ceq $m.source.tree -and
+              (GitValue @('rev-parse',"$($env:APPROVED_MERGE)^{tree}")) -ceq $m.source.tree -and
+              (GitValue @('diff','--name-only',$m.originalBase,$m.source.commit,'--','.github/workflows','.github/release-manifests')) -ceq '') 'Exact tested product merge or unchanged historical workflows differ.'
+          $props=[xml](GitValue @('show',"$($m.source.commit):Directory.Build.props"))
+          $versions=@($props.SelectNodes('/Project/PropertyGroup/Version'))
+          Need ($versions.Count -eq 1 -and $versions[0].InnerText -ceq '2.4.1') 'Exact source version differs.'
+          function VerifyOwnerRun {
+              $run=ReadApi "actions/runs/$env:GITHUB_RUN_ID"
+              Need ([string]$run.id -ceq $env:GITHUB_RUN_ID -and $run.event -ceq 'push' -and
+                  [string]$run.repository.id -ceq '1449877776' -and [string]$run.head_repository.id -ceq '1449877776' -and
+                  [string]$run.run_attempt -ceq '1' -and $run.head_branch -ceq 'main' -and $run.head_sha -ceq $env:GITHUB_SHA -and
+                  $run.path -cmatch ('\A'+[regex]::Escape($workflow)+'(?:@.*)?\z') -and
+                  [string]$run.actor.id -ceq '75032967' -and $run.actor.login -ceq 'alexkuz2014' -and
+                  [string]$run.triggering_actor.id -ceq '75032967' -and $run.triggering_actor.login -ceq 'alexkuz2014') 'Actual authenticated owner run differs.'
+          }
+          function VerifyRefsAndAudience {
+              $repo=ReadApi ''
+              Need ([string]$repo.id -ceq '1449877776' -and [string]$repo.owner.id -ceq '75032967' -and
+                  $repo.owner.login -ceq 'alexkuz2014' -and $repo.private -is [bool] -and -not $repo.private -and
+                  $repo.visibility -ceq 'public' -and $repo.default_branch -ceq 'main') 'Exact public audience/owner differs.'
+              $mainRef=ReadApi 'git/ref/heads/main'
+              $candidateRef=ReadApi "git/ref/heads/$branch"
+              Need ($mainRef.object.type -ceq 'commit' -and $mainRef.object.sha -ceq $env:GITHUB_SHA -and
+                  $candidateRef.object.type -ceq 'commit' -and $candidateRef.object.sha -ceq $m.stage.controlCommit) 'Main or candidate moved.'
+          }
+          VerifyOwnerRun; VerifyRefsAndAudience
+          # Read-only fetch of the exact current public RC control (not merged into main).
+          Need ((GitValue @('remote','get-url','origin')) -cin @('https://github.com/alexkuz2014/Opti','https://github.com/alexkuz2014/Opti.git')) 'Unexpected public checkout origin.'
+          $null=GitValue @('fetch','--no-tags','origin',"refs/heads/$branch")
+          Need ((GitValue @('rev-parse','FETCH_HEAD')) -ceq $m.stage.controlCommit -and
+              (GitValue @('rev-parse',"$($m.stage.controlCommit)^{tree}")) -ceq $m.stage.controlTree -and
+              (GitValue @('rev-parse',"$($m.stage.controlCommit):$($m.stage.workflowPath)")) -ceq $m.stage.workflowBlob) 'Exact RC control tree/workflow differs.'
+          $null=GitValue @('merge-base','--is-ancestor',$m.originalBase,$m.source.commit)
+          $null=GitValue @('merge-base','--is-ancestor',$m.source.commit,$m.stage.controlCommit)
+          $stage=ReadApi "actions/runs/$($m.stage.runId)"
+          Need ([string]$stage.id -ceq $m.stage.runId -and [string]$stage.repository.id -ceq '1449877776' -and
+              [string]$stage.head_repository.id -ceq '1449877776' -and [string]$stage.workflow_id -ceq $m.stage.workflowId -and
+              $stage.head_branch -ceq $branch -and $stage.head_sha -ceq $m.stage.controlCommit -and $stage.event -ceq 'push' -and
+              [string]$stage.run_attempt -ceq '1' -and $stage.status -ceq 'completed' -and $stage.conclusion -ceq 'success' -and
+              $stage.path -cmatch ('\A'+[regex]::Escape($m.stage.workflowPath)+'(?:@.*)?\z')) 'Immutable candidate CI did not pass.'
+          $jobs=ReadApi "actions/runs/$($m.stage.runId)/attempts/1/jobs?per_page=100"
+          Need ($m.stage.jobs -is [array] -and $m.stage.jobs.Count -ge 1 -and $m.stage.jobs.Count -le 32 -and
+              $jobs.jobs -is [array] -and $jobs.jobs.Count -eq $m.stage.jobs.Count -and [int]$jobs.total_count -eq $m.stage.jobs.Count) 'Exact candidate job set differs.'
+          $jobIds=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($pin in $m.stage.jobs) {
+              Need ((Id $pin.id) -and $pin.name -is [string] -and $pin.name.Length -le 160 -and $jobIds.Add($pin.id)) 'Invalid exact job pin.'
+              $matched=@($jobs.jobs|Where-Object { [string]$_.id -ceq $pin.id -and $_.name -ceq $pin.name -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' })
+              Need ($matched.Count -eq 1) 'Exact approved candidate job is not green.'
+          }
+          $artifact=ReadApi "actions/artifacts/$($m.artifact.id)"
+          Need ([string]$artifact.id -ceq $m.artifact.id -and $artifact.expired -is [bool] -and -not $artifact.expired -and
+              $artifact.name -ceq $m.artifact.name -and [string]$artifact.workflow_run.id -ceq $m.stage.runId -and
+              $artifact.workflow_run.head_sha -ceq $m.stage.controlCommit -and $artifact.digest -ceq "sha256:$($m.artifact.sha256)" -and
+              [long]$artifact.size_in_bytes -eq $m.artifact.size) 'Exact retained artifact differs or expired.'
+          $work=Join-Path $env:RUNNER_TEMP 'opti-v241-one-shot-promotion'
+          Need (-not (Test-Path -LiteralPath $work)) 'Require fresh isolated promotion path.'
+          [IO.Directory]::CreateDirectory($work)|Out-Null
+          $outer=Join-Path $work 'artifact.zip'
+          Download "$api/actions/artifacts/$($m.artifact.id)/zip" $headers $outer $m.artifact.sha256 $m.artifact.size
+          $retained=Join-Path $work 'retained'
+          $extract=Join-Path $work 'extract.py'
+          @'
+          import pathlib, re, stat, sys, zipfile
+          root=pathlib.Path(sys.argv[2]); root.mkdir()
+          def need(ok):
+              if not ok: raise ValueError('invalid bounded retained member')
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              members=z.infolist(); need(1<=len(members)<=256 and sum(i.file_size for i in members)<=120*1024**2)
+              seen=set()
+              for i in members:
+                  name=i.filename.rstrip('/'); parts=name.split('/')
+                  need(name and all(re.fullmatch(r'[A-Za-z0-9._+-]{1,160}',p) and p not in {'.','..'} and not p.endswith('.') and p.split('.')[0].lower() not in {'con','prn','aux','nul',*['com'+str(n) for n in range(1,10)],*['lpt'+str(n) for n in range(1,10)]} for p in parts) and name.casefold() not in seen and not stat.S_ISLNK(i.external_attr>>16))
+                  seen.add(name.casefold()); target=root.joinpath(*parts)
+                  if i.is_dir(): target.mkdir(parents=True,exist_ok=True)
+                  else:
+                      need(0<i.file_size<=64*1024**2); target.parent.mkdir(parents=True,exist_ok=True)
+                      with z.open(i) as s,target.open('xb') as d:
+                          data=s.read(i.file_size+1); need(len(data)==i.file_size); d.write(data)
+          '@ | Set-Content -LiteralPath $extract -Encoding utf8
+          & python -B $extract $outer $retained 2>$null
+          Need ($LASTEXITCODE -eq 0) 'Bounded retained extraction failed.'
+          $package=Join-Path $retained $packageName; $receipt=Join-Path $retained $receiptName; $notice=Join-Path $retained $noticePath
+          Need ((Get-Item -LiteralPath $package).Length -eq $m.package.size -and (Hash $package) -ceq $m.package.sha256 -and
+              (Hash $receipt) -ceq $m.receiptSha256 -and (Hash $notice) -ceq $m.noticeManifestSha256) 'Original ZIP/receipt/notice differs.'
+          # Re-open original retained package with the exact tested source verifier. No build or repack.
+          & python -B build/stable-241-fdd-producer.py verify-retained --root $retained --commit $m.source.commit --tree $m.source.tree --run $m.stage.runId --attempt 1 --control-commit $m.stage.controlCommit --control-tree $m.stage.controlTree --notice-source (Join-Path (Get-Location) 'build/fdd-notice-materials') 2>$null
+          Need ($LASTEXITCODE -eq 0 -and (Hash $package) -ceq $m.package.sha256 -and (Hash $receipt) -ceq $m.receiptSha256 -and (Hash $notice) -ceq $m.noticeManifestSha256) 'Tested stable retained-byte verifier refused or changed evidence.'
+          $r=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
+          Need ($r.schema -ceq 'opti.fdd.stable-candidate.2.4.1.v1' -and $r.status -ceq 'STABLE_CANDIDATE_ONLY_NOT_RELEASE_APPROVAL' -and
+              $r.releaseApproved -is [bool] -and -not $r.releaseApproved -and $r.packageName -ceq $packageName -and $r.packageSha256 -ceq $m.package.sha256 -and
+              $r.source.commit -ceq $m.source.commit -and $r.source.tree -ceq $m.source.tree -and $r.source.version -ceq '2.4.1' -and $r.source.sdk -ceq '10.0.405' -and
+              $r.ci.runId -ceq $m.stage.runId -and $r.ci.runAttempt -ceq '1' -and $r.ci.controlCommit -ceq $m.stage.controlCommit -and $r.ci.controlTree -ceq $m.stage.controlTree -and
+              $r.signature -ceq 'unsigned' -and $r.nativeCaptureAvailable -is [bool] -and -not $r.nativeCaptureAvailable -and
+              $r.publicUpdateChannel -is [bool] -and -not $r.publicUpdateChannel -and $r.gameFrameBenefit -ceq 'not-verified') 'Typed exact candidate receipt differs.'
+          $rightsPath=Join-Path $work 'rights.json'
+          [IO.File]::WriteAllBytes($rightsPath,[Convert]::FromBase64String($m.rightsB64))
+          Need ((Hash $rightsPath) -ceq $m.rightsSha256) 'Exact independently reviewed rights record differs.'
+          $rights=Get-Content -LiteralPath $rightsPath -Raw|ConvertFrom-Json
+          Need ($rights.schema -ceq 'opti.stable.public-rights-review.v1' -and $rights.ownerId -ceq '75032967' -and
+              $rights.audience -ceq 'public-github-release' -and $rights.disposition -ceq 'approved-for-exact-package' -and
+              $rights.sourceCommit -ceq $m.source.commit -and $rights.sourceTree -ceq $m.source.tree -and
+              $rights.packageSha256 -ceq $m.package.sha256 -and $rights.receiptSha256 -ceq $m.receiptSha256 -and
+              $rights.noticeManifestSha256 -ceq $m.noticeManifestSha256 -and (Sha $rights.independentReviewSha256 64)) 'Separate approved rights/package binding missing.'
+          $assetsDir=Join-Path $work 'assets'; [IO.Directory]::CreateDirectory($assetsDir)|Out-Null
+          $zipAsset=Join-Path $assetsDir $packageName; Copy-Item -LiteralPath $package -Destination $zipAsset
+          Need ((Hash $zipAsset) -ceq $m.package.sha256) 'Exact ZIP copy differs.'
+          $publicReceipt=Join-Path $assetsDir 'RELEASE-RECEIPT.json'
+          [ordered]@{schema='opti.stable.release-provenance.v1';version='2.4.1';sourceCommit=$m.source.commit;sourceTree=$m.source.tree;
+              packageSha256=$m.package.sha256;testedReceiptSha256=$m.receiptSha256;stageRun=$m.stage.runId;stageAttempt='1';
+              controlCommit=$m.stage.controlCommit;controlTree=$m.stage.controlTree;artifactId=$m.artifact.id;artifactSha256=$m.artifact.sha256;
+              noticeManifestSha256=$m.noticeManifestSha256;signature='unsigned';runtime='requires .NET Desktop Runtime 10 x64';
+              nativeCaptureAvailable=$false;publicUpdateChannel=$false;gameFrameBenefit='not-verified'}|ConvertTo-Json -Depth 3|Set-Content -LiteralPath $publicReceipt -Encoding utf8
+          $sums=Join-Path $assetsDir 'SHA256SUMS.txt'
+          [IO.File]::WriteAllText($sums,"$($m.package.sha256)  $packageName`n$(Hash $publicReceipt)  RELEASE-RECEIPT.json`n",[Text.UTF8Encoding]::new($false))
+          $files=@($zipAsset,$publicReceipt,$sums); $expected=@{}
+          foreach ($file in $files) { $expected[[IO.Path]::GetFileName($file)]=@{sha=(Hash $file);size=(Get-Item -LiteralPath $file).Length;id=$null} }
+          function VerifyAbsences {
+              RequireAbsent "git/ref/tags/$tag"; RequireAbsent "releases/tags/$tag"
+              # GitHub's tag lookup may not expose an untagged draft. Inspect bounded authenticated list too.
+              $all=ConvertFrom-Json -InputObject (ReadJsonText 'releases?per_page=100&page=1') -NoEnumerate
+              Need ($all -is [array] -and $all.Count -lt 100 -and @($all|Where-Object {$_.tag_name -ceq $tag}).Count -eq 0) 'Existing matching draft/release or unbounded release list.'
+          }
+          VerifyOwnerRun; VerifyRefsAndAudience; VerifyAbsences
+          Need ((GitValue @('status','--porcelain','--untracked-files=normal')) -ceq '' -and (Hash $zipAsset) -ceq $m.package.sha256) 'Exact local custody changed before mutation.'
+          # First mutation: create-only tag at the tested product, not the RC control, merge or promoter.
+          $createdTag=WriteApi 'git/refs' 'Post' @{ref="refs/tags/$tag";sha=$m.source.commit}
+          Need ($createdTag.ref -ceq "refs/tags/$tag" -and $createdTag.object.type -ceq 'commit' -and $createdTag.object.sha -ceq $m.source.commit) 'Tag state uncertain; inspect, no retry.'
+          $notes='Opti 2.4.1 — Windows x64, unsigned. Requires official .NET Desktop Runtime 10 x64: https://dotnet.microsoft.com/en-us/download/dotnet/10.0. Extract the entire ZIP; ordinary and DEV included. Passive diagnostics and bounded own-resource improvements, explicit reviewed fixes and rollback. Native game frame capture, unqualified automatic system changes and public auto-update remain off. No guaranteed FPS improvement.'
+          $draft=WriteApi 'releases' 'Post' @{tag_name=$tag;target_commitish=$m.source.commit;name='Opti 2.4.1';body=$notes;draft=$true;prerelease=$false;make_latest='false'}
+          $releaseId=[string]$draft.id
+          Need ((Id $releaseId) -and $draft.tag_name -ceq $tag -and $draft.target_commitish -ceq $m.source.commit -and $draft.draft -is [bool] -and $draft.draft -and $draft.prerelease -is [bool] -and -not $draft.prerelease) 'Draft identity differs; inspect, no retry.'
+          foreach ($file in $files) {
+              $name=[IO.Path]::GetFileName($file);$pin=$expected[$name];$encoded=[Uri]::EscapeDataString($name)
+              Need ((Hash $file) -ceq $pin.sha -and (Get-Item -LiteralPath $file).Length -eq $pin.size) 'Local asset changed before upload.'
+              try { $upload=Invoke-RestMethod -Uri "https://uploads.github.com/repos/alexkuz2014/Opti/releases/$releaseId/assets?name=$encoded" -Method Post -Headers $headers -ContentType 'application/octet-stream' -InFile $file -MaximumRedirection 0 -ErrorAction Stop }
+              catch { throw 'Exact draft asset upload failed; leave draft, no retry.' }
+              $id=[string]$upload.id
+              Need ((Id $id) -and $upload.name -ceq $name -and $upload.state -ceq 'uploaded' -and [long]$upload.size -eq $pin.size -and
+                  $upload.digest -ceq "sha256:$($pin.sha)" -and [string]$upload.uploader.id -ceq '41898282' -and $upload.uploader.login -ceq 'github-actions[bot]') 'Draft upload identity differs; leave draft.'
+              $pin.id=$id
+          }
+          function VerifyMetadataList([object]$List,[bool]$IsDraft) {
+              Need ($List -is [array] -and $List.Count -eq 3) 'Exact JSON asset array/count differs.'
+              $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($asset in $List) {
+                  $name=[string]$asset.name
+                  Need (@($expected.Keys) -ccontains $name -and $seen.Add($name)) 'Unexpected or duplicate asset.'
+                  $pin=$expected[$name]
+                  Need ((Id ([string]$asset.id)) -and [string]$asset.id -ceq $pin.id -and $asset.state -ceq 'uploaded' -and
+                      [long]$asset.size -eq $pin.size -and $asset.digest -ceq "sha256:$($pin.sha)" -and
+                      [string]$asset.uploader.id -ceq '41898282' -and $asset.uploader.login -ceq 'github-actions[bot]') 'Exact actual asset metadata differs.'
+                  if (-not $IsDraft) {
+                      Need ($asset.browser_download_url -ceq "https://github.com/alexkuz2014/Opti/releases/download/$tag/$name") 'Exact public asset link differs.'
+                  }
+              }
+              Need ($seen.Count -eq 3) 'Incomplete exact asset set.'
+          }
+          function VerifyReleaseMetadata([bool]$IsDraft) {
+              $t=ReadApi "git/ref/tags/$tag"; $release=ReadApi "releases/$releaseId"
+              Need ($t.ref -ceq "refs/tags/$tag" -and $t.object.type -ceq 'commit' -and $t.object.sha -ceq $m.source.commit -and
+                  [string]$release.id -ceq $releaseId -and $release.tag_name -ceq $tag -and $release.target_commitish -ceq $m.source.commit -and
+                  $release.name -ceq 'Opti 2.4.1' -and $release.body -ceq $notes -and [string]$release.author.id -ceq '41898282' -and $release.author.login -ceq 'github-actions[bot]' -and
+                  $release.draft -is [bool] -and $release.draft -eq $IsDraft -and $release.prerelease -is [bool] -and -not $release.prerelease) 'Exact draft/public release or tag differs.'
+              VerifyMetadataList -List $release.assets -IsDraft $IsDraft
+              # Read root JSON array at the call site using -NoEnumerate, not @(Invoke-RestMethod ...).
+              $list=ConvertFrom-Json -InputObject (ReadJsonText "releases/$releaseId/assets?per_page=100") -NoEnumerate
+              VerifyMetadataList -List $list -IsDraft $IsDraft
+          }
+          function VerifyRelease([bool]$IsDraft,[string]$Destination) {
+              VerifyReleaseMetadata $IsDraft
+              Need (-not (Test-Path -LiteralPath $Destination)) 'Require fresh readback directory.'
+              [IO.Directory]::CreateDirectory($Destination)|Out-Null
+              $binaryHeaders=$headers.Clone();$binaryHeaders.Accept='application/octet-stream'
+              foreach ($name in $expected.Keys) {
+                  $pin=$expected[$name];$target=Join-Path $Destination $name
+                  if ($IsDraft) { Download "$api/releases/assets/$($pin.id)" $binaryHeaders $target $pin.sha $pin.size }
+                  else { Download "https://github.com/alexkuz2014/Opti/releases/download/$tag/$name" @{} $target $pin.sha $pin.size }
+              }
+              VerifyReleaseMetadata $IsDraft
+          }
+          VerifyRelease $true (Join-Path $work 'draft-readback')
+          VerifyOwnerRun; VerifyRefsAndAudience; VerifyReleaseMetadata $true
+          # All exact draft asset bytes verified before the one publication PATCH.
+          $published=WriteApi "releases/$releaseId" 'Patch' @{draft=$false;prerelease=$false;make_latest='true'}
+          Need ([string]$published.id -ceq $releaseId -and $published.tag_name -ceq $tag -and $published.draft -is [bool] -and -not $published.draft -and $published.prerelease -is [bool] -and -not $published.prerelease) 'Publication state uncertain; inspect, no retry.'
+          VerifyRelease $false (Join-Path $work 'public-readback')
+          $latest=ReadApi 'releases/latest'
+          Need ([string]$latest.id -ceq $releaseId -and $latest.tag_name -ceq $tag) 'Latest release readback differs; inspect, no retry.'
+          "OPTI_STABLE_241_RELEASE_VERIFIED_V1=$tag;commit=$($m.source.commit);zip=$($m.package.sha256);releaseId=$releaseId" | Write-Output
