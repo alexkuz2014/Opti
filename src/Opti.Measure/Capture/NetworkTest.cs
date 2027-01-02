@@ -21,20 +21,20 @@ public static class NetworkTest
         ct.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pings);
         using var http = new HttpClient();
-        return await RunAsync(target, loadUrl, pings, ct, PingProbe.DefaultGateway(), http,
-            static (address, count, token) => PingProbe.RunAsync(address, count, IntervalMs, 1000, token), Task.Delay);
+        return await RunAsync(target, loadUrl, pings, ct, http,
+            static (address, count, token) => PingProbe.RunAsync(address, count, IntervalMs, 1000, token), Task.Delay,
+            IcmpRouteScope.ReadPreferredIpv4);
     }
 
     internal static async Task<NetworkQuality> RunAsync(string target, string? loadUrl, int pings, CancellationToken ct,
-        string? gateway, HttpClient http, Func<string, int, CancellationToken, Task<PingProbe.Series>> ping,
-        Func<int, CancellationToken, Task> delay)
+        HttpClient http, Func<string, int, CancellationToken, Task<PingProbe.Series>> ping,
+        Func<int, CancellationToken, Task> delay, Func<string,IcmpRouteStamp?> readRoute)
     {
-        // Обе серии завершаются до начала скачивания, включая последнюю попытку до роутера.
-        var idleTask = ping(target, pings, ct);
-        var localTask = gateway is null ? null : ping(gateway, pings, ct);
-        if (localTask is not null) await Task.WhenAll(idleTask, localTask);
-        var idle = await idleTask;
-        var local = localTask is null ? null : await localTask;
+        // Обе серии завершаются до начала скачивания; шлюз только по маршруту цели.
+        var pair = await IcmpRouteScope.MeasurePairAsync(target,pings,ct,ping,readRoute);
+        var idle = pair.Target;
+        var local = pair.Gateway;
+        var gateway = pair.GatewayAddress;
         ct.ThrowIfCancellationRequested();
         if (Summarize(idle, pings) is not { } baseline || baseline.Jitter is not { } jitter)
             throw new InvalidOperationException("Для замера пинга и джиттера в простое нужны как минимум два корректных ответа ICMP от выбранного адреса.");
@@ -54,9 +54,33 @@ public static class NetworkTest
             q.GatewayJitterMs = router.Jitter;
             q.GatewayLossPercent = local.LossPercent;
         }
-        if (loadUrl is not null && EnoughReplies(idle.Ok.Count, pings))
-            q.LoadedPingMs = await MeasureLoadedAsync(loadUrl, pings, ct, http, () => ping(target, 1, ct), delay);
+        var disposition = IcmpLoadDisposition.NotRequested;
+        if (loadUrl is not null)
+        {
+            var route = pair.Bracket.TargetCoverage;
+            if (route == IcmpRouteCoverage.SampledStable) route = pair.Bracket.CheckTargetNow(target,readRoute);
+            if (route != IcmpRouteCoverage.SampledStable)
+                disposition = route == IcmpRouteCoverage.Changed ? IcmpLoadDisposition.RouteChanged : IcmpLoadDisposition.RouteUnavailable;
+            else if (!EnoughReplies(idle.Ok.Count,pings)) disposition = IcmpLoadDisposition.InsufficientReplies;
+            else
+            {
+                // No further route probes when a mismatch was observed. Local preferred route
+                // checks bracket each accepted RTT; the HTTP transfer path itself is not attested.
+                bool SameRoute()
+                {
+                    if (route != IcmpRouteCoverage.SampledStable) return false;
+                    route = pair.Bracket.CheckTargetNow(target,readRoute);
+                    return route == IcmpRouteCoverage.SampledStable;
+                }
+                q.LoadedPingMs = await MeasureLoadedAsync(loadUrl,pings,ct,http,() => ping(target,1,ct),delay,SameRoute);
+                if (!SameRoute()) q.LoadedPingMs = null;
+                disposition = route == IcmpRouteCoverage.Changed ? IcmpLoadDisposition.RouteChanged :
+                    route == IcmpRouteCoverage.Unavailable ? IcmpLoadDisposition.RouteUnavailable :
+                    q.LoadedPingMs is not null ? IcmpLoadDisposition.Measured : IcmpLoadDisposition.TransferOrReplyUnavailable;
+            }
+        }
         ct.ThrowIfCancellationRequested();
+        IcmpRouteScope.Attach(q,pair.Bracket,disposition);
         return q;
     }
 
@@ -77,8 +101,10 @@ public static class NetworkTest
     private static bool EnoughReplies(int ok, int sent) => ok >= 3 && ok > sent / 2;
 
     private static async Task<double?> MeasureLoadedAsync(string url, int pings, CancellationToken ct,
-        HttpClient http, Func<Task<PingProbe.Series>> ping, Func<int, CancellationToken, Task> delay)
+        HttpClient http, Func<Task<PingProbe.Series>> ping, Func<int, CancellationToken, Task> delay, Func<bool> sameRoute)
     {
+        ct.ThrowIfCancellationRequested();
+        if (!sameRoute()) return null;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         long bytes = 0;
         var load = Task.WhenAll(Enumerable.Range(0, Streams)
@@ -89,6 +115,7 @@ public static class NetworkTest
             for (int i = 0; i < 8 && !load.IsCompleted; i++)
             {
                 await delay(250, ct);
+                if (!sameRoute()) return null;
                 if (Interlocked.Read(ref bytes) > 0) break;
             }
             if (Interlocked.Read(ref bytes) == 0) return null;
@@ -97,9 +124,11 @@ public static class NetworkTest
             int sent = 0;
             while (sent < pings && !load.IsCompleted)
             {
+                if (!sameRoute()) return null;
                 long before = Interlocked.Read(ref bytes);
                 var sample = await ping();
                 await delay(IntervalMs, ct);
+                if (!sameRoute()) return null;
                 // Учитываем только целые интервалы с передачей тела ответа, без паузы или хвоста после загрузки.
                 // 1 КиБ за интервал отсекает единичные байты, но не доказывает насыщение канала.
                 if (load.IsCompleted || Interlocked.Read(ref bytes) - before < 1024) break;

@@ -43,7 +43,7 @@ public sealed record SpaceOverview(string Title, string Summary, string Tone, IR
 public sealed record MaintenanceSummary(string Title, string Tone, string NextStep, string Source,
     string WindowsSpace, string Startup, string Categories)
 {
-    internal static MaintenanceSummary From(MaintenanceAssessment report, DateTimeOffset? estimatedAt, int measured)
+    internal static MaintenanceSummary From(MaintenanceAssessment report, DateTimeOffset? estimatedAt, int measured, bool needsFreshEstimate = false)
     {
         var volume = report.WindowsVolume;
         var startup = report.Startup;
@@ -64,7 +64,8 @@ public sealed record MaintenanceSummary(string Title, string Tone, string NextSt
         if (report.LargestStandard is { } basic) sizes.Add("Стандартные: " + Describe(basic));
         if (report.LargestOptional is { } extra) sizes.Add("С особыми условиями: " + Describe(extra));
         if (report.LargestManual is { } manual) sizes.Add("Только вручную: " + Describe(manual));
-        string categories = estimatedAt is null ? "Оценки категорий обновляются."
+        string categories = needsFreshEstimate ? "Размеры категорий нужно пересчитать."
+            : estimatedAt is null ? "Оценки категорий обновляются."
             : measured == 0 ? "Размеры категорий не удалось оценить."
             : sizes.Count == 0 ? "Во всех измеренных категориях оценка равна нулю."
             : "Крупнейшие из измеренных категорий по группам:\n" + string.Join("\n", sizes);
@@ -123,6 +124,21 @@ public sealed partial class CleanupItem : ObservableObject
     [ObservableProperty] private string? _countText;
     [ObservableProperty] private string? _lastResult;
 
+    internal void RetirePreview()
+    {
+        // Only this item's exact snapshot is ours to release. A newer estimate
+        // from another owner is not consumed or used for deletion.
+        if (Target is FolderCleanupTarget folder) folder.DiscardPreview(Preview);
+        Preview = null;
+        Measured = false;
+        Details.Clear();
+        Bytes = 0;
+        Files = 0;
+        CountText = null;
+        SizeText = Target.CanEstimate ? "Пересчитайте" : "Только просмотр";
+        IsChecked = false;
+    }
+
     internal async Task MeasureAsync()
     {
         Measured = false;
@@ -165,10 +181,26 @@ public sealed partial class CleanupItem : ObservableObject
 public sealed partial class CleanupViewModel : PageViewModel
 {
     private bool _estimated;
+    private bool _everPresented, _pagePresented, _retireWhenSettled, _needsFreshEstimate;
     private long _selectionVersion;
     private readonly Func<CleanupDiskReading?> _readDisk;
     public CleanupViewModel(MainViewModel main) : this(main, CleanupDiskReading.ReadWindows) { }
-    public CleanupViewModel(MainViewModel main, Func<CleanupDiskReading?> readDisk) : base(main) => _readDisk = readDisk;
+    public CleanupViewModel(MainViewModel main, Func<CleanupDiskReading?> readDisk) : base(main)
+    {
+        _readDisk = readDisk;
+        main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(MainViewModel.CurrentPage) || !_pagePresented || ReferenceEquals(main.CurrentPage, this)) return;
+            _pagePresented = false;
+            _selectionVersion++; // a leave/return cannot revive an earlier approval
+            _needsFreshEstimate = _retireWhenSettled = true;
+            // Estimation may hold a target lock. Never block navigation waiting
+            // for it or interrupt a category already explicitly executing. Its
+            // existing operation finally releases the presentation when settled.
+            if (!IsBusy) ReleaseRetiredPreviews();
+            NotifyPreviewCommands();
+        };
+    }
     public override string Title => "Очистка";
 
     public ObservableCollection<CleanupItem> Items { get; } = new();
@@ -200,10 +232,10 @@ public sealed partial class CleanupViewModel : PageViewModel
 
     private void UpdateMaintenance()
     {
-        MaintenanceCategory[] measured = _estimatedAt is null ? [] : Items.Where(i => i.Measured)
+        MaintenanceCategory[] measured = _estimatedAt is null || _needsFreshEstimate ? [] : Items.Where(i => i.Measured)
             .Select(i => new MaintenanceCategory(i.Title, i.Bytes, i.Files, i.IsManual,
                 i.IsAutomatic && (!i.Target.DefaultSelected || !string.IsNullOrWhiteSpace(i.Caution)))).ToArray();
-        Maintenance = MaintenanceSummary.From(MaintenanceAssessment.Assess(Main.Session?.Profile, measured), _estimatedAt, measured.Length);
+        Maintenance = MaintenanceSummary.From(MaintenanceAssessment.Assess(Main.Session?.Profile, measured), _estimatedAt, measured.Length, _needsFreshEstimate);
     }
 
     private bool CanReviewStartup() => IsIdle && !IsScanning;
@@ -220,6 +252,10 @@ public sealed partial class CleanupViewModel : PageViewModel
     public override async void OnShown()
     {
         _selectionVersion++;
+        if (ReferenceEquals(Main.CurrentPage, this)) _everPresented = _pagePresented = true;
+        NotifyPreviewCommands();
+        // First opening retains the existing convenient read-only estimate.
+        // Returning after memory was released never starts a hidden rescan.
         if (_estimated) { UpdateMaintenance(); return; }
         _estimated = true;
         if (string.IsNullOrWhiteSpace(SpacePath))
@@ -268,13 +304,47 @@ public sealed partial class CleanupViewModel : PageViewModel
         finally { IsScanning = false; }
     }
 
-    [RelayCommand(CanExecute = nameof(IsIdle))]
+    private bool PreviewPageCurrent => !_everPresented || ReferenceEquals(Main.CurrentPage, this);
+    private bool CanEstimate() => IsIdle && PreviewPageCurrent && !_retireWhenSettled;
+
+    private void NotifyPreviewCommands()
+    {
+        EstimateCommand.NotifyCanExecuteChanged();
+        SelectAllCommand.NotifyCanExecuteChanged();
+        CleanCommand.NotifyCanExecuteChanged();
+    }
+
+    private void ReleaseRetiredPreviews()
+    {
+        if (!_retireWhenSettled) return;
+        foreach (var item in Items) item.RetirePreview();
+        _estimatedAt = null;
+        CoverageText = "Оценки освобождены. Пересчитайте размеры при необходимости.";
+        _retireWhenSettled = false;
+        UpdateMaintenance();
+        UpdateTotal();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanEstimate))]
     public async Task EstimateAsync()
     {
-        if (IsBusy) return;
+        if (!CanEstimate()) return;
         IsBusy = true;
-        try { await RefreshEstimatesAsync(); }
-        finally { IsBusy = false; }
+        try
+        {
+            await RefreshEstimatesAsync();
+            if (!_retireWhenSettled && _needsFreshEstimate)
+            {
+                _needsFreshEstimate = false;
+                UpdateMaintenance();
+                UpdateTotal();
+            }
+        }
+        finally
+        {
+            try { ReleaseRetiredPreviews(); }
+            finally { IsBusy = false; }
+        }
     }
 
     private async Task RefreshEstimatesAsync()
@@ -290,7 +360,7 @@ public sealed partial class CleanupViewModel : PageViewModel
                 {
                     if (e.PropertyName != nameof(CleanupItem.IsChecked)) return;
                     _selectionVersion++;
-                    if (!IsBusy) UpdateTotal();
+                    if (!IsBusy && !_retireWhenSettled) UpdateTotal();
                 };
                 Items.Add(item);
                 (item.IsManual ? ManualItems : AutoItems).Add(item);
@@ -315,7 +385,8 @@ public sealed partial class CleanupViewModel : PageViewModel
         var available = AutoItems.Where(i => i.CanSelect).ToList();
         var selected = available.Where(i => i.IsChecked).ToList();
         decimal bytes = selected.Sum(i => (decimal)i.Bytes);
-        TotalText = available.Count == 0 ? "Нет категорий с ненулевой оценкой."
+        TotalText = _needsFreshEstimate ? "Сначала пересчитайте размеры категорий."
+            : available.Count == 0 ? "Нет категорий с ненулевой оценкой."
             : selected.Count == 0 ? "Выберите категории для очистки"
             : bytes > long.MaxValue ? "Слишком большой объём. Выберите меньше категорий."
             : $"Выбрано: {selected.Count} из {available.Count} доступных категорий · объектов: {selected.Sum(i => (long)i.Files):N0} · ≈ {SizeFormat.Bytes((long)bytes)}";
@@ -324,7 +395,7 @@ public sealed partial class CleanupViewModel : PageViewModel
         CleanCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanClean() => IsIdle && !IsScanning && AutoItems.Any(i => i.CanSelect && i.IsChecked)
+    private bool CanClean() => IsIdle && PreviewPageCurrent && !_needsFreshEstimate && !IsScanning && AutoItems.Any(i => i.CanSelect && i.IsChecked)
         && AutoItems.Where(i => i.CanSelect && i.IsChecked).Sum(i => (decimal)i.Bytes) <= long.MaxValue;
 
     private sealed record Choice(CleanupItem Item, CleanupEstimate Preview, string Title, string Description, string? Caution)
@@ -446,9 +517,13 @@ public sealed partial class CleanupViewModel : PageViewModel
                 (skipped > 0 ? $" Пропущено: {skipped:N0}. Проверьте выбор и доступность файлов." : "") +
                 (errors > 0 ? $" Ошибок: {errors}. Подробности указаны в категориях." : "");
             Main.ShowMessage(ResultText, errors > 0);
-            await RefreshEstimatesAsync();
+            if (!_retireWhenSettled) await RefreshEstimatesAsync();
         }
-        finally { IsBusy = IsCleaning = false; UpdateTotal(); }
+        finally
+        {
+            try { ReleaseRetiredPreviews(); }
+            finally { IsBusy = IsCleaning = false; UpdateTotal(); }
+        }
     }
 
     [RelayCommand]
@@ -465,7 +540,7 @@ public sealed partial class CleanupViewModel : PageViewModel
 
     [RelayCommand] private void RevealFile(CleanupDetail d) => Main.Services.RevealFile(d.Path);
 
-    private bool CanSelectAll() => IsIdle && AutoItems.Any(i => i.CanSelect);
+    private bool CanSelectAll() => IsIdle && PreviewPageCurrent && !_needsFreshEstimate && AutoItems.Any(i => i.CanSelect);
 
     [RelayCommand(CanExecute = nameof(CanSelectAll))]
     private void SelectAll()

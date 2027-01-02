@@ -522,6 +522,7 @@ public class UpdateCheckerTests
     [InlineData("2.1.0")]
     [InlineData("2.2.0")]
     [InlineData("2.4.0")]
+    [InlineData("2.4.1")]
     [InlineData("2.4.0-preview.4")]
     public async Task PrivateNumberedDistributionDoesNotConsultAnUpstreamFeed(string version)
     {

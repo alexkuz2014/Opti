@@ -14,7 +14,7 @@ public sealed record DisplayTargetInfo(string GdiDeviceName, string? FriendlyNam
 public static class DisplayNative
 {
     private const int ENUM_CURRENT_SETTINGS = -1;
-    private const uint DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
+    private const uint DM_BITSPERPEL = 0x40000, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
     private const uint CDS_UPDATEREGISTRY = 0x1, CDS_TEST = 0x2;
     private const int DISP_CHANGE_SUCCESSFUL = 0;
     private const uint DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x1, DISPLAY_DEVICE_PRIMARY_DEVICE = 0x4;
@@ -102,6 +102,44 @@ public static class DisplayNative
             throw new InvalidOperationException($"ChangeDisplaySettingsEx вернул {r}");
     }
 
+    /// <summary>Exact local scope for a new correction. Single active path only; no physical
+    /// identity across reconnects or atomic compare-and-set is claimed.</summary>
+    public static DisplayMode ReadScopedMode(string deviceName, string token, int width, int height, int bits)
+    {
+        if (GetSingleActivePathToken(deviceName) != token ||
+            GetCurrentMode(deviceName) is not { } mode || mode.Width != width ||
+            mode.Height != height || mode.BitsPerPixel != bits || mode.Hz is < 2 or > 2000 ||
+            GetSingleActivePathToken(deviceName) != token)
+            throw new InvalidOperationException("Состав экрана или режим изменился; повторите анализ.");
+        return mode;
+    }
+
+    /// <summary>Reviewed mode only; live scope is checked before CDS_TEST and again before write.
+    /// The caller performs the separate scoped readback. A concurrent change can still race Win32.</summary>
+    public static void SetScopedRefreshRate(string deviceName, string token, int width, int height, int bits, int before, int hz)
+    {
+        var baseline = new DisplayMode(width, height, before, bits);
+        if (ReadScopedMode(deviceName, token, width, height, bits) != baseline ||
+            hz is < 2 or > 2000)
+            throw new InvalidOperationException("Частота экрана изменилась; повторите анализ.");
+        var dm = NewDevMode();
+        if (!EnumDisplaySettingsW(deviceName, ENUM_CURRENT_SETTINGS, ref dm) ||
+            dm.dmPelsWidth != width || dm.dmPelsHeight != height || dm.dmBitsPerPel != bits ||
+            dm.dmDisplayFrequency != before)
+            throw new InvalidOperationException("Не удалось подтвердить исходный режим экрана.");
+        dm.dmDisplayFrequency = (uint)hz;
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        if (ChangeDisplaySettingsExW(deviceName, ref dm, IntPtr.Zero, CDS_TEST, IntPtr.Zero) != DISP_CHANGE_SUCCESSFUL)
+            throw new InvalidOperationException("Windows отклонила проверку выбранного режима экрана.");
+        // Do not assume the driver left the buffer unchanged during the supported-mode test.
+        if (dm.dmPelsWidth != width || dm.dmPelsHeight != height || dm.dmBitsPerPel != bits ||
+            dm.dmDisplayFrequency != hz || ReadScopedMode(deviceName, token, width, height, bits) != baseline)
+            throw new InvalidOperationException("Режим экрана изменился после проверки совместимости.");
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        if (ChangeDisplaySettingsExW(deviceName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero) != DISP_CHANGE_SUCCESSFUL)
+            throw new InvalidOperationException("Windows не подтвердила изменение выбранного режима.");
+    }
+
     // ---------- QueryDisplayConfig: встроенный ли экран, имя монитора, HDR ----------
 
     [StructLayout(LayoutKind.Sequential)] private struct LUID { public uint LowPart; public int HighPart; }
@@ -154,6 +192,46 @@ public static class DisplayNative
     [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(ref SOURCE_DEVICE_NAME info);
     [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(ref TARGET_DEVICE_NAME info);
     [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(ref ADVANCED_COLOR_INFO info);
+
+    // Local, non-exported digest: never log or persist the monitor device path.
+    // Unknown, cloned/multi-display, inactive, dynamic-refresh or incomplete paths fail closed.
+    public static string? GetSingleActivePathToken(string deviceName)
+    {
+        const uint QdcVirtualModeAware = 0x10, QdcIncludeHmd = 0x20, QdcVirtualRefreshRateAware = 0x40;
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063)) return null;
+        uint queryFlags = QDC_ONLY_ACTIVE_PATHS | QdcVirtualModeAware | QdcIncludeHmd;
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) queryFlags |= QdcVirtualRefreshRateAware;
+        // A failed virtual-aware query is unknown, not authority to fall back to a
+        // legacy query which cannot reliably expose the dynamic-refresh flag.
+        if (GetDisplayConfigBufferSizes(queryFlags, out var np, out var nm) != 0 ||
+            np != 1 || nm is 0 or > 64) return null;
+        var paths = new PATH_INFO[np];
+        var modes = new MODE_INFO[nm];
+        if (QueryDisplayConfig(queryFlags, ref np, paths, ref nm, modes, IntPtr.Zero) != 0 ||
+            np != 1 || nm is 0 or > 64) return null;
+        var path = paths[0];
+        if ((path.flags & 1) == 0 || (path.flags & 0x10) != 0 || (path.targetInfo.statusFlags & 0x20) != 0 || path.targetInfo.targetAvailable == 0)
+            return null;
+        var src = new SOURCE_DEVICE_NAME { viewGdiDeviceName = "" };
+        src.header = new DEVICE_INFO_HEADER { type = GET_SOURCE_NAME, size = (uint)Marshal.SizeOf<SOURCE_DEVICE_NAME>(),
+            adapterId = path.sourceInfo.adapterId, id = path.sourceInfo.id };
+        if (DisplayConfigGetDeviceInfo(ref src) != 0 ||
+            !string.Equals(src.viewGdiDeviceName, deviceName, StringComparison.Ordinal)) return null;
+        var tgt = new TARGET_DEVICE_NAME { monitorFriendlyDeviceName = "", monitorDevicePath = "" };
+        tgt.header = new DEVICE_INFO_HEADER { type = GET_TARGET_NAME, size = (uint)Marshal.SizeOf<TARGET_DEVICE_NAME>(),
+            adapterId = path.targetInfo.adapterId, id = path.targetInfo.id };
+        if (DisplayConfigGetDeviceInfo(ref tgt) != 0 || string.IsNullOrWhiteSpace(tgt.monitorDevicePath)) return null;
+        // Frequency and mode table indices intentionally omitted: mode indices are query-local.
+        // Width, height, depth and frequency are independently bracketed in ReadScopedMode.
+        var raw = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            deviceName, monitor = tgt.monitorDevicePath,
+            sourceLuidLow = path.sourceInfo.adapterId.LowPart, sourceLuidHigh = path.sourceInfo.adapterId.HighPart, sourceId = path.sourceInfo.id,
+            targetLuidLow = path.targetInfo.adapterId.LowPart, targetLuidHigh = path.targetInfo.adapterId.HighPart, targetId = path.targetInfo.id,
+            path.targetInfo.outputTechnology, path.targetInfo.rotation, path.targetInfo.scaling, path.targetInfo.scanLineOrdering, path.flags
+        });
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)));
+    }
 
     public static IReadOnlyList<DisplayTargetInfo> GetTargets()
     {

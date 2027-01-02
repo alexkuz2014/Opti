@@ -19,10 +19,48 @@ public static class SvgCharts
     /// </summary>
     public static string FrameTimeLines(IReadOnlyList<ChartSeries> series, int width = 960, int height = 300)
     {
+        var all = SortedFrames(series);
+        return all.Length == 0 ? "" : RenderFrameTimeLines(series, FrameTimeLimit(all), width, height);
+    }
+
+    private static double[] SortedFrames(IReadOnlyList<ChartSeries> series)
+    {
         var all = series.SelectMany(s => s.FrameTimesMs).ToArray();
-        if (all.Length == 0) return "";
         Array.Sort(all);
-        double yMax = NiceCeil(Math.Max(Metrics.PercentileSorted(all, 99.9) * 1.25, Metrics.PercentileSorted(all, 50) * 2));
+        return all;
+    }
+
+    private static double FrameTimeLimit(double[] sorted) =>
+        NiceCeil(Math.Max(Metrics.PercentileSorted(sorted, 99.9) * 1.25, Metrics.PercentileSorted(sorted, 50) * 2));
+
+    private static (double Low, double High) HistogramBounds(double[] sorted)
+    {
+        double lo = Math.Floor(Metrics.PercentileSorted(sorted, 0.5));
+        double hi = Math.Ceiling(Metrics.PercentileSorted(sorted, 99));
+        if (hi - lo < 4) hi = lo + 4;
+        return (lo, hi);
+    }
+
+    // Both charts in one report use the exact same representative frame payload.
+    // Derive only their scalar axes from one transient sorted copy; do not retain
+    // that copy or alter the chronological source, peak decimation or histogram.
+    private static (double LineLimit, double Low, double High)? PrepareAxes(IReadOnlyList<ChartSeries> series)
+    {
+        var sorted = SortedFrames(series);
+        if (sorted.Length == 0) return null;
+        var (lo, hi) = HistogramBounds(sorted);
+        return (FrameTimeLimit(sorted), lo, hi);
+    }
+
+    internal static (string FrameTime, string Distribution) RenderBoth(IReadOnlyList<ChartSeries> series)
+    {
+        if (PrepareAxes(series) is not { } axes) return ("", "");
+        return (RenderFrameTimeLines(series, axes.LineLimit, 960, 300),
+            RenderHistogram(series, axes.Low, axes.High, 960, 260));
+    }
+
+    private static string RenderFrameTimeLines(IReadOnlyList<ChartSeries> series, double yMax, int width, int height)
+    {
         double xMax = series.Max(s => s.FrameTimesMs.Sum() / 1000.0);
         const int left = 48, right = 12, top = 12, bottom = 30;
         double pw = width - left - right, ph = height - top - bottom;
@@ -51,12 +89,14 @@ public static class SvgCharts
     /// <summary>Гистограмма распределения фреймтайма (доля кадров, %).</summary>
     public static string Histogram(IReadOnlyList<ChartSeries> series, int width = 960, int height = 260)
     {
-        var all = series.SelectMany(s => s.FrameTimesMs).ToArray();
+        var all = SortedFrames(series);
         if (all.Length == 0) return "";
-        Array.Sort(all);
-        double lo = Math.Floor(Metrics.PercentileSorted(all, 0.5));
-        double hi = Math.Ceiling(Metrics.PercentileSorted(all, 99));
-        if (hi - lo < 4) hi = lo + 4;
+        var (lo, hi) = HistogramBounds(all);
+        return RenderHistogram(series, lo, hi, width, height);
+    }
+
+    private static string RenderHistogram(IReadOnlyList<ChartSeries> series, double lo, double hi, int width, int height)
+    {
         int bins = 48;
         double bw = (hi - lo) / bins;
         var hist = series.Select(s =>

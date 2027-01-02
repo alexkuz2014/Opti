@@ -198,7 +198,10 @@ public sealed partial class BrainWorkloadResourceReport
     public static bool NeedsFollowup(DiagnosticDecisionResult? decision) => decision is { StabilityStop: false } &&
         decision.NextSteps.Any(step => (step.Step is DiagnosticDecisionStep.CheckCpuAndBackground or DiagnosticDecisionStep.CheckMemoryAndCommit
             or DiagnosticDecisionStep.CheckActiveStorageIo or DiagnosticDecisionStep.CompareBrowserMemory) &&
-            step.Evidence.Any(e => (e.Source is DiagnosticEvidenceSource.PassiveMonitoring or DiagnosticEvidenceSource.JointPollingReceipt) &&
+            // The new read-only burst cue may use a previously accepted snapshot, but does not
+            // start another provider read or change the prior one-shot capture admission.
+            step.Evidence.Any(e => e.Reason != DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups &&
+                (e.Source is DiagnosticEvidenceSource.PassiveMonitoring or DiagnosticEvidenceSource.JointPollingReceipt) &&
                 (e.Strength is DiagnosticEvidenceStrength.ObservedCoveredWindow or DiagnosticEvidenceStrength.CoObservedWithinPolls or DiagnosticEvidenceStrength.RepeatedIndependentWindows)));
 
     private static string Label(WorkloadResourceClass c) => c switch

@@ -8,7 +8,7 @@ namespace Opti.Workflow.Dev;
 /// <summary>Fixed local report section. No target, profile key, paths, journal identifiers or performance memory record.</summary>
 internal static class DevShareAdaptive
 {
-    internal sealed record Value(int? RefreshHz,bool? GameModeEnabled,bool? WindowedOptimizationsEnabled,bool? VrrOptimizationsEnabled);
+    internal sealed record Value(int? RefreshHz,bool? GameModeEnabled,bool? WindowedOptimizationsEnabled,bool? VrrOptimizationsEnabled,AdaptiveGameGpuPreference? GameGpuPreference);
     internal sealed record Row(AdaptiveSettingKind Kind,Value Before,Value Expected,Value? Observed,AdaptiveSettingApplyState ApplyState,AdaptiveSettingReadbackState ReadbackState);
     internal sealed record Summary(bool ReceiptAccepted,AdaptiveRecheckState? State,AdaptiveRecheckReason? Reason,
         DateTimeOffset? BeforeCollectedUtc,DateTimeOffset? RecheckedUtc,IReadOnlyList<Row> Settings,
@@ -19,9 +19,9 @@ internal static class DevShareAdaptive
     private static string Fix(AdaptiveSettingKind kind)=>kind switch
     {
         AdaptiveSettingKind.DisplayRefresh=>FixIds.DisplayMaxHz, AdaptiveSettingKind.GameMode=>FixIds.GameModeOn,
-        AdaptiveSettingKind.WindowedOptimizations=>FixIds.WindowedOptimizations,_=>"",
+        AdaptiveSettingKind.WindowedOptimizations=>FixIds.WindowedOptimizations,AdaptiveSettingKind.SingleGameGpuPreference=>FixIds.GpuPrefDgpu,_=>"",
     };
-    private static Value Copy(AdaptiveSettingValue value)=>new(value.RefreshHz,value.GameModeEnabled,value.WindowedOptimizationsEnabled,value.VrrOptimizationsEnabled);
+    private static Value Copy(AdaptiveSettingValue value)=>new(value.RefreshHz,value.GameModeEnabled,value.WindowedOptimizationsEnabled,value.VrrOptimizationsEnabled,value.GameGpuPreference);
 
     // Caller establishes exact live owner. This extra check prevents a different/changed Apply receipt from
     // being combined with confirmed setting rows even accidentally. It confers no new write authority.

@@ -30,6 +30,7 @@ public sealed record MonitoringResult(MonitoringDuration Duration, DateTimeOffse
     public CongestionRadarSummary? CongestionRadar { get; init; }
     public PowerSourceSlotSummary? PowerSourceSlots { get; init; }
     public IdleHardwareTrendSummary? IdleHardwareTrend { get; init; }
+    public LinkCounterSlotSummary? LinkCounters { get; init; }
 }
 
 public sealed record MonitoringProgress(MonitoringDuration Duration, TimeSpan Elapsed, int ExpectedSamples,
@@ -60,6 +61,7 @@ internal sealed class MonitoringSample
     // Separate categorical source, never averaged into a numeric performance metric.
     internal PowerSourceReading PowerSource { get; set; }
     internal IdleInputReading InputActivity { get; set; }
+    internal LinkCounterSample? LinkCounters { get; set; }
     private readonly MetricReading[] _values = new MetricReading[Enum.GetValues<MonitoringMetric>().Length];
     public MonitoringSample(MetricReading defaultReading)
     {

@@ -106,7 +106,7 @@ public sealed class CpuInfo
         (Threads > 0 ? $"{Threads} потоков" : "потоки: нет данных");
     public int MaxClockMhz { get; set; }
     public int? CurrentClockMhz { get; set; }
-    /// <summary>% от номинальной частоты (счётчик Processor Information/% Processor Performance).</summary>
+    /// <summary>% от номинальной производительности (Processor Information/% Processor Performance), не физическая частота в МГц.</summary>
     public double? PerformancePercent { get; set; }
 }
 
@@ -175,9 +175,49 @@ public sealed class DisplayInfo
     /// <summary>Called after a qualified local enumeration by the collector (or a deliberate test fixture).
     /// Never call for a loaded/imported profile; JSON cannot set this private receipt. Bind the exact observed
     /// values and logical device so changing the model later does not silently retain eligibility.</summary>
-    public void CaptureLocalCompatibleRefreshObservation() => _localRefreshMode =
-        CompatibleRefreshMaximumHz is int max && CompatibleRefreshModeBitsPerPixel is int bits && !string.IsNullOrWhiteSpace(DeviceName)
+    public void CaptureLocalCompatibleRefreshObservation()
+    {
+        _pathReceiptMode = null;
+        _activeRefreshPathToken = null;
+        _localRefreshMode = CompatibleRefreshMaximumHz is int max && CompatibleRefreshModeBitsPerPixel is int bits && !string.IsNullOrWhiteSpace(DeviceName)
             ? new(DeviceName, Width, Height, CurrentHz, max, bits) : null;
+    }
+
+    // Physical active-path digest is local only, bound to the exact compatibility observation.
+    // Unknown or multi-path topology is not permission for a fresh native correction.
+    private LocalRefreshMode? _pathReceiptMode;
+    private string? _activeRefreshPathToken;
+    private bool _refreshPathCaptureAttempted;
+    [JsonIgnore]
+    public string? ActiveRefreshPathToken
+    {
+        get
+        {
+            if (!HasLocalCompatibleRefreshObservation || !ReferenceEquals(_pathReceiptMode, _localRefreshMode))
+            {
+                _activeRefreshPathToken = null;
+                _pathReceiptMode = null;
+            }
+            return _activeRefreshPathToken;
+        }
+    }
+
+    // Ordinary synthetic emulation still models a qualified mode. A native collector
+    // always attempts path custody; if it is unavailable the finding is manual only.
+    [JsonIgnore]
+    public bool CanReviewLocalRefreshCorrection => HasLocalCompatibleRefreshObservation &&
+        (!_refreshPathCaptureAttempted || ActiveRefreshPathToken is not null);
+
+    public void CaptureLocalRefreshPathToken(string? before, string? after)
+    {
+        _refreshPathCaptureAttempted = true;
+        _pathReceiptMode = null;
+        _activeRefreshPathToken = null;
+        if (!HasLocalCompatibleRefreshObservation || before is not { Length: 64 } ||
+            !before.All(Uri.IsHexDigit) || !string.Equals(before, after, StringComparison.Ordinal)) return;
+        _pathReceiptMode = _localRefreshMode;
+        _activeRefreshPathToken = before;
+    }
 
     public bool IsPrimary { get; set; }
     public bool? IsInternal { get; set; }
@@ -215,6 +255,8 @@ public sealed class MemoryInfo
     public List<ProcessUsage> TopConsumers { get; set; } = new();
     /// <summary>Файл подкачки отключён полностью.</summary>
     public bool? PageFileDisabled { get; set; }
+    /// <summary>Отдельные данные WMI о файлах подкачки, без имён и путей. Null — нет снимка.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PageFileSnapshot? PageFile { get; set; }
 
     [JsonIgnore] public double? AvailablePercent => Pressure?.PhysicalAvailablePercent ??
         (TotalMb > 0 && AvailableMb is >= 0 && AvailableMb <= TotalMb ? 100.0 * AvailableMb / TotalMb : null);
@@ -386,8 +428,12 @@ public sealed class PowerInfo
     public bool? ModernStandby { get; set; }
     /// <summary>Максимальное состояние процессора от сети, % (PROCTHROTTLEMAX AC).</summary>
     public int? AcMaxProcessorState { get; set; }
+    /// <summary>Максимальное состояние процессора от батареи, % (PROCTHROTTLEMAX DC). Не текущая частота.</summary>
+    public int? DcMaxProcessorState { get; set; }
     /// <summary>Минимум незапаркованных ядер от сети, % (CPMINCORES AC).</summary>
     public int? AcCoreParkingMinCores { get; set; }
+    /// <summary>Минимум незапаркованных ядер от батареи, % (CPMINCORES DC). Не число активных ядер.</summary>
+    public int? DcCoreParkingMinCores { get; set; }
     public bool? PowerThrottlingDisabledGlobally { get; set; }
 }
 
@@ -433,7 +479,25 @@ public sealed class GraphicsSettingsInfo
     public bool? WindowedOptimizationsEnabled { get; set; }
     public bool? VrrOptimizationsEnabled { get; set; }
     public bool? GameModeEnabled { get; set; }
-    public bool? GameDvrEnabled { get; set; }
+    /// <summary>Saved historical-capture configuration hint only; never active encoding or measured load.</summary>
+    public bool? GameDvrEnabled
+    {
+        get => _gameDvrEnabled;
+        set { _gameDvrEnabled = value; _localGameDvrConfiguredHint = false; }
+    }
+    private bool? _gameDvrEnabled;
+    private bool _localGameDvrConfiguredHint;
+    [JsonIgnore]
+    public bool HasLocalGameDvrConfiguredHint => _localGameDvrConfiguredHint && GameDvrEnabled == true;
+
+    /// <summary>Only the local collector (or a deliberate fixture) supplies exact DWORD observations.
+    /// A persisted/imported bool is never authority for a fresh local Settings action.</summary>
+    public void CaptureLocalGameDvrSettings(int? dvr, int? appCapture, int? historical)
+    {
+        GameDvrEnabled = dvr is 0 or 1 && appCapture is 0 or 1 && historical is 0 or 1
+            ? dvr == 1 && appCapture == 1 && historical == 1 : null;
+        _localGameDvrConfiguredHint = GameDvrEnabled == true;
+    }
 }
 
 public enum StartupImpact { Unknown, None, Low, Medium, High }
@@ -473,11 +537,16 @@ public sealed class BackgroundInfo
     public List<string> PeripheralApps { get; set; } = new();
 }
 
+/// <summary>Only explicitly configured x264 selection paths; this is saved profile evidence, not the live encoder.</summary>
+public enum ObsX264RecordingSelection { SimpleDedicated, SimpleSharedWithStreaming, AdvancedDedicated, AdvancedSharedWithStreaming }
+
 public sealed class ObsInfo
 {
     public bool Installed { get; set; }
     public string? ExePath { get; set; }
     public string? ConfigDir { get; set; }
+    /// <summary>Conservative legacy scene edit veto: known OBS process name observed OR probe unavailable.
+    /// False means no known name observed in that probe, not proof no OBS instance or output is active.</summary>
     public bool Running { get; set; }
     public bool RunsAsAdmin { get; set; }
     /// <summary>В сценах есть источник «Захват экрана» (monitor_capture).</summary>
@@ -486,11 +555,19 @@ public sealed class ObsInfo
     public bool? ReplayBufferEnabled { get; set; }
     public int? ReplayBufferSeconds { get; set; }
     public int? ReplayBufferMaxMb { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ObsX264RecordingSelection? ConfiguredX264Recording { get; set; }
     /// <summary>Предпочтение GPU для obs64.exe в UserGpuPreferences (0 — авто, 1 — экономия, 2 — производительность).</summary>
     public int? GpuPreference { get; set; }
 }
 
 public enum NetAdapterKind { Unknown, Ethernet, WiFi, Other }
+
+/// <summary>Локально сообщённое Windows состояние NCSI; не результат сетевого теста Opti.</summary>
+public enum WindowsConnectivityLevel { Disconnected, NoTraffic, Subnet, LocalNetwork, Internet }
+
+/// <summary>Доступность снимка интерфейсов, не доказательство доступа в интернет.</summary>
+public enum WindowsConnectivitySnapshotStatus { Unavailable, InventoryCaptured }
 
 public sealed class NetAdapterInfo
 {
@@ -506,13 +583,17 @@ public sealed class NetAdapterInfo
     public bool? AllowComputerToTurnOff { get; set; }
     /// <summary>Для Wi-Fi: диапазон, ГГц (2.4/5/6).</summary>
     public double? WifiBandGhz { get; set; }
-    /// <summary>Уровень сигнала Wi-Fi, 0–100 % (netsh wlan show interfaces).</summary>
+    /// <summary>Уровень сигнала Wi-Fi, 0–100 % по GUID подключённого интерфейса; null если недоступен.</summary>
     public int? WifiSignalPercent { get; set; }
     public int? WifiChannel { get; set; }
     /// <summary>Стандарт Wi-Fi: «802.11n», «802.11ac», «802.11ax»…</summary>
     public string? WifiRadioType { get; set; }
     /// <summary>GUID интерфейса — для параметров TCP/IP этого адаптера.</summary>
     public string? InterfaceGuid { get; set; }
+    /// <summary>Состояние IPv4 по Windows для этого интерфейса; null если не удалось подтвердить.</summary>
+    public WindowsConnectivityLevel? WindowsIpv4Connectivity { get; set; }
+    /// <summary>Состояние IPv6 по Windows для этого интерфейса; null если не удалось подтвердить.</summary>
+    public WindowsConnectivityLevel? WindowsIpv6Connectivity { get; set; }
     /// <summary>Включённые энергосберегающие функции драйвера (ключевые слова: *EEE, EnableGreenEthernet…).</summary>
     public List<string> EnergySavingKeywords { get; set; } = new();
     /// <summary>Алгоритм Нейгла отключён для этого интерфейса (TcpAckFrequency=1 и TCPNoDelay=1).</summary>
@@ -565,7 +646,9 @@ public sealed class WifiNeighbor
 
 public sealed class NetSettingsInfo
 {
-    /// <summary>Соседние сети Wi-Fi, видимые адаптеру (канал и уровень сигнала).</summary>
+    /// <summary>Необязательный локальный снимок Windows; null если этот источник не запрашивался.</summary>
+    public WindowsConnectivitySnapshotStatus? WindowsConnectivityStatus { get; set; }
+    /// <summary>Импортированные сведения о соседних сетях Wi-Fi; автоматическое сканирование не выполняется.</summary>
     public List<WifiNeighbor> WifiNeighbors { get; set; } = new();
     public List<ServiceCheck> Services { get; set; } = new();
     /// <summary>Активные VPN-/туннельные адаптеры.</summary>

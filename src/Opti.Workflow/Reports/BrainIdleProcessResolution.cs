@@ -181,7 +181,8 @@ public sealed class BrainIdleProcessResolution
             if(metric==PressureCategory.Transfer)observed+=" Интервалы процессов могут различаться; это порядок объёма передачи, не скорости или дискового устройства.";
             string next=includeLocalNames?RoleCheck(row,metric):GenericCheck(metric);
             string caveat=includeLocalNames?RoleCaveat(row):"Не завершайте рабочие приложения, звук, запись, удалённое соединение или защиту по этому счётчику.";
-            cards.Add(new(metric,new(Title(metric),observed,next,Compare(metric),caveat+" Это отдельная выборка, не доказанная причина рывка, не измерение FPS и не разрешение на действие.")));
+            cards.Add(new(metric,new(Title(metric),observed,next,Compare(metric),caveat+" Это отдельная выборка, не доказанная причина рывка, не измерение FPS и не разрешение на действие.")
+                { CompactNextStep=includeLocalNames?CompactRoleCheck(row,metric):CompactGenericCheck(metric) }));
         }
         return cards.AsReadOnly();
     }
@@ -193,6 +194,23 @@ public sealed class BrainIdleProcessResolution
         PressureCategory.Resident=>"В Диспетчере задач проверьте доступную RAM и частную рабочую память процессов; не складывайте общие рабочие наборы.",
         PressureCategory.Commit=>"В Диспетчере задач проверьте «Выделено» и размер выделенной памяти процессов; сравните с физической RAM отдельно.",
         _=>"В Мониторе ресурсов отдельно проверьте активные дисковые операции и накопитель при той же нагрузке; счётчик передачи процесса не определяет диск или сеть.",
+    };
+    private static string CompactGenericCheck(PressureCategory metric)=>metric switch
+    {
+        PressureCategory.Cpu=>"При той же нагрузке проверьте ЦП процессов в Диспетчере задач.",
+        PressureCategory.Resident=>"Проверьте доступную ОЗУ и частную рабочую память процессов.",
+        PressureCategory.Commit=>"Проверьте выделенную память отдельно от ОЗУ в Диспетчере задач.",
+        _=>"Монитор ресурсов → Диск: проверьте активные операции при той же нагрузке.",
+    };
+    private static string CompactRoleCheck(LocalRow row,PressureCategory metric)=>row.Role switch
+    {
+        IdleProcessRoleHint.ChromeNameMatch when metric is PressureCategory.Resident or PressureCategory.Commit or PressureCategory.Cpu=>"Если это Chrome: Shift+Esc; проверьте вкладки, рабочие оставьте активными.",
+        IdleProcessRoleHint.RustDeskNameMatch=>"Если это RustDesk: проверьте связь, не разрывая текущий сеанс.",
+        IdleProcessRoleHint.ObsNameMatch=>"Если это OBS: откройте статистику; запись и звук не прерывайте.",
+        IdleProcessRoleHint.SteamNameMatch when metric==PressureCategory.Transfer=>"Если это Steam: проверьте очередь загрузок, не закрывая игру.",
+        IdleProcessRoleHint.SpotifyNameMatch=>"Если это Spotify: проверьте звук, музыку оставьте включённой.",
+        IdleProcessRoleHint.WindowsMaintenanceNameMatch or IdleProcessRoleHint.WindowsSecurityNameMatch=>"Проверьте статус в Windows; не выключайте защиту и обновления.",
+        _=>CompactGenericCheck(metric),
     };
     private static string Compare(PressureCategory metric)=>metric switch
     {

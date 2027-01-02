@@ -14,14 +14,16 @@ public sealed class BrainMonitoringReport
 
     private readonly MonitoringResult _exactFinal;
     private readonly ReliabilityResult? _exactFinalReliability;
+    private readonly BrainPersistentPressure? _persistentPressure;
     private BrainMonitoringReport(MonitoringResult final, ReliabilityResult? reliability, ReceiptQuality quality,
         BrainObservationReason? reason, bool? extensionApproved, int? completedWindows, int? budgetSeconds,
         double? elapsedSeconds, DateTimeOffset? start, DateTimeOffset? finalStart, DateTimeOffset? end, RetainedEventSummary? events, BrainWorkloadResourceReport? workloadResources = null, BrainGpuResourceReport? gpuResources = null,
         BrainOwnProcessOverhead? ownProcessOverhead = null, PowerSourceWindowComparison? powerComparison = null, BrainGameEligibilityReceipt? gameEligibility = null,
         SecurityEvidenceReceipt? securityEvidence = null, DateTimeOffset? securityAcceptedUtc = null,
-        IdleHardwareTrendAssessment? idleTrend = null, BrainHardwareBehaviorResolution? hardwareBehavior = null, BrainIdleProcessResolution? idleProcesses = null)
+        IdleHardwareTrendAssessment? idleTrend = null, BrainHardwareBehaviorResolution? hardwareBehavior = null, BrainIdleProcessResolution? idleProcesses = null, BrainPersistentPressure? persistentPressure = null)
     {
         (_exactFinal, _exactFinalReliability) = (final, reliability);
+        _persistentPressure = persistentPressure;
         (WorkloadResources, GpuResources, OwnProcessOverhead, PowerComparison, GameEligibility) = (workloadResources, gpuResources, ownProcessOverhead, powerComparison, gameEligibility);
         (SecurityEvidence, SecurityAcceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses) = (securityEvidence, securityAcceptedUtc, idleTrend, hardwareBehavior, idleProcesses);
         (Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds, ElapsedSeconds, OverallStartedUtc,
@@ -61,7 +63,7 @@ public sealed class BrainMonitoringReport
     private BrainMonitoringReport CopyFollowups(BrainHardwareBehaviorResolution? hardware, BrainIdleProcessResolution? processes) =>
         new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds, ElapsedSeconds,
             OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, OwnProcessOverhead,
-            PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, hardware, processes);
+            PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, hardware, processes, _persistentPressure);
 
     /// <summary>Separate bounded security read accepted for this exact completed window, not a cause or authority.</summary>
     public BrainMonitoringReport WithSecurityEvidence(SecurityEvidenceReceipt receipt, DateTimeOffset acceptedUtc)
@@ -69,12 +71,12 @@ public sealed class BrainMonitoringReport
         if (Quality != ReceiptQuality.CompletedWindowBounds || SecurityEvidence is not null || !BrainSecurityResolution.MatchesWindow(receipt, _exactFinal, acceptedUtc)) return this;
         return new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds, ElapsedSeconds,
             OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, OwnProcessOverhead, PowerComparison, GameEligibility,
-            BrainSecurityResolution.Normalize(receipt), acceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses);
+            BrainSecurityResolution.Normalize(receipt), acceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses, _persistentPressure);
     }
     public BrainMonitoringReport DiscardSecurityEvidence() => SecurityEvidence is null ? this :
         new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds, ElapsedSeconds,
             OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, OwnProcessOverhead,
-            PowerComparison, GameEligibility, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses);
+            PowerComparison, GameEligibility, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses, persistentPressure: _persistentPressure);
     public PracticalResolutionCard? SecurityCard() => SecurityAcceptedUtc is { } accepted ? BrainSecurityResolution.Project(SecurityEvidence, _exactFinal, accepted) : null;
     public IEnumerable<string> SecurityDetailLines() => SecurityAcceptedUtc is { } accepted ? BrainSecurityResolution.DetailLines(SecurityEvidence, _exactFinal, accepted) : [];
 
@@ -83,25 +85,36 @@ public sealed class BrainMonitoringReport
     {
         if (Quality != ReceiptQuality.CompletedWindowBounds || WorkloadResources is not null || !workload.Matches(_exactFinal)) return this;
         return new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
-            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, workload, GpuResources, OwnProcessOverhead, PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses);
+            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, workload, GpuResources, OwnProcessOverhead, PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses, _persistentPressure);
     }
     public BrainMonitoringReport WithGpuResources(BrainGpuResourceReport gpu)
     {
         if (Quality != ReceiptQuality.CompletedWindowBounds || GpuResources is not null || !gpu.Matches(_exactFinal)) return this;
         return new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
-            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, gpu, OwnProcessOverhead, PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses);
+            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, gpu, OwnProcessOverhead, PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses, _persistentPressure);
     }
     public BrainMonitoringReport DiscardPressureResources() =>
         WorkloadResources?.Scope != BrainWorkloadResourceReport.ObservationScope.FollowingCoveredPressurePolls ? this :
             new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
-                ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, gpuResources: GpuResources, ownProcessOverhead: OwnProcessOverhead, powerComparison: PowerComparison, gameEligibility: GameEligibility, securityEvidence: SecurityEvidence, securityAcceptedUtc: SecurityAcceptedUtc, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses);
+                ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, gpuResources: GpuResources, ownProcessOverhead: OwnProcessOverhead, powerComparison: PowerComparison, gameEligibility: GameEligibility, securityEvidence: SecurityEvidence, securityAcceptedUtc: SecurityAcceptedUtc, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses, persistentPressure: _persistentPressure);
     public BrainMonitoringReport DiscardOwnProcessOverhead() =>
         OwnProcessOverhead is null ? this :
             new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
-                ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, powerComparison: PowerComparison, gameEligibility: GameEligibility, securityEvidence: SecurityEvidence, securityAcceptedUtc: SecurityAcceptedUtc, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses);
+                ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, powerComparison: PowerComparison, gameEligibility: GameEligibility, securityEvidence: SecurityEvidence, securityAcceptedUtc: SecurityAcceptedUtc, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses, persistentPressure: _persistentPressure);
     public BrainMonitoringReport DiscardGameEligibility() => GameEligibility is null ? this :
         new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds,
-            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, OwnProcessOverhead, PowerComparison, securityEvidence: SecurityEvidence, securityAcceptedUtc: SecurityAcceptedUtc, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses);
+            ElapsedSeconds, OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, OwnProcessOverhead, PowerComparison, securityEvidence: SecurityEvidence, securityAcceptedUtc: SecurityAcceptedUtc, idleTrend: IdleTrend, hardwareBehavior: HardwareBehavior, idleProcesses: IdleProcesses, persistentPressure: _persistentPressure);
+
+    public BrainMonitoringReport DiscardPersistentPressure() => _persistentPressure is null ? this :
+        new(_exactFinal, _exactFinalReliability, Quality, Reason, ExtensionApproved, CompletedWindows, BudgetSeconds, ElapsedSeconds,
+            OverallStartedUtc, FinalWindowStartedUtc, OverallEndedUtc, RetainedEvents, WorkloadResources, GpuResources, OwnProcessOverhead,
+            PowerComparison, GameEligibility, SecurityEvidence, SecurityAcceptedUtc, IdleTrend, HardwareBehavior, IdleProcesses);
+
+    internal BrainPersistentPressure? PersistentPressureFor(MonitoringResult final, ReliabilityResult? reliability) =>
+        Matches(final, reliability) && Quality == ReceiptQuality.CompletedWindowBounds &&
+        RetainedEvents?.Coverage != BrainReliabilityCoverage.Invalid && RetainedEvents?.Earlier?.Any(row =>
+            row.Source is ReliabilitySource.Hardware or ReliabilitySource.Disk or ReliabilitySource.StorageController or ReliabilitySource.FileSystem) != true
+        ? _persistentPressure : null;
 
     /// <summary>One historical practical workload choice from the exact accepted receipt.
     /// Both local detail and HTML use the same validated last-window context (or earlier pressure
@@ -135,7 +148,7 @@ public sealed class BrainMonitoringReport
         => ReferenceEquals(_exactFinal, final) && ReferenceEquals(_exactFinalReliability, reliability);
 
     public static BrainMonitoringReport? Capture(BrainObservationResult? observation, BrainReliabilitySummary? whole,
-        MonitoringResult final, ReliabilityResult? finalReliability, DateTimeOffset terminalUtc, bool includePressureResources = true, bool includeOwnProcessOverhead = true, bool includeGameEligibility = true)
+        MonitoringResult final, ReliabilityResult? finalReliability, DateTimeOffset terminalUtc, bool includePressureResources = true, bool includeOwnProcessOverhead = true, bool includeGameEligibility = true, bool includePersistentPressure = true)
     {
         if (observation is null || !ReferenceEquals(observation.LastWindow, final)) return null;
         static bool SafeDate(DateTimeOffset t) => t.UtcDateTime.Year is >= 2000 and <= 2100;
@@ -145,7 +158,7 @@ public sealed class BrainMonitoringReport
             BrainObservationReason.RepeatedTrendObserved or BrainObservationReason.TrendNotRepeated or
             BrainObservationReason.CoverageUnavailable or BrainObservationReason.RadarUnavailable or
             BrainObservationReason.InvalidWindow or BrainObservationReason.ExtensionNotApproved or
-            BrainObservationReason.BudgetReached or BrainObservationReason.Cancelled or
+            BrainObservationReason.BudgetReached or BrainObservationReason.OwnResourceBudgetReached or BrainObservationReason.Cancelled or
             BrainObservationReason.TimedOut or BrainObservationReason.ProviderUnavailable => (BrainObservationReason?)observation.Reason,
             _ => null,
         };
@@ -153,8 +166,11 @@ public sealed class BrainMonitoringReport
         // Even a cancelled system window can have a valid, explicitly partial pair.
         var ownProcess = includeOwnProcessOverhead && SafeDate(terminalUtc) && SafeDate(final.EndedUtc) &&
             final.EndedUtc <= terminalUtc ? observation.OwnProcessOverhead : null;
+        if (ownProcess?.ExtensionSkip is { } skip &&
+            (reason != BrainObservationReason.OwnResourceBudgetReached || !observation.ExtensionApproved || !skip.Matches(final)))
+            ownProcess = ownProcess.WithoutExtensionSkip();
         BrainMonitoringReport Unconfirmed() => new(final, finalReliability, ReceiptQuality.Unconfirmed,
-            reason, null, null, null, null, null, null, null, null, ownProcessOverhead: ownProcess,
+            reason, null, null, null, null, null, null, null, null, ownProcessOverhead: ownProcess?.WithoutExtensionSkip(),
             gameEligibility: includeGameEligibility ? BrainGameEligibilityEvidence.Assess(observation.GameEligibility, final, false) : null);
         int count = observation.CompletedWindows;
         var budget = new BrainObservationBudget(observation.ExtensionApproved);
@@ -197,7 +213,8 @@ public sealed class BrainMonitoringReport
             includePressureResources ? BrainWorkloadResourceReport.CapturePressure(observation, final, terminalUtc) : null,
             ownProcessOverhead: ownProcess, powerComparison: PowerSourceEvidence.CompareRetained(observation.PriorWindows, final, terminalUtc),
             gameEligibility: includeGameEligibility ? BrainGameEligibilityEvidence.Assess(observation.GameEligibility, final, true) : null,
-            idleTrend: AcceptedIdleTrend(observation, final, count, terminalUtc));
+            idleTrend: AcceptedIdleTrend(observation, final, count, terminalUtc),
+            persistentPressure: includePersistentPressure ? BrainPersistentPressure.Capture(observation, final, terminalUtc) : null);
     }
 
     private static IdleHardwareTrendAssessment AcceptedIdleTrend(BrainObservationResult observation, MonitoringResult final, int count, DateTimeOffset terminalUtc)
@@ -221,12 +238,12 @@ public sealed class BrainMonitoringReport
         if (whole.Coverage is not (BrainReliabilityCoverage.Partial or BrainReliabilityCoverage.CompleteRetained) ||
             !whole.MatchesSource(observation, reliability) || whole.OverallStartedUtc != start ||
             whole.LastWindowStartedUtc != final.StartedUtc || whole.EndedUtc != end ||
-            whole.CompleteSources is not int complete || whole.Earlier is not { Count: <= 55 } earlier)
+            whole.CompleteSources is not int complete || whole.Earlier is not { Count: <= WindowsReliabilityEvidence.MaximumOverallEventRows } earlier)
             return Invalid();
         var validated = DiagnosticDecisionEngine.ValidatedReliabilityScope(reliability, final.StartedUtc, end, now);
         if (!validated.Aligned || validated.Sources.Count != reliability!.Sources.Count ||
             complete != validated.Sources.Values.Count(r => r.State == ReliabilityQueryState.CompleteRetained) ||
-            complete < 0 || complete > 11 || (complete == 11) != (whole.Coverage == BrainReliabilityCoverage.CompleteRetained))
+            complete < 0 || complete > WindowsReliabilityEvidence.MaximumSourceRows || (complete == WindowsReliabilityEvidence.MaximumSourceRows) != (whole.Coverage == BrainReliabilityCoverage.CompleteRetained))
             return Invalid();
         var rows = new List<RetainedEventCount>(earlier.Count);
         var seen = new HashSet<(ReliabilitySource, int)>();

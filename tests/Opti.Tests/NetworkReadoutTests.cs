@@ -1,4 +1,5 @@
 using Opti.Core.Profile;
+using Opti.Core.Network;
 using Opti.ViewModels;
 using Opti.Workflow.Sessions;
 
@@ -154,6 +155,45 @@ public sealed class NetworkReadoutTests : IDisposable
         Assert.Contains("неизвестно", Page.NetworkConnection);
         Assert.DoesNotContain("%", Page.NetworkConnection);
         Assert.DoesNotContain("ГГц", Page.NetworkConnection);
+    }
+
+    [Fact]
+    public async Task Reanalyze_QualifiedLocalRouteShowsSameOrWithholdsKnownDrift()
+    {
+        const string target="203.0.113.1", gateway="192.0.2.1";
+        async Task<NetworkQuality> Result(double rtt,uint index,bool changedWithin=false)
+        {
+            int targetReads=0;
+            var pair=await IcmpRouteScope.MeasurePairAsync(target,4,default,
+                (address,count,_)=>Task.FromResult(new PingProbe.Series(Enumerable.Repeat(rtt,count).ToList(),0)),
+                address=>new IcmpRouteStamp(address,changedWithin && address==target && ++targetReads>1?index+1:index,index,
+                    "192.0.2.2",address==gateway?"0.0.0.0":gateway,"0.0.0.0",0,10,3,1));
+            var q=new NetworkQuality{Target=target,Gateway=pair.GatewayAddress,IdlePingMs=rtt,IdleMaxPingMs=rtt,IdleJitterMs=0,
+                GatewayPingMs=pair.GatewayAddress is not null?rtt:null};
+            IcmpRouteScope.Attach(q,pair.Bracket);
+            return q;
+        }
+        _services.Profile.NetQuality=await Result(30,1);
+        await _main.Home.AnalyzeCommand.ExecuteAsync(null);
+        _services.Profile.NetQuality=await Result(22,1);
+        await Page.ReanalyzeCommand.ExecuteAsync(null);
+        Assert.Equal("30 → 22 мс",Page.NetworkRows[1].Ping);
+        Assert.Contains("маршрут совпал",Page.NetworkComparison);
+        _services.Profile.NetQuality=await Result(17,2);
+        await Page.ReanalyzeCommand.ExecuteAsync(null);
+        Assert.All(Page.NetworkRows,row=>Assert.False(row.Compared));
+        Assert.Equal("17 мс",Page.NetworkRows[1].Ping);
+        Assert.Contains("маршрут изменился",Page.NetworkComparison);
+        _services.Profile.NetQuality=await Result(19,2,changedWithin:true);
+        await Page.ReanalyzeCommand.ExecuteAsync(null);
+        Assert.False(Page.NetworkRows[1].Compared);
+        Assert.Equal("19 мс",Page.NetworkRows[1].Ping);
+        Assert.Contains("маршрут изменился",Page.NetworkComparison);
+        _services.Profile.NetQuality=await Result(20,2);
+        await Page.ReanalyzeCommand.ExecuteAsync(null);
+        Assert.False(Page.NetworkRows[1].Compared);
+        Assert.Contains("маршрут изменился",Page.NetworkComparison);
+        Assert.Empty(_services.Journal.GetAll());
     }
 
     [Fact]

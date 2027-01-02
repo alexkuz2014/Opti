@@ -63,10 +63,61 @@ public sealed partial class StutterViewModel
         Main.NavigateToCommand.Execute(home);
     }
 
+    // Import evidence is a historical clue, never a current endpoint or an action approval.
+    private bool HasReportedAudio => _localStuttometerSummary is { LocalDetails: { } details } summary &&
+        (details.AudioReports > 0 || summary.ReportedBenchmark?.AudioGlitchCount is > 0);
+    private bool _audioMixerRequestInProgress;
+    private bool OwnAudioCheck => HasReportedAudio && HasCurrentStuttometerCheckContext &&
+        !Main.QuickMonitor.IsRunning && Main.CanBeginMonitoring();
+    public bool CanOpenStuttometerAudioMixer => OwnAudioCheck && !_audioMixerRequestInProgress;
+
+    [RelayCommand(CanExecute = nameof(CanOpenStuttometerAudioMixer))]
+    private void OpenStuttometerAudioMixer()
+    {
+        if (!CanOpenStuttometerAudioMixer || _localStuttometerSummary is not { } receipt) return;
+        _audioMixerRequestInProgress = true;
+        try
+        {
+            // Recheck after UI notifications, which may synchronously invalidate the import owner.
+            NotifyStuttometerBrainCheck();
+            if (!OwnAudioCheck || !ReferenceEquals(_localStuttometerSummary, receipt)) return;
+            LocalReportOpenResult opened;
+            try { opened = Main.Services.RequestOpenStuttometerAudioMixer(); }
+            catch { opened = LocalReportOpenResult.Failed; }
+            if (opened != LocalReportOpenResult.Requested && OwnAudioCheck && ReferenceEquals(_localStuttometerSummary, receipt))
+                Main.ShowMessage("Не удалось открыть микшер Windows. Сведения отчёта сохранены; настройки не менялись.", error: true,
+                    issue: Opti.Workflow.Dev.DevUiIssueCode.ExternalNavigationFailed);
+        }
+        finally
+        {
+            _audioMixerRequestInProgress = false;
+            NotifyStuttometerBrainCheck();
+        }
+    }
+
+    private NavItem? StuttometerDriversRoute() => Main.Nav.Count > 4 && Main.Nav[4] is { IsEnabled: true } drivers &&
+        ReferenceEquals(drivers.Page(), Main.Drivers) ? drivers : null;
+
+    // This opens the existing installed-package inventory, never a driver update or inferred active endpoint.
+    public bool CanOpenStuttometerAudioDrivers => OwnAudioCheck && Main.Session?.Profile is { } profile &&
+        profile.Drivers.Any(d => d is { Category: Opti.Core.Profile.DriverCategory.Audio } &&
+            !string.IsNullOrWhiteSpace(d.DeviceName)) && StuttometerDriversRoute() is not null;
+
+    [RelayCommand(CanExecute = nameof(CanOpenStuttometerAudioDrivers))]
+    private void OpenStuttometerAudioDrivers()
+    {
+        if (!CanOpenStuttometerAudioDrivers || StuttometerDriversRoute() is not { } drivers) return;
+        Main.NavigateToCommand.Execute(drivers);
+    }
+
     private void NotifyStuttometerBrainCheck()
     {
         OnPropertyChanged(nameof(CanOpenStuttometerBrainCheck));
         OpenStuttometerBrainCheckCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanOpenStuttometerAudioMixer));
+        OpenStuttometerAudioMixerCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanOpenStuttometerAudioDrivers));
+        OpenStuttometerAudioDriversCommand.NotifyCanExecuteChanged();
     }
 
     private bool _stuttometerBrainCheckBound;
@@ -85,6 +136,10 @@ public sealed partial class StutterViewModel
             if (e.PropertyName == nameof(QuickMonitorViewModel.IsRunning)) NotifyStuttometerBrainCheck();
         };
         Main.Nav[0].PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(NavItem.IsEnabled)) NotifyStuttometerBrainCheck();
+        };
+        Main.Nav[4].PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(NavItem.IsEnabled)) NotifyStuttometerBrainCheck();
         };

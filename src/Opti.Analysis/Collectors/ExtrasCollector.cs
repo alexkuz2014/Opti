@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Management;
 using System.Runtime.Versioning;
 using Opti.Core.Profile;
 
@@ -58,11 +59,43 @@ public sealed class ExtrasCollector : ICollector
         p.Input.StickyKeysFlags = ShortcutFlags(Reg.Get(@"HKCU\Control Panel\Accessibility\StickyKeys", "Flags"));
         p.Input.FilterKeysFlags = ShortcutFlags(Reg.Get(@"HKCU\Control Panel\Accessibility\Keyboard Response", "Flags"));
 
-        PageFileEvidence.Collect(p,
-            () => Wmi.Query("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem")
-                .Select(row => row["AutomaticManagedPagefile"]).ToArray(),
-            () => Wmi.Query("SELECT Name FROM Win32_PageFileSetting").Count > 0,
-            () => Wmi.Query("SELECT Name FROM Win32_PageFileUsage").Count > 0);
+        PageFileEvidence.CollectSnapshot(p,
+            () => ReadPageFileRows("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem", 2,
+                (row, _) => Field(row, "AutomaticManagedPagefile")),
+            () => ReadPageFileRows("SELECT Name, InitialSize, MaximumSize FROM Win32_PageFileSetting", PageFileSnapshot.MaximumRows + 1,
+                (row, keyQualified) => new PageFileEvidence.SettingRow(Field(row, "InitialSize"), Field(row, "MaximumSize"), keyQualified), checkName: true),
+            () => ReadPageFileRows("SELECT Name, AllocatedBaseSize, CurrentUsage, PeakUsage, TempPageFile FROM Win32_PageFileUsage", PageFileSnapshot.MaximumRows + 1,
+                (row, keyQualified) => new PageFileEvidence.UsageRow(Field(row, "AllocatedBaseSize"), Field(row, "CurrentUsage"),
+                    Field(row, "PeakUsage"), Field(row, "TempPageFile"), keyQualified), checkName: true));
+    }
+
+    // Bound enumeration before constructing typed rows. The extra row is a truncation sentinel,
+    // never a count/aggregate in the passport. WMI's per-operation timeout is not a hard deadline.
+    private static IReadOnlyList<T> ReadPageFileRows<T>(string query, int limit, Func<ManagementBaseObject, bool, T> project,
+        bool checkName = false)
+    {
+        using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\cimv2"), new ObjectQuery(query));
+        searcher.Options.Timeout = TimeSpan.FromSeconds(20);
+        searcher.Options.ReturnImmediately = true;
+        searcher.Options.Rewindable = false;
+        using var results = searcher.Get();
+        using var enumerator = results.GetEnumerator();
+        var rows = new List<T>(limit);
+        // Names are WMI primary keys, used only inside this enumeration for duplicate rejection.
+        // Never project a name into a returned row/model, error or report.
+        var keys = checkName ? new PageFileEvidence.IdentitySet() : null;
+        while (rows.Count < limit && enumerator.MoveNext())
+        {
+            using var item = enumerator.Current;
+            rows.Add(project(item, keys is null || keys.Accept(Field(item, "Name"))));
+        }
+        return rows;
+    }
+
+    private static object? Field(ManagementBaseObject row, string property)
+    {
+        try { return row[property]; }
+        catch (ManagementException) { return null; }
     }
 
     // Не превращаем произвольный объект в строку. При применении также проверяется тип в реестре.
@@ -73,6 +106,91 @@ public sealed class ExtrasCollector : ICollector
 
 internal static class PageFileEvidence
 {
+    internal sealed record SettingRow(object? Initial, object? Maximum, bool KeyQualified = true);
+    internal sealed record UsageRow(object? Allocated, object? Current, object? Peak, object? Temporary, bool KeyQualified = true);
+
+    internal sealed class IdentitySet
+    {
+        private readonly HashSet<string> _keys = new(StringComparer.OrdinalIgnoreCase);
+        internal bool Accept(object? value) => value is string { Length: > 0 and <= 4096 } key &&
+            !string.IsNullOrWhiteSpace(key) && !key.Any(char.IsControl) && _keys.Add(key);
+    }
+
+    internal static void CollectSnapshot(SystemProfile p, Func<IReadOnlyList<object?>> readManagementFlags,
+        Func<IReadOnlyList<SettingRow>> readSettings, Func<IReadOnlyList<UsageRow>> readUsage,
+        Func<DateTimeOffset>? clock = null)
+    {
+        // Reuse the legacy exact short-circuit decision on cached replies. Additional reads
+        // only enrich the passport, never change the disabled verdict or trigger a setter.
+        p.Memory.PageFile = null;
+        clock ??= static () => DateTimeOffset.UtcNow;
+        var start = clock();
+        IReadOnlyList<object?>? flags = null;
+        IReadOnlyList<SettingRow>? settings = null;
+        IReadOnlyList<UsageRow>? usage = null;
+        bool triedSettings = false, triedUsage = false;
+        bool ReadSettings() { triedSettings = true; settings = readSettings(); return settings.Count > 0; }
+        bool ReadUsage() { triedUsage = true; usage = readUsage(); return usage.Count > 0; }
+        Collect(p, () => flags = readManagementFlags(), ReadSettings, ReadUsage);
+        if (flags is not [bool automatic]) return;
+
+        // At most one query per source; previously skipped sources are here read solely once
+        // in the initial analysis collector, not per monitoring sample. Partial provider errors
+        // are independent, with fixed labels; raw exception messages are never retained.
+        if (!triedSettings) TryExtra(ReadSettings, "настройки");
+        if (!triedUsage) TryExtra(ReadUsage, "использование");
+        var snap = new PageFileSnapshot(start, clock(), automatic, ProjectRuntime(usage), ProjectSettings(settings));
+        if (snap.IsValid) p.Memory.PageFile = snap;
+
+        void TryExtra(Func<bool> read, string scope)
+        {
+            try { read(); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { p.CollectorErrors.Add($"Файл подкачки: не удалось прочитать {scope} ({ex.GetType().Name})."); }
+        }
+    }
+
+    private static long? Mb(object? value) => value is uint n && n <= PageFileSnapshot.MaximumReportedMb ? n : null;
+    private static long? Sum(long?[] values)
+    {
+        if (values.Length == 0 || values.Any(x => !x.HasValue)) return null;
+        var total = values.Sum(x => x!.Value); // max 32 bounded values; no overflow
+        return total <= PageFileSnapshot.MaximumReportedMb ? total : null;
+    }
+
+    internal static PageFileRuntimeSnapshot? ProjectRuntime(IReadOnlyList<UsageRow>? rows)
+    {
+        if (rows is null || rows.Count > PageFileSnapshot.MaximumRows || rows.Any(r => r is null || !r.KeyQualified)) return null;
+        if (rows.Count == 0) return new(0, null, null, null, null);
+        var allocated = rows.Select(r => Mb(r.Allocated)).ToArray();
+        var current = rows.Select(r => Mb(r.Current)).ToArray();
+        var peak = rows.Select(r => Mb(r.Peak)).ToArray();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (allocated[i] is long a && current[i] is long c && c > a) current[i] = null;
+            if (peak[i] is long h && current[i] is long use && h < use) peak[i] = null;
+        }
+        int? temporary = rows.All(r => r.Temporary is bool) ? rows.Count(r => r.Temporary is true) : null;
+        return new(rows.Count, Sum(allocated), Sum(current), Sum(peak), temporary);
+    }
+
+    internal static PageFileSettingsSnapshot? ProjectSettings(IReadOnlyList<SettingRow>? rows)
+    {
+        if (rows is null || rows.Count > PageFileSnapshot.MaximumRows || rows.Any(r => r is null || !r.KeyQualified)) return null;
+        if (rows.Count == 0) return new(0, null, null, null);
+        var min = rows.Select(r => Mb(r.Initial)).ToArray();
+        var max = rows.Select(r => Mb(r.Maximum)).ToArray();
+        int? zeros = min.All(n => n.HasValue) && max.All(n => n.HasValue)
+            ? rows.Count(r => Mb(r.Initial) == 0 && Mb(r.Maximum) == 0) : null;
+        bool positive = true;
+        for (int i = 0; i < rows.Count; i++)
+            if (min[i] is not > 0 || max[i] is not > 0 || min[i] > max[i]) positive = false;
+        var totalMin = positive ? Sum(min) : null;
+        var totalMax = positive ? Sum(max) : null;
+        return new(rows.Count, totalMin.HasValue && totalMax.HasValue ? totalMin : null,
+            totalMin.HasValue && totalMax.HasValue ? totalMax : null, zeros);
+    }
+
     internal static void Collect(SystemProfile p, Func<IReadOnlyList<object?>> readManagementFlags,
         Func<bool> hasSetting, Func<bool> hasUsage)
     {

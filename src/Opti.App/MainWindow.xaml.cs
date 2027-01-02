@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Automation.Peers;
 using System.Windows.Data;
+using System.Windows.Controls;
 using System.Windows.Media;
 using Opti.App.Views;
 using System.Windows.Threading;
@@ -18,6 +19,7 @@ public partial class MainWindow : Window
     private ResourcesViewModel? _focusOwner;
     private MainViewModel? _navigationOwner;
     private long _resultRevealRequest;
+    private long _toolRevealRequest;
 
     public MainWindow()
     {
@@ -29,6 +31,7 @@ public partial class MainWindow : Window
         };
         _focusMonitor.Tick += ObserveFocus;
         DataContextChanged += BindOwners;
+        Loaded += OnWindowLoaded;
         BindNavigationOwner(DataContext as MainViewModel);
         AttachFocusOwner((DataContext as MainViewModel)?.Resources);
     }
@@ -84,11 +87,35 @@ public partial class MainWindow : Window
         }
     }
 
+    // The selected tool can already have been chosen when DataContext was attached before the window loaded.
+    private void OnWindowLoaded(object sender, RoutedEventArgs e) => RevealActiveTool();
+
     // Internal review links may open a tool directly. Reveal its selected rail item without invoking it again.
     private void RevealActiveTool()
     {
-        if (_navigationOwner is { } main && main.NavTools.Any(item => ReferenceEquals(item.Page(), main.CurrentPage)))
-            ToolsMenu.IsExpanded = true;
+        long request = ++_toolRevealRequest;
+        if (_navigationOwner is not { } expected) return;
+        var page = expected.CurrentPage;
+        // A nested tool is represented by its canonical rail parent, not a second rail item.
+        var navigationPage = expected.NavigationOwnerFor(page);
+        var selected = expected.NavTools.FirstOrDefault(item => ReferenceEquals(item.Page(), navigationPage));
+        if (selected is null) return;
+        ToolsMenu.IsExpanded = true;
+        if (!IsLoaded || !IsVisible || Dispatcher.HasShutdownStarted) return;
+
+        // The ItemsControl is non-virtualized. Wait for the expanded rail's layout instead of forcing it.
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (request != _toolRevealRequest || Dispatcher.HasShutdownStarted || !IsLoaded || !IsVisible
+                || !ReferenceEquals(_navigationOwner, expected) || !ReferenceEquals(expected.CurrentPage, page)
+                || !ReferenceEquals(expected.NavigationOwnerFor(expected.CurrentPage), navigationPage)
+                || !selected.IsEnabled || !selected.IsActive || !ToolsMenu.IsExpanded || !ToolsMenu.IsVisible
+                || ToolsMenu.Content is not ItemsControl tools || !tools.IsLoaded || !tools.IsVisible) return;
+            if (tools.ItemContainerGenerator.ContainerFromItem(selected) is FrameworkElement container
+                && container.IsLoaded && container.IsVisible
+                && ReferenceEquals(tools.ItemContainerGenerator.ItemFromContainer(container), selected))
+                container.BringIntoView(); // scroll the rail, never move keyboard focus or run a command
+        }));
     }
 
     // Explicit result shortcut only. Wait for the current page template, never locate a stale or hidden view.
@@ -156,6 +183,7 @@ public partial class MainWindow : Window
     {
         _focusMonitor.Stop();
         _focusMonitor.Tick -= ObserveFocus;
+        Loaded -= OnWindowLoaded;
         DataContextChanged -= BindOwners;
         BindNavigationOwner(null);
         AttachFocusOwner(null);

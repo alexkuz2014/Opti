@@ -7,6 +7,7 @@ public sealed class SoftwareRuntimeLayoutTests
 {
     private static readonly XElement Page = Load();
     private static readonly XElement Check = Find("Command", "{Binding CheckRuntimesCommand}");
+    private static readonly XElement Executable = Find("Command", "{Binding CheckExecutableCommand}");
     private static readonly XElement Guide = Find("Command", "{Binding OpenCommand}");
     private static readonly XElement Rows = Find("ItemsSource", "{Binding RuntimeRows}");
 
@@ -79,7 +80,16 @@ public sealed class SoftwareRuntimeLayoutTests
         Assert.Same(local.Parent, siteHeading.Parent);
         Before(local, siteHeading);
         Before(siteHeading, Guide);
-        Assert.Same(Check, Assert.Single(local.Descendants(), e => e.Attribute("Command") is not null));
+        Assert.Equal(new[] { Check, Executable }, local.Descendants().Where(e => e.Attribute("Command") is not null));
+        Before(Text("RuntimeNote"), Executable);
+        var fileSummary = Text("GameRuntimeSummary");
+        Before(Executable, fileSummary);
+        Before(fileSummary, Guide);
+        Assert.Equal("{StaticResource SoftwareEvidence}", (string?)fileSummary.Attribute("Style"));
+        Assert.Equal("Polite", (string?)fileSummary.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("{Binding GameRuntimeSummary, Converter={StaticResource StrToVis}}", (string?)fileSummary.Attribute("Visibility"));
+        Assert.Equal("ReviewGameExecutable", (string?)Executable.Attribute("AutomationProperties.AutomationId"));
+        Assert.Contains("Не запускает", (string?)Executable.Attribute("AutomationProperties.HelpText"));
         Assert.Equal("{Binding RuntimeGuide}", (string?)Guide.Attribute("CommandParameter"));
         Assert.Equal("{Binding GuideLabel}", (string?)Guide.Attribute("Content"));
         Assert.Equal("{Binding RuntimeGuide.Url}", (string?)Guide.Attribute("AutomationProperties.HelpText"));
@@ -90,8 +100,8 @@ public sealed class SoftwareRuntimeLayoutTests
         Assert.Equal("{Binding}", (string?)site.Attribute("CommandParameter"));
         Assert.Equal("{Binding Url}", (string?)site.Attribute("AutomationProperties.HelpText"));
         Assert.Equal("{StaticResource FocusRing}", (string?)site.Attribute("FocusVisualStyle"));
-        Assert.Equal(new[] { Check, Guide, site }, Page.Descendants().Where(e => e.Attribute("Command") is not null));
-        Assert.All(new[] { Check, Guide, site }, action => Assert.Null(action.Attribute("IsEnabled")));
+        Assert.Equal(new[] { Check, Executable, Guide, site }, Page.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.All(new[] { Check, Executable, Guide, site }, action => Assert.Null(action.Attribute("IsEnabled")));
     }
 
     [Fact]

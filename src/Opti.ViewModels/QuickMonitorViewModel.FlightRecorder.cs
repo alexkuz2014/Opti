@@ -14,6 +14,60 @@ public sealed partial class QuickMonitorViewModel
     private TuneSession? _flightSession;
     private TimeProvider? _flightClock;
     private IMonitoringService? _flightSource;
+    // Home may consume a retained system summary once per exact recorder lifecycle.
+    // The acknowledgement contains no samples; later windows do not revive the initial route.
+    private HomeFlightReviewReceipt? _pendingHomeFlightReview;
+    private object? _acknowledgedHomeFlightReview;
+    private sealed record HomeFlightReviewReceipt(PassiveFlightRecorder Recorder, object Owner,
+        TuneSession? Session, TimeProvider Clock, IMonitoringService Source, FlightRecorderSummary History);
+
+    // Used only as the immutable Home card's route identity. This is not a Brain
+    // analysis receipt and cannot be used to authorize settings or process actions.
+    internal object? AcknowledgedHomeFlightReviewToken() =>
+        FlightContextMatches() ? _acknowledgedHomeFlightReview : null;
+
+    internal object? PendingHomeFlightReviewToken()
+    {
+        // A mismatch that has been observed must retire the old recorder, not
+        // merely hide its token until an owner/clock/source reference returns.
+        if (!FlightContextMatches())
+        {
+            if (_flightRecorder is not null) CloseFlightRecorder();
+            return null;
+        }
+        if (_acknowledgedHomeFlightReview is not null ||
+            CurrentFlightRecorderHistory() is not { Windows.Count: > 0 } history ||
+            history.Windows[^1].Coverage == FlightRecorderCoverage.Unknown)
+        {
+            _pendingHomeFlightReview = null;
+            return null;
+        }
+        if (_pendingHomeFlightReview is { } cached &&
+            ReferenceEquals(cached.Recorder, _flightRecorder) && ReferenceEquals(cached.Owner, _flightOwner) &&
+            ReferenceEquals(cached.Session, _flightSession) && ReferenceEquals(cached.Clock, _flightClock) &&
+            ReferenceEquals(cached.Source, _flightSource) && ReferenceEquals(cached.History, history))
+            return cached;
+        return _pendingHomeFlightReview = new(_flightRecorder!, _flightOwner!, _flightSession,
+            _flightClock!, _flightSource!, history);
+    }
+
+    internal bool TryOpenHomeFlightReview(object? token)
+    {
+        // Re-evaluate the exact displayed history and context at click time.
+        // Never start another monitoring provider or manufacture a Brain result.
+        if (token is not HomeFlightReviewReceipt receipt || !ReferenceEquals(main.CurrentPage, main.Home) ||
+            !main.CanBeginMonitoring() || !CanStart || !ReferenceEquals(PendingHomeFlightReviewToken(), receipt))
+            return false;
+        string? text = FlightRecorderSummaryPresentation.Format(receipt.History, receipt.Clock.GetUtcNow(),
+            RecentFlightRecorderContextForBrain());
+        if (text is null || !ReferenceEquals(PendingHomeFlightReviewToken(), receipt)) return false;
+        _acknowledgedHomeFlightReview = new object();
+        _pendingHomeFlightReview = null;
+        FlightRecorderSummaryText = text; // open, never toggle off a previously opened summary
+        RefreshFlightRecorderContext();
+        return true;
+    }
+
     [ObservableProperty, NotifyPropertyChangedFor(nameof(FlightRecorderSummaryButtonText))] private string? _flightRecorderSummaryText;
     public string FlightRecorderSummaryButtonText => FlightRecorderSummaryText is null ? "Сводка без проверки" : "Скрыть сводку";
 
@@ -35,7 +89,11 @@ public sealed partial class QuickMonitorViewModel
             _flightRecorder.Start(_flightOwner);
         }
         else if (_flightRecorder!.State == PassiveFlightRecorderState.Paused)
+        {
+            _pendingHomeFlightReview = null;
             _flightRecorder.Resume(_flightOwner!);
+            RefreshFlightRecorderContext();
+        }
     }
 
     private PassiveFlightRecorder.Ticket? BeginFlightRecorderWindow(IMonitoringService service)
@@ -65,6 +123,7 @@ public sealed partial class QuickMonitorViewModel
 
     private void PauseFlightRecorder()
     {
+        _pendingHomeFlightReview = null;
         if (_flightRecorder is { } recorder && _flightOwner is { } owner) recorder.Pause(owner);
         FlightRecorderSummaryText = null;
         RefreshFlightRecorderContext();
@@ -74,6 +133,7 @@ public sealed partial class QuickMonitorViewModel
     {
         if (_flightRecorder is { } recorder && _flightOwner is { } owner) recorder.Close(owner);
         _flightRecorder = null; _flightOwner = null; _flightClock = null; _flightSource = null; _flightSession = null;
+        _pendingHomeFlightReview = null; _acknowledgedHomeFlightReview = null;
         FlightRecorderSummaryText = null;
         OnPropertyChanged(nameof(HasFlightRecorderHistory));
         OpenFlightRecorderSummaryCommand.NotifyCanExecuteChanged();
@@ -82,7 +142,11 @@ public sealed partial class QuickMonitorViewModel
     private void RefreshFlightRecorderContext()
     {
         if (_flightRecorder is not null && !FlightContextMatches()) { CloseFlightRecorder(); return; }
-        if (!HasFlightRecorderHistory) FlightRecorderSummaryText = null;
+        if (!HasFlightRecorderHistory)
+        {
+            _pendingHomeFlightReview = null;
+            FlightRecorderSummaryText = null;
+        }
         OnPropertyChanged(nameof(HasFlightRecorderHistory));
         OpenFlightRecorderSummaryCommand.NotifyCanExecuteChanged();
     }

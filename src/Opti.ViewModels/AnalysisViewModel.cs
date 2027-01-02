@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Findings;
 using Opti.Core.Fixes;
+using Opti.Core.Network;
 using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Workflow.Reports;
@@ -59,13 +60,60 @@ public sealed class AnalysisFinding
 
 public sealed partial class AnalysisViewModel : PageViewModel
 {
-    public AnalysisViewModel(MainViewModel main) : base(main) { }
+    public AnalysisViewModel(MainViewModel main) : base(main)
+    {
+        main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.Session) || string.IsNullOrEmpty(e.PropertyName))
+            {
+                // Record observed owner transitions before raising any report
+                // notifications. An owner round trip cannot validate an in-flight load.
+                unchecked { _analysisOwnerEpoch++; }
+                if (!RetireLoadedSessionOwner()) InvalidateCompactAnalysisSummaryOwner();
+            }
+            if (e.PropertyName is nameof(MainViewModel.Session) or nameof(MainViewModel.CurrentPage) || string.IsNullOrEmpty(e.PropertyName))
+                InvalidateAnalysisPrimary();
+            if (e.PropertyName == nameof(MainViewModel.CurrentPage) || string.IsNullOrEmpty(e.PropertyName))
+                RefreshCompactAnalysisSummary();
+        };
+        main.Home.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(HomeViewModel.IsAnalyzing) && !main.Home.IsAnalyzing && ReferenceEquals(main.CurrentPage, this))
+                RefreshAnalysisPrimary();
+            else if (e.PropertyName is nameof(HomeViewModel.HistoryIssue) or nameof(HomeViewModel.HasDriftChanges))
+                InvalidateAnalysisPrimary();
+        };
+    }
     public override string Title => "Отчёт анализа";
 
     public ObservableCollection<AnalysisFinding> Findings { get; } = new();
     private List<AnalysisFinding> _all = new();
     private TuneSession? _session;
+    private long _analysisOwnerEpoch, _projectionOwnerEpoch;
     private string? _shareCopyPath;
+
+    // The persistent report page is only a projection. Main owns the active
+    // session; keeping an old one here otherwise retains its entire measurement
+    // graph (including frame buffers) until another report is opened. Preserve
+    // the already rendered historical text and detached network comparison, but
+    // never retain the old owner or re-enable its commands on an owner round trip.
+    private bool RetireLoadedSessionOwner(bool force = false)
+    {
+        if (_session is null || !force && ReferenceEquals(_session, Main.Session)) return false;
+        _session = null;
+        bool hadShareCopy = _shareCopyPath is not null;
+        _shareCopyPath = null;
+        InvalidateCompactAnalysisSummaryOwner();
+        if (hadShareCopy) OnPropertyChanged(nameof(RevealShareCopyText));
+        CopyCardCommand.NotifyCanExecuteChanged();
+        ExportReportCommand.NotifyCanExecuteChanged();
+        ExportShareHtmlCommand.NotifyCanExecuteChanged();
+        ReanalyzeCommand.NotifyCanExecuteChanged();
+        MeasureBeforeCommand.NotifyCanExecuteChanged();
+        AutoFixCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanAutoFix));
+        return true;
+    }
     public string? RevealShareCopyText => _shareCopyPath is null ? null : $"Показать {Path.GetFileName(_shareCopyPath)} в папке";
 
     private UserGoal _goal;
@@ -131,7 +179,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
     [ObservableProperty] private IReadOnlyList<NetworkProbeRow> _networkRows = Array.Empty<NetworkProbeRow>();
 
     // В сессии один снимок сети. Сравниваем только явный повтор анализа, не прогоны FPS и не открытие отчёта.
-    private sealed record NetworkSnapshot(string SessionId, Probe Gateway, Probe Target);
+    private sealed record NetworkSnapshot(string SessionId, Probe Gateway, Probe Target, IcmpRouteBracket? Route);
     private NetworkSnapshot? _network, _previous, _repeatFrom;
 
     private sealed record Probe(string? Address, double? Ping, double? Jitter, double? Loss)
@@ -167,9 +215,19 @@ public sealed partial class AnalysisViewModel : PageViewModel
         double? idle = q is { IdlePingMs: 0, IdleMaxPingMs: not 0 } ? null : q?.IdlePingMs;
         _network = new NetworkSnapshot(session.Id,
             Probe.Read(q?.Gateway, q?.GatewayPingMs, q?.GatewayJitterMs, q?.GatewayLossPercent),
-            Probe.Read(q?.Target, idle, q?.IdleJitterMs, q?.PacketLossPercent));
-        var gateway = _network.Gateway.Row("До роутера", _previous?.Gateway);
-        var target = _network.Target.Row("До адреса проверки", _previous?.Target);
+            Probe.Read(q?.Target, idle, q?.IdleJitterMs, q?.PacketLossPercent), IcmpRouteScope.ForExactResult(q));
+        static bool SameAddress(Probe current,Probe? previous) => current.Address is { } address &&
+            previous?.Address is { } old && address.Equals(old,StringComparison.OrdinalIgnoreCase);
+        var gatewayRoute = _network.Route?.CompareGateway(_previous?.Route) ?? IcmpRouteCoverage.Unavailable;
+        var targetRoute = _network.Route?.CompareTarget(_previous?.Route) ?? IcmpRouteCoverage.Unavailable;
+        // A known drift *within* either series has no stable stamp to compare. It is
+        // still disqualifying evidence for arrows to the same requested address.
+        if (SameAddress(_network.Target,_previous?.Target) && (_network.Route?.TargetCoverage == IcmpRouteCoverage.Changed ||
+            _previous?.Route?.TargetCoverage == IcmpRouteCoverage.Changed)) targetRoute = IcmpRouteCoverage.Changed;
+        if (SameAddress(_network.Gateway,_previous?.Gateway) && (_network.Route?.GatewayCoverage == IcmpRouteCoverage.Changed ||
+            _previous?.Route?.GatewayCoverage == IcmpRouteCoverage.Changed)) gatewayRoute = IcmpRouteCoverage.Changed;
+        var gateway = _network.Gateway.Row("До роутера", gatewayRoute == IcmpRouteCoverage.Changed ? null : _previous?.Gateway);
+        var target = _network.Target.Row("До адреса проверки", targetRoute == IcmpRouteCoverage.Changed ? null : _previous?.Target);
         NetworkRows = new[] { gateway, target };
         bool disabled = q is null && !Main.Services.Settings.NetworkCheckInAnalysis;
         NetworkSummary = disabled ? "Проверка сети отключена в настройках."
@@ -182,8 +240,14 @@ public sealed partial class AnalysisViewModel : PageViewModel
             : string.Equals(gateway.Address, target.Address, StringComparison.OrdinalIgnoreCase)
                 ? "Обе пробы указали одинаковый адрес. Это не измерение двух участков сети."
             : "Это результаты двух отдельных проб. Они не показывают место, причину сбоя или пинг в игре.";
-        NetworkComparison = gateway.Compared || target.Compared
-            ? "Стрелка: предыдущий анализ → повторный. Сравниваются только замеры до одного адреса. Маршрут мог измениться."
+        bool changedRoute = gatewayRoute == IcmpRouteCoverage.Changed || targetRoute == IcmpRouteCoverage.Changed;
+        bool comparedRoute = (!gateway.Compared || gatewayRoute == IcmpRouteCoverage.SampledStable) &&
+            (!target.Compared || targetRoute == IcmpRouteCoverage.SampledStable);
+        NetworkComparison = changedRoute ? "Локальный маршрут изменился; для этой пробы стрелка сравнения скрыта."
+            : gateway.Compared || target.Compared
+            ? comparedRoute
+                ? "Стрелка: предыдущий анализ → повторный. Локальный предпочтительный маршрут совпал в проверках; это не подтверждает путь пакетов или пинг игры."
+                : "Стрелка: предыдущий анализ → повторный. Только отдельные наблюдения до одного адреса; локальный маршрут не подтверждён."
             : _previous is not null ? "Нет двух замеров до одного адреса. Сравнение недоступно."
             : _network.Target.Ping.HasValue || _network.Gateway.Ping.HasValue ? "Для сравнения нажмите «Повторить анализ» с тем же адресом проверки." : null;
 
@@ -210,12 +274,15 @@ public sealed partial class AnalysisViewModel : PageViewModel
     // После запуска с сохранённой сессией переход через боковое меню не вызывает Home.OpenLastReport.
     public override void OnShown()
     {
-        if (Main.Session is not { Profile: not null } s) return;
+        Main.Resources.ResetSnapshotFacts();
+        EnsureAnalysisPrimarySubscriptions();
+        if (Main.Session is not { Profile: not null } s) { InvalidateAnalysisPrimary(); return; }
         if (!Matches(s)) Load(s, ReferenceEquals(s, _session) ? Errors.ToList() : []);
-        else UpdateActions(s);
+        else { UpdateActions(s); RefreshAnalysisPrimary(); }
+        RefreshCompactAnalysisSummary();
     }
 
-    private bool Matches(TuneSession s) => ReferenceEquals(_session, s) && s.Goal == _goal
+    private bool Matches(TuneSession s) => _projectionOwnerEpoch == _analysisOwnerEpoch && ReferenceEquals(_session, s) && s.Goal == _goal
         && _excluded.SetEquals(Main.Services.Settings.ExcludedFixIds);
 
     private static string? PendingStep(TuneSession s)
@@ -227,7 +294,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
             ? "Не завершена проверка A/B. Продолжите её на главной или откатите изменения в «Истории»." : null;
     }
 
-    private bool CanReanalyze() => Main.CurrentPage == this && !Main.History.IsBusy
+    private bool CanReanalyze() => _projectionOwnerEpoch == _analysisOwnerEpoch && Main.CurrentPage == this && !Main.History.IsBusy
         && Main.Session is { Profile: not null } s && ReferenceEquals(s, _session) && PendingStep(s) is null;
 
     private bool CanStartPlan() => CanReanalyze() && _session is { Stage: < SessionStage.Applied,
@@ -256,8 +323,34 @@ public sealed partial class AnalysisViewModel : PageViewModel
 
     public void Load(TuneSession s, List<string> collectorErrors)
     {
+        // Retire the action before any reentrant report notification. A nested
+        // page-entry/refresh must not republish a current card mid-load.
+        bool ownedAtEntry = ReferenceEquals(Main.Session, s);
+        long ownerEpoch = _analysisOwnerEpoch;
+        _analysisPrimaryLoadDepth++;
+        try
+        {
+            InvalidateAnalysisPrimary();
+            LoadCore(s, collectorErrors, ownerEpoch);
+        }
+        finally
+        {
+            _analysisPrimaryLoadDepth--;
+            // A reentrant owner change during projection must not republish
+            // the retired measurement graph. Standalone projection tests/callers
+            // can still Load a non-current snapshot; it never has action authority.
+            if (ownedAtEntry && ReferenceEquals(_session, s) && _projectionOwnerEpoch == ownerEpoch)
+                RetireLoadedSessionOwner(force: _analysisOwnerEpoch != ownerEpoch);
+        }
+        if (_analysisPrimaryLoadDepth == 0 && ReferenceEquals(Main.CurrentPage, this)) RefreshAnalysisPrimary();
+    }
+
+    private void LoadCore(TuneSession s, List<string> collectorErrors, long ownerEpoch)
+    {
+        var compactSummaryGeneration = BeginCompactAnalysisSummaryLoad();
         if (!ReferenceEquals(_session, s)) SetProperty(ref _shareCopyPath, null, nameof(RevealShareCopyText));
         _session = s;
+        _projectionOwnerEpoch = ownerEpoch;
         _goal = s.Goal;
         _excluded = Main.Services.Settings.ExcludedFixIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plan = Main.Services.Workflow.BuildPlan(s);
@@ -312,6 +405,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
                   "Фильтры не меняют план. У одной находки могут быть и автоматические, и ручные шаги.");
         if (UniversalOptimizationReview.From(s) is { } review)
             Summary += Environment.NewLine + review.Summary;
+        PublishCompactAnalysisSummary(compactSummaryGeneration, s, p);
     }
 
     private static IEnumerable<string> MissingInputs(SystemProfile p)
@@ -384,15 +478,18 @@ public sealed partial class AnalysisViewModel : PageViewModel
         if (CanStartPlan()) Main.Navigate(MeasureViewModel.ForBefore(Main));
     }
 
-    [RelayCommand(CanExecute = nameof(CanStartPlan))]
+    private bool CanSkipToStrategy() => AnalysisPrimaryAction is { IsReview: true } card && CanExecuteAnalysisPrimary(card);
+
+    [RelayCommand(CanExecute = nameof(CanSkipToStrategy))]
     private void SkipToStrategy()
     {
-        if (!CanStartPlan()) return;
-        Main.Strategy.Load(Main.Session!);
-        Main.Navigate(Main.Strategy);
+        // Existing callers have no displayed token. Only the exact current review
+        // projection can reach Strategy; a known-empty or stale route cannot switch
+        // into the report command (or silently navigate to an empty review).
+        if (AnalysisPrimaryAction is { IsReview: true } card) ExecuteAnalysisPrimary(card);
     }
 
-    private bool CanExportReport() => Main.CurrentPage == this && _session is { Profile: not null } &&
+    private bool CanExportReport() => _projectionOwnerEpoch == _analysisOwnerEpoch && Main.CurrentPage == this && _session is { Profile: not null } &&
         ReferenceEquals(Main.Session, _session);
 
     [RelayCommand(CanExecute = nameof(CanExportReport))]

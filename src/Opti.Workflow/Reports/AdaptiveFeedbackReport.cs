@@ -48,12 +48,13 @@ public sealed class AdaptiveFeedbackReport
     }
 
     internal static AdaptiveFeedbackReport Unconfirmed() => new(false,null,null,null,null,[],false);
-    private static AdaptiveSettingValue Copy(AdaptiveSettingValue v)=>new(v.RefreshHz,v.GameModeEnabled,v.WindowedOptimizationsEnabled,v.VrrOptimizationsEnabled);
+    private static AdaptiveSettingValue Copy(AdaptiveSettingValue v)=>new(v.RefreshHz,v.GameModeEnabled,v.WindowedOptimizationsEnabled,v.VrrOptimizationsEnabled,v.GameGpuPreference);
     private static bool ValidValue(AdaptiveSettingKind kind,AdaptiveSettingValue? v) => v is not null && (kind switch
     {
-        AdaptiveSettingKind.DisplayRefresh => v.RefreshHz is >=2 and <=2000 && v.GameModeEnabled is null && v.WindowedOptimizationsEnabled is null && v.VrrOptimizationsEnabled is null,
-        AdaptiveSettingKind.GameMode => v.RefreshHz is null && v.GameModeEnabled.HasValue && v.WindowedOptimizationsEnabled is null && v.VrrOptimizationsEnabled is null,
-        AdaptiveSettingKind.WindowedOptimizations => v.RefreshHz is null && v.GameModeEnabled is null && v.WindowedOptimizationsEnabled.HasValue && v.VrrOptimizationsEnabled.HasValue,
+        AdaptiveSettingKind.DisplayRefresh => v.RefreshHz is >=2 and <=2000 && v.GameModeEnabled is null && v.WindowedOptimizationsEnabled is null && v.VrrOptimizationsEnabled is null && v.GameGpuPreference is null,
+        AdaptiveSettingKind.GameMode => v.RefreshHz is null && v.GameModeEnabled.HasValue && v.WindowedOptimizationsEnabled is null && v.VrrOptimizationsEnabled is null && v.GameGpuPreference is null,
+        AdaptiveSettingKind.WindowedOptimizations => v.RefreshHz is null && v.GameModeEnabled is null && v.WindowedOptimizationsEnabled.HasValue && v.VrrOptimizationsEnabled.HasValue && v.GameGpuPreference is null,
+        AdaptiveSettingKind.SingleGameGpuPreference => v.RefreshHz is null && v.GameModeEnabled is null && v.WindowedOptimizationsEnabled is null && v.VrrOptimizationsEnabled is null && v.GameGpuPreference is { } gpu && Enum.IsDefined(gpu),
         _ => false,
     });
     private static bool ValidRow(AdaptiveSettingCheck? row)
@@ -64,6 +65,7 @@ public sealed class AdaptiveFeedbackReport
         {
             AdaptiveSettingKind.DisplayRefresh => row.Expected.RefreshHz-row.Before.RefreshHz>=2,
             AdaptiveSettingKind.GameMode => row.Before.GameModeEnabled==false && row.Expected.GameModeEnabled==true,
+            AdaptiveSettingKind.SingleGameGpuPreference => row.Before.GameGpuPreference==AdaptiveGameGpuPreference.Missing && row.Expected.GameGpuPreference==AdaptiveGameGpuPreference.HighPerformance,
             AdaptiveSettingKind.WindowedOptimizations => row.Expected.WindowedOptimizationsEnabled==true && row.Expected.VrrOptimizationsEnabled==true,
             _=>false,
         };
@@ -122,13 +124,14 @@ public sealed class AdaptiveFeedbackReport
         ? "Память оптимизации: профиль производительности не сохранён — нужна проверка результата и сопоставимый замер."
         : "Память оптимизации: профиль производительности не сохранён — проверены настройки, а не сопоставимые кадры игры.";
     public string NextStep => RequiresReview ? "Проверьте записи в «Истории». Повторных изменений или автоматического отката нет."
-        : "Настройки подтверждены на момент проверки. Повторите тот же игровой участок с браузером, удалённым подключением, звуком и записью, не закрывая их. Сравните системные показатели и статистику записи; это не подтверждает FPS. Автоматического применения или отката нет.";
+        : "Настройки подтверждены на момент проверки. " + (Settings.Any(r=>r.Kind==AdaptiveSettingKind.SingleGameGpuPreference)
+            ? "Для предпочтения GPU перезапустите игру вручную, если она была открыта. " : "") + "Повторите тот же игровой участок с браузером, удалённым подключением, звуком и записью, не закрывая их. Сравните системные показатели и статистику записи; это не подтверждает FPS. Автоматического применения или отката нет.";
     public string SummaryText => $"{Headline}. {ActionText} {EffectText} {MemoryText}";
 
     public static string SettingTitle(AdaptiveSettingKind kind)=>kind switch
     {
         AdaptiveSettingKind.DisplayRefresh=>"Частота обновления экрана", AdaptiveSettingKind.GameMode=>"Игровой режим Windows",
-        AdaptiveSettingKind.WindowedOptimizations=>"Оптимизация оконных игр и VRR", _=>"Настройка не определена",
+        AdaptiveSettingKind.WindowedOptimizations=>"Оптимизация оконных игр и VRR", AdaptiveSettingKind.SingleGameGpuPreference=>"Предпочтение GPU для одной игры", _=>"Настройка не определена",
     };
     public static string SettingText(AdaptiveSettingKind kind,AdaptiveSettingValue? value)
     {
@@ -137,6 +140,13 @@ public sealed class AdaptiveFeedbackReport
         return kind switch
         {
             AdaptiveSettingKind.DisplayRefresh=>$"{value!.RefreshHz} Гц", AdaptiveSettingKind.GameMode=>OnOff(value!.GameModeEnabled),
+            AdaptiveSettingKind.SingleGameGpuPreference => value!.GameGpuPreference switch
+            {
+                AdaptiveGameGpuPreference.Missing=>"Нет явного выбора",
+                AdaptiveGameGpuPreference.SystemDefault=>"Выбор Windows",
+                AdaptiveGameGpuPreference.PowerSaving=>"Энергосбережение",
+                _=>"Высокая производительность",
+            },
             _=>$"Окна: {OnOff(value!.WindowedOptimizationsEnabled)}; VRR: {OnOff(value.VrrOptimizationsEnabled)}",
         };
     }

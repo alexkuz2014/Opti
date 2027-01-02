@@ -13,6 +13,15 @@ public enum Recommendation { Keep, MarkNoEffect, SuggestRollback, NeedMoreData }
 
 public sealed record CompareOutcome(ComparisonResult Result, Recommendation Recommendation, string Message);
 
+/// <summary>Brain selection was rejected at the initial dispatch gate, before
+/// the workflow creates a restore point, publishes a pending session or writes
+/// any setting/journal row. Not used for errors after dispatch.</summary>
+public sealed class BrainDispatchRejectedException : InvalidOperationException
+{
+    internal BrainDispatchRejectedException() :
+        base("Пакет Brain не подтверждён в текущей проверке. Выполните новый анализ. Настройки не изменены.") { }
+}
+
 /// <summary>
 /// Сценарий из §2 ТЗ: анализ → замер «до» → стратегия → применение (+ точка восстановления, журнал) →
 /// перезагрузка с продолжением → самопроверка → замер «после» → честное сравнение → решение.
@@ -87,8 +96,17 @@ public sealed partial class TuneWorkflow
     public ApplyReport Apply(TuneSession s, IReadOnlyList<IFix> fixes, string? resumeExe = null, string resumeArgs = "resume",
         AdaptiveSettingApproval? brainApproval = null)
     {
-        if (s.BrainReviewOnly && !ValidateBrainDispatch(s, fixes, brainApproval))
-            throw new InvalidOperationException("Пакет Brain не подтверждён в текущей проверке. Выполните новый анализ. Настройки не изменены.");
+        if (s.BrainReviewOnly)
+        {
+            if (fixes is not { Count: > 0 and <= 2 })
+                throw new BrainDispatchRejectedException();
+            var exact = fixes.ToArray();
+            if (!ValidateBrainDispatch(s, fixes, exact, brainApproval))
+                throw new BrainDispatchRejectedException();
+            // Execute the private validated ordering only, never re-enumerate a
+            // caller's mutable collection after the final dispatch check.
+            fixes = Array.AsReadOnly(exact);
+        }
         bool automatic = s.AutoMode;
         if (s.MonitoringReviewOnly && automatic)
             throw new InvalidOperationException("После наблюдения разрешён только явный просмотр и подтверждение исправлений.");
@@ -100,6 +118,14 @@ public sealed partial class TuneWorkflow
         }
         Store.AssertCanApply(s);
         var options = s.FixOptions.ToDictionary(kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)kv.Value, StringComparer.OrdinalIgnoreCase);
+        if (s.BrainReviewOnly && brainApproval!.Settings.SingleOrDefault(r =>
+            r.Kind == AdaptiveSettingKind.SingleGameGpuPreference) is { GamePath: { } exactGpuPath })
+        {
+            // Only the already validated, explicitly approved path reaches the
+            // one-target executor. Do not persist it as a new session option.
+            options[FixIds.GpuPrefDgpu] = new Dictionary<string, string>(StringComparer.Ordinal)
+                { [GpuPreferenceDgpuFix.BrainExactTargetOption] = exactGpuPath };
+        }
         if (guardedBatch)
         {
             // Publication before the first backend operation. Losing the process or a
@@ -109,7 +135,8 @@ public sealed partial class TuneWorkflow
             Store.Save(s);
         }
         var report = new ApplyService(_backends, _journal, _restore).Apply(s.Profile!, fixes, s.Goal, options, s.Id,
-            recordReadbackEvidence: !automatic && !s.Maximum, stopAutomaticBatchOnReview: guardedBatch);
+            recordReadbackEvidence: !automatic && !s.Maximum, stopAutomaticBatchOnReview: guardedBatch,
+            exactReviewedRow: s.BrainReviewOnly ? row => ExactBrainApplyRow(brainApproval!, fixes, row) : null);
         s.SelectedFixIds = fixes.Select(f => f.Id).ToList();
         foreach (var r in report.Results)
         {
@@ -129,6 +156,11 @@ public sealed partial class TuneWorkflow
                 ? "Подтверждённый пакет остановлен: результат не подтверждён. Повтор не запускается."
                 : "Автоплан остановлен: результат не подтверждён. Автоматический повтор не запускается.");
             if (report.ReadbackEvidenceWarning is { } custodyWarning) s.FailedFixes.Add(custodyWarning);
+            // A stopped Brain row may correctly report no new write rather than
+            // a failed setter. Persist the group-level review requirement so an
+            // application restart cannot turn it into a success continuation.
+            if (s.BrainReviewOnly && report.StoppedForReview && s.FailedFixes.Count == 0)
+                s.FailedFixes.Add("Пакет Brain изменился при применении. Продолжение остановлено; проверьте историю.");
             // No new remaining rows in this stopped batch: do not offer a comparison
             // purporting to measure the effect of this batch.
             if (!report.RebootRequired && report.Results.All(r => r.Changes.Count == 0 && !r.CompensationIncomplete))

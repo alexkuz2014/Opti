@@ -10,7 +10,8 @@ public sealed class AnalysisSnapshotProfileTests
 {
     private static readonly XElement Page = Load();
     private static readonly XElement Lines = Find("ItemsSource", "{Binding ProfileLines}");
-    private static readonly XElement Card = Assert.Single(Lines.Ancestors(), e => e.Name.LocalName == "Expander");
+    private static readonly XElement Card = Assert.Single(Lines.Ancestors(), e => (string?)e.Attribute("AutomationProperties.Name") == "Снимок ПК и цель отчёта");
+    private static readonly XElement Details = Assert.Single(Card.Ancestors(), e => e.Name.LocalName == "Expander");
 
     private static XElement Load()
     {
@@ -31,29 +32,34 @@ public sealed class AnalysisSnapshotProfileTests
     [Fact]
     public void HeaderNamesTheSnapshotAndNextGoalWithoutHidingWarningsOrCommands()
     {
-        var header = Assert.Single(Card.Elements(), e => e.Name.LocalName == "Expander.Header");
         var device = Find("Text", "{Binding DeviceText}");
         var rule = Find("Text", "«Повторить анализ» использует цель с главной.");
-        Assert.Equal("False", (string?)Card.Attribute("IsExpanded"));
+        Assert.Equal("False", (string?)Details.Attribute("IsExpanded"));
+        Assert.Equal("AnalysisDetails", (string?)Details.Attribute("AutomationProperties.AutomationId"));
         Assert.Equal("Снимок ПК и цель отчёта", (string?)Card.Attribute("AutomationProperties.Name"));
         Assert.Equal("{Binding DeviceText}", (string?)Card.Attribute("AutomationProperties.ItemStatus"));
+        Assert.Contains(Card, device.Ancestors());
+        Assert.Contains(Card, rule.Ancestors());
         foreach (var text in new[] { device, rule })
         {
-            Assert.Contains(header, text.Ancestors());
             Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping"));
             Assert.DoesNotContain(text.AncestorsAndSelf(), e => e.Attribute("Visibility") != null || e.Attribute("IsEnabled") != null);
         }
         Before(device, rule);
         Before(rule, Lines);
-        Assert.DoesNotContain(header, Lines.Ancestors());
         var summary = Find("Text", "{Binding Summary}");
-        Assert.Same(Card.Parent, summary.Parent);
+        var full = Assert.Single(summary.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "AnalysisFullSummary");
+        Assert.Same(Card.Parent, full.Parent);
         foreach (var node in new[] { summary, Find("ItemsSource", "{Binding Errors}"), Find("ItemsSource", "{Binding Findings}"),
-                     Find("Text", "{Binding PlanNotice}"), Find("Command", "{Binding ReanalyzeCommand}") })
+                     Find("Command", "{Binding ReanalyzeCommand}") })
         {
             Assert.DoesNotContain(Card, node.Ancestors());
-            Before(Lines, node);
+            Assert.Contains(Details, node.Ancestors());
+            Before(node, Card);
         }
+        var notice = Find("Text", "{Binding PlanNotice}");
+        Assert.DoesNotContain(Details, notice.Ancestors());
+        Before(notice, Details);
     }
 
     [Fact]
@@ -106,7 +112,16 @@ public sealed class AnalysisSnapshotProfileTests
             Assert.Equal(canRepeat, page.ReanalyzeCommand.CanExecute(null));
             Assert.Equal(canRepeat, page.ShowPlanActions);
             Assert.Equal(canRepeat, page.MeasureBeforeCommand.CanExecute(null));
-            Assert.Equal(canRepeat, page.SkipToStrategyCommand.CanExecute(null));
+            // This restored snapshot has no findings/plan rows. A current report
+            // remains usable, but the old empty Strategy navigation is not a primary.
+            Assert.False(page.SkipToStrategyCommand.CanExecute(null));
+            if (canRepeat)
+            {
+                var primary = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(page.AnalysisPrimaryAction);
+                Assert.False(primary.IsReview);
+                Assert.True(page.ExecuteAnalysisPrimaryCommand.CanExecute(primary));
+            }
+            else Assert.Null(page.AnalysisPrimaryAction);
             if (!canRepeat)
             {
                 Assert.Contains("перезагрузка", page.PlanNotice);

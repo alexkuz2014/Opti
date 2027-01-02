@@ -29,12 +29,12 @@ public sealed class NetworkQualityCollector : ICollector
 
     public static async Task<NetworkQuality?> MeasureAsync(string target, int pings, CancellationToken ct = default)
     {
-        var gateway = PingProbe.DefaultGateway();
-        var internet = PingProbe.RunAsync(target, pings, 150, 1000, ct);
-        var local = gateway is null ? null : PingProbe.RunAsync(gateway, pings, 150, 1000, ct);
-        var i = await internet;
-        var g = local is null ? null : await local;
-        return Build(target, i, gateway, g);
+        var pair = await IcmpRouteScope.MeasurePairAsync(target,pings,ct,
+            static (address,count,token) => PingProbe.RunAsync(address,count,150,1000,token),
+            IcmpRouteScope.ReadPreferredIpv4);
+        var result = Build(target,pair.Target,pair.GatewayAddress,pair.Gateway);
+        if (result is not null) IcmpRouteScope.Attach(result,pair.Bracket);
+        return result;
     }
 
     /// <summary>Джиттер до цели обязателен в профиле: по одному ответу его вычислить нельзя.</summary>

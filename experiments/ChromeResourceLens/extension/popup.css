@@ -1,0 +1,1 @@
+:root {color-scheme:light dark;font:14px system-ui} body {margin:0;width:320px} main {padding:16px} h1 {font-size:20px;margin-top:0} p {line-height:1.45} button {font:inherit;padding:8px 12px} dl {display:grid;grid-template-columns:1fr auto;gap:6px;margin:12px 0} dl[hidden] {display:none} dd {margin:0;font-variant-numeric:tabular-nums}

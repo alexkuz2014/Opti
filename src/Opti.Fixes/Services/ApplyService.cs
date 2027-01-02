@@ -39,7 +39,7 @@ public sealed class ApplyReport
     public int UnrecordedReadbackCount { get; internal set; }
     /// <summary>The automatic batch stopped at a failed/unverified result; following rows were not attempted.</summary>
     public bool StoppedForReview { get; internal set; }
-    public bool RequiresAutomaticReview => UnrecordedReadbackCount > 0 || Results.Any(r => r.RequiresAutomaticReview);
+    public bool RequiresAutomaticReview => StoppedForReview || UnrecordedReadbackCount > 0 || Results.Any(r => r.RequiresAutomaticReview);
     public string? ReadbackEvidenceWarning => UnrecordedReadbackCount == 0 ? null
         : $"Журнал не подтвердил сохранение отметок повторного чтения: {UnrecordedReadbackCount}. "
         + "Их статус в журнале неизвестен. Не применяйте настройки повторно ради отметки.";
@@ -49,7 +49,7 @@ public sealed class ApplyReport
     {
         var copy = new ApplyReport { SessionId = SessionId, RestorePoint = RestorePoint,
             RestorePointWarning = RestorePointWarning, RebootRequired = RebootRequired,
-            UnrecordedReadbackCount = UnrecordedReadbackCount };
+            UnrecordedReadbackCount = UnrecordedReadbackCount, StoppedForReview = StoppedForReview };
         foreach (var row in Results)
             copy.Results.Add(row with { Changes = row.Changes.Select(CopyRecord).ToArray(),
                 Unverified = row.Unverified.Select(CopyRecord).ToArray(),
@@ -96,7 +96,8 @@ public sealed class ApplyService
 
     public ApplyReport Apply(SystemProfile profile, IEnumerable<IFix> fixes, UserGoal goal,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? options = null, string? sessionId = null,
-        bool recordReadbackEvidence = false, bool stopAutomaticBatchOnReview = false)
+        bool recordReadbackEvidence = false, bool stopAutomaticBatchOnReview = false,
+        Func<FixApplyResult, bool>? exactReviewedRow = null)
     {
         var evidenceJournal = recordReadbackEvidence && _backends is not Opti.Fixes.Backends.DryRunBackendRegistry
             ? _journal as SqliteChangeJournal : null;
@@ -162,6 +163,14 @@ public sealed class ApplyService
             report.Results.Add(result);
             if (result.Changes.Count > 0 && fix.RequiresReboot) report.RebootRequired = true;
             if (stopAutomaticBatchOnReview && report.RequiresAutomaticReview) report.StoppedForReview = true;
+            // A separately confirmed Brain batch is not an ordinary unattended
+            // plan: a no-write or non-exact row means the reviewed batch changed.
+            // Preserve the actual row outcome, stop subsequent rows, never retry.
+            if (exactReviewedRow is not null && !report.StoppedForReview)
+            {
+                try { report.StoppedForReview = !exactReviewedRow(result); }
+                catch (Exception) { report.StoppedForReview = true; }
+            }
         }
 
         var notes = new List<string>();

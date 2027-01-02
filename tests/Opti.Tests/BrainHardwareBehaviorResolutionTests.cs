@@ -1,4 +1,5 @@
 using Opti.Core.Profile;
+using Opti.Core.Findings;
 using Opti.Workflow.Monitoring;
 using Opti.Workflow.Reports;
 
@@ -74,6 +75,125 @@ public sealed class BrainHardwareBehaviorResolutionTests
         };
         var result=Capture(s);Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,result.State);Assert.Null(result.Snapshot);Assert.Null(result.CompactCard());
     }
+    [Fact]
+    public void UncorrectedCountsAreFrozenCumulativeFactsNotActionOrCrossSnapshotEvidence()
+    {
+        var s=Snapshot() with {Disks=[Disk() with {UncorrectedErrors=new(HardwareSnapshotCoverage.Partial,(ulong)long.MaxValue+1,null)}]};
+        var result=Capture(s);Assert.NotNull(result.Snapshot);Assert.Equal(Severity.Important,result.CompactCard()!.DisplaySeverity);Assert.False(result.CanEstablishCause);Assert.False(result.CanAuthorizeAction);
+        var row=Assert.Single(result.Snapshot!.Disks!).UncorrectedErrors!;Assert.Equal((ulong)long.MaxValue+1,row.Reads);Assert.Null(row.Writes);
+        var lines=string.Join("\n",result.DetailLines());Assert.Contains("9223372036854775808",lines);Assert.Contains("запись нет данных",lines);Assert.Contains("Между снимками устройство не сопоставлено",lines);
+        foreach(var bad in new[]{new HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage.Available,1,null),
+            new HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage.Unavailable,1,1),new HardwareDiskUncorrectedErrors(HardwareSnapshotCoverage.Available,ulong.MaxValue,1)})
+            Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,Capture(s with {Disks=[Disk() with {UncorrectedErrors=bad}]}).State);
+    }
+    [Theory]
+    [InlineData(HardwareDiskOperation.PredictiveFailure,Severity.Critical)]
+    [InlineData(HardwareDiskOperation.NonRecoverableError,Severity.Critical)]
+    [InlineData(HardwareDiskOperation.FailedMedia,Severity.Critical)]
+    [InlineData(HardwareDiskOperation.Error,Severity.Important)]
+    [InlineData(HardwareDiskOperation.Degraded,Severity.Important)]
+    [InlineData(HardwareDiskOperation.NoContact,Severity.Important)]
+    [InlineData(HardwareDiskOperation.LostCommunication,Severity.Important)]
+    public void ExplicitProviderOperatingStatusIsNotMaskedByHealthySummary(HardwareDiskOperation op,Severity severity)
+    {
+        var result=Capture(Snapshot(Disk() with {OperationalStatus=[HardwareDiskOperation.Ok,op]}));
+        var card=Assert.IsType<PracticalResolutionCard>(result.CompactCard());
+        Assert.Equal(severity,card.DisplaySeverity);Assert.Contains("Windows:",card.BriefObserved);
+        Assert.Contains("другом физическом",card.NextTest);
+        Assert.False(result.CanAuthorizeAction);Assert.False(result.CanEstablishCause);
+        Assert.DoesNotContain("DisplaySeverity",System.Text.Json.JsonSerializer.Serialize(card));
+    }
+
+    [Theory]
+    [InlineData(89,DiskMediaType.Ssd,HardwareDiskBus.Nvme,false)]
+    [InlineData(90,DiskMediaType.Ssd,HardwareDiskBus.Sata,true)]
+    [InlineData(99,DiskMediaType.Ssd,HardwareDiskBus.Nvme,true)]
+    [InlineData(100,DiskMediaType.Unknown,HardwareDiskBus.Nvme,true)]
+    [InlineData(105,DiskMediaType.Ssd,HardwareDiskBus.Nvme,true)]
+    [InlineData(255,DiskMediaType.Ssd,HardwareDiskBus.Nvme,true)]
+    [InlineData(100,DiskMediaType.Hdd,HardwareDiskBus.Nvme,false)]
+    [InlineData(100,DiskMediaType.Unknown,HardwareDiskBus.Sata,false)]
+    [InlineData(100,DiskMediaType.Ssd,HardwareDiskBus.Virtual,false)]
+    public void WearIsAmberEstimateOnlyOnQualifiedSolidStateMedia(int percent,DiskMediaType media,HardwareDiskBus bus,bool expected)
+    {
+        var snapshot=Snapshot(Disk(wear:percent) with {MediaType=media,Bus=bus});
+        if(media==DiskMediaType.Unknown)snapshot=snapshot with {DiskCoverage=HardwareSnapshotCoverage.Partial};
+        var result=Capture(snapshot);
+        var card=result.CompactCard();Assert.Equal(expected,card is not null);
+        if(card is not null)
+        {
+            Assert.Equal(Severity.Important,card.DisplaySeverity);Assert.Contains("Износ:",card.BriefObserved);
+            Assert.Contains("не процент свободного места",card.CheckResult);Assert.False(result.CanAuthorizeAction);
+        }
+    }
+
+    [Fact]
+    public void CriticalOtherDiskOutranksWarningAndWearWhilePreservingExactOrdinal()
+    {
+        var source=Snapshot() with {Disks=[Disk(HardwareDiskHealth.Warning),Disk(wear:110) with {Ordinal=2},
+            Disk() with {Ordinal=3,OperationalStatus=[HardwareDiskOperation.FailedMedia]}]};
+        var card=Assert.IsType<PracticalResolutionCard>(Capture(source).CompactCard());
+        Assert.Equal(Severity.Critical,card.DisplaySeverity);Assert.Contains("№3",card.Observed);
+        Assert.DoesNotContain("№1",card.Observed);Assert.DoesNotContain("№2",card.Observed);
+    }
+
+    [Fact]
+    public void ZeroUnknownOrInvalidCountersAndUnknownStatusCannotBecomeWarning()
+    {
+        var unknown=Disk() with {Health=null,OperationalStatus=[HardwareDiskOperation.Unknown],
+            ReliabilityCoverage=HardwareSnapshotCoverage.Unavailable,TemperatureC=null,ReportedTemperatureLimitC=null,WearPercent=null,
+            UncorrectedErrors=new(HardwareSnapshotCoverage.Partial,0,null)};
+        var snapshot=Snapshot(unknown) with {DiskCoverage=HardwareSnapshotCoverage.Partial};
+        Assert.Null(Capture(snapshot).CompactCard());
+        Assert.Equal(BrainHardwareBehaviorResolution.Quality.Partial,Capture(snapshot).State);
+        var invalid=snapshot with {Disks=[unknown with {UncorrectedErrors=new(HardwareSnapshotCoverage.Unavailable,1,null)}]};
+        Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,Capture(invalid).State);
+        Assert.Null(Capture(invalid).CompactCard());
+    }
+
+    [Theory]
+    [InlineData(0,false)]
+    [InlineData(10000,false)]
+    [InlineData(10001,true)]
+    public void ReportedLatencyMaximaOnlyAboveDocumentedThresholdAndNeverCritical(int ms,bool warning)
+    {
+        var disk=Disk();
+        var source=Snapshot(disk with {LatencyMaxima=new(HardwareSnapshotCoverage.Partial,(ulong)ms,null,0)});
+        var accepted=Capture(source);
+        Assert.Equal(BrainHardwareBehaviorResolution.Quality.Accepted,accepted.State);
+        Assert.Equal(warning,accepted.CompactCard() is not null);
+        Assert.Equal((ulong)ms,accepted.Snapshot!.Disks![0].LatencyMaxima!.ReadMs);
+        Assert.Contains("запись нет данных",string.Join("\n",accepted.DetailLines()));
+        Assert.Contains("сброс 0 мс",string.Join("\n",accepted.DetailLines()));
+        if(warning)
+        {
+            var card=accepted.CompactCard()!;
+            Assert.Equal(Severity.Important,card.DisplaySeverity);
+            Assert.Contains("не доказывает текущие задержки игры",card.CheckResult);
+            Assert.Contains("не сбрасывал",card.Tradeoff);
+        }
+        Assert.False(accepted.CanAuthorizeAction);Assert.False(accepted.CanEstablishCause);
+        var critical=Capture(Snapshot(disk with {Health=HardwareDiskHealth.Unhealthy,LatencyMaxima=new(HardwareSnapshotCoverage.Partial,10001,null,null)}));
+        Assert.Equal(Severity.Critical,critical.CompactCard()!.DisplaySeverity);
+    }
+
+    [Fact]
+    public void LatencyCoverageContradictionsOrOverboundValuesRejected()
+    {
+        foreach(var maxima in new[]{new HardwareDiskLatencyMaxima(HardwareSnapshotCoverage.Available,10001,null,null),
+            new HardwareDiskLatencyMaxima(HardwareSnapshotCoverage.Unavailable,10001,null,null),
+            new HardwareDiskLatencyMaxima(HardwareSnapshotCoverage.Partial,ulong.MaxValue,null,null)})
+            Assert.Equal(BrainHardwareBehaviorResolution.Quality.Rejected,Capture(Snapshot(Disk() with {LatencyMaxima=maxima})).State);
+    }
+    [Fact]
+    public void TemperatureAtProviderLimitIsAmberNotThrottling()
+    {
+        Assert.Null(Capture(Snapshot(Disk(temperature:69,limit:70))).CompactCard());
+        var result=Capture(Snapshot(Disk(temperature:70,limit:70)));
+        var card=Assert.IsType<PracticalResolutionCard>(result.CompactCard());
+        Assert.Equal(Severity.Important,card.DisplaySeverity);Assert.Contains("не исторический максимум или доказанный троттлинг",card.CheckResult);
+    }
+
     [Fact]
     public void ClockBudgetAndWindowLedgerAreIndependentPrerequisites()
     {

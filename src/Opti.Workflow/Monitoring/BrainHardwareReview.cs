@@ -40,8 +40,10 @@ public sealed record BrainHardwareContext(
 public sealed class BrainHardwareReviewResult
 {
     internal BrainHardwareReviewResult(bool accepted, BrainHardwareNextStep step, BrainHardwareContext context,
-        BrainHardwareSettingsPage page = BrainHardwareSettingsPage.None, BrainDriverSupportReview? driverSupport = null)
-        => (AcceptedCurrentContext, NextStep, Context, SettingsPage, DriverSupport) = (accepted, step, context, page, driverSupport);
+        BrainHardwareSettingsPage page = BrainHardwareSettingsPage.None, BrainDriverSupportReview? driverSupport = null,
+        BrainPageFilePressureReview? pageFilePressure = null)
+        => (AcceptedCurrentContext, NextStep, Context, SettingsPage, DriverSupport, PageFilePressure) = (accepted, step, context, page, driverSupport, pageFilePressure);
+    public BrainPageFilePressureReview? PageFilePressure { get; }
     public BrainDriverSupportReview? DriverSupport { get; }
     public bool AcceptedCurrentContext { get; }
     public BrainHardwareNextStep NextStep { get; }
@@ -107,7 +109,8 @@ public static class BrainHardwareReview
     private static readonly ReliabilitySource[] Stability = [ReliabilitySource.Hardware, ReliabilitySource.Disk,
         ReliabilitySource.StorageController, ReliabilitySource.FileSystem];
 
-    public static BrainHardwareReviewResult Evaluate(DiagnosticDecisionInput? input, DiagnosticDecisionResult? acceptedDecision)
+    public static BrainHardwareReviewResult Evaluate(DiagnosticDecisionInput? input, DiagnosticDecisionResult? acceptedDecision,
+        BrainObservationResult? brain = null, BrainReliabilitySummary? overall = null)
     {
         static BrainHardwareReviewResult Missing() => new(false, BrainHardwareNextStep.RefreshAcceptedLocalObservation, new());
         if (input is null || input.Scope != DiagnosticDecisionScope.CurrentLocalConfigurationReview || input.ImportedSummary is not null ||
@@ -193,8 +196,9 @@ public static class BrainHardwareReview
         }
         var driverSupport = BrainDriverSupport.Evaluate(p, details.Sources, CollectorOk("Видеокарты и экраны"),
             CollectorOk("Драйверы и реестр") && !errors.Any(e=>e is null || e.StartsWith("Драйверы:",StringComparison.Ordinal)),
-            CollectorOk("Устройство"));
-        BrainHardwareReviewResult Next(BrainHardwareNextStep step,BrainHardwareSettingsPage page=BrainHardwareSettingsPage.None)=>new(true,step,context,page,driverSupport);
+            CollectorOk("Устройство"), input, brain, overall);
+        BrainPageFilePressureReview? pagefile = null;
+        BrainHardwareReviewResult Next(BrainHardwareNextStep step,BrainHardwareSettingsPage page=BrainHardwareSettingsPage.None)=>new(true,step,context,page,driverSupport,pagefile);
         if(acceptedDecision.StabilityStop||steps.Any(s=>s.Priority==DiagnosticStepPriority.StabilityFirst)||
             details.Sources.Any(r=>Stability.Contains(r.Source)&&r.Events.Any(e=>e.Count24h>0))||
             (CollectorOk("Windows")&&p.Os?.PendingReboot==true))
@@ -203,6 +207,18 @@ public static class BrainHardwareReview
             return Next(BrainHardwareNextStep.ReviewCooling);
         if(!Stability.All(s=>details.Sources.Any(r=>r.Source==s&&r.State==ReliabilityQueryState.CompleteRetained)))
             return Next(BrainHardwareNextStep.CompleteRetainedStabilitySources);
+        // A read-only memory context enriches an already existing memory choice only. It must not
+        // follow an earlier stability cue or unknown overall event coverage, nor choose a setter.
+        if (brain is { AllowsCurrentConfigurationReview: true, CompletedWindows: >= 1 and <= 12 } &&
+            ReferenceEquals(brain.LastWindow, window) &&
+            (brain.CompletedWindows == 1
+                ? overall is null or { Coverage: BrainReliabilityCoverage.NotRecorded }
+                : overall is { Coverage: BrainReliabilityCoverage.CompleteRetained or BrainReliabilityCoverage.Partial,
+                        HasEarlierStabilityCue: false } && overall.MatchesSource(brain, input.Reliability) &&
+                    overall.OverallStartedUtc == brain.OverallStartedUtc && overall.LastWindowStartedUtc == window.StartedUtc &&
+                    overall.EndedUtc == window.EndedUtc))
+            pagefile = BrainPageFilePressureReview.Capture(window, Covered(MonitoringMetric.CommitUsedPercent), acceptedDecision,
+                p, review.ReviewedAtUtc, now, CollectorOk("Память"), CollectorOk("Драйверы и настройки ввода"), context.SnapshotCommitUsedPercent);
         // The accepted window is independent of the current post-observation profile. Observed mixed
         // sources or a fully sampled battery window change only the next *read-only* comparison advice.
         if(context.PowerWindow is BrainPowerWindowSource.MixedObservedSources or BrainPowerWindowSource.AllSampledBattery)

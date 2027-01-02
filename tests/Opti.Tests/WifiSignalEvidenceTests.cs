@@ -69,7 +69,7 @@ public sealed class WifiSignalEvidenceTests
         Assert.Equal(Severity.Advice, f.Severity);
         Assert.Contains(signal is >= 0 and <= 100 ? $"Уровень сигнала: {signal} %" : "Уровень сигнала неизвестен.", f.Evidence);
         if (mode is not null) Assert.Contains(f.Evidence, e => e.Contains(mode.ToLowerInvariant()));
-        if (band == 2.4) Assert.Contains(f.Evidence, e => e.Contains("по номеру канала"));
+        if (band == 2.4) Assert.Contains(f.Evidence, e => e.Contains("Номер канала сам по себе диапазон не определяет"));
         Assert.Contains(f.ManualSteps, s => s.Contains("свойствах текущей сети"));
     }
 

@@ -15,6 +15,18 @@ public interface IStateBackend
     bool IsCurrent(string target, StateValue value) => SameValue(Read(target), value);
 }
 
+/// <summary>Local observation scope for a new display correction. The path identity is
+/// an in-process opaque token, not a persisted journal target.</summary>
+public sealed record DisplayRefreshScope(string Target, int Width, int Height, int BitsPerPixel,
+    int BeforeHz, int ProposedHz, string? ActivePathToken);
+
+/// <summary>Bind the same reviewed mode through the immediate write and readback. A backend
+/// without this capability must not perform a newly reviewed display correction.</summary>
+public interface IScopedDisplayRefreshBackend
+{
+    IStateBackend BindDisplayRefresh(DisplayRefreshScope scope);
+}
+
 public interface IBackendRegistry
 {
     IStateBackend Get(ChangeType type);

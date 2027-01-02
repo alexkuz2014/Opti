@@ -140,7 +140,7 @@ public sealed class WifiQualityDetector : DetectorBase
                 ? $"Уровень сигнала: {wifi.WifiSignalPercent} %"
                 : "Уровень сигнала неизвестен.",
         };
-        if (band24) ev.Add("В профиле указан диапазон 2,4 ГГц. Opti мог определить его по номеру канала.");
+        if (band24) ev.Add("В профиле указан диапазон 2,4 ГГц. Номер канала сам по себе диапазон не определяет.");
         if (legacy || radio is "802.11ac" or "802.11ax" or "802.11be") ev.Add($"Режим Wi-Fi в профиле: {radio}.");
 
         yield return new Finding

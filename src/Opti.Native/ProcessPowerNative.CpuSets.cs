@@ -13,7 +13,7 @@ public readonly record struct CheckedProcessCpuSetRead(CheckedProcessCpuSetState
 public interface ICheckedProcessCpuSetTarget : IDisposable
 {
     CheckedProcessCpuSetRead Read();
-    bool TrySetDefaults(ImmutableArray<uint> defaults);
+    bool TrySetDefaults(ImmutableArray<uint> defaults, CpuSetTopology? reviewedTopology = null);
 }
 
 public static partial class ProcessPowerNative
@@ -104,7 +104,7 @@ public static partial class ProcessPowerNative
 
         public CheckedProcessCpuSetRead Read() => ReadCpuSetState(handle, owner, identity);
 
-        public bool TrySetDefaults(ImmutableArray<uint> defaults)
+        public bool TrySetDefaults(ImmutableArray<uint> defaults, CpuSetTopology? reviewedTopology = null)
         {
             if (!canWrite || defaults.IsDefault || defaults.Length > 64) return false;
             if (defaults.IsEmpty)
@@ -117,15 +117,13 @@ public static partial class ProcessPowerNative
                 return SetProcessDefaultCpuSets(handle, null, 0);
             }
 
-            if (_applyAttempted || CpuSetTopologyNative.Read() is not { } topology ||
-                topology.Groups.Length != 1 || topology.Groups[0].Classes.Length < 2) return false;
+            if (_applyAttempted || reviewedTopology is null || CpuSetTopologyNative.Read() is not { } topology)
+                return false;
             var wanted = defaults.Order().ToImmutableArray();
+            // Same existing final read, now bound to the exact review rather than just matching IDs.
+            // This catches observed drift during writer setup; neither read nor setter is a native CAS.
+            if (!MatchesReviewedCpuSetTopology(topology, reviewedTopology, wanted)) return false;
             var entries = topology.Entries;
-            bool matchesClass = entries.GroupBy(e => e.EfficiencyClass).Any(group =>
-                group.All(e => e.CanSelect) && group.Select(e => e.CoreIndex).Distinct().Count() >= 2 &&
-                entries.Any(e => e.EfficiencyClass != group.Key && e.CanSelect) &&
-                group.Select(e => e.Id).Order().SequenceEqual(wanted));
-            if (!matchesClass) return false;
 
             ulong activeMask = 0;
             foreach (var e in entries) activeMask |= 1UL << e.LogicalIndex;
@@ -139,6 +137,20 @@ public static partial class ProcessPowerNative
         }
 
         public void Dispose() => handle.Dispose();
+    }
+
+    // Pure final-writer predicate shared with portable fixtures; no implicit read or write.
+    internal static bool MatchesReviewedCpuSetTopology(CpuSetTopology? current, CpuSetTopology? reviewed,
+        ImmutableArray<uint> wanted)
+    {
+        if (current is null || reviewed is null || wanted.IsDefaultOrEmpty || wanted.Length > 64 ||
+            current.Groups.Length != 1 || current.Groups[0].Classes.Length < 2 ||
+            !current.Entries.SequenceEqual(reviewed.Entries)) return false;
+        var entries = current.Entries;
+        return entries.GroupBy(e => e.EfficiencyClass).Any(group =>
+            group.All(e => e.CanSelect) && group.Select(e => e.CoreIndex).Distinct().Count() >= 2 &&
+            entries.Any(e => e.EfficiencyClass != group.Key && e.CanSelect) &&
+            group.Select(e => e.Id).Order().SequenceEqual(wanted));
     }
 
     [DllImport("kernel32.dll", EntryPoint = "GetProcessAffinityMask", ExactSpelling = true, SetLastError = true)]

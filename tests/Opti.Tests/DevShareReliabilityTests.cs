@@ -115,9 +115,27 @@ public sealed class DevShareReliabilityTests
         var one = Assert.Single(receipt.GetProperty("sources").EnumerateArray());
         Assert.Equal("appCrash", one.GetProperty("source").GetString());
         Assert.Equal("budgetExceeded", one.GetProperty("state").GetString());
-        var over = Read(Receipt(Enumerable.Repeat(repeated, 12).ToArray()));
+        var over = Read(Receipt(Enumerable.Repeat(repeated, WindowsReliabilityEvidence.MaximumSourceRows + 1).ToArray()));
         Assert.True(over.GetProperty("inputLimitReached").GetBoolean());
         Assert.Equal(JsonValueKind.Null, over.GetProperty("sources").ValueKind);
+    }
+
+    [Fact]
+    public void DnsClientMetadataAddsOnlyExactIdCountsAndNoPayload()
+    {
+        var receipt=Receipt(Enum.GetValues<ReliabilitySource>().Select(s=>new ReliabilitySourceSummary(s,ReliabilityQueryState.CompleteRetained,
+            s==ReliabilitySource.DnsClient?[new(1014,3,2,2,End)]:[])).ToArray());
+        var report=Report(receipt,Monitor());
+        var raw=report.ToJson();
+        var evidence=Read(receipt);Assert.False(evidence.GetProperty("inputLimitReached").GetBoolean());
+        var dns=Assert.Single(evidence.GetProperty("sources").EnumerateArray().Where(r=>r.GetProperty("source").GetString()=="dnsClient"));
+        Assert.Equal(1014,dns.GetProperty("events")[0].GetProperty("eventId").GetInt32());
+        Assert.Equal(2,dns.GetProperty("events")[0].GetProperty("countDuring").GetInt32());
+        Assert.DoesNotContain("Microsoft-Windows-DNS-Client",raw);
+        foreach(var name in new[]{"eventData","domainName","hostName","serverAddress","message","processName","providerName","recordId"})
+            Assert.DoesNotContain("\""+name+"\"",raw,StringComparison.OrdinalIgnoreCase);
+        var denied=Read(Receipt(new ReliabilitySourceSummary(ReliabilitySource.DnsClient,ReliabilityQueryState.AccessDenied,[new(1014,2,2,2,End)])));
+        Assert.Equal(JsonValueKind.Null,denied.GetProperty("sources")[0].GetProperty("events").ValueKind);
     }
 
     [Fact]

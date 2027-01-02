@@ -2,6 +2,7 @@ using Opti.Analysis.Collectors;
 
 namespace Opti.Tests;
 
+[Collection("Owned security reader lifetime")]
 public sealed class DefenderEvidenceTests
 {
     private sealed class Clock : TimeProvider
@@ -138,6 +139,7 @@ public sealed class DefenderEvidenceTests
         {
             proceed.Set();
             await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await DefenderEvidence.WaitForCurrentReadDrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 }

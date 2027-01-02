@@ -12,7 +12,7 @@ public sealed class CpuSetDistributionTests
         133_000_000_000_000_000, 2, "verified-user", "verified-vendor-browser-image");
 
     private static byte[] Record(uint id, ushort group, byte logical, byte core, byte efficiency,
-        CpuSetFlags flags = CpuSetFlags.None, int size = 32)
+        CpuSetFlags flags = CpuSetFlags.None, int size = 32, byte cache = 0)
     {
         // Ordinary Windows record layouts; an older/varying buffer can end before a complete row.
         var row = new byte[size];
@@ -21,6 +21,7 @@ public sealed class CpuSetDistributionTests
         BinaryPrimitives.WriteUInt16LittleEndian(row.AsSpan(12), group);
         row[14] = logical;
         row[15] = core;
+        row[16] = cache;
         row[18] = efficiency;
         row[19] = (byte)flags;
         return row;
@@ -82,6 +83,78 @@ public sealed class CpuSetDistributionTests
         Assert.Equal(new CpuSetClass(0, 2, 1, 2), Assert.Single(t.Groups[0].Classes));
         Assert.Equal(new CpuSetClass(9, 2, 1, 1), Assert.Single(t.Groups[1].Classes));
         Assert.Equal(new uint[] { 10, 30, 330, 400 }, t.Entries.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void CacheDomainsAreGroupRelativeAndCountWholePhysicalCores()
+    {
+        var t = Assert.IsType<CpuSetTopology>(CpuSetTopologyNative.Decode(
+            [.. Record(1, 0, 0, 0, 0, cache: 3), .. Record(2, 0, 1, 0, 0, cache: 3),
+             .. Record(3, 0, 2, 1, 0, CpuSetFlags.Parked, cache: 6),
+             .. Record(4, 1, 0, 0, 0, cache: 3)], [3, 1]));
+        Assert.Equal(new byte[] { 3, 3, 6, 3 }, t.Entries.Select(e => e.LastLevelCacheIndex));
+        Assert.Equal(new CpuSetCacheDomain[] { new(3, 2, 1, 2), new(6, 1, 1, 0) }, t.Groups[0].CacheDomains);
+        Assert.Equal(new CpuSetCacheDomain(3, 1, 1, 1), Assert.Single(t.Groups[1].CacheDomains));
+        Assert.Null(CpuSetTopologyNative.Decode([.. Record(1, 0, 0, 0, 0, cache: 3),
+            .. Record(2, 0, 1, 0, 0, cache: 6)], [2]));
+    }
+
+    [Fact]
+    public void CacheDomainDriftAfterReviewNeverOpensWriterOrChangesExistingPolicy()
+    {
+        var platform = new Platform();
+        using var session = new CpuSetDistribution(platform);
+        var review = session.Review(Browser);
+        Assert.Equal(CpuSetStatus.Ready, review.Status);
+        // Same processor IDs, counts, classes and flags; only actual reported cache membership changed.
+        platform.Topology = CpuSetTopologyNative.Decode(
+            [.. Record(43, 0, 0, 0, 0), .. Record(41, 0, 1, 0, 0), .. Record(42, 0, 2, 1, 0),
+             .. Record(51, 0, 3, 2, 7, cache: 1), .. Record(50, 0, 4, 3, 7)], [5]);
+        Assert.NotNull(platform.Topology);
+        Assert.Equal(CpuSetStatus.ReviewAgain, session.Apply(review, 7).Status);
+        Assert.Equal(0, platform.WriterOpened);
+        Assert.Empty(platform.Writes);
+        // A fresh user-reviewed selection still uses the original eligibility and exact lease.
+        var again = session.Review(Browser);
+        Assert.Equal(CpuSetStatus.Ready, again.Status);
+        Assert.Equal(CpuSetStatus.Applied, session.Apply(again, 7).Status);
+        Assert.Equal(CpuSetStatus.Restored, session.Restore().Status);
+    }
+
+    [Fact]
+    public void CacheDomainDriftAtFinalWriterReadRejectsBeforeNativeSetter()
+    {
+        var platform = new Platform();
+        using var session = new CpuSetDistribution(platform);
+        var review = session.Review(Browser);
+        Assert.Equal(CpuSetStatus.Ready, review.Status);
+        var changed = CpuSetTopologyNative.Decode(
+            [.. Record(43, 0, 0, 0, 0), .. Record(41, 0, 1, 0, 0), .. Record(42, 0, 2, 1, 0),
+             .. Record(51, 0, 3, 2, 7, cache: 1), .. Record(50, 0, 4, 3, 7)], [5]);
+        Assert.NotNull(changed);
+        var wanted = review.Choices.Single(c => c.EfficiencyClass == 7).Ids;
+        Assert.True(ProcessPowerNative.MatchesReviewedCpuSetTopology(review.Topology, review.Topology, wanted));
+        Assert.False(ProcessPowerNative.MatchesReviewedCpuSetTopology(changed, review.Topology, wanted));
+        Assert.False(ProcessPowerNative.MatchesReviewedCpuSetTopology(review.Topology, null, wanted));
+        Assert.False(ProcessPowerNative.MatchesReviewedCpuSetTopology(null, review.Topology, wanted));
+        // The workflow's earlier review and apply read see the original topology. Change only
+        // at writer acquisition, so the final native-edge predicate is what rejects the write.
+        platform.OnWriterOpen = () => platform.Topology = changed;
+        Assert.Equal(new CpuSetReceipt(CpuSetStatus.Unchanged, false), session.Apply(review, 7));
+        Assert.Equal(1, platform.WriterOpened);
+        Assert.Equal(2, platform.TopologyReads);
+        Assert.Empty(platform.Writes);
+        Assert.Empty(platform.State.DefaultSets);
+        Assert.Equal(CpuSetStatus.ReviewAgain, session.Apply(review, 7).Status);
+        // Explicit new review of the changed topology remains eligible; owned restore
+        // uses the exact empty baseline rather than requiring topology to stay unchanged.
+        platform.OnWriterOpen = null;
+        var fresh = session.Review(Browser);
+        Assert.Equal(CpuSetStatus.Applied, session.Apply(fresh, 7).Status);
+        platform.Topology = Hybrid();
+        Assert.Equal(CpuSetStatus.Restored, session.Restore().Status);
+        Assert.Equal(2, platform.Writes.Count);
+        Assert.Empty(platform.Writes[1]);
     }
 
     [Fact]
@@ -376,6 +449,7 @@ public sealed class CpuSetDistributionTests
         public CpuSetProcessObservation State { get; set; } = new(CpuSetTargetState.Eligible, Browser,
             CpuSetOtherPolicy.WindowsDefault, new(0, 0b11111, 0b11111), [], VerifiedWindow: true);
         public Func<ImmutableArray<uint>, bool>? Write { get; set; }
+        public Action? OnWriterOpen { get; set; }
         public List<ImmutableArray<uint>> Writes { get; } = [];
         public int Opened { get; private set; }
         public int WriterOpened { get; private set; }
@@ -389,7 +463,7 @@ public sealed class CpuSetDistributionTests
         {
             Assert.Equal(Browser, expected);
             ++Opened;
-            if (forWrite) ++WriterOpened;
+            if (forWrite) { ++WriterOpened; OnWriterOpen?.Invoke(); }
             return new Scope(this, forWrite);
         }
 
@@ -402,10 +476,12 @@ public sealed class CpuSetDistributionTests
                 return owner.DenyRead ? throw new UnauthorizedAccessException("fixture") : owner.State;
             }
 
-            public bool TrySetDefaults(ImmutableArray<uint> ids)
+            public bool TrySetDefaults(ImmutableArray<uint> ids, CpuSetTopology? reviewedTopology = null)
             {
                 Assert.False(_disposed);
                 Assert.True(forWrite);
+                if (!ids.IsEmpty && !ProcessPowerNative.MatchesReviewedCpuSetTopology(owner.Topology, reviewedTopology, ids))
+                    return false;
                 owner.Writes.Add(ids);
                 if (owner.Write is { } write) return write(ids);
                 // Windows can return the CPU Set IDs in another order; exact membership matters.

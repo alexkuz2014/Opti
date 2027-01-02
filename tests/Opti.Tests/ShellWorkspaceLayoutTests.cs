@@ -18,8 +18,23 @@ public sealed class ShellWorkspaceLayoutTests
             (string?)e.Attribute("Style") == "{StaticResource StepCaption}");
         Assert.Equal(new[]
         {
-            // Exactly one retained read-only summary link, never another operation/start button.
+            // Exactly one retained read-only summary link and three mutually exclusive
+            // sets of conditional cooperative links in the bounded details area;
+            // never another operation/start button.
             "{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}",
+            "{Binding QuickMonitor.ConfirmSteamDownloadingCommand}",
+            "{Binding QuickMonitor.ConfirmSteamNetworkDownloadingCommand}",
+            "{Binding QuickMonitor.ConfirmSteamPausedCommand}",
+            "{Binding QuickMonitor.ConfirmSteamLimitedCommand}",
+            "{Binding QuickMonitor.ConfirmSteamPersistenceCommand}",
+            "{Binding QuickMonitor.DeclineSteamPersistenceCommand}",
+            "{Binding QuickMonitor.DismissSteamCooperativeCommand}",
+            "{Binding QuickMonitor.ConfirmChromeRunningCommand}",
+            "{Binding QuickMonitor.ConfirmChromeChoiceCommand}",
+            "{Binding QuickMonitor.DismissChromeCooperativeCommand}",
+            "{Binding QuickMonitor.ConfirmRustDeskRunningCommand}",
+            "{Binding QuickMonitor.ConfirmRustDeskChoiceCommand}",
+            "{Binding QuickMonitor.DismissRustDeskCooperativeCommand}",
             "{Binding QuickMonitor.PauseStartupObservationCommand}", "{Binding QuickMonitor.ResumeStartupObservationCommand}",
             "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}", "{Binding QuickMonitor.StopClosedLoopTrialCommand}",
         }, header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
@@ -75,21 +90,107 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Equal("{Binding QuickMonitor.StartupObservationStatus}", (string?)status.Attribute("Text"));
         Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
         Assert.Null(status.Attribute("TargetUpdated")); // passive status must not take keyboard focus
-        Assert.Contains(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
+        var latest = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
         Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Attribute("Visibility"));
         Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", (string?)resume.Attribute("Visibility"));
         var history = ById("OpenFlightRecorderSummary");
         var summary = ById("FlightRecorderSummary");
-        Assert.Equal(new[] { history, pause, resume }, card.Descendants().Where(e => e.Attribute("Command") is not null));
+        var steam = ById("SteamCooperativeCard");
+        var downloading = ById("ConfirmSteamDownloading");
+        var paused = ById("ConfirmSteamPaused");
+        var networkDownloading = ById("ConfirmSteamNetworkDownloading");
+        var limited = ById("ConfirmSteamLimited");
+        var persistence = ById("ConfirmSteamPersistence");
+        var decline = ById("DeclineSteamPersistence");
+        var dismiss = ById("DismissSteamCooperative");
+        var chrome = ById("ChromeCooperativeCard");
+        var chromeRunning = ById("ConfirmChromeRunning");
+        var chromeChoice = ById("ConfirmChromeChoice");
+        var chromeDismiss = ById("DismissChromeCooperative");
+        var chromeText = ById("ChromeCooperativeText");
+        var rustDesk = ById("RustDeskCooperativeCard");
+        var rustDeskRunning = ById("ConfirmRustDeskRunning");
+        var rustDeskChoice = ById("ConfirmRustDeskChoice");
+        var rustDeskDismiss = ById("DismissRustDeskCooperative");
+        Assert.Equal(new[]{rustDeskRunning,rustDeskChoice,rustDeskDismiss},rustDesk.Descendants().Where(e=>e.Attribute("Command") is not null));
+        Assert.Equal(new[] { history, downloading, networkDownloading, paused, limited, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss, rustDeskRunning, rustDeskChoice, rustDeskDismiss, pause, resume },
+            card.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.Equal(new[] { downloading, networkDownloading, paused, limited, persistence, decline, dismiss }, steam.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.Equal("{Binding QuickMonitor.HasSteamCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)steam.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.ConfirmSteamDownloadingCommand}", (string?)downloading.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.ConfirmSteamPausedCommand}", (string?)paused.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.DismissSteamCooperativeCommand}", (string?)dismiss.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.ConfirmSteamPersistenceCommand}", (string?)persistence.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.DeclineSteamPersistenceCommand}", (string?)decline.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.SteamPersistenceButtonText}", (string?)persistence.Attribute("Content"));
+        Assert.Equal("{Binding QuickMonitor.SteamPersistenceHelpText}", (string?)persistence.Attribute("AutomationProperties.HelpText"));
+        foreach(var choice in new[]{persistence,decline})
+            Assert.Equal("{Binding QuickMonitor.CanConfirmSteamPersistence, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)choice.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.CanConfirmSteamDownloading, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)downloading.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.CanConfirmSteamPaused, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)paused.Attribute("Visibility"));
+        Assert.Contains("Steam скачивал", (string?)downloading.Attribute("AutomationProperties.HelpText"));
+        const string manualPauseLabel = "Вручную приостановил ту же незавершённую загрузку; игра и программы работают";
+        Assert.Equal(manualPauseLabel, (string?)paused.Attribute("AutomationProperties.Name"));
+        Assert.Equal(manualPauseLabel, (string?)Assert.Single(paused.Descendants(), e => e.Name.LocalName == "TextBlock").Attribute("Text"));
+        Assert.Contains("RustDesk, Spotify и OBS", (string?)paused.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("вручную нажал «Пауза»", (string?)paused.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("для той же незавершённой загрузки", (string?)paused.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("Не подтверждаю автоматическую паузу, запуск игры, завершение загрузки, установку или копирование",
+            (string?)paused.Attribute("AutomationProperties.HelpText"));
+        var steamText = ById("SteamCooperativeText");
+        Assert.Contains(steam, steamText.Ancestors());
+        Assert.Equal("{Binding QuickMonitor.SteamCooperativeText, NotifyOnTargetUpdated=True}", (string?)steamText.Attribute("Text"));
+        Assert.Equal("OnMonitorStatusUpdated", (string?)steamText.Attribute("TargetUpdated"));
+        Assert.Equal("Polite", (string?)steamText.Attribute("AutomationProperties.LiveSetting"));
         Assert.Same(status.Parent, history.Parent); // compact link alongside real status
         Assert.Equal("{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}", (string?)history.Attribute("Command"));
         Assert.Equal("{Binding QuickMonitor.FlightRecorderSummaryButtonText}", (string?)history.Attribute("Content"));
         Assert.Contains("HasFlightRecorderHistory", (string?)history.Attribute("Visibility"));
         Assert.Contains("без нового сканирования", (string?)history.Attribute("AutomationProperties.HelpText"));
         Assert.Contains("FlightRecorderSummaryText", (string?)summary.Attribute("Visibility"));
+        Assert.Equal("{Binding QuickMonitor.FlightRecorderSummaryText, NotifyOnTargetUpdated=True}", (string?)summary.Attribute("Text"));
+        Assert.Equal("OnMonitorStatusUpdated", (string?)summary.Attribute("TargetUpdated"));
+        Assert.Equal("Polite", (string?)summary.Attribute("AutomationProperties.LiveSetting"));
+        var viewport = ById("BackgroundDetailsViewport");
+        Assert.Equal("ScrollViewer", viewport.Name.LocalName);
+        Assert.Contains(viewport, latest.Ancestors());
+        Assert.Contains(viewport, summary.Ancestors());
+        Assert.Contains(viewport, steam.Ancestors());
+        Assert.Contains(viewport, chrome.Ancestors());
+        Assert.Contains(chrome, chromeText.Ancestors());
+        Assert.Equal("{Binding QuickMonitor.HasChromeCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
+            (string?)chrome.Attribute("Visibility"));
+        Assert.Equal(new[] { chromeRunning, chromeChoice, chromeDismiss }, chrome.Descendants().Where(e => e.Attribute("Command") is not null));
+        foreach (var link in new[] { chromeRunning, chromeChoice, chromeDismiss })
+        {
+            Assert.Contains(chrome, link.Ancestors());
+            Assert.Contains(viewport, link.Ancestors());
+            Assert.Equal("Button", link.Name.LocalName);
+            Assert.Null(link.Attribute("CommandParameter"));
+        }
+        foreach (var link in new[] { downloading, paused, persistence, decline, dismiss })
+        {
+            Assert.Contains(steam, link.Ancestors());
+            Assert.Contains(viewport, link.Ancestors());
+            Assert.Equal("Button", link.Name.LocalName);
+            Assert.Null(link.Attribute("CommandParameter"));
+        }
+        Assert.Equal("120", (string?)viewport.Attribute("MaxHeight"));
+        Assert.Equal("Auto", (string?)viewport.Attribute("VerticalScrollBarVisibility"));
+        Assert.Equal("Disabled", (string?)viewport.Attribute("HorizontalScrollBarVisibility"));
+        Assert.Equal("{StaticResource MessageScroll}", (string?)viewport.Attribute("Style"));
+        Assert.Equal("Последние данные и история фона", (string?)viewport.Attribute("AutomationProperties.Name"));
+        Assert.All(new[] { latest, summary, steamText, chromeText }, text => Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping")));
+        Assert.DoesNotContain(viewport.Descendants(), e => e.Attribute("TextTrimming") is not null ||
+            e.Attribute("MaxHeight") is not null);
+        foreach (var control in new[] { status, history, pause, resume })
+            Assert.DoesNotContain(viewport, control.Ancestors()); // original always-reachable controls remain outside scrolling
         Assert.Same(pause.Parent, resume.Parent);
         Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Parent?.Attribute("Visibility"));
-        foreach (var button in new[] { history, pause, resume })
+        foreach (var button in new[] { history, pause, resume, downloading, paused, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss })
         {
             Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));

@@ -8,7 +8,7 @@
     <Deterministic>true</Deterministic>
     <Company>Opti</Company>
     <Product>Opti</Product>
-    <Version>2.4.0</Version>
+    <Version>2.4.1</Version>
     <!-- Safety policy is independent of the version suffix and cannot be disabled by
          command-line global properties. Experimental inclusion is compile-only and
          never confers native capture availability. Public update checks remain off. -->

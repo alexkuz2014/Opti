@@ -1,4 +1,5 @@
 using Opti.Native;
+using Opti.ViewModels;
 using Opti.Workflow.Game;
 
 namespace Opti.Tests;
@@ -219,4 +220,226 @@ public sealed class ThrottleRestoreSafetyTests
         Assert.Single(apps.Writes);
         Assert.Equal(1, apps.Opens);
     }
+
+    [Fact]
+    public void ActualGamePage_AThenBThenSameLifetimeA_DoesNotReacquireOrMisattributeReceipt()
+    {
+        var folder = Directory.CreateTempSubdirectory("opti-consumed-game-");
+        try
+        {
+            var apps = new GameCpuFixture();
+            var a = apps.Game;
+            var services = new ViewModelTests.FakeServices(folder.FullName, "desktop-rtx", _ => 8) { Processes = apps };
+            var main = new MainViewModel(services);
+            var page = main.Game;
+            main.Navigate(page);
+            try
+            {
+                page.ThrottleBackground = true; // actual existing user opt-in
+                for (int i = 0; i < 3; i++) page.Tick();
+                Assert.Single(apps.Writes);
+                Assert.Contains("подтвердила EcoQoS", page.ThrottleStatus);
+                apps.Game = a with { Name = "GTA5", ProcessId = a.ProcessId + 1, CreatedFileTime = a.CreatedFileTime + 1, Window = 300 };
+                page.Tick(); // exact prior lease restored
+                Assert.Equal(2, apps.Writes.Count);
+                for (int i = 0; i < 4; i++) page.Tick();
+                Assert.Equal(3, apps.Writes.Count);
+                Assert.Contains("подтвердила EcoQoS", page.ThrottleStatus);
+                apps.Game = a with { Window = 301 }; // still original game lifetime
+                page.Tick(); // exact second lease restored
+                for (int i = 0; i < 8; i++) page.Tick();
+                Assert.Equal([BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged,
+                    BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged], apps.Writes);
+                Assert.Equal(2, apps.Opens);
+                Assert.Contains("Повторных изменений нет", page.ThrottleStatus);
+                Assert.DoesNotContain("подтвердила EcoQoS", page.ThrottleStatus);
+                Assert.True(services.Settings.ThrottleBackground);
+                Assert.Empty(services.Journal.GetAll());
+                Assert.All(services.Map.Values, backend => Assert.Empty(backend.Writes));
+                Assert.False(apps.Gate.IsHeld);
+            }
+            finally { page.Shutdown(); }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ProvenNoWriteRefusalCanRetryOnlyWithFreshPressureEvidence()
+    {
+        var apps = new GameCpuFixture { RefuseApply = true };
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([]);
+        for (int i = 0; i < 3; i++) mode.Tick();
+        Assert.Equal(BackgroundFocusOutcome.NotStarted, mode.Tick().Receipt?.Outcome);
+        Assert.Empty(apps.Writes);
+        Assert.Equal(1, apps.Opens);
+        apps.RefuseApply = false;
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(0, mode.Tick().Throttled);
+            Assert.Empty(apps.Writes);
+        }
+        Assert.Equal(BackgroundFocusOutcome.Active, mode.Tick().Receipt?.Outcome);
+        Assert.Single(apps.Writes);
+        Assert.Equal(2, apps.Opens);
+        mode.Shutdown();
+        Assert.Equal(2, apps.Writes.Count);
+    }
+
+    [Fact]
+    public void ConfirmedExternalPolicyForSameTargetLifetimeIsPreservedAcrossDifferentGameAndWindow()
+    {
+        var apps = new GameCpuFixture();
+        var mode = apps.Start();
+        var target = apps.Identity;
+        apps.Mode = BackgroundEfficiency.Other;
+        Assert.Equal(BackgroundFocusOutcome.ExternalPolicyLeftAlone, mode.Tick().Receipt?.Outcome);
+        Assert.Single(apps.Writes);
+        Assert.False(apps.Gate.IsHeld);
+        // Later a user/Windows policy changes again. No authority for Opti to
+        // overwrite that same exact process lifetime under another game or window.
+        apps.Mode = BackgroundEfficiency.SystemManaged;
+        apps.Identity = target with { Window = 101 };
+        apps.Game = apps.Game with { Name = "GTA5", CreatedFileTime = 87, Window = 200 };
+        for (int i = 0; i < 3; i++) mode.Tick();
+        var blocked = mode.Tick();
+        Assert.Equal(ThrottleSuppression.ExternalTargetPolicy, blocked.Suppression);
+        Assert.Null(blocked.Receipt);
+        Assert.Single(apps.Writes);
+        Assert.Equal(1, apps.Opens);
+        Assert.Equal(1, apps.Reviews);
+
+        // A genuinely new target lifetime isn't inferred to have the old external
+        // policy. The original, unchanged eligibility/readback guards still apply.
+        apps.Identity = target with { CreatedFileTime = 88 };
+        for (int i = 0; i < 3; i++) mode.Tick();
+        Assert.Equal(BackgroundFocusOutcome.Active, mode.Tick().Receipt?.Outcome);
+        Assert.Equal(2, apps.Opens);
+        Assert.Equal(2, apps.Writes.Count);
+        mode.Shutdown();
+    }
+
+    [Fact]
+    public void BoundNeverEvictsStillLiveGameLifetimesOrAllowsAdditionalMutationAtCap()
+    {
+        var apps = new GameCpuFixture();
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([]);
+        var first = apps.Game;
+        for (int trial = 0; trial < BackgroundThrottler.MaximumConsumedGameLifetimes; trial++)
+        {
+            apps.Game = first with { CreatedFileTime = first.CreatedFileTime + trial };
+            for (int i = 0; i < 3; i++) mode.Tick();
+            Assert.Equal(BackgroundFocusOutcome.Active, mode.Tick().Receipt?.Outcome);
+            Assert.Equal(BackgroundFocusOutcome.Restored, mode.Restore().Receipt?.Outcome);
+        }
+        int count = apps.Writes.Count;
+        int reviews = apps.Reviews;
+        apps.Game = first with { CreatedFileTime = 9999 };
+        Assert.Equal(ThrottleSuppression.HistoryFull, mode.Tick().Suppression);
+        for (int i = 0; i < 8; i++) mode.Tick();
+        Assert.Equal(count, apps.Writes.Count);
+        Assert.Equal(reviews, apps.Reviews);
+        apps.Game = first;
+        Assert.Equal(ThrottleSuppression.AlreadyTriedGameLifetime, mode.Tick().Suppression);
+        Assert.Equal(count, apps.Writes.Count);
+        Assert.False(apps.Gate.IsHeld);
+        mode.Shutdown();
+    }
+
+    [Fact]
+    public void AcceptedSetterWithoutEffectConsumesGameEvenAfterAnotherLifetime()
+    {
+        var apps = new GameCpuFixture { IgnoreApply = true };
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([]);
+        var first = apps.Game;
+        for (int i = 0; i < 3; i++) mode.Tick();
+        Assert.Equal(BackgroundFocusOutcome.OriginalObserved, mode.Tick().Receipt?.Outcome);
+        Assert.Single(apps.Writes);
+        apps.IgnoreApply = false;
+        apps.Game = first with { CreatedFileTime = 71 };
+        for (int i = 0; i < 4; i++) mode.Tick();
+        Assert.Equal(2, apps.Writes.Count);
+        mode.Restore();
+        apps.Game = first;
+        for (int i = 0; i < 8; i++) mode.Tick();
+        Assert.Equal(3, apps.Writes.Count);
+        Assert.Equal(2, apps.Opens);
+        mode.Shutdown();
+    }
+
+
+    [Fact]
+    public void ExceptionAfterPossibleWriteBlocksAnyNewGameWithoutInventingReceipt()
+    {
+        var apps = new GameCpuFixture { IgnoreApply = true, ThrowOnNextDispose = true };
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([]);
+        for (int i = 0; i < 3; i++) mode.Tick();
+        // Native setter returned Accepted, but the original-state observation
+        // could not complete its target disposal. No trusted terminal receipt.
+        Assert.Throws<Exception>(() => mode.Tick());
+        Assert.Single(apps.Writes);
+        Assert.False(apps.Gate.IsHeld);
+        var unknown = mode.Tick();
+        Assert.Equal(BackgroundFocusOutcome.ApplyUnconfirmed, unknown.Receipt?.Outcome);
+        Assert.False(unknown.Receipt!.CanStop);
+        Assert.Equal(0, unknown.Throttled);
+        apps.IgnoreApply = false;
+        apps.Game = apps.Game with { CreatedFileTime = 87, Window = 300 };
+        for (int i = 0; i < 8; i++) mode.Tick();
+        Assert.Single(apps.Writes);
+        Assert.Equal(1, apps.Opens);
+        mode.Shutdown();
+    }
+
+    [Fact]
+    public void DisposalExceptionBeforeAnyWriteDoesNotConsumeGame()
+    {
+        var apps = new GameCpuFixture { RefuseApply = true, ThrowOnNextDispose = true };
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([]);
+        for (int i = 0; i < 3; i++) mode.Tick();
+        Assert.Throws<Exception>(() => mode.Tick());
+        Assert.Empty(apps.Writes);
+        Assert.False(apps.Gate.IsHeld);
+        apps.RefuseApply = false;
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(0, mode.Tick().Throttled);
+            Assert.Empty(apps.Writes);
+        }
+        Assert.Equal(1, mode.Tick().Throttled);
+        Assert.Single(apps.Writes);
+        mode.Shutdown();
+    }
+
+
+    [Fact]
+    public void InterruptedStartKeepsActualHeldLeaseForSingleExistingRestore()
+    {
+        var apps = new GameCpuFixture { ThrowOnReadAfterApply = true };
+        var first = apps.Game;
+        var mode = new BackgroundThrottler(apps);
+        mode.SetGames([]);
+        for (int i = 0; i < 3; i++) mode.Tick();
+        Assert.Throws<Exception>(() => mode.Tick());
+        Assert.Single(apps.Writes);
+        Assert.True(apps.Gate.IsHeld);
+        Assert.Equal(0, apps.Disposals);
+        var returned = mode.Restore();
+        Assert.Equal(BackgroundFocusOutcome.Restored, returned.Receipt?.Outcome);
+        Assert.Equal([BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged], apps.Writes);
+        Assert.Equal(1, apps.Disposals);
+        Assert.False(apps.Gate.IsHeld);
+        for (int i = 0; i < 8; i++) mode.Tick();
+        Assert.Equal(2, apps.Writes.Count);
+        apps.Game = first with { CreatedFileTime = 87, Window = 300 };
+        for (int i = 0; i < 4; i++) mode.Tick();
+        Assert.Equal(3, apps.Writes.Count); // resolved original lease, fresh B only
+        mode.Shutdown();
+        Assert.Equal(4, apps.Writes.Count);
+    }
+
 }

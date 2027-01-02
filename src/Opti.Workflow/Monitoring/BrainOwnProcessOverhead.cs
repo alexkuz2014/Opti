@@ -10,11 +10,11 @@ public sealed class BrainOwnProcessOverhead
     internal BrainOwnProcessOverhead(ReceiptState state, bool observationInterrupted, int attemptedCheckpoints,
         int validCheckpoints, double? elapsedSeconds = null, double? cpuMilliseconds = null,
         double? cpuMillisecondsPerSecond = null, long? firstPrivateBytes = null, long? lastPrivateBytes = null,
-        long? maximumObservedPrivateBytes = null)
+        long? maximumObservedPrivateBytes = null, BrainOwnExtensionSkipReceipt? extensionSkip = null)
         => (State, ObservationInterrupted, AttemptedCheckpoints, ValidCheckpoints, ElapsedSeconds, CpuMilliseconds,
-            CpuMillisecondsPerSecond, FirstPrivateBytes, LastPrivateBytes, MaximumObservedPrivateBytes) =
+            CpuMillisecondsPerSecond, FirstPrivateBytes, LastPrivateBytes, MaximumObservedPrivateBytes, ExtensionSkip) =
            (state, observationInterrupted, attemptedCheckpoints, validCheckpoints, elapsedSeconds, cpuMilliseconds,
-            cpuMillisecondsPerSecond, firstPrivateBytes, lastPrivateBytes, maximumObservedPrivateBytes);
+            cpuMillisecondsPerSecond, firstPrivateBytes, lastPrivateBytes, maximumObservedPrivateBytes, extensionSkip);
     public ReceiptState State { get; }
     public bool ObservationInterrupted { get; }
     public int AttemptedCheckpoints { get; }
@@ -25,6 +25,11 @@ public sealed class BrainOwnProcessOverhead
     public long? FirstPrivateBytes { get; }
     public long? LastPrivateBytes { get; }
     public long? MaximumObservedPrivateBytes { get; }
+    public BrainOwnExtensionSkipReceipt? ExtensionSkip { get; }
+
+    internal BrainOwnProcessOverhead WithoutExtensionSkip() => ExtensionSkip is null ? this :
+        new(State, ObservationInterrupted, AttemptedCheckpoints, ValidCheckpoints, ElapsedSeconds, CpuMilliseconds,
+            CpuMillisecondsPerSecond, FirstPrivateBytes, LastPrivateBytes, MaximumObservedPrivateBytes);
 }
 
 // The identity token exists only within an accepted call. Neither it nor absolute process/clock
@@ -54,12 +59,13 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
     private readonly TimeSpan _maximumDuration;
     private readonly int _maximumIntermediate;
     private readonly IOwnProcessCounterSource? _source;
-    private record Point(long Timestamp, OwnProcessCounterReading Reading);
+    private record Point(long Timestamp, long Frequency, OwnProcessCounterReading Reading);
     private Point? _first, _previous;
     private long? _previousTimestamp;
     private long _maxPrivate;
     private int _attempted, _valid, _intermediate;
     private bool _inconsistent, _finished;
+    private BrainOwnExtensionSkipReceipt? _actualSkip;
 
     internal BrainOwnProcessRecorder(TimeProvider clock, BrainObservationBudget budget, Func<IOwnProcessCounterSource> source)
     {
@@ -75,10 +81,13 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
         if (_source is null) return null;
         try
         {
+            long frequency = _clock.TimestampFrequency;
             long before = _clock.GetTimestamp();
             var value = _source.Read();
             long after = _clock.GetTimestamp();
-            if (after < before || _previousTimestamp is long last && before < last)
+            if (frequency <= 0 || _clock.TimestampFrequency != frequency ||
+                _previous is { } prior && prior.Frequency != frequency ||
+                after < before || _previousTimestamp is long last && before < last)
             { _inconsistent = true; return null; }
             _previousTimestamp = after;
             if (value.Identity is null || _previous is { } p &&
@@ -89,7 +98,7 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
             var readElapsed = _clock.GetElapsedTime(before, after);
             if (value.CpuTicks < 0 || value.PrivateBytes <= 0 || readElapsed < TimeSpan.Zero ||
                 readElapsed > TimeSpan.FromSeconds(1)) return null;
-            var point = new Point(after, value);
+            var point = new Point(after, frequency, value);
             _previous = point;
             _maxPrivate = Math.Max(_maxPrivate, value.PrivateBytes);
             _valid++;
@@ -98,11 +107,28 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
         catch (Exception) { return null; } // no raw exception, process identity or other data
     }
 
-    internal void Checkpoint()
+    internal BrainOwnWindowCpu? Checkpoint()
     {
-        if (_finished || _intermediate >= _maximumIntermediate) return;
+        if (_finished || _intermediate >= _maximumIntermediate) return null;
         _intermediate++;
-        _ = Read();
+        var previous = _previous;
+        var current = Read();
+        if (_inconsistent || previous is not { } first || current is not { } last) return null;
+        try
+        {
+            var elapsed = _clock.GetElapsedTime(first.Timestamp, last.Timestamp);
+            if (elapsed < TimeSpan.FromMinutes(5) || elapsed > TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(10))) return null;
+            var rate = TimeSpan.FromTicks(last.Reading.CpuTicks - first.Reading.CpuTicks).TotalMilliseconds / elapsed.TotalSeconds;
+            if (!double.IsFinite(rate) || rate < 0) return null;
+            if (first.Frequency != last.Frequency || _clock.TimestampFrequency != last.Frequency) return null;
+            return new(first.Timestamp, last.Timestamp, last.Frequency, rate, first.Reading.PrivateBytes, last.Reading.PrivateBytes);
+        }
+        catch (Exception) { return null; }
+    }
+
+    internal void RecordActualExtensionSkip(BrainOwnExtensionSkipReceipt receipt)
+    {
+        if (!_finished && _actualSkip is null) _actualSkip = receipt;
     }
 
     internal BrainOwnProcessOverhead Complete(BrainObservationResult run, bool cancelled)
@@ -114,8 +140,14 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
         bool interrupted = cancelled || run.CompletedWindows == 0 || run.Reason is
             BrainObservationReason.Cancelled or BrainObservationReason.TimedOut or
             BrainObservationReason.InvalidWindow or BrainObservationReason.ProviderUnavailable;
+        // This is an independently accepted preceding-window decision, not a terminal
+        // whole-process measurement. Retain even when the terminal read is unavailable,
+        // but never after observation cancellation, inconsistent identity or owner drift.
+        var skip = !interrupted && !_inconsistent && run.ExtensionApproved &&
+            run.Reason == BrainObservationReason.OwnResourceBudgetReached && _actualSkip is { } accepted &&
+            accepted.Matches(run.LastWindow) ? accepted : null;
         BrainOwnProcessOverhead Unavailable() =>
-            new(BrainOwnProcessOverhead.ReceiptState.Unavailable, interrupted, _attempted, _valid);
+            new(BrainOwnProcessOverhead.ReceiptState.Unavailable, interrupted, _attempted, _valid, extensionSkip: skip);
         if (_inconsistent || _first is not { } first || last is null) return Unavailable();
         try
         {
@@ -128,7 +160,7 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
             return new(interrupted ? BrainOwnProcessOverhead.ReceiptState.PartialObservation :
                 BrainOwnProcessOverhead.ReceiptState.MeasuredEndpoints, interrupted, _attempted, _valid,
                 Math.Round(elapsed.TotalSeconds, 3), Math.Round(cpuMilliseconds, 3), Math.Round(rate, 3),
-                first.Reading.PrivateBytes, last.Reading.PrivateBytes, _maxPrivate);
+                first.Reading.PrivateBytes, last.Reading.PrivateBytes, _maxPrivate, skip);
         }
         catch (Exception) { return Unavailable(); }
     }

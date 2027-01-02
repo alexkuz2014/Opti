@@ -26,8 +26,9 @@ public interface ICpuSetProcessScope : IDisposable
 {
     CpuSetProcessObservation Observe();
 
-    /// <summary>Process-default CPU Sets only. An empty array restores OS default. Never writes thread or hard affinity.</summary>
-    bool TrySetDefaults(ImmutableArray<uint> ids);
+    /// <summary>Process-default CPU Sets only. Non-empty assignments require the exact reviewed topology at the final writer read.
+    /// An empty array restores OS default; no topology token required. Never writes thread or hard affinity.</summary>
+    bool TrySetDefaults(ImmutableArray<uint> ids, CpuSetTopology? reviewedTopology = null);
 }
 
 public interface ICpuSetPlatform
@@ -155,7 +156,7 @@ public sealed class CpuSetDistribution(ICpuSetPlatform platform, CpuSetProcessId
                 leased = true;
                 // The Windows API has no native compare-and-swap. Read on this same handle immediately
                 // before setting and require readback; a simultaneous external change can still race it.
-                lease.Accepted = Try(() => scope.TrySetDefaults(lease.After), false);
+                lease.Accepted = Try(() => scope.TrySetDefaults(lease.After, review.Topology), false);
                 var after = Observe(scope);
                 if (after.State == CpuSetTargetState.Exited) return Finish(CpuSetStatus.ProcessExited);
                 if (!CanInspect(after, lease.Identity)) return Result(CpuSetStatus.Unverified);

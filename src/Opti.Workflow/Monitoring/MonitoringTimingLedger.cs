@@ -54,6 +54,17 @@ internal sealed record MonitoringTimedSlot(int Slot, long ScheduledTick, Monitor
 internal sealed class MonitoringTimingLedger
 {
     private static readonly ConditionalWeakTable<MonitoringResult, MonitoringTimingLedger> Ledgers = new();
+    // Fixed enum order and immutable no-value projections are shared only when the
+    // slot state itself forbids numeric evidence. Never share a completed sample.
+    private static readonly MonitoringMetric[] MetricOrder = Enum.GetValues<MonitoringMetric>();
+    private static readonly IReadOnlyList<MonitoringTimedMetric> FailedMetrics = EmptyMetrics(MonitoringSlotState.Failed);
+    private static readonly IReadOnlyList<MonitoringTimedMetric> UnknownMetrics = EmptyMetrics(MonitoringSlotState.Unknown);
+    private static IReadOnlyList<MonitoringTimedMetric> EmptyMetrics(MonitoringSlotState state)
+    {
+        var metrics = new MonitoringTimedMetric[MetricOrder.Length];
+        for (int i = 0; i < metrics.Length; i++) metrics[i] = Project(MetricOrder[i], MetricReading.Unknown, state);
+        return Array.AsReadOnly(metrics);
+    }
     private readonly MonitoringReadDomain _domain;
     private readonly MonitoringTimingRunLease? _runLease;
     private int _boundToResult;
@@ -94,19 +105,22 @@ internal sealed class MonitoringTimingLedger
             try
             {
                 _nominalEnd = checked(start + checked(5L * count * _frequency));
-                for (int i = 0; i < count; ++i)
-                    _slots[i] = new(i, checked(start + checked(5L * i * _frequency)), MonitoringSlotState.NotScheduled, null, null, []);
+                // The checked nominal end proves every intermediate scheduled tick
+                // representable. Allocate the immutable slot only once, when its state is known.
             }
             catch (OverflowException) { _invalid = true; }
         }
+        private long ScheduledTick(int slot) => checked(_start + checked(5L * slot * _frequency));
+        private MonitoringTimedSlot EmptySlot(int slot, MonitoringSlotState state) =>
+            new(slot, ScheduledTick(slot), state, null, null, []);
         internal void Skip(int first, int end)
         {
             if (_invalid || _sealed) return;
             if (first != _lastSlot + 1 || first < 0 || first > end || end > _slots.Length) { _invalid = true; return; }
             for (int i = first; i < end; i++)
             {
-                if (_slots[i].State != MonitoringSlotState.NotScheduled || i <= _lastSlot) { _invalid = true; return; }
-                _slots[i] = _slots[i] with { State = MonitoringSlotState.Skipped };
+                if (_slots[i] is not null || i <= _lastSlot) { _invalid = true; return; }
+                _slots[i] = EmptySlot(i, MonitoringSlotState.Skipped);
                 _lastSlot = i;
             }
         }
@@ -114,20 +128,32 @@ internal sealed class MonitoringTimingLedger
             MonitoringSlotState state, MonitoringSample sample)
         {
             if (_invalid || _sealed) return;
-            if (slot < 0 || slot >= _slots.Length || slot != _lastSlot + 1 || _slots[slot].State != MonitoringSlotState.NotScheduled ||
+            if (slot < 0 || slot >= _slots.Length || slot != _lastSlot + 1 || _slots[slot] is not null ||
                 state is not (MonitoringSlotState.Completed or MonitoringSlotState.Failed or MonitoringSlotState.Unknown) ||
-                dispatch < _slots[slot].ScheduledTick || dispatch < _lastObservation || observed < dispatch)
+                dispatch < ScheduledTick(slot) || dispatch < _lastObservation || observed < dispatch)
             { _invalid = true; return; }
             // Dispatch can cross the slot boundary due to a real scheduler delay, but cannot be attributed to an earlier slot.
-            long slotEnd = slot + 1 < _slots.Length ? _slots[slot + 1].ScheduledTick : _nominalEnd;
+            long slotEnd = slot + 1 < _slots.Length ? ScheduledTick(slot + 1) : _nominalEnd;
             if (dispatch >= slotEnd) { _invalid = true; return; }
             if (state == MonitoringSlotState.Completed && observed >= _nominalEnd)
             { _invalid = true; return; } // runner and ledger must make the identical decision
             if (read is { } actual && (actual.Start < dispatch || actual.End < actual.Start || actual.End > observed))
                 read = null; // independent bracket unavailable, never substitute dispatch timestamps
             if (state == MonitoringSlotState.Unknown) read = null;
-            var metrics = Enum.GetValues<MonitoringMetric>().Select(m => Project(m, sample[m], state)).ToArray();
-            _slots[slot] = new(slot, _slots[slot].ScheduledTick, state, new(dispatch, observed), read, Array.AsReadOnly(metrics));
+            IReadOnlyList<MonitoringTimedMetric> metrics;
+            if (state == MonitoringSlotState.Failed) metrics = FailedMetrics;
+            else if (state == MonitoringSlotState.Unknown) metrics = UnknownMetrics;
+            else
+            {
+                var projected = new MonitoringTimedMetric[MetricOrder.Length];
+                for (int i = 0; i < projected.Length; i++)
+                {
+                    var metric = MetricOrder[i];
+                    projected[i] = Project(metric, sample[metric], state);
+                }
+                metrics = Array.AsReadOnly(projected);
+            }
+            _slots[slot] = new(slot, ScheduledTick(slot), state, new(dispatch, observed), read, metrics);
             _lastSlot = slot; _lastObservation = observed;
         }
         internal MonitoringTimingLedger? Seal(long end, int attempts, int skipped, bool cancelled)
@@ -136,12 +162,14 @@ internal sealed class MonitoringTimingLedger
             _sealed = true;
             if (_invalid || _domain.Clock.TimestampFrequency != _frequency || end < _lastObservation || end < _start ||
                 attempts < 0 || skipped < 0 || attempts + skipped > _slots.Length || (!cancelled && (end < _nominalEnd || attempts + skipped != _slots.Length))) return null;
-            if (!cancelled)
-                for (int i = _lastSlot + 1; i < _slots.Length; i++) _slots[i] = _slots[i] with { State = MonitoringSlotState.Skipped };
+            for (int i = _lastSlot + 1; i < _slots.Length; i++)
+                _slots[i] = EmptySlot(i, cancelled ? MonitoringSlotState.NotScheduled : MonitoringSlotState.Skipped);
             if (_slots.Count(s => s.State == MonitoringSlotState.Skipped) != skipped ||
                 _slots.Count(s => s.State is MonitoringSlotState.Completed or MonitoringSlotState.Failed or MonitoringSlotState.Unknown) != attempts) return null;
             if (_runLease is not null && !_runLease.TrySeal(_domain)) return null;
-            return new(_domain, _start, end, _frequency, Array.AsReadOnly(_slots.ToArray()), _runLease);
+            // Every writer checks _sealed before touching the private array. The sole
+            // builder owner has stopped, so the read-only wrapper need not copy it.
+            return new(_domain, _start, end, _frequency, Array.AsReadOnly(_slots), _runLease);
         }
     }
     private static MonitoringTimedMetric Project(MonitoringMetric metric, MetricReading reading, MonitoringSlotState state)

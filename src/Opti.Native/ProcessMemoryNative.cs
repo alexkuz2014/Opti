@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Opti.Native;
@@ -22,7 +23,7 @@ internal interface IProcessMemoryReadHandle : IDisposable
     ProcessMemoryCounters? ReadCounters();
 }
 
-/// <summary>Read-only process-counter inventory. No VM_READ, privileges, path/module/command-line/window queries or write handles.</summary>
+/// <summary>Read-only process-counter inventory. One transient held image name for browser labels; no VM_READ, privileges, module/command-line/window queries, path opens or write handles.</summary>
 public static partial class ProcessMemoryNative
 {
     internal const int MaximumProcesses = 4096;
@@ -141,6 +142,21 @@ public static partial class ProcessMemoryNative
     internal static BrowserProcessImage ClassifyProcessName(string? name) =>
         name is { Length: > 0 and <= 16 } ? ClassifySnapshotBasename(name + ".exe") : BrowserProcessImage.Other;
 
+    internal const int MaximumHeldImageNameChars = 4096;
+    // Native flags=0 gives a Win32 path. Only an exact complete bounded leaf is
+    // classified; no path/signer or installed/mapped executable identity claim.
+    internal static BrowserProcessImage? ClassifyHeldImagePath(string? path, uint reportedLength)
+    {
+        if (path is null || reportedLength == 0 || reportedLength >= MaximumHeldImageNameChars ||
+            reportedLength != path.Length || path.Any(c => char.IsControl(c) || c == '/')) return null;
+        bool absolute = path.Length >= 4 && ((char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\') || path.StartsWith("\\\\", StringComparison.Ordinal));
+        if (!absolute) return null;
+        int leaf = path.LastIndexOf('\\');
+        if (leaf <= 0 || leaf == path.Length - 1) return null;
+        return ClassifySnapshotBasename(path[(leaf+1)..]);
+    }
+
+
     // EX2 minimum is 22H2 with September 2023 CU. Conservatively require the verified late-September
     // update build for 22H2 systems; newer Windows 11 release builds include that window.
     internal static bool SupportsPrivateWorkingSet(int build, int revision) => build switch
@@ -156,6 +172,18 @@ public static partial class ProcessMemoryNative
         return new ReadHandle(handle, processId, allowEx2);
     }
 
+    // Separate hosted own-testhost qualification proposal. Hard-off until exact Windows
+    // approval, so no ordinary call, arbitrary PID, child, path read or raw identity output.
+    internal static bool NativeOwnHeldImageQualificationApproved => false;
+    [SupportedOSPlatform("windows")]
+    internal static bool? QualifyOwnHeldImageName()
+    {
+        if (!NativeOwnHeldImageQualificationApproved || !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture!=Architecture.X64) return null;
+        using var owned = OpenReadHandle(Environment.ProcessId,false);
+        if (owned?.ReadLiveIdentity() is not { } life || life.ProcessId != Environment.ProcessId) return false;
+        return owned.ReadBrowserImage() == BrowserProcessImage.Other && owned.ReadLiveIdentity() == life;
+    }
+
     private sealed class ReadHandle(SafeProcessHandle handle, int processId, bool allowEx2) : IProcessMemoryReadHandle
     {
         public ProcessMemoryLifetime? ReadLiveIdentity() =>
@@ -165,9 +193,12 @@ public static partial class ProcessMemoryNative
 
         public BrowserProcessImage? ReadBrowserImage()
         {
-            using var process = Process.GetProcessById(processId);
-            // ProcessName is basename only (no executable path/extension).
-            return ClassifyProcessName(process.ProcessName);
+            // Query the image name on THIS original read handle, not a second PID lookup.
+            // The path is transient and only its exact leaf classification leaves the method.
+            var path = new StringBuilder(MaximumHeldImageNameChars);
+            uint length = (uint)path.Capacity;
+            if (!QueryFullProcessImageNameForMemoryW(handle, 0, path, ref length)) return null;
+            return ClassifyHeldImagePath(path.ToString(), length);
         }
 
         public ProcessMemoryCounters? ReadCounters() => ReadCountersOnHandle(handle, allowEx2);
@@ -256,6 +287,9 @@ public static partial class ProcessMemoryNative
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameForMemoryW(SafeProcessHandle process, uint flags, StringBuilder name, ref uint length);
     [DllImport("kernel32.dll", EntryPoint = "K32GetProcessMemoryInfo", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCountersEx2(SafeProcessHandle process, ref ProcessMemoryCountersEx2 counters, uint bytes);

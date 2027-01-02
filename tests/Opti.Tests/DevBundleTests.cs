@@ -221,7 +221,7 @@ public sealed class DevProbePlanTests
 {
     private static readonly string[] LocalProbes =
     [
-        "powercfg-list", "powercfg-processor", "bcdedit", "netsh-wlan", "ipconfig", "netsh-tcp-global",
+        "powercfg-list", "powercfg-processor", "bcdedit", "ipconfig", "netsh-tcp-global",
         "fsutil-trim", "registry-tuning", "netadapter", "netadapter-advanced", "netadapter-power",
         "hotfix", "video", "processes", "services", "defender", "startup-commands", "physical-disk",
         "systeminfo",

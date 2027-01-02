@@ -12,8 +12,11 @@ internal sealed class NetworkRateTracker
     internal (MetricReading Received, MetricReading Sent) Observe(Dictionary<string, InterfaceBytes> snapshot,
         long timestamp, long frequency, TimeSpan maximumGap)
     {
-        if (frequency <= 0 || snapshot.Count > MaxInterfaces || snapshot.Values.Any(v => v.Received < 0 || v.Sent < 0))
+        if (frequency <= 0 || snapshot.Count > MaxInterfaces)
         { Reset(); return (MetricReading.Unknown, MetricReading.Unknown); }
+        foreach (var value in snapshot.Values)
+            if (value.Received < 0 || value.Sent < 0)
+            { Reset(); return (MetricReading.Unknown, MetricReading.Unknown); }
         if (snapshot.Count == 0)
         { Reset(); return (MetricReading.Unavailable, MetricReading.Unavailable); }
         var previous = _previous;
@@ -21,7 +24,7 @@ internal sealed class NetworkRateTracker
         _previous = snapshot;
         _timestamp = timestamp;
         // A newly-up/down/replaced adapter or elapsed interval with missing data is not zero traffic.
-        if (previous is null || previous.Count != snapshot.Count || snapshot.Keys.Any(k => !previous.ContainsKey(k)) ||
+        if (previous is null || previous.Count != snapshot.Count ||
             timestamp <= previousTime) return (MetricReading.Unknown, MetricReading.Unknown);
         double seconds = (double)(((decimal)timestamp - previousTime) / frequency);
         if (!double.IsFinite(seconds) || seconds < 1 || seconds > maximumGap.TotalSeconds)
@@ -30,7 +33,8 @@ internal sealed class NetworkRateTracker
         bool receivedKnown = true, sentKnown = true;
         foreach (var (key, current) in snapshot)
         {
-            var old = previous[key];
+            if (!previous.TryGetValue(key, out var old))
+                return (MetricReading.Unknown, MetricReading.Unknown);
             if (current.Received < old.Received) receivedKnown = false;
             else received += current.Received - old.Received;
             if (current.Sent < old.Sent) sentKnown = false;

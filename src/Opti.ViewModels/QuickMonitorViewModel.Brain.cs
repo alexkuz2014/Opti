@@ -17,7 +17,13 @@ public sealed partial class QuickMonitorViewModel
     private BrainHardwareReviewResult? _brainHardwareReview;
     private GameReserveReview? _brainReserveReview;
     private BrainAdviceReceipt? _brainAdviceReceipt;
+    private IReliabilityEvidenceService? _pageFileReliabilityReadSource;
+    private PageFileAdviceBinding? _pageFileAdviceBinding;
+    private sealed record PageFileAdviceBinding(BrainAdviceReceipt Advice, PassportAcceptance Passport,
+        BrainObservationResult Brain, BrainReliabilitySummary? Overall, ReliabilityResult Reliability, IReliabilityEvidenceService ReliabilitySource);
     private CancellationTokenSource? _brainAdviceExpiry;
+    private bool _gameDvrConsentPending;
+    private BrainAdviceReceipt? _gameDvrRequestedReceipt;
     private sealed record BrainAdviceReceipt(TuneSession Owner, SystemProfile Profile, TimeProvider Clock,
         DateTimeOffset AcceptedAtUtc, long Timestamp);
 
@@ -36,11 +42,22 @@ public sealed partial class QuickMonitorViewModel
             if (_brainOverallReliability?.HasEarlierStabilityCue == true)
                 return [new("Сначала стабильность", "До начала последнего окна есть записи Windows об оборудовании или накопителе.",
                     "Сверьте время рывка с записью в журнале. Проверьте соответствующее оборудование и накопитель до смены настроек.",
-                    "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")];
+                    "Повторите тот же участок после проверки. Это не доказанная причина рывка.", "Оптимизация не изменяла настройки и не ограничивала приложения.")
+                    { CompactNextStep="Проверьте журнал и оборудование до изменения настроек." }];
             var workloadCard = WorkloadCard();
-            var basic = PracticalMonitoringResolution.Project(observation, _lastReliability, includeGenericResourceChoices: workloadCard is null);
+            var basic = PracticalMonitoringResolution.Project(observation, _lastReliability, includeGenericResourceChoices: workloadCard is null, brain: _lastBrainReport);
             if (_lastDecision.StabilityStop || _brainOverallReliability?.Coverage == BrainReliabilityCoverage.Invalid)
                 return _lastBrainReport?.SecurityCard() is { } importantSecurity ? basic.Concat([importantSecurity]).Take(4).ToArray() : basic;
+            // The late pagefile snapshot belongs only to the same current advice owner, profile,
+            // clock and accepted window. Enrich at most one existing memory choice, never append a card.
+            var pagefile = CurrentPageFilePressureAdvice();
+            bool pagefileShown = false;
+            PracticalResolutionCard MemoryCard(PracticalResolutionCard card)
+            {
+                if (pagefile is null || pagefileShown) return card;
+                pagefileShown = true;
+                return pagefile.Enrich(card);
+            }
             var cards = new List<PracticalResolutionCard>(4);
             if (_lastBrainReport?.SecurityCard() is { } security) cards.Add(security);
             if (_lastBrainReport?.HardwareBehavior?.CompactCard() is { } hardwareFact && cards.Count < 4) cards.Add(hardwareFact);
@@ -50,6 +67,11 @@ public sealed partial class QuickMonitorViewModel
                 BrainHardwareNextStep.ReviewAcPowerConfiguration or BrainHardwareNextStep.CompareWithKnownPowerSource };
             if (strongHardware && cards.Count < 4) cards.Add(HardwareCard(hardware!));
             if (hardware?.NextStep is BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) return cards;
+            // Same accepted local analysis only. The detached Windows connectivity status is
+            // advisory and never replaces an existing stability/cooling path or enables a setting.
+            if (cards.Count < 4 && !_shutdown && !IsRunning && !IsStopping && _acceptedPassport is { } passport &&
+                passport.Matches(observation, main.Session, main.Services.SystemMonitoring) &&
+                passport.Inventory?.ConnectivityPracticalCard() is { } connectivity) cards.Add(connectivity);
             var measuredProcesses = _lastBrainReport?.IdleProcesses?.CategorizedCards(includeLocalNames:true) ?? [];
             var shownProcessCategories = new HashSet<BrainIdleProcessResolution.PressureCategory>();
             if (_lastBrainReport?.IdleTrend is { } idle)
@@ -64,22 +86,25 @@ public sealed partial class QuickMonitorViewModel
                     };
                     var process = measuredProcesses.FirstOrDefault(c=>c.Category==category);
                     shownProcessCategories.Add(category);
-                    if (process is null) cards.Add(item);
+                    if (process is null) cards.Add(category == BrainIdleProcessResolution.PressureCategory.Commit ? MemoryCard(item) : item);
                     else
                     {
-                        cards.Add(item with { Observed=item.Observed+" "+process.Card.Observed, NextTest=process.Card.NextTest,
-                            CheckResult=process.Card.CheckResult, Tradeoff=process.Card.Tradeoff });
+                        var merged = item with { Observed=item.Observed+" "+process.Card.Observed, NextTest=process.Card.NextTest,
+                            CheckResult=process.Card.CheckResult, Tradeoff=process.Card.Tradeoff, CompactNextStep=process.Card.CompactNextStep };
+                        cards.Add(category == BrainIdleProcessResolution.PressureCategory.Commit ? MemoryCard(merged) : merged);
                     }
                 }
             foreach(var process in measuredProcesses)
             {
                 if(cards.Count>=4)break;
-                if(shownProcessCategories.Add(process.Category)) cards.Add(process.Card);
+                if(shownProcessCategories.Add(process.Category)) cards.Add(process.Category == BrainIdleProcessResolution.PressureCategory.Commit
+                    ? MemoryCard(process.Card) : process.Card);
             }
             if (hardware?.DriverSupport is { } driver && cards.Count < 4)
                 cards.Add(new("Проверить графический драйвер", driver.Observation, driver.Instruction,
                     "После проверки повторите ту же сцену. Сравните записи Display отдельно от FPS.",
-                    "Пакет не выбран и не устанавливается автоматически. Причина рывка ещё не установлена."));
+                    "Пакет не выбран и не устанавливается автоматически. Причина рывка ещё не установлена.")
+                    { CompactNextStep="Сверьте время сбоя и откройте официальный источник поддержки драйвера." });
             if (workloadCard is not null && cards.Count < 4 && measuredProcesses.Count == 0) cards.Add(workloadCard);
             if (_lastBrainReport?.GpuResources is { } gpu && cards.Count < 4) cards.Add(gpu.CompactCard());
             // App-specific guidance is conditional on a recognized name *and* current covered system evidence,
@@ -98,8 +123,9 @@ public sealed partial class QuickMonitorViewModel
                         _ => ("", ""),
                     };
                     if (title.Length == 0) continue;
-                    cards.Add(new(title, "В позднем снимке совпало известное имя процесса; есть относящиеся общесистемные показания. Нагрузка приложения не установлена.",
-                        advice.Instruction, compare, "Параметры самого приложения меняются только по вашему выбору. Активная работа, звук и запись сохраняются."));
+                    var reserveCard = new PracticalResolutionCard(title, "В позднем снимке совпало известное имя процесса; есть относящиеся общесистемные показания. Нагрузка приложения не установлена.",
+                        advice.Instruction, compare, "Параметры самого приложения меняются только по вашему выбору. Активная работа, звук и запись сохраняются.");
+                    cards.Add(advice.Kind == GameReserveAdviceKind.ChromeInactiveTabsOnly ? MemoryCard(reserveCard) : reserveCard);
                     if (cards.Count >= 3) break;
                 }
             }
@@ -112,7 +138,7 @@ public sealed partial class QuickMonitorViewModel
                     card.Title == "Память при работающем браузере" && (shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Commit) || shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Resident)) ||
                     card.Title == "Игра и запись: нагрузка CPU" && shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Cpu) ||
                     card.Title == "Активный ввод-вывод и запись" && shownProcessCategories.Contains(BrainIdleProcessResolution.PressureCategory.Transfer)) continue;
-                cards.Add(card);
+                cards.Add(card.Title == "Память при работающем браузере" ? MemoryCard(card) : card);
             }
             if (cards.Count == 0 && hardware is { AcceptedCurrentContext: true }) cards.Add(HardwareCard(hardware));
             return cards.AsReadOnly();
@@ -145,22 +171,34 @@ public sealed partial class QuickMonitorViewModel
     {
         ClearBrainAdvice();
         _brainReserveReview = GameReservePolicy.ReviewObservedContext(decision, profile, now);
-        _brainHardwareReview = BrainHardwareReview.Evaluate(input, decision);
+        _brainHardwareReview = BrainHardwareReview.Evaluate(input, decision, _brainObservation, _brainOverallReliability);
         _brainAdviceReceipt = new(owner, profile, clock, now, clock.GetTimestamp());
+        if (_brainHardwareReview.PageFilePressure is { } pressure && input.Observation is { } window && pressure.MatchesWindow(window) &&
+            _brainObservation is { } brain && ReferenceEquals(brain.LastWindow, window) && input.Configuration?.ActualAnalysis is { } analysis && _pendingPassport is { } pending &&
+            ReferenceEquals(pending.Analysis, analysis) && pending.Matches(window, owner, main.Services.SystemMonitoring) &&
+            input.Reliability is { } reliability && ReferenceEquals(_lastReliability, reliability) &&
+            _pageFileReliabilityReadSource is { } source && ReferenceEquals(main.Services.ReliabilityEvidence, source))
+            _pageFileAdviceBinding = new(_brainAdviceReceipt, pending, brain, _brainOverallReliability, reliability, source);
     }
 
     private void ClearBrainAdvice()
     {
         CancelPendingWorkloadFollowup();
         CancelPendingGpuFollowup();
+        ClearPowerReadback();
         _brainAdviceReceipt = null;
+        _pageFileAdviceBinding = null;
+        ClearGameDvrReadback();
+        _gameDvrRequestedReceipt = null;
         _brainReserveReview = null;
         _brainHardwareReview = null;
         var timer = Interlocked.Exchange(ref _brainAdviceExpiry, null);
         try { timer?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
-    private bool CanOpenBrainHardwareSettings() => BrainHardwareSettingsUri() is not null;
+    private bool CanOpenBrainHardwareSettings() => _powerReadback is not null
+        ? CurrentPowerReadback() is { Waiting: true }
+        : BrainHardwareSettingsUri() is not null;
     public bool HasBrainHardwareSettings => CanOpenBrainHardwareSettings();
 
     private string? BrainHardwareSettingsUri()
@@ -189,6 +227,30 @@ public sealed partial class QuickMonitorViewModel
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException) { return null; }
     }
 
+    private BrainPageFilePressureReview? CurrentPageFilePressureAdvice()
+    {
+        // During the run the passport is pending, not yet accepted. Never retire a valid
+        // pending binding merely because an intermediate property getter executes.
+        if (IsRunning || _pageFileAdviceBinding is not { } binding) return null;
+        try
+        {
+            var review = CurrentBrainHardwareAdvice()?.PageFilePressure;
+            if (review is not null && _lastMonitoring is { } window && review.MatchesWindow(window) &&
+                ReferenceEquals(_brainAdviceReceipt, binding.Advice) && ReferenceEquals(_acceptedPassport, binding.Passport) &&
+                ReferenceEquals(_brainObservation, binding.Brain) && ReferenceEquals(_brainOverallReliability, binding.Overall) &&
+                _lastDecision?.StabilityStop == false && binding.Passport.Matches(window, main.Session, main.Services.SystemMonitoring) &&
+                ReferenceEquals(_lastReliability, binding.Reliability) &&
+                ReferenceEquals(main.Services.ReliabilityEvidence, binding.ReliabilitySource) &&
+                ReferenceEquals(main.Services.MonitoringClock, binding.Advice.Clock) &&
+                review.IsFreshAt(binding.Advice.Clock.GetUtcNow())) return review;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException) { }
+        // Observed loss is sticky: a later return to the same references cannot resurrect
+        // a pagefile detail once its accepted source, passport, owner or age has changed.
+        _pageFileAdviceBinding = null;
+        return null;
+    }
+
     private bool CanOpenBrainDriverSupport() => CurrentBrainHardwareAdvice() is { DriverSupport: not null,
         NextStep: not (BrainHardwareNextStep.ReviewStability or BrainHardwareNextStep.ReviewCooling) } &&
         _lastDecision?.StabilityStop != true && _brainOverallReliability?.HasEarlierStabilityCue != true &&
@@ -207,11 +269,21 @@ public sealed partial class QuickMonitorViewModel
     [RelayCommand(CanExecute = nameof(CanOpenBrainHardwareSettings))]
     private void OpenBrainHardwareSettings()
     {
+        // A second explicit click reads only the original qualified AC setting.
+        // Never reopen or consume an old power receipt as a different review.
+        if (_powerReadback is not null)
+        {
+            CompletePowerReadback();
+            return;
+        }
         // Never auto-open or accept input URI/command parameters; recheck current owner and freshness at the click.
         if (BrainHardwareSettingsUri() is not { } uri) { NotifyBrainOutcome(); return; }
+        var power = uri == "ms-settings:powersleep" ? BeginPowerReadback() : null;
+        if (power is { Lost: true }) { NotifyBrainOutcome(); return; }
         LocalReportOpenResult opened;
         try { opened = main.Services.RequestOpenBrainSettings(uri); }
         catch (Exception) { opened = LocalReportOpenResult.Failed; }
+        if (power is not null) FinishPowerSettingsRequest(power, opened);
         if (opened != LocalReportOpenResult.Requested)
             main.ShowMessage("Не удалось открыть параметры Windows. Совет остаётся в подробностях проверки.", error: true, issue: DevUiIssueCode.ExternalNavigationFailed);
     }
@@ -220,12 +292,15 @@ public sealed partial class QuickMonitorViewModel
     {
         if (_brainAdviceReceipt is { } receipt && (_shutdown || !ReferenceEquals(main.Session, receipt.Owner) ||
             !ReferenceEquals(_planSession, receipt.Owner) || !ReferenceEquals(receipt.Owner.Profile, receipt.Profile))) ClearBrainAdvice();
+        _ = CurrentPageFilePressureAdvice();
+        _ = CurrentPowerReadback();
+        _ = CurrentGameDvrReadback();
         NotifyBrainOutcome();
     }
 
     private void StartBrainAdviceExpiry()
     {
-        if ((!HasBrainHardwareSettings && !HasBrainDriverSupport) || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
+        if ((!HasBrainHardwareSettings && !HasBrainDriverSupport && !HasGameDvrSettings && CurrentPageFilePressureAdvice() is null) || _brainAdviceReceipt is not { } receipt || _brainAdviceExpiry is not null) return;
         var cts = new CancellationTokenSource();
         _brainAdviceExpiry = cts;
         _ = ExpireBrainAdviceAsync(receipt, cts);
@@ -235,11 +310,22 @@ public sealed partial class QuickMonitorViewModel
     {
         try
         {
+            bool pageFileWasVisible = CurrentPageFilePressureAdvice() is not null;
             while (!_shutdown && ReferenceEquals(_brainAdviceExpiry, cts) && ReferenceEquals(_brainAdviceReceipt, receipt))
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
                 if (_shutdown || !ReferenceEquals(_brainAdviceExpiry, cts)) return;
-                if (!HasBrainHardwareSettings && !HasBrainDriverSupport) { NotifyBrainOutcome(); return; }
+                bool pageFileVisible = CurrentPageFilePressureAdvice() is not null;
+                // The power readback can expire while a different evidence link remains.
+                // Publish its retirement even when that independent link keeps this timer alive.
+                bool powerRetired = _powerReadback is { Waiting: true } pendingPower && CurrentPowerReadback() is null;
+                if (powerRetired && _powerReadback is { } retiredPower) retiredPower.Waiting = false;
+                bool captureRetired = _gameDvrReadback is { Waiting: true } && CurrentGameDvrReadback() is null;
+                if (captureRetired && _gameDvrReadback is { } retiredCapture) retiredCapture.Waiting = false;
+                bool anyLink = HasBrainHardwareSettings || HasBrainDriverSupport || HasGameDvrSettings || _gameDvrConsentPending;
+                if (!pageFileVisible && !anyLink) { NotifyBrainOutcome(); return; }
+                if (pageFileWasVisible && !pageFileVisible || powerRetired || captureRetired) NotifyBrainOutcome();
+                pageFileWasVisible = pageFileVisible;
             }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
@@ -290,7 +376,7 @@ public sealed partial class QuickMonitorViewModel
                     ? "Если высокие показатели повторяются, в ходе окна отдельно прочитаем счётчики известных групп процессов; если не измерили — при необходимости после окна. Одна попытка до девяти секунд."
                     : "При необходимости после окна отдельно прочитаем счётчики известных групп процессов, одна попытка до девяти секунд.");
             if (gpu is not null)
-                resourceReads.Add("При необходимости прочитаем память видеоадаптеров, одна попытка до четырёх секунд (адаптер может проснуться).");
+                resourceReads.Add("При необходимости прочитаем память видеоадаптеров, одна попытка до четырёх секунд; для одного подтверждённого адаптера возможны два коротких чтения и проверка частоты его памяти (адаптер может проснуться).");
             if (resourceReads.Count > 0) lines.Add("• " + string.Join(" ", resourceReads));
             var localReads = new List<string>(4);
             if (service is IBrainForegroundEligibilityMonitoringService { CanObserveForegroundEligibility: true })
@@ -356,9 +442,13 @@ public sealed partial class QuickMonitorViewModel
         OnPropertyChanged(nameof(LastBrainDecision));
         OnPropertyChanged(nameof(BrainResolutionCards));
         OnPropertyChanged(nameof(HasBrainHardwareSettings));
+        OnPropertyChanged(nameof(BrainHardwareSettingsLinkText));
         OpenBrainHardwareSettingsCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(HasBrainDriverSupport));
         OpenBrainDriverSupportCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(HasGameDvrSettings));
+        OnPropertyChanged(nameof(GameDvrSettingsLinkText));
+        OpenGameDvrSettingsCommand.NotifyCanExecuteChanged();
     }
 
     private DiagnosticDecisionResult BrainRestrictedDecision(AdaptiveCandidateEvaluation evaluation,

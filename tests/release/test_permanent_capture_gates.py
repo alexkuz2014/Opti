@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 DOTNET = os.environ.get("OPTI_TEST_DOTNET") or shutil.which("dotnet")
-VERSIONS = ("2.4.0", "2.4.0-preview.4")
+VERSIONS = ("2.4.0", "2.4.0-preview.4", "2.4.1")
 PROJECTS = (
     "src/Opti.Measure/Opti.Measure.csproj",
     "src/Opti.Workflow/Opti.Workflow.csproj",
@@ -36,7 +36,9 @@ ADVERSE = (
 class PermanentCaptureGates(unittest.TestCase):
     def invoke(self, project, version, adverse, extra=(), target=None, get=True):
         args = [DOTNET, "msbuild", project, "-nologo", "-verbosity:quiet",
-                f"-p:Version={version}", "-p:EnableWindowsTargeting=true"]
+                "-p:EnableWindowsTargeting=true"]
+        if version is not None:
+            args.append(f"-p:Version={version}")
         if adverse:
             args.extend(ADVERSE)
         args.extend(extra)
@@ -90,6 +92,28 @@ class PermanentCaptureGates(unittest.TestCase):
                                              metadata["OptiIncludeExperimentalCapture"])
                             self.assertEqual("true" if adverse and project.startswith("src/Opti.App/") else "false",
                                              metadata["OptiDevBuild"])
+
+    def test_current_source_default_version_keeps_release_safety_gates(self):
+        for project in PROJECTS:
+            with self.subTest(project=project):
+                entry = project.startswith(("src/Opti.App/", "src/Opti.Cli/"))
+                target = "OptiPermanentGateCheck,OptiEntryBuildIdentity" if entry else "OptiPermanentGateCheck"
+                result = self.invoke(project, None, False, target=target)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                data = json.loads(result.stdout)
+                props, items = data["Properties"], data["Items"]
+                self.assertEqual("2.4.1", props["Version"])
+                self.assertEqual("true", props["OptiBlockUnsafeLegacyEtw"])
+                self.assertEqual("true", props["_OptiLegacyEtwBlocked"])
+                self.assertEqual("false", props["OptiPreviewGateRequired"])
+                self.assertEqual("false", props["OptiPublicUpdateChannel"])
+                self.assertEqual("false", props["OptiIncludeExperimentalCapture"])
+                self.assertIn("OPTI_BLOCK_UNSAFE_LEGACY_ETW", props["DefineConstants"].split(";"))
+                metadata = {row["Identity"]: row["Value"] for row in items["AssemblyMetadata"]}
+                if entry:
+                    self.assertEqual("false", metadata["OptiNativeCaptureAvailable"])
+                    self.assertEqual("false", metadata["OptiExperimentalNativeControlCompiledIn"])
+                    self.assertEqual("false", metadata["OptiPublicUpdateChannel"])
 
     def test_missing_props_cannot_pass_late_policy_target(self):
         result = self.invoke(PROJECTS[0], VERSIONS[0], True,

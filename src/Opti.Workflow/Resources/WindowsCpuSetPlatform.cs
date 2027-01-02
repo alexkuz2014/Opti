@@ -45,7 +45,8 @@ public sealed class WindowsCpuSetPlatform(BackgroundFocusProcess selected) : ICp
                 reading.Defaults, reading.IsBackground);
         }
 
-        public bool TrySetDefaults(ImmutableArray<uint> ids) => target.TrySetDefaults(ids);
+        public bool TrySetDefaults(ImmutableArray<uint> ids, CpuSetTopology? reviewedTopology = null)
+            => target.TrySetDefaults(ids, reviewedTopology);
         public void Dispose() => target.Dispose();
     }
 }

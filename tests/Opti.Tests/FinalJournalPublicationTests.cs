@@ -40,10 +40,22 @@ public sealed class FinalJournalPublicationTests
         public IReadOnlyList<SessionInfo> GetSessions() => Store.GetSessions();
     }
 
-    private sealed class Display(InMemoryBackend state, string fault) : IStateBackend
+    private sealed class Display(InMemoryBackend state, string fault) : IStateBackend, IScopedDisplayRefreshBackend
     {
         private bool _unreadable;
+        public int ScopedBinds { get; private set; }
         public ChangeType Type => ChangeType.Display;
+
+        public IStateBackend BindDisplayRefresh(DisplayRefreshScope scope)
+        {
+            // The one-click fixture models only the known synthetic laptop display.
+            // Direct legacy compensation tests below intentionally still use unscoped Set.
+            Assert.Equal(Targets.DisplayRefresh(@"\\.\DISPLAY1"), scope.Target);
+            Assert.Equal((1920, 1080, 32, 60, 144),
+                (scope.Width, scope.Height, scope.BitsPerPixel, scope.BeforeHz, scope.ProposedHz));
+            ScopedBinds++;
+            return this;
+        }
         public StateValue Read(string target) => _unreadable ? throw new UnauthorizedAccessException(PrivateDetail) : state.Read(target);
         public void Write(string target, StateValue value)
         {
@@ -173,7 +185,8 @@ public sealed class FinalJournalPublicationTests
             fake.Settings.ExcludedFixIds = fake.Workflow.Catalog.Where(f => f.Id != FixIds.DisplayMaxHz).Select(f => f.Id).ToList();
             var state = fake.Map[ChangeType.Display];
             var journal = new FailingJournal(new IOException(PrivateDetail));
-            var workflow = new TuneWorkflow(fake.Settings, fake.Workflow.Store, new BackendRegistry([new Display(state, "late")]), journal);
+            var display = new Display(state, "late");
+            var workflow = new TuneWorkflow(fake.Settings, fake.Workflow.Store, new BackendRegistry([display]), journal);
             var main = new MainViewModel(new Services(fake, workflow));
 
             await main.Home.MaximumCommand.ExecuteAsync(null);
@@ -183,7 +196,11 @@ public sealed class FinalJournalPublicationTests
             Assert.Same(page, main.CurrentPage);
             Assert.Equal(MeasurePhase.Before, page.Phase);
             Assert.Equal(Palette.Bad, main.ToastColor);
-            CheckWarning(main.Toast, incomplete: true);
+            // The scoped call became uncertain; the new contract deliberately does
+            // not attempt rollback through the legacy Hz-only backend. The final save
+            // still reports potentially changed settings and requires History review.
+            CheckWarning(main.Toast, incomplete: false);
+            Assert.Equal(1, display.ScopedBinds);
             Assert.Equal(2, journal.Saves);
             Assert.Equal(0, journal.ReadsAfterFault);
             Assert.Single(state.Writes);

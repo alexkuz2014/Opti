@@ -30,6 +30,15 @@ public sealed record MemoryPressureDisplay(string Physical, string Commit, strin
         string commit = reading?.CommitUsedPercent is { } committed
             ? $"{Gb(reading.CommitTotalBytes!.Value)} из {Gb(reading.CommitLimitBytes!.Value)} ГБ ({Percent(committed)})" + When(reading.CapturedAt, "замер")
             : "нет данных";
-        return new(physical, commit, "Резервный кэш входит в доступную ОЗУ. Его объём отдельно не измерялся.");
+        var supplemental = reading?.Supplement();
+        string standby = "Резервный кэш входит в доступную ОЗУ. Его объём отдельно не измерялся.";
+        if (supplemental is { CapturedAt: var stamp } && stamp != default)
+        {
+            string Value(long? bytes) => bytes is long value ? Gb(value) + " ГБ" : "нет данных";
+            standby += $" K32GetPerformanceInfo{When(stamp, "замер")}: пик commit с перезагрузки {Value(supplemental.CommitPeakBytes)}; " +
+                $"системный кэш {Value(supplemental.SystemCacheBytes)}; выгружаемый пул ядра {Value(supplemental.KernelPagedBytes)}; " +
+                $"невыгружаемый пул {Value(supplemental.KernelNonpagedBytes)}. Кэш пересекается с доступной ОЗУ; освобождаемая память не измерялась.";
+        }
+        return new(physical, commit, standby);
     }
 }

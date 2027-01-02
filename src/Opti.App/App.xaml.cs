@@ -14,6 +14,8 @@ public partial class App : Application
     private WindowsAppServices? _services;
     private MainViewModel? _vm;
     private GuiInstanceGuard? _guiInstance;
+    private WindowPowerNotifications? _powerNotifications;
+    private OwnedGamePollingTimer? _gamePolling;
 #if DEV
     private DevShareSession? _devShare;
 #endif
@@ -79,10 +81,12 @@ public partial class App : Application
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(ApplyBrandTheme);
         var vm = new MainViewModel(_services);
         _vm = vm;
-        // «Приглушать фон во время игры»: раз в 5 секунд смотрим, идёт ли игра
+        // The separate game policy need not wake the dispatcher when the user opted out.
+        // This owns only its timer; Brain's mandatory observation is unchanged.
         var gameTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         gameTimer.Tick += (_, _) => vm.Game.Tick();
-        gameTimer.Start();
+        _gamePolling = new OwnedGamePollingTimer(vm.Game,
+            enabled => gameTimer.IsEnabled = enabled, () => gameTimer.IsEnabled);
         var window = new MainWindow { DataContext = vm };
         MainWindow = window;
 #if DEV
@@ -90,6 +94,10 @@ public partial class App : Application
         window.EnableDevReport(_devShare);
 #endif
         window.Show();
+        // The visible real app only; package smoke and synthetic fixture windows never register.
+        _powerNotifications = WindowPowerNotifications.TryAttach(window,
+            vm.QuickMonitor.OnSystemSuspending, vm.QuickMonitor.OnSystemResuming);
+        window.Closed += (_, _) => DisposePowerNotifications();
         try
         {
             await vm.InitializeAsync(() =>
@@ -150,6 +158,7 @@ public partial class App : Application
                 && Layout(new Views.GameView(), viewport)
                 && Layout(new Views.StutterView(), viewport)
                 && Layout(new Views.ResourcesView(), viewport)
+                && Layout(new Views.ResourceFactsView(), viewport)
                 && Layout(new Views.WindowsSetupView(), viewport)
                 && Layout(new Views.AutoSetupView(), viewport)
                 && Layout(new Views.DriversView(), viewport)
@@ -220,10 +229,19 @@ public partial class App : Application
         Paint("OptiToneNeutralSoftBrush", "#F0F2F5", "#252A31", SystemColors.WindowColor);
     }
 
+    private void DisposePowerNotifications()
+    {
+        _powerNotifications?.Dispose();
+        _powerNotifications = null;
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try
         {
+            DisposePowerNotifications();
+            _gamePolling?.Dispose();
+            _gamePolling = null;
             _vm?.QuickMonitor.Shutdown();
             _vm?.Game.Shutdown();
             _services?.Dispose();

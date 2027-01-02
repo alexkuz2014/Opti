@@ -5,6 +5,7 @@ using Opti.Core.Profile;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Stutter;
+using Opti.Workflow.Adaptive;
 
 namespace Opti.Workflow.Monitoring;
 
@@ -18,7 +19,7 @@ public enum DiagnosticDecisionStep
     ReviewStabilityFirst, ReviewRetainedReliability, RepeatProblemScene, CaptureSelectedTargetFrames,
     CheckMemoryAndCommit, CompareBrowserMemory, CheckCpuAndBackground, MeasureInterruptDurations,
     CheckActiveStorageIo, ReviewDisplayReset, ReviewApplicationStability, ReviewUnexpectedShutdown,
-    MeasureNetworkLatencySeparately, ReviewVerifiedConfiguration,
+    MeasureNetworkLatencySeparately, ReviewVerifiedConfiguration, ReviewDnsClientEvents,
 }
 public enum DiagnosticStepPriority { StabilityFirst, CoverageFirst, NextMeasurement, Context, ConfigurationReview }
 public enum DiagnosticEvidenceSource { WorkflowScope, PassiveMonitoring, RetainedWindowsEvents, StaticProcessMemory, ImportedClassifier, CurrentConfiguration, JointPollingReceipt }
@@ -39,8 +40,10 @@ public enum DiagnosticDecisionReason
     MemoryReadJointCoverageMissing, MemoryReadContextInsufficient,
     PressurePageReadsTogether, PressureWithoutPageReads, PageReadsWithoutHighPressure,
     ElevatedReadWithPressureAndPageReads, ElevatedReadWithoutPressureOrPageReads, ElevatedReadWithOtherMemorySignals,
+    SingleGameGpuPreferenceNotSet,
+    RepeatedElevatedInterruptCpuShare, DnsClientEventClue, RepeatedElevatedCpuReadGroups,
 }
-public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations }
+public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations, SingleGameGpuPreference }
 
 /// <summary>Only fixed labels and bounded source observations. Counts/coverage are not probabilities, causal scores or FPS.</summary>
 public sealed record DiagnosticDecisionEvidence(DiagnosticDecisionReason Reason, DiagnosticEvidenceSource Source,
@@ -55,7 +58,9 @@ public sealed record DiagnosticDecisionEvidence(DiagnosticDecisionReason Reason,
 public sealed record DiagnosticRecommendation(DiagnosticDecisionStep Step, DiagnosticStepPriority Priority,
     IReadOnlyList<DiagnosticDecisionEvidence> Evidence)
 {
-    public string Title => DiagnosticRecommendationText.For(Step).Title;
+    public string Title => Step == DiagnosticDecisionStep.ReviewVerifiedConfiguration &&
+        Evidence.Any(e => e.Reason == DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet)
+        ? "Просмотрите доступные настройки" : DiagnosticRecommendationText.For(Step).Title;
     public string Instruction => DiagnosticRecommendationText.InstructionFor(Step, Evidence);
 }
 
@@ -65,6 +70,10 @@ public static class DiagnosticRecommendationText
     public static string InstructionFor(DiagnosticDecisionStep step, IReadOnlyList<DiagnosticDecisionEvidence> evidence)
     {
         bool Has(DiagnosticDecisionReason reason) => evidence.Any(e => e.Reason == reason);
+        if (step == DiagnosticDecisionStep.ReviewVerifiedConfiguration && Has(DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet))
+            return "Для одного обнаруженного файла игры можно отдельно проверить предпочтение GPU. Отсутствие явной настройки ещё нужно подтвердить чтением; это не диагноз и не измеренный эффект. Только выбранные вами настройки, проверка записи и доступный откат.";
+        if (step == DiagnosticDecisionStep.CheckCpuAndBackground && Has(DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups))
+            return "Высокие общесистемные показания CPU повторились, хотя среднее за окно ниже порога. В той же сцене с нужными приложениями проверьте CPU в диспетчере задач; если используете OBS, сверяйте пропуски кодирования отдельно от рендера. Только при подтверждённом программном кодировании сравните поддерживаемый аппаратный кодек в отдельной пробной записи, сохранив текущую. Эти опросы не устанавливают длительность нагрузки или виновника рывка.";
         if (step == DiagnosticDecisionStep.CheckMemoryAndCommit)
         {
             if (Has(DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads))
@@ -123,6 +132,8 @@ public static class DiagnosticRecommendationText
             "Сверьте обстоятельства выключения или перезапуска, питание и доступные журналы. Не считайте запись Kernel-Power доказательством конкретной неисправности."),
         DiagnosticDecisionStep.MeasureNetworkLatencySeparately => ("Если проблема с сетью — измерьте задержку отдельно",
             "Пассивная скорость передачи не равна пингу. Только по явному выбору тестовой цели проверьте задержку и потери; не подставляйте внешнюю цель автоматически."),
+        DiagnosticDecisionStep.ReviewDnsClientEvents => ("Проверьте события DNS клиента",
+            "Сверьте время повторных записей DNS Client 1014 с проблемой подключения. Проверьте текущий адаптер и согласованные настройки DNS; событие не измеряет пинг игры. Не меняйте DNS, VPN или прокси ради исчезновения записи."),
         DiagnosticDecisionStep.ReviewVerifiedConfiguration => ("Просмотрите подтверждённое отличие настроек",
             "Это кандидаты для просмотра текущих значений, не разрешение на изменение. Нужны отдельно выбранные действия, исходный сопоставимый замер, актуальная проверка значения, подтверждение и проверяемый откат."),
         _ => ("Повторите диагностику", "Нет подтверждённого следующего действия."),
@@ -135,12 +146,14 @@ public sealed record DiagnosticReviewCandidate(DiagnosticReviewFix Fix, Diagnost
         DiagnosticReviewFix.DisplayMaxHz => FixIds.DisplayMaxHz,
         DiagnosticReviewFix.GameModeOn => FixIds.GameModeOn,
         DiagnosticReviewFix.WindowedOptimizations => FixIds.WindowedOptimizations,
+        DiagnosticReviewFix.SingleGameGpuPreference => FixIds.GpuPrefDgpu,
         _ => "",
     };
 }
 
 /// <summary>Existing local analysis and plan are both rechecked against the same current profile, not an imported finding.</summary>
-public sealed record DiagnosticConfigurationReview(AnalysisResult ActualAnalysis, StrategyPlan ExistingPlan, DateTimeOffset ReviewedAtUtc);
+public sealed record DiagnosticConfigurationReview(AnalysisResult ActualAnalysis, StrategyPlan ExistingPlan, DateTimeOffset ReviewedAtUtc,
+    bool BrainReviewOnly = false);
 
 public sealed record DiagnosticDecisionInput(MonitoringResult? Observation, ReliabilityResult? Reliability,
     SystemProfile? CurrentProfile, DateTimeOffset EvaluatedAtUtc, DiagnosticDecisionScope Scope = DiagnosticDecisionScope.Unknown,
@@ -204,6 +217,14 @@ public static class DiagnosticDecisionEngine
     public static DiagnosticDecisionResult Evaluate(DiagnosticDecisionInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        return Evaluate(input, input.Observation);
+    }
+
+    // The local report supplies its exact original result when evaluating a bounded copy.
+    // No original source is recovered from a clone or imported report.
+    internal static DiagnosticDecisionResult Evaluate(DiagnosticDecisionInput input, MonitoringResult? exactInterruptSource)
+    {
+        ArgumentNullException.ThrowIfNull(input);
         var steps = new List<DiagnosticRecommendation>();
         void Add(DiagnosticDecisionStep step, DiagnosticStepPriority priority, params DiagnosticDecisionEvidence[] evidence)
         {
@@ -231,6 +252,17 @@ public static class DiagnosticDecisionEngine
             foreach (var row in reliability.Sources.Values.OrderBy(r => r.Source))
             foreach (var e in row.Events.OrderBy(e => e.EventId))
             {
+                // DNS metadata is not an application crash or stability fault. Two or more
+                // retained records in the exact current window justify only a contextual clue.
+                // A failed/expired read, a single or earlier record remains in the details only.
+                if (row.Source == ReliabilitySource.DnsClient)
+                {
+                    if (window is { CanObserve: true } && e.EventId == 1014 && e.CountDuring >= 2 &&
+                        row.State is ReliabilityQueryState.CompleteRetained or ReliabilityQueryState.PartialLimit)
+                        Add(DiagnosticDecisionStep.ReviewDnsClientEvents, DiagnosticStepPriority.Context,
+                            Event(DiagnosticDecisionReason.DnsClientEventClue, row, e, reportedReliability, during: true));
+                    continue;
+                }
                 if (e.CountDuring > 0)
                 {
                     bool critical = StabilitySources.Contains(row.Source);
@@ -310,6 +342,25 @@ public static class DiagnosticDecisionEngine
             // These counters report CPU share, not latency or per-driver ISR/DPC duration.
             Observe(MonitoringMetric.DpcPercent, DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionStep.MeasureInterruptDurations, m => m.Average >= 10);
             Observe(MonitoringMetric.InterruptPercent, DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionStep.MeasureInterruptDurations, m => m.Average >= 10);
+            // Repeated elevated accepted reads can be obscured by the window mean.
+            // Reuse the exact local sidecar; CPU, DPC and ISR counters are never summed.
+            if (exactInterruptSource is { } source && InterruptTimeEvidence.SameWindow(source, window.Result) &&
+                input.Scope != DiagnosticDecisionScope.ImportedReport && input.ImportedSummary is null)
+                foreach (var signal in InterruptTimeEvidence.AssessDecisionSignals(source, now))
+                {
+                    bool cpu = signal.Metric == MonitoringMetric.CpuPercent;
+                    if (window.CoveredMetric(signal.Metric) is { } covered &&
+                        InterruptTimeEvidence.MatchesBoundedMetric(source, covered) && covered.Average <
+                        (cpu ? InterruptTimeEvidence.CpuReviewPercent : InterruptTimeEvidence.ReviewPercent))
+                        Add(cpu ? DiagnosticDecisionStep.CheckCpuAndBackground : DiagnosticDecisionStep.MeasureInterruptDurations,
+                            DiagnosticStepPriority.NextMeasurement,
+                            new DiagnosticDecisionEvidence(cpu ? DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups : DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare,
+                                DiagnosticEvidenceSource.PassiveMonitoring, DiagnosticEvidenceStrength.ObservedCoveredWindow,
+                                window.Result.StartedUtc, window.Result.EndedUtc, DiagnosticCoverageKind.MonitoringSlots,
+                                signal.CoveredSamples, signal.PlannedSamples, signal.Metric,
+                                WindowMaximum: signal.MaximumPercent, PatternSlots: signal.ElevatedSamples));
+                }
+
             bool ActiveRead(Window w) => w.CoveredMetric(MonitoringMetric.DiskReadOperationsPerSecond)?.Average > 0;
             bool ActiveWrite(Window w) => w.CoveredMetric(MonitoringMetric.DiskWriteOperationsPerSecond)?.Average > 0;
             Observe(MonitoringMetric.DiskQueueLength, DiagnosticDecisionReason.ActiveDiskQueue, DiagnosticDecisionStep.CheckActiveStorageIo,
@@ -622,7 +673,7 @@ public static class DiagnosticDecisionEngine
         }
 
         void Check(DiagnosticReviewFix choice, DiagnosticDecisionReason reason, string findingId, IFix canonical,
-            string collector, bool mismatch)
+            string collector, bool mismatch, DiagnosticEvidenceStrength strength = DiagnosticEvidenceStrength.ConfirmedSettingMismatch)
         {
             if (!mismatch || !CollectorOk(collector)) return;
             // Do not call arbitrary IFix implementations supplied in a plan. Exact catalog classes only.
@@ -637,7 +688,7 @@ public static class DiagnosticDecisionEngine
             if (freshPlan.Fixes is not [var checkedCandidate] || !AutoFixPolicy.IsUnattended(checkedCandidate) ||
                 !canonical.IsApplicable(profile) || canonical.IsAlreadyApplied(profile)) return;
             candidates.Add(new(choice, new(reason, DiagnosticEvidenceSource.CurrentConfiguration,
-                DiagnosticEvidenceStrength.ConfirmedSettingMismatch, profile.CollectedAt.ToUniversalTime(), review.ReviewedAtUtc.ToUniversalTime())));
+                strength, profile.CollectedAt.ToUniversalTime(), review.ReviewedAtUtc.ToUniversalTime())));
         }
 
         try
@@ -650,6 +701,11 @@ public static class DiagnosticDecisionEngine
                 knownDisplay && profile.Displays.Count(d => d.MaxHzAtCurrentResolution - d.CurrentHz >= 2) == 1);
             Check(DiagnosticReviewFix.GameModeOn, DiagnosticDecisionReason.ExplicitGameModeMismatch, "GAME_MODE_OFF",
                 new GameModeOnFix(), "Графические настройки Windows", profile.Graphics?.GameModeEnabled == false);
+            // Absence of a parsed choice is not a defect or proof of the active GPU.
+            // This optional review requires an exact live missing-value read before approval.
+            Check(DiagnosticReviewFix.SingleGameGpuPreference, DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet, "HYBRID_GAME_ON_IGPU",
+                new GpuPreferenceDgpuFix(), "Игры", review.BrainReviewOnly && CollectorOk("Видеокарты и экраны") && CollectorOk("Windows") &&
+                BrainGpuPreferenceTarget.ReviewPath(profile, plan.Goal) is not null, DiagnosticEvidenceStrength.ObservedStaticSnapshot);
             Check(DiagnosticReviewFix.WindowedOptimizations, DiagnosticDecisionReason.ExplicitWindowedSettingMismatch, "WINDOWED_OPT_OFF",
                 new WindowedOptimizationsFix(), "Графические настройки Windows", CollectorOk("Windows") &&
                 profile.Os?.IsWindows11 == true && profile.Graphics is { WindowedOptimizationsEnabled: bool windowed, VrrOptimizationsEnabled: bool vrr } &&

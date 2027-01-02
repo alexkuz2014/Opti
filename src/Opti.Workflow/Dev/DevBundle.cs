@@ -102,7 +102,6 @@ public static partial class DevBundle
         yield return new("powercfg-list", "cmd", "powercfg /list & powercfg /getactivescheme");
         yield return new("powercfg-processor", "cmd", "powercfg /query scheme_current sub_processor");
         yield return new("bcdedit", "cmd", "bcdedit /enum {current}");
-        yield return new("netsh-wlan", "cmd", "netsh wlan show interfaces");
         yield return new("ipconfig", "cmd", "ipconfig /all");
         yield return new("netsh-tcp-global", "cmd", "netsh int tcp show global");
         yield return new("fsutil-trim", "cmd", "fsutil behavior query DisableDeleteNotify");

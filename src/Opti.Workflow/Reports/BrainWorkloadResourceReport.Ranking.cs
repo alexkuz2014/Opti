@@ -44,7 +44,7 @@ public sealed partial class BrainWorkloadResourceReport
             DiagnosticDecisionReason.ElevatedReadWithPressureAndPageReads);
         if (resident || joint) yield return RankMetric.PrivateResident;
         if (commit || joint) yield return RankMetric.PrivateCommit;
-        if (CoveredStep(decision, DiagnosticDecisionStep.CheckCpuAndBackground, DiagnosticDecisionReason.HighMeanCpu)) yield return RankMetric.CpuCapacity;
+        if (CoveredStep(decision, DiagnosticDecisionStep.CheckCpuAndBackground, DiagnosticDecisionReason.HighMeanCpu, DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups)) yield return RankMetric.CpuCapacity;
         if (CoveredStep(decision, DiagnosticDecisionStep.CheckActiveStorageIo)) yield return RankMetric.TransferBytes;
     }
 

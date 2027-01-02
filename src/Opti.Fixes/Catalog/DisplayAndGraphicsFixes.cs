@@ -12,7 +12,7 @@ public sealed class DisplayMaxHzFix : FixBase
     public override FixCategory Category => FixCategory.Display;
 
     private static bool KnownMode(SystemProfile p, DisplayInfo d) =>
-        d.HasLocalCompatibleRefreshObservation
+        d.CanReviewLocalRefreshCorrection
         && !string.IsNullOrWhiteSpace(d.DeviceName) && d.DeviceName == d.DeviceName.Trim()
         && !d.DeviceName.Any(c => c == Targets.Sep || char.IsControl(c))
         && p.Displays.Count(other => string.Equals(other.DeviceName, d.DeviceName, StringComparison.OrdinalIgnoreCase)) == 1;
@@ -37,14 +37,9 @@ public sealed class DisplayMaxHzFix : FixBase
             throw new ChangeAbortedException("Не удалось однозначно определить экран и его режим. Повторите анализ.");
         }
 
-        static StateValue Hz(int value) => StateValue.Str(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        string target = Targets.DisplayRefresh(display.DeviceName);
-        int before = display.CurrentHz, max = display.CompatibleRefreshMaximumHz!.Value;
-        var current = ctx.Read(ChangeType.Display, target);
-        if (current == Hz(max) || current == Hz(max - 1)) return; // 59/60, 143/144 и т. п.
-        if (current != Hz(before))
-            throw new ChangeAbortedException("Частота экрана изменилась или недоступна. Повторите анализ перед изменением.");
-        ctx.SetIfCurrent(ChangeType.Display, target, current, Hz(max));
+        ctx.SetScopedDisplayRefresh(new(Targets.DisplayRefresh(display.DeviceName),
+            display.Width, display.Height, display.CompatibleRefreshModeBitsPerPixel!.Value,
+            display.CurrentHz, display.CompatibleRefreshMaximumHz!.Value, display.ActiveRefreshPathToken));
     }
 }
 
@@ -100,6 +95,67 @@ public sealed class GpuPreferenceDgpuFix : FixBase
     }
 
     // null — недостаточно данных для всего пакета; пустой список — подходящих игр не осталось.
+    // A read-only structural check, not proof that this executable is the running game.
+    public static bool HasKnownSingleBrainPath(SystemProfile p, string exe)
+    {
+        if (p.Games is not { Count: > 0 and <= 256 } games || !BrainLexicalPath(exe, true) ||
+            p.Os is not { Build: >= 17134 } || p.Device is not { FormFactorUnverified: false, IsVirtualMachine: false } ||
+            p.Power?.OnAcPower != true) return false;
+        GameInfo? selected = null;
+        var roots = new List<string>(games.Count);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var game in games)
+        {
+            if (game is null || !BrainLexicalPath(game.InstallDir, false) ||
+                game.Executables is not { Count: > 0 and <= 16 } files ||
+                game.ExeGpuPreferences is not { } prefs || prefs.Count > files.Count) return false;
+            var root = game.InstallDir!;
+            if (roots.Any(other => string.Equals(root, other, StringComparison.OrdinalIgnoreCase) ||
+                root.StartsWith(other + "\\", StringComparison.OrdinalIgnoreCase) ||
+                other.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) ||
+                files.Any(f => !BrainLexicalPath(f, true) || !f.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) ||
+                    !seenFiles.Add(f)) || prefs.Keys.Any(k => !files.Contains(k, StringComparer.OrdinalIgnoreCase))) return false;
+            roots.Add(root);
+            if (files is [var only] && string.Equals(only, exe, StringComparison.Ordinal))
+            {
+                if (selected is not null || game.Launcher is not (GameLauncher.Steam or GameLauncher.Epic or GameLauncher.Gog or GameLauncher.Xbox) ||
+                    string.IsNullOrWhiteSpace(game.Name)) return false;
+                selected = game;
+            }
+            else if (prefs.Count != files.Count ||
+                files.Any(f => !prefs.Keys.Contains(f, StringComparer.OrdinalIgnoreCase))) return false;
+        }
+        // Repeat the full structural gate at the one-file executor boundary.
+        // This is a lexical snapshot check, not held file identity or atomicity.
+        if (selected is null || Candidates(p) is null) return false;
+        var leaf = exe.Split('\\').Last().ToLowerInvariant();
+        string[] protectedNames = ["chrome", "rustdesk", "obs", "steam", "spotify", "msedge", "firefox", "discord", "launcher", "helper", "updater", "anticheat", "battleye"];
+        return !protectedNames.Any(leaf.Contains);
+    }
+
+    private static bool BrainLexicalPath(string? path, bool exe)
+    {
+        if (path is not { Length: >= 4 and <= 260 } || !char.IsAsciiLetter(path[0]) ||
+            path[1] != ':' || path[2] != '\\' ||
+            (exe && !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) return false;
+        return path[3..].Split('\\').All(part => part.Length > 0 && !part.EndsWith('.') && !part.EndsWith(' ') &&
+            !part.Any(c => char.IsControl(c) || c is '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|') &&
+            !Reserved(part.Split('.')[0].TrimEnd(' '))) && (!exe || path[(path.LastIndexOf('\\') + 1)..].Length > 4);
+
+        static bool Reserved(string part)
+        {
+            string upper = part.ToUpperInvariant();
+            return upper is "CON" or "NUL" or "AUX" or "PRN" or "CONIN$" or "CONOUT$" ||
+                upper.Length == 4 && (upper.StartsWith("COM", StringComparison.Ordinal) || upper.StartsWith("LPT", StringComparison.Ordinal)) &&
+                (upper[3] is >= '1' and <= '9' or '¹' or '²' or '³');
+        }
+    }
+
+    // This local executor option can ONLY narrow the ordinary bulk fix. The
+    // workflow derives it from the exact approved row after dispatch validation;
+    // it is not saved to the session, imported or accepted as authorization.
+    public const string BrainExactTargetOption = "brainExactGpuTarget";
+
     private static List<string[]>? Candidates(SystemProfile p)
     {
         if (!KnownHybrid(p)) return null;
@@ -122,6 +178,17 @@ public sealed class GpuPreferenceDgpuFix : FixBase
     {
         var games = Candidates(ctx.Profile) ??
             throw new ChangeAbortedException("Не удалось проверить видеокарты или список файлов игр. Повторите анализ.");
+        if (ctx.Options.TryGetValue(BrainExactTargetOption, out var exact))
+        {
+            // Revalidate at execution, after the session/journal/restore-point steps.
+            // Never expand a reviewed one-file operation even if the snapshot changed.
+            if (games is not [var files] || files is not [var only] ||
+                !string.Equals(only, exact, StringComparison.Ordinal) ||
+                !HasKnownSingleBrainPath(ctx.Profile, only))
+                throw new ChangeAbortedException("Состав игр изменился. Повторите анализ перед настройкой видеокарты.");
+            ctx.SetIfMissing(ChangeType.Registry, Targets.Reg(Key, only), StateValue.Str("GpuPreference=2;"));
+            return;
+        }
         foreach (var files in games)
         {
             // Проверяем всю игру до первой записи: выбор для последнего .exe защищает и первый.
@@ -251,41 +318,21 @@ public sealed class GameModeOnFix : FixBase
     }
 }
 
+// Keep the historical ID for journal/report compatibility. The supported current route is
+// manual Windows Settings; no new registry writes, even from a stale or direct apply request.
 public sealed class GameDvrOffFix : FixBase
 {
-    private const string Key = @"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR";
     public override string Id => FixIds.GameDvrOff;
-    public override string Title => "Выключить фоновую запись Xbox Game Bar";
-    public override string Explanation => "Отключает запись последних секунд игры в фоне. Если вы сохраняете недавние моменты, не выбирайте этот пункт. " +
-                                          "Общие настройки захвата и ручной записи Opti не меняет.";
+    public override string Title => "Фоновая запись Xbox Game Bar";
+    public override string Explanation => "Проверьте фоновую запись вручную в параметрах Windows. Opti не отключает запись и не трогает OBS.";
     public override FixCategory Category => FixCategory.GameSettings;
-    public override RiskLevel Risk => RiskLevel.Moderate; // Не отключать выбранную пользователем запись в автоплане.
+    public override RiskLevel Risk => RiskLevel.Moderate;
     public override EvidenceLevel Evidence => EvidenceLevel.Varies;
-    public override bool IsApplicable(SystemProfile p) => p.Graphics.GameDvrEnabled == true;
-    public override bool IsAlreadyApplied(SystemProfile p) => p.Graphics.GameDvrEnabled == false;
-
-    protected override void Execute(ChangeContext ctx)
-    {
-        if (IsAlreadyApplied(ctx.Profile)) return;
-        if (!IsApplicable(ctx.Profile))
-            throw new ChangeAbortedException("Анализ не подтвердил фоновую запись Game Bar. Повторите анализ.");
-
-        // Снимок хранит общий признак. Перед изменением требуем подтверждения всех трёх флагов.
-        // Общие переключатели захвата проверяем, но не записываем даже при отсутствии значения.
-        var history = Targets.Reg(Key, "HistoricalCaptureEnabled");
-        var capture = Targets.Reg(Key, "AppCaptureEnabled");
-        var dvr = Targets.Reg(@"HKCU\System\GameConfigStore", "GameDVR_Enabled");
-        var on = StateValue.DWord(1);
-        var off = StateValue.DWord(0);
-        foreach (var target in new[] { history, capture, dvr })
-        {
-            var current = ctx.Read(ChangeType.Registry, target);
-            if (current == off) return;
-            if (current != on)
-                throw new ChangeAbortedException("Не удалось проверить настройки Game Bar. Проверьте фоновую запись в параметрах Windows.");
-        }
-        ctx.SetIfCurrent(ChangeType.Registry, history, on, off);
-    }
+    public override bool NeedsUserChoice => true;
+    public override bool IsApplicable(SystemProfile p) => false;
+    public override bool IsAlreadyApplied(SystemProfile p) => false;
+    protected override void Execute(ChangeContext ctx) =>
+        throw new ChangeAbortedException("Фоновая запись проверяется только вручную в параметрах Windows. Настройки не изменены.");
 }
 
 public sealed class MpoResetFix : FixBase

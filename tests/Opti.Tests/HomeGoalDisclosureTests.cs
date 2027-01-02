@@ -38,7 +38,15 @@ public sealed class HomeGoalDisclosureTests
         var disclosure = Assert.Single(launch.Ancestors(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeLegacyChecks");
         Assert.Equal("False", (string?)disclosure.Attribute("IsExpanded"));
         Assert.DoesNotContain(disclosure, goal.Ancestors());
-        Assert.DoesNotContain(goal.Ancestors(), e => e.Name.LocalName == "Expander");
+        // The optional branch is collapsed on a normal Brain first launch. Once opened,
+        // the committed goal remains readable before both separate actions, without
+        // requiring the goal selector or the legacy optimization disclosure to open.
+        var optional = Assert.Single(Page.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
+        Assert.Same(optional, goal.Ancestors().First(e => e.Name.LocalName == "Expander"));
+        Assert.Contains(optional, Selector.Ancestors());
+        Assert.Contains(optional, disclosure.Ancestors());
+        Before(goal, Bound("Command", "AnalyzeCommand"));
         Assert.DoesNotContain(goal.AncestorsAndSelf().TakeWhile(e => e != card), e =>
             e.Attribute("TextTrimming") != null || e.Attribute("Width") != null);
         Before(goal, launch);

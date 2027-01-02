@@ -495,6 +495,136 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Empty(main.Services.Journal.GetAll());
     }
 
+    private static async Task ImportAudioEvidence(StutterViewModel page, bool detail, int summaryCount = 0, bool knownToolVersion = true)
+    {
+        string row = detail ? """{"trigger":{"source":"AUDIO_GLITCH","reason":"AUDIO_BUFFER_UNDERRUN","glitch_count":2,"audio_origin_pid":42,"device":"PRIVATE_ENDPOINT"}}""" : "{}";
+        string version = knownToolVersion ? ",\"tool_version\":\"0.16.2\"" : "";
+        string json = "{\"session_schema\":\"1.1\"" + version + ",\"reports\":[" + row + "],\"benchmark_summary\":{\"schema_version\":\"1.5\",\"audio_glitches_detected\":" + summaryCount + "}}";
+        await page.ImportStuttometerReportAsync(() => "synthetic.json", async (_, ct) =>
+        {
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+            return await StuttometerSessionImport.ReadAsync(stream, ct);
+        });
+        Assert.Equal("Отчёт прочитан.", page.StuttometerReportAnnouncement);
+        Assert.Equal(knownToolVersion, page.HasStuttometerLocalDetails);
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 8)]
+    public async Task AudioReviewOpensOnlyFixedWindowsMixerAndPreservesCurrentReport(bool detail, int summaryCount)
+    {
+        var main = Main(); var page = main.Stutter;
+        var host = (ViewModelTests.FakeServices)main.Services;
+        host.Confirm = (_, _) => throw new Xunit.Sdk.XunitException("Read-only page navigation requires no change consent.");
+        Assert.False(page.CanOpenStuttometerAudioMixer);
+        await ImportAudioEvidence(page, detail, summaryCount);
+        Assert.True(page.CanOpenStuttometerAudioMixer);
+        Assert.False(page.CanOpenStuttometerAudioDrivers); // no local package snapshot
+        Assert.DoesNotContain("PRIVATE_ENDPOINT", page.StuttometerReportText);
+        var report = page.StuttometerReportText;
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        Assert.Equal("ms-settings:apps-volume", Assert.Single(host.Opened));
+        Assert.Equal(1, host.StuttometerAudioMixerRequests);
+        Assert.Same(page, main.CurrentPage);
+        Assert.Equal(report, page.StuttometerReportText);
+        Assert.Null(main.Session);
+        Assert.False(page.IsRunning);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+
+        host.StuttometerAudioMixerResult = LocalReportOpenResult.Failed;
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        Assert.Equal(2, host.StuttometerAudioMixerRequests);
+        Assert.Single(host.Opened);
+        Assert.Contains("настройки не менялись", main.Toast);
+        Assert.Equal(report, page.StuttometerReportText);
+    }
+
+    [Fact]
+    public async Task AudioRoutesRejectNoEvidenceBusyAndInvalidatedReport()
+    {
+        var main = Main(); var page = main.Stutter;
+        var host = (ViewModelTests.FakeServices)main.Services;
+        await ImportAudioEvidence(page, false);
+        Assert.False(page.OpenStuttometerAudioMixerCommand.CanExecute(null));
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        Assert.Equal(0, host.StuttometerAudioMixerRequests);
+        await ImportAudioEvidence(page, true, 8, knownToolVersion: false);
+        Assert.False(page.OpenStuttometerAudioMixerCommand.CanExecute(null));
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        Assert.Equal(0, host.StuttometerAudioMixerRequests);
+        await ImportAudioEvidence(page, true);
+        page.IsSavingStuttometerHtml = true;
+        Assert.False(page.OpenStuttometerAudioMixerCommand.CanExecute(null));
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        page.IsSavingStuttometerHtml = false;
+        main.QuickMonitor.IsRunning = true;
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        main.QuickMonitor.IsRunning = false;
+        Assert.Equal(0, host.StuttometerAudioMixerRequests);
+        await page.ImportStuttometerReportAsync(() => "bad.json", (_, _) =>
+            Task.FromResult<StuttometerImportResult?>(new(StuttometerImportStatus.InvalidJson)));
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        Assert.Equal(0, host.StuttometerAudioMixerRequests);
+
+        await ImportAudioEvidence(page, true);
+        // Reentrant UI notification invalidates the owner before the service request.
+        bool invalidated = false;
+        page.PropertyChanged += (_, e) =>
+        {
+            if (!invalidated && e.PropertyName == nameof(page.CanOpenStuttometerAudioMixer))
+            {
+                invalidated = true;
+                main.Navigate(main.Home);
+            }
+        };
+        page.OpenStuttometerAudioMixerCommand.Execute(null);
+        Assert.True(invalidated);
+        Assert.Same(main.Home, main.CurrentPage);
+        Assert.Equal(0, host.StuttometerAudioMixerRequests);
+        main.Navigate(page);
+        Assert.False(page.OpenStuttometerAudioMixerCommand.CanExecute(null));
+        Assert.Empty(host.Opened);
+        Assert.Empty(host.Journal.GetAll());
+    }
+
+    [Fact]
+    public async Task ReportedAudioCanNavigateToExistingInstalledPackageSnapshotOnly()
+    {
+        var main = Main(); var page = main.Stutter;
+        var host = (ViewModelTests.FakeServices)main.Services;
+        main.Session = new Opti.Workflow.Sessions.TuneSession { Profile = new Opti.Core.Profile.SystemProfile
+        {
+            Drivers = { new() { Category = Opti.Core.Profile.DriverCategory.Audio, DeviceName = "Audio device", Provider = "Microsoft" } },
+        }};
+        // Nav enabled by real session lifecycle; do not bypass disabled route.
+        Assert.True(main.Nav[4].IsEnabled);
+        await ImportAudioEvidence(page, true);
+        Assert.True(page.CanOpenStuttometerAudioDrivers);
+        var audioPackage = Assert.Single(main.Session!.Profile!.Drivers);
+        audioPackage.DeviceName = " ";
+        Assert.False(page.CanOpenStuttometerAudioDrivers);
+        page.OpenStuttometerAudioDriversCommand.Execute(null);
+        Assert.Same(page, main.CurrentPage);
+        audioPackage.DeviceName = "Audio device";
+        Assert.True(page.CanOpenStuttometerAudioDrivers);
+        // Existing attention filter belongs to the user: the generic inventory route does not reset it.
+        main.Drivers.OnlyAttention = true;
+        main.Nav[4].IsEnabled = false;
+        page.OpenStuttometerAudioDriversCommand.Execute(null);
+        Assert.Same(page, main.CurrentPage);
+        main.Nav[4].IsEnabled = true;
+        page.OpenStuttometerAudioDriversCommand.Execute(null);
+        Assert.Same(main.Drivers, main.CurrentPage);
+        Assert.True(main.Nav[4].IsActive);
+        Assert.True(main.Drivers.OnlyAttention);
+        Assert.False(page.CanOpenStuttometerAudioDrivers);
+        Assert.Empty(host.Opened);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+    }
+
     [Fact]
     public void ReadOnlyImportIsASeparateKeyboardReachableCardAboveTheExistingResult()
     {
@@ -546,6 +676,21 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Null(homeLink.Attribute("IsDefault"));
         Assert.Null(homeLink.Attribute("CommandParameter"));
         Assert.Null(homeLink.Attribute("Click"));
+        foreach (var route in new[] { "AudioMixer", "AudioDrivers" })
+        {
+            var audioLink = Assert.Single(card.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == $"StuttometerOpen{route}");
+            Assert.Equal($"{{Binding OpenStuttometer{route}Command}}", (string?)audioLink.Attribute("Command"));
+            Assert.Equal($"{{Binding CanOpenStuttometer{route}, Converter={{StaticResource BoolToVis}}, FallbackValue=Collapsed}}", (string?)audioLink.Attribute("Visibility"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)audioLink.Attribute("FocusVisualStyle"));
+            if(route == "AudioDrivers")
+            {
+                Assert.Equal("К списку драйверов", (string?)audioLink.Attribute("Content"));
+                Assert.Contains("снимите фильтр внимания", (string?)audioLink.Attribute("AutomationProperties.HelpText"));
+            }
+            Assert.Null(audioLink.Attribute("CommandParameter"));
+            Assert.Null(audioLink.Attribute("Click"));
+            Assert.Contains(audioLink.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.Contains("HasStuttometerLocalDetails") == true);
+        }
         var cancel = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Command") == "{Binding CancelStuttometerImportCommand}");
         Assert.Equal("{Binding CancelStuttometerImportCommand}", (string?)cancel.Attribute("Command"));
         Assert.Equal("{StaticResource FocusRing}", (string?)cancel.Attribute("FocusVisualStyle"));
