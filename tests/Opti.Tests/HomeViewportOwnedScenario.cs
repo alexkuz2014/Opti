@@ -93,7 +93,24 @@ public sealed class HomeViewportOwnedScenario : IDisposable
         }
     }
 
-    public static async Task<HomeViewportOwnedScenario> CreateAsync()
+    private sealed class StorageSnapshot(Clock clock, bool critical) : IHardwareBehaviorSnapshotService
+    {
+        public async Task<HardwareBehaviorSnapshot> ReadAsync(CancellationToken token = default)
+        {
+            var start = clock.GetUtcNow();
+            await clock.Delay(TimeSpan.FromMilliseconds(100), token);
+            return new(start, clock.GetUtcNow(),
+                HardwareSnapshotCoverage.Available, [new(1, 3200, 4500)],
+                HardwareSnapshotCoverage.Partial, [new(1, DiskMediaType.Ssd, HardwareDiskBus.Nvme,
+                    critical ? HardwareDiskHealth.Healthy : HardwareDiskHealth.Warning,
+                    [critical ? HardwareDiskOperation.FailedMedia : HardwareDiskOperation.Ok],
+                    HardwareSnapshotCoverage.Unavailable, null, null, null)],
+                HardwareSnapshotCoverage.Unavailable, null, HardwareSnapshotCoverage.Unavailable, null,
+                HardwareSnapshotCoverage.Unavailable, null);
+        }
+    }
+
+    public static async Task<HomeViewportOwnedScenario> CreateAsync(bool? storageCritical = null)
     {
         var directory = Directory.CreateTempSubdirectory("opti-home-viewport-owned-").FullName;
         MainViewModel? main = null;
@@ -103,6 +120,7 @@ public sealed class HomeViewportOwnedScenario : IDisposable
             var monitor = new FixtureMonitor(clock);
             var host = new ViewModelTests.FakeServices(directory, "desktop-rtx", _ => 16)
                 { SystemMonitoring = monitor, ReliabilityEvidence = new CompleteEvents(), MonitoringClock = clock };
+            if (storageCritical is bool critical) host.HardwareBehaviorSnapshot = new StorageSnapshot(clock, critical);
             host.Settings.CheckForUpdates = false;
             host.Settings.StartupPassiveObservation = false;
             host.AppVersion = "fixture";
@@ -150,6 +168,14 @@ public sealed class HomeViewportOwnedScenario : IDisposable
             main.NavigateToCommand.Execute(main.Nav[0]);
             var fixture = new HomeViewportOwnedScenario(directory, main, host, monitor, () => consents);
             fixture.VerifyReadOnlyAndPopulated();
+            if (storageCritical is bool expectedCritical)
+            {
+                var expected = expectedCritical ? Opti.Core.Findings.Severity.Critical : Opti.Core.Findings.Severity.Important;
+                var card = Assert.Single(main.QuickMonitor.BrainResolutionCards, c => c.DisplaySeverity == expected);
+                Assert.Equal("Проверить накопитель", card.Title);
+                Assert.Equal(card, main.QuickMonitor.HomeBriefCards[0]);
+                Assert.Contains("Windows:", card.BriefObserved);
+            }
             return fixture;
         }
         catch
@@ -206,6 +232,15 @@ public sealed class HomeViewportOwnedScenario : IDisposable
 
 public sealed class HomeViewportOwnedScenarioTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StorageSeverityViewportUsesActualOwnedBrainRoute(bool critical)
+    {
+        using var scenario = await HomeViewportOwnedScenario.CreateAsync(critical).WaitAsync(TimeSpan.FromSeconds(15));
+        scenario.VerifyReadOnlyAndPopulated();
+    }
+
     [Fact]
     public async Task PopulatedViewportUsesRealAcceptedBrainRouteWithoutWrites()
     {
