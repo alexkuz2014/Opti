@@ -344,7 +344,17 @@ internal sealed class ClosedLoopTrialCoordinator
         try
         {
             read=_source.ObserveAsync(offer.Scope,stage,budget,readCts.Token).AsTask();
-            observed=Freeze(await read.WaitAsync(budget,_clock,readCts.Token).ConfigureAwait(false));
+            // Dispatch may itself spend part (or all) of the native provider's
+            // budget before returning its task. Never replenish that budget at
+            // the await boundary or consume the reserve required for restoration.
+            long dispatched=_clock.GetTimestamp();
+            if(dispatched<started) throw new InvalidOperationException("Observation clock regressed.");
+            var remaining=budget-_clock.GetElapsedTime(started,dispatched);
+            var leaseRemaining=Remaining(active)-CleanupReserve;
+            if(leaseRemaining<remaining) remaining=leaseRemaining;
+            if(remaining<TimeSpan.Zero || remaining==TimeSpan.Zero && !read.IsCompleted)
+                throw new TimeoutException();
+            observed=Freeze(await read.WaitAsync(remaining,_clock,readCts.Token).ConfigureAwait(false));
         }
         catch (Exception ex) when (read is not null)
         {

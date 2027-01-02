@@ -62,10 +62,16 @@ internal sealed class MonitoringSample
     internal PowerSourceReading PowerSource { get; set; }
     internal IdleInputReading InputActivity { get; set; }
     internal LinkCounterSample? LinkCounters { get; set; }
-    private readonly MetricReading[] _values = new MetricReading[Enum.GetValues<MonitoringMetric>().Length];
+    // Each accepted worker owns one short-lived sample. The fixed, contiguous
+    // metric schema fits inline: avoid allocating an enum-values copy and a
+    // separate reading array on every poll. No pooling or shared mutable slots.
+    private const int MetricCount = (int)MonitoringMetric.CpuUtilityPercentOfNominalCapacity + 1;
+    [System.Runtime.CompilerServices.InlineArray(MetricCount)]
+    private struct MetricReadings { private MetricReading _element0; }
+    private MetricReadings _values;
     public MonitoringSample(MetricReading defaultReading)
     {
-        Array.Fill(_values, defaultReading);
+        ((Span<MetricReading>)_values).Fill(defaultReading);
         // No validated aggregate GPU counter in this release. Never infer GPU from DPC or CPU.
         this[MonitoringMetric.GpuUtilizationPercent] = MetricReading.Unavailable;
     }

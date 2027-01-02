@@ -202,6 +202,75 @@ public sealed class PassiveFlightRecorderTests
     }
 
     [Fact]
+    public async Task RecurringPressureUsesOnlyLatestAdjacentAcceptedCoveredWindows()
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();
+        recorder.Start(owner);
+        async Task Window(bool pressure, bool partial = false)
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            var ticket = Assert.IsType<PassiveFlightRecorder.Ticket>(recorder.BeginWindow(owner));
+            Assert.True(recorder.AcceptWindow(owner, ticket, await Observe(clock, pressure, partial)));
+        }
+        await Window(true); Assert.Null(recorder.RecentRecurrence(owner));
+        await Window(true);
+        var repeated = Assert.IsType<PassivePressureRecurrence>(recorder.RecentRecurrence(owner));
+        Assert.Equal(PassivePressureRecurrenceState.RepeatedAcrossWindows, repeated.State);
+        Assert.Equal(CongestionSignalKind.RepeatedReadMemoryPressure, repeated.Kind);
+        Assert.Equal(2, repeated.ConsecutiveWindows); Assert.False(repeated.CanAuthorizeAction);
+        Assert.False(repeated.CanClaimCause); Assert.False(repeated.HasTargetFrameEvidence);
+        Assert.Equal(recorder.LatestForBrain(owner)!.EndedUtc, repeated.LatestWindowEndedUtc);
+        await Window(true); Assert.Equal(3, recorder.RecentRecurrence(owner)!.ConsecutiveWindows);
+        await Window(true); Assert.Equal(3, recorder.RecentRecurrence(owner)!.ConsecutiveWindows); // trailing bound
+        await Window(false);
+        var calm = Assert.IsType<PassivePressureRecurrence>(recorder.RecentRecurrence(owner));
+        Assert.Equal(PassivePressureRecurrenceState.LastCoveredWindowNotConfirmed, calm.State);
+        Assert.Contains("не доказательство улучшения", calm.Summary);
+        await Window(false); Assert.Null(recorder.RecentRecurrence(owner));
+        await Window(true); await Window(true); Assert.NotNull(recorder.RecentRecurrence(owner));
+        await Window(false, partial:true); Assert.Null(recorder.RecentRecurrence(owner)); // missing isn't calm
+        await Window(true); Assert.Null(recorder.RecentRecurrence(owner));
+        await Window(true); Assert.NotNull(recorder.RecentRecurrence(owner));
+        clock.Advance(PassiveFlightRecorder.BrainFreshness + TimeSpan.FromSeconds(1));
+        Assert.Null(recorder.RecentRecurrence(owner)); Assert.Null(recorder.RecentRecurrence(new object()));
+        Assert.NotEmpty(recorder.Snapshot(owner)!.Windows); // history remains available
+    }
+
+    [Theory]
+    [InlineData("pause")]
+    [InlineData("abandoned")]
+    [InlineData("invalid")]
+    [InlineData("hold")]
+    [InlineData("gap")]
+    [InlineData("new-owner")]
+    public async Task RecurrenceNeverBridgesBreakOrRevokedOwner(string change)
+    {
+        var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); object owner = new();
+        recorder.Start(owner);
+        async Task Pressure()
+        {
+            var ticket = recorder.BeginWindow(owner)!;
+            Assert.True(recorder.AcceptWindow(owner, ticket, await Observe(clock, true)));
+            clock.Advance(TimeSpan.FromSeconds(5));
+        }
+        await Pressure(); await Pressure(); Assert.NotNull(recorder.RecentRecurrence(owner));
+        switch (change)
+        {
+            case "pause": Assert.True(recorder.Pause(owner)); Assert.True(recorder.Resume(owner)); break;
+            case "abandoned": Assert.True(recorder.AbandonWindow(owner, recorder.BeginWindow(owner)!)); break;
+            case "invalid":
+                var pending=recorder.BeginWindow(owner)!;var invalid=await Observe(clock,true);
+                Assert.False(recorder.AcceptWindow(owner,pending,invalid with { SkippedSamples=1 }));break;
+            case "hold": recorder.BreakRecurrence(owner); break;
+            case "gap": clock.Advance(TimeSpan.FromSeconds(31)); break;
+            case "new-owner": Assert.True(recorder.Close(owner));owner=new object();Assert.True(recorder.Start(owner));break;
+        }
+        if(change!="gap")Assert.Null(recorder.RecentRecurrence(owner));
+        await Pressure(); Assert.Null(recorder.RecentRecurrence(owner));
+        await Pressure(); Assert.Equal(2, recorder.RecentRecurrence(owner)!.ConsecutiveWindows);
+    }
+
+    [Fact]
     public async Task ResumePreservesPressureOnlyAsHistoryAndRecordsUnobservedGap()
     {
         var clock = new Clock(); var recorder = new PassiveFlightRecorder(clock); var owner = new object();

@@ -90,10 +90,19 @@
                 </StackPanel>
             </Expander>
 
-            <CheckBox Content="Только требующие внимания" IsChecked="{Binding OnlyAttention}" Margin="0,14,0,0"
-                      AutomationProperties.HelpText="Ошибки устройств, базовый видеодрайвер, стандартные драйверы с рекомендацией проверки и старые даты."/>
-            <TextBlock Text="Этот фильтр не показывает записи без оценки." Style="{StaticResource Caption}" Margin="0,2,0,0"
-                       Visibility="{Binding OnlyAttention, Converter={StaticResource BoolToVis}}"/>
+            <StackPanel Margin="0,14,0,0" Visibility="{Binding AudioReviewActive, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                <TextBlock Text="Звуковые пакеты из снимка" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="Активный выход и виновный драйвер неизвестны. Обычный фильтр сохранён." Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                <Button Content="К общему списку" Style="{StaticResource LinkButton}" Command="{Binding ClearAudioReviewCommand}"
+                        HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}"
+                        AutomationProperties.AutomationId="DriversClearAudioReview" AutomationProperties.HelpText="Вернуться к обычному списку и сохранённому фильтру внимания. Настройки не меняются."/>
+            </StackPanel>
+            <StackPanel Visibility="{Binding ShowAttentionFilter, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                <CheckBox Content="Только требующие внимания" IsChecked="{Binding OnlyAttention}" Margin="0,14,0,0"
+                          AutomationProperties.HelpText="Ошибки устройств, базовый видеодрайвер, стандартные драйверы с рекомендацией проверки и старые даты."/>
+                <TextBlock Text="Этот фильтр не показывает записи без оценки." Style="{StaticResource Caption}" Margin="0,2,0,0"
+                           Visibility="{Binding OnlyAttention, Converter={StaticResource BoolToVis}}"/>
+            </StackPanel>
             <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Body}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
                        Visibility="{Binding EmptyText, Converter={StaticResource StrToVis}}"/>
             <ItemsControl ItemsSource="{Binding Groups}">

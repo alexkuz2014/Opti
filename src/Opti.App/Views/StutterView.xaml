@@ -59,11 +59,11 @@
                                     HorizontalAlignment="Left" MinHeight="32" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
                                     AutomationProperties.AutomationId="StuttometerOpenAudioMixer"
                                     AutomationProperties.HelpText="Открыть параметры микшера Windows для проверки выхода и звука приложений. Opti не меняет громкость и не отключает устройства."/>
-                            <Button Content="К списку драйверов" Style="{StaticResource LinkButton}" Command="{Binding OpenStuttometerAudioDriversCommand}"
+                            <Button Content="Драйверы звука" Style="{StaticResource LinkButton}" Command="{Binding OpenStuttometerAudioDriversCommand}"
                                     Visibility="{Binding CanOpenStuttometerAudioDrivers, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                     HorizontalAlignment="Left" MinHeight="32" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"
                                     AutomationProperties.AutomationId="StuttometerOpenAudioDrivers"
-                                    AutomationProperties.HelpText="Перейти к существующему снимку драйверов. Откройте группу «Звук»; при необходимости снимите фильтр внимания. Просмотр импорта будет закрыт. Пакеты не доказывают причину сбоя."/>
+                                    AutomationProperties.HelpText="Открыть звуковые пакеты из существующего снимка, даже если обычный фильтр скрывает их. Фильтр сохранится; просмотр импорта будет закрыт. Пакеты не доказывают причину сбоя."/>
                             <Button Content="К проверке ПК" Style="{StaticResource LinkButton}" Command="{Binding OpenStuttometerBrainCheckCommand}"
                                     Visibility="{Binding CanOpenStuttometerBrainCheck, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
                                     HorizontalAlignment="Left" MinHeight="32" Margin="0,4,0,0" FocusVisualStyle="{StaticResource FocusRing}"

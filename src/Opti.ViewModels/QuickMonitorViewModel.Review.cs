@@ -41,6 +41,8 @@ public sealed partial class QuickMonitorViewModel
 
     internal bool MonitoringPlanAllowed => _reviewRun?.ObservationOnly != true && !main.Home.RequiresAttentionForNewPlan;
 
+    internal void RetireSettledRepeatPlan() => _reviewRun?.RetirePlan();
+
     internal void RetireAttentionReview()
     {
         if (!main.Home.RequiresAttentionForNewPlan) return;

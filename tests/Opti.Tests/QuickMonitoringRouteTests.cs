@@ -215,7 +215,10 @@ public sealed class QuickMonitoringRouteTests : IDisposable
             Assert.False(main.Home.CanStartNewSession);
             var card=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
             Assert.Equal("Ускорить",card.Title);
-            Assert.True(main.Home.ShowSecondarySessionAction);
+            Assert.False(main.Home.ShowSecondarySessionAction);
+            var before=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
+            Assert.Equal("Как продолжить",before.Title);
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(before));
             var task=main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
             await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             monitor.Release.TrySetResult();
@@ -228,8 +231,13 @@ public sealed class QuickMonitoringRouteTests : IDisposable
             Assert.True(main.QuickMonitor.HasResult, main.QuickMonitor.StatusText);
             Assert.Equal(1,Assert.IsType<BrainObservationResult>(main.QuickMonitor.BrainObservation).CompletedWindows);
             Assert.Empty(host.Journal.GetAll());
-            main.Home.ContinueSessionCommand.Execute(null);
+            var after=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
+            Assert.Equal("Как продолжить",after.Title);
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(after));
+            await main.Home.ExecuteNextCommand.ExecuteAsync(after);
             Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.Same(owner,main.Session);
+            Assert.Equal(original,File.ReadAllBytes(file));
             Assert.False(host.Restarted);
         }
         finally { monitor.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }

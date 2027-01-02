@@ -91,6 +91,8 @@ public static class PracticalMonitoringResolution
                 DiagnosticDecisionStep.CheckCpuAndBackground or DiagnosticDecisionStep.CheckActiveStorageIo))continue;
             var evidence=step.Evidence;
             bool Reason(params DiagnosticDecisionReason[] reasons)=>evidence.Any(e=>Covered(e)&&reasons.Contains(e.Reason));
+            bool cpuIrqTogether=evidence.Any(e=>e.Reason==DiagnosticDecisionReason.InterruptHighWithHighCpuPolls&&JointInterruptReading(e));
+            bool cpuIrqSeparate=evidence.Any(e=>e.Reason==DiagnosticDecisionReason.InterruptHighWithLowCpuPolls&&JointInterruptReading(e));
             // These fixed suggestions are user choices, not detected OBS/Chrome settings. Official guidance:
             // https://support.google.com/chrome/answer/12929150
             // https://obsproject.com/kb/hardware-encoding
@@ -122,8 +124,13 @@ public static class PracticalMonitoringResolution
                     "Перенос места записи и снижение качества — отдельный выбор. Существующие записи не перемещаются и не удаляются."),
                 DiagnosticDecisionStep.MeasureInterruptDurations when Reason(DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare)=>new("Прерывания и звук",
                     "Покрытые счётчики показывают долю CPU на прерывания, но не длительность отдельного прерывания." +
-                    (Reason(DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare) ? " Повышенные показания повторились в группах, между которыми был подтверждённый более низкий опрос." : ""),
-                    "Отметьте момент сбоя звука/ввода или удалённой сессии, проверьте официальные драйверы соответствующего устройства. Не отключайте звук, сеть и рабочие устройства ради теста.",
+                    (Reason(DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare) ? " Повышенные показания повторились в группах, между которыми был подтверждённый более низкий опрос." : "") +
+                    (cpuIrqTogether && cpuIrqSeparate ? " Повышенные DPC/ISR отмечены в одних опросах как при высоком, так и при более низком CPU." :
+                        cpuIrqTogether ? " Высокий CPU и повышенные DPC/ISR отмечены в одних опросах." :
+                        cpuIrqSeparate ? " Повышенные DPC/ISR отмечены и в опросах при CPU ниже порога высокой нагрузки." : ""),
+                    cpuIrqTogether || cpuIrqSeparate
+                        ? "Сначала сверяйте время сбоя звука, ввода или удалённой сессии и официальный драйвер соответствующего устройства, отдельно от проверки CPU приложений. Не отключайте звук, сеть и рабочие устройства ради теста."
+                        : "Отметьте момент сбоя звука/ввода или удалённой сессии, проверьте официальные драйверы соответствующего устройства. Не отключайте звук, сеть и рабочие устройства ради теста.",
                     "Повторите сцену в тех же условиях; длительность DPC/ISR и конкретный источник требуют отдельного подтверждённого измерения.",
                     "Нет доказательства виновного драйвера; Opti не меняет драйверы по этому измерению."),
                 DiagnosticDecisionStep.ReviewDisplayReset when evidence.Any(Event)=>new("Сбой отображения и запись",
@@ -145,7 +152,7 @@ public static class PracticalMonitoringResolution
             };
             if(card is not null)
             {
-                var details=evidence.Where(Covered).Select(Reading).Where(x=>x is not null).Distinct().Take(2).ToArray();
+                var details=evidence.Where(Covered).OrderByDescending(JointInterruptReading).Select(Reading).Where(x=>x is not null).Distinct().Take(2).ToArray();
                 if(details.Length>0)card=card with { Observed=card.Observed+" Показания: "+string.Join("; ",details)+"." };
                 // Only already qualified typed steps get a short, conditional next step.
                 card=card with { CompactNextStep=step.Step switch
@@ -154,21 +161,36 @@ public static class PracticalMonitoringResolution
                     DiagnosticDecisionStep.CheckMemoryAndCommit=>"Если используете Chrome: экономия памяти только для неактивных вкладок.",
                     DiagnosticDecisionStep.CheckCpuAndBackground=>"Если работает OBS: откройте статистику рендера и кодирования.",
                     DiagnosticDecisionStep.CheckActiveStorageIo=>"При той же нагрузке проверьте накопитель записи и свободное место.",
-                    DiagnosticDecisionStep.MeasureInterruptDurations=>"Отметьте время сбоя; проверьте официальные драйверы устройства.",
+                    DiagnosticDecisionStep.MeasureInterruptDurations=>cpuIrqTogether || cpuIrqSeparate
+                        ? "Сверьте сбой звука/ввода и драйвер отдельно от нагрузки приложений."
+                        : "Отметьте время сбоя; проверьте официальные драйверы устройства.",
                     DiagnosticDecisionStep.ReviewDisplayReset=>"Сверьте время сбоя и проверьте официальный драйвер.",
                     DiagnosticDecisionStep.ReviewDnsClientEvents=>"Сверьте время сбоя подключения и настройки DNS.",
                     _=>null,
                 }};
                 if(step.Step==DiagnosticDecisionStep.CheckCpuAndBackground && Reason(DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups))
                     card=card with { BriefObserved="CPU: повторные высокие показания" };
+                if(step.Step==DiagnosticDecisionStep.MeasureInterruptDurations && (cpuIrqTogether || cpuIrqSeparate))
+                    card=card with { BriefObserved=cpuIrqTogether && cpuIrqSeparate ? "DPC/ISR: разные уровни CPU" :
+                        cpuIrqTogether ? "CPU и DPC/ISR: совместные опросы" : "DPC/ISR и более низкий CPU" };
                 result.Add(!decision.StabilityStop && persistentPressure is not null ? persistentPressure.Enrich(step.Step,card) : card);
             }
         }
         return Array.AsReadOnly(result.ToArray());
     }
 
+    private static bool JointInterruptReading(DiagnosticDecisionEvidence e) =>
+        e.Reason is DiagnosticDecisionReason.InterruptHighWithHighCpuPolls or DiagnosticDecisionReason.InterruptHighWithLowCpuPolls &&
+        e.Source==DiagnosticEvidenceSource.JointPollingReceipt && e.Strength==DiagnosticEvidenceStrength.CoObservedWithinPolls &&
+        e.CoverageKind==DiagnosticCoverageKind.MonitoringSlots && e.Metric is MonitoringMetric.DpcPercent or MonitoringMetric.InterruptPercent &&
+        e.Expected is >=12 and <=720 && e.Covered is int covered && covered<=e.Expected && covered*100>=e.Expected*80 &&
+        e.PatternSlots is >=3 && e.PatternSlots<=covered && e.WindowAverage is null &&
+        e.WindowMaximum is double peak && double.IsFinite(peak) && peak>=InterruptTimeEvidence.ReviewPercent && peak<=100;
+
     private static string? Reading(DiagnosticDecisionEvidence e)
     {
+        if(JointInterruptReading(e))
+            return $"{InterruptTimeEvidence.Label(e.Metric!.Value)} ≥10% CPU и CPU {(e.Reason==DiagnosticDecisionReason.InterruptHighWithHighCpuPolls ? "≥85%" : "<70%")} в {e.PatternSlots}/{e.Covered} совместных опросах (охват {e.Covered}/{e.Expected})";
         if (e.Reason == DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups &&
             e.CoverageKind == DiagnosticCoverageKind.MonitoringSlots && e.Metric == MonitoringMetric.CpuPercent &&
             e.Expected is >= 12 and <= 720 && e.Covered is { } cpuCovered && cpuCovered <= e.Expected &&

@@ -34,19 +34,23 @@ public sealed class BrainOwnProcessOverhead
 
 // The identity token exists only within an accepted call. Neither it nor absolute process/clock
 // counters are retained, logged or exported. The source has no externally selected PID.
-internal readonly record struct OwnProcessCounterReading(object Identity, long CpuTicks, long PrivateBytes);
+internal readonly record struct OwnProcessCounterReading(object Identity, long CpuTicks, long PrivateBytes, long? ReadTransferBytes = null, long? WriteTransferBytes = null);
 internal interface IOwnProcessCounterSource : IDisposable
 {
     OwnProcessCounterReading Read();
 }
-internal sealed class CurrentOptiProcessCounterSource : IOwnProcessCounterSource
+internal sealed class CurrentOptiProcessCounterSource(bool includeIo = false) : IOwnProcessCounterSource
 {
     private readonly object _identity = new();
     public OwnProcessCounterReading Read()
     {
         var counters = ProcessMemoryNative.ReadOwnProcessCounters()
             ?? throw new InvalidOperationException("Current process counters unavailable.");
-        return new(_identity, counters.CpuTicks, counters.PrivateBytes);
+        // This optional read shares an existing checkpoint bracket. Failure does not erase the CPU/commit pair.
+        (long ReadBytes, long WriteBytes)? io = null;
+        if (includeIo)
+            try { io = ProcessMemoryNative.ReadOwnProcessIoTransfers(); } catch (Exception) { }
+        return new(_identity, counters.CpuTicks, counters.PrivateBytes, io?.ReadBytes, io?.WriteBytes);
     }
     public void Dispose() { } // GetCurrentProcess returns a pseudo handle; no handle is opened or closed.
 }
@@ -121,7 +125,12 @@ internal sealed class BrainOwnProcessRecorder : IDisposable
             var rate = TimeSpan.FromTicks(last.Reading.CpuTicks - first.Reading.CpuTicks).TotalMilliseconds / elapsed.TotalSeconds;
             if (!double.IsFinite(rate) || rate < 0) return null;
             if (first.Frequency != last.Frequency || _clock.TimestampFrequency != last.Frequency) return null;
-            return new(first.Timestamp, last.Timestamp, last.Frequency, rate, first.Reading.PrivateBytes, last.Reading.PrivateBytes);
+            // Both counters must belong to a monotonic same-process pair. Unknown/reset never becomes zero.
+            long? read = null, write = null;
+            if (first.Reading.ReadTransferBytes is long fr && fr >= 0 && last.Reading.ReadTransferBytes is long lr && lr >= fr &&
+                first.Reading.WriteTransferBytes is long fw && fw >= 0 && last.Reading.WriteTransferBytes is long lw && lw >= fw)
+            { read = lr - fr; write = lw - fw; }
+            return new(first.Timestamp, last.Timestamp, last.Frequency, rate, first.Reading.PrivateBytes, last.Reading.PrivateBytes, read, write);
         }
         catch (Exception) { return null; }
     }

@@ -44,8 +44,8 @@
                 <StackPanel>
                     <TextBlock Text="Библиотеки для программ" Style="{StaticResource SectionTitle}" Margin="0" AutomationProperties.HeadingLevel="Level2"/>
                     <TextBlock Style="{StaticResource SetupEvidence}"
-                               Text="Если приложение требует Microsoft Visual C++ v14, сверьте его разрядность. В разделе «Программы» можно отдельно проверить регистрацию пакетов x86, x64 или ARM64."/>
-                    <Button Content="Открыть «Программы»" Command="{Binding OpenProgramsCommand}" AutomationProperties.AutomationId="SetupPrograms"
+                               Text="Если приложение требует Microsoft Visual C++ v14, сверьте его разрядность. В разделе «Софт» можно отдельно проверить регистрацию пакетов x86, x64 или ARM64."/>
+                    <Button Content="Открыть «Софт»" Command="{Binding OpenProgramsCommand}" AutomationProperties.AutomationId="SetupPrograms"
                             MinHeight="40" Margin="0,12,0,0" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
                             AutomationProperties.HelpText="Показать проверку Visual C++ и каталог программ в Opti. Ничего не устанавливать."/>
                 </StackPanel>

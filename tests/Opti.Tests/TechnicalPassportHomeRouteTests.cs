@@ -383,10 +383,10 @@ public sealed class TechnicalPassportHomeRouteTests : IDisposable
         {
             await Complete(main, host);
             Assert.True(main.QuickMonitor.HasReviewPlan);
-            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
             Assert.Equal("Улучшить ПК", card.Title);
-            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(card));
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(card).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(card));
+            await main.Home.ExecuteNextCommand.ExecuteAsync(card).WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Same(main.Strategy, main.CurrentPage);
             Assert.Equal(new[] { FixIds.GameModeOn }, main.Strategy.SelectedFixes().Select(f => f.Id));
             Assert.Empty(host.Journal.GetAll());
@@ -443,10 +443,10 @@ public sealed class TechnicalPassportHomeRouteTests : IDisposable
             Assert.True(monitoringOwner.MonitoringReviewOnly);
             string monitoringFile = host.Workflow.Store.PathOf(monitoringOwner.Id);
             byte[] original = File.ReadAllBytes(monitoringFile);
-            var next = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            var next = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
             Assert.Equal("Проверить настройки",next.Title);
-            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(next));
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(next).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(next));
+            await main.Home.ExecuteNextCommand.ExecuteAsync(next).WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Same(main.Analysis,main.CurrentPage);
             var ordinaryOwner = Assert.IsType<TuneSession>(main.Session);
             Assert.NotSame(monitoringOwner,ordinaryOwner);

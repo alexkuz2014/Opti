@@ -11,6 +11,7 @@ namespace Opti.ViewModels;
 public sealed partial class QuickMonitorViewModel
 {
     private bool _brainConsentPending, _brainMode;
+    internal bool IsBrainConsentPending => _brainConsentPending;
     private BrainObservationResult? _brainObservation;
     private BrainReliabilitySummary? _brainOverallReliability;
     private AdaptiveCandidateEvaluation? _brainEvaluation;
@@ -343,10 +344,12 @@ public sealed partial class QuickMonitorViewModel
 
     internal Task StartAttentionObservationAsync() => RunBrainConsentAsync(observationOnly: true);
 
-    private async Task RunBrainConsentAsync(bool observationOnly)
+    internal Task StartSettledRepeatObservationAsync() => RunBrainConsentAsync(observationOnly:false,settledRepeat:true);
+
+    private async Task RunBrainConsentAsync(bool observationOnly,bool settledRepeat=false)
     {
         if (!CanStartBrain()) return;
-        observationOnly |= main.Home.RequiresAttentionForNewPlan;
+        observationOnly |= main.Home.RequiresAttentionForNewPlan || settledRepeat && !main.Home.RepeatConsentContextCurrent();
         if (!main.CanBeginMonitoring())
         {
             // Clicking an available entry during another operation must not look like a lost click.
@@ -397,6 +400,7 @@ public sealed partial class QuickMonitorViewModel
             lines.Add("• Без записи кадров игры и изменения процессов или настроек.");
             lines.Add(observationOnly
                 ? "• Только наблюдение: предыдущая сессия сохраняется; исправления не будут предложены до проверки истории."
+                : settledRepeat ? "• Предыдущая сессия останется в истории. Если наблюдение позволит, создадим отдельную сессию проверки; любые исправления требуют отдельного согласия."
                 : "• Любое изменение настроек потребует отдельного подтверждения.");
             agreed = await main.Services.ConfirmAsync("Начать умную проверку Opti?", string.Join("\n", lines));
         }
@@ -431,7 +435,7 @@ public sealed partial class QuickMonitorViewModel
             ReferenceEquals(main.Services.SecurityEvidence, securitySource) ? securitySource : null,
             ReferenceEquals(main.Services.HardwareBehaviorSnapshot, hardwareSource) ? hardwareSource : null,
             ReferenceEquals(main.Services.IdleProcessObservation, idleSource) ? idleSource : null,
-            observationOnly: observationOnly || main.Home.RequiresAttentionForNewPlan);
+            observationOnly: observationOnly || main.Home.RequiresAttentionForNewPlan || settledRepeat && !main.Home.RepeatConsentContextCurrent());
     }
 
     private void NotifyBrainConsent()

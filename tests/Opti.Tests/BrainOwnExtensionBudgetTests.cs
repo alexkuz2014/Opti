@@ -20,7 +20,7 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
         internal Task Delay(TimeSpan by, CancellationToken token) { token.ThrowIfCancellationRequested(); Advance(by); return Task.CompletedTask; }
     }
 
-    private sealed class OwnCounters(Clock clock, double rate, bool missing = false, int privateGrowthMiB = 0, bool terminalUnavailable = false, bool terminalIdentityDrift = false) : IOwnProcessCounterSource
+    private sealed class OwnCounters(Clock clock, double rate, bool missing = false, int privateGrowthMiB = 0, bool terminalUnavailable = false, bool terminalIdentityDrift = false, int? ownReadMiB = null, int? ownWriteMiB = null, bool ioReset = false) : IOwnProcessCounterSource
     {
         private readonly object owner = new();
         internal int Calls;
@@ -29,12 +29,14 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
             if (++Calls == 2 && missing || Calls == 3 && terminalUnavailable)
                 throw new IOException("Synthetic unavailable counter");
             // Deliberate controlled fixture: not an independently measured native CPU rate.
-            return new(Calls == 3 && terminalIdentityDrift ? new object() : owner, (long)(clock.GetTimestamp() * rate / 1000), (128L + (Calls > 1 ? privateGrowthMiB : 0)) * 1024 * 1024);
+            return new(Calls == 3 && terminalIdentityDrift ? new object() : owner, (long)(clock.GetTimestamp() * rate / 1000), (128L + (Calls > 1 ? privateGrowthMiB : 0)) * 1024 * 1024,
+                ownReadMiB is int read ? (128L + (Calls > 1 ? read : 0)) * 1024 * 1024 : null,
+                ownWriteMiB is int write ? (128L + (Calls > 1 ? ioReset ? -64 : write : 0)) * 1024 * 1024 : null);
         }
         public void Dispose() { }
     }
 
-    private static MonitoringSample Sample(int slot, bool highTail, bool missingTail, int commitTail = 0, bool missingCommitTail = false, bool sparseCommit = false)
+    private static MonitoringSample Sample(int slot, bool highTail, bool missingTail, int commitTail = 0, bool missingCommitTail = false, bool sparseCommit = false, bool diskRead = false, bool diskWrite = false, bool diskIdleTail = false, bool diskSparse = false, bool diskMissingTail = false)
     {
         var result = BrainPressureCaptureTests.Poll(false);
         result[MonitoringMetric.MemoryUsedPercent] = MetricReading.Valid(new[]{57d,62,69,75,79}[(slot % 60) / 12]);
@@ -44,10 +46,19 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
             result[MonitoringMetric.CommitUsedPercent] = MetricReading.Unknown;
         if (commitTail > 0 && slot % 60 >= 57)
             result[MonitoringMetric.CommitUsedPercent] = missingCommitTail && slot % 60 == 58 ? MetricReading.Unknown : MetricReading.Valid(commitTail);
+        void Disk(bool enabled, MonitoringMetric operations, MonitoringMetric latency)
+        {
+            if (!enabled) return;
+            result[operations] = MetricReading.Valid(diskIdleTail && slot % 60 >= 57 ? 0 : 10);
+            result[latency] = diskSparse && slot % 60 < 13 || diskMissingTail && slot % 60 == 58
+                ? MetricReading.Unknown : MetricReading.Valid(slot % 60 >= 57 ? 30 : 5);
+        }
+        Disk(diskRead, MonitoringMetric.DiskReadOperationsPerSecond, MonitoringMetric.DiskAverageReadLatencyMilliseconds);
+        Disk(diskWrite, MonitoringMetric.DiskWriteOperationsPerSecond, MonitoringMetric.DiskAverageWriteLatencyMilliseconds);
         return result;
     }
 
-    private sealed class Probe(Clock clock, bool highTail, bool missingTail, bool workload, int commitTail, bool missingCommitTail, bool sparseCommit) : IMonitoringProbe
+    private sealed class Probe(Clock clock, bool highTail, bool missingTail, bool workload, int commitTail, bool missingCommitTail, bool sparseCommit, bool diskRead = false, bool diskWrite = false, bool diskIdleTail = false, bool diskSparse = false, bool diskMissingTail = false) : IMonitoringProbe
     {
         private readonly byte[] payload = new byte[32 * 1024];
         internal int Calls;
@@ -64,16 +75,16 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
             }
             Interlocked.Add(ref OwnProbeElapsedTicks, Stopwatch.GetTimestamp() - started);
             clock.Advance(TimeSpan.FromMilliseconds(20));
-            return Sample(Calls++, highTail, missingTail, commitTail, missingCommitTail, sparseCommit);
+            return Sample(Calls++, highTail, missingTail, commitTail, missingCommitTail, sparseCommit, diskRead, diskWrite, diskIdleTail, diskSparse, diskMissingTail);
         }
         public void Dispose() { }
     }
 
     private static async Task<(BrainObservationResult Result, int Calls, int OwnCalls, double ProbeMs)> Run(
-        double rate, bool tail, bool missingTail = false, bool missingOwn = false, bool extension = true, bool exact = true, bool workload = false, int privateGrowthMiB = 0, int commitTail = 0, bool missingCommitTail = false, bool sparseCommit = false, bool terminalUnavailable = false, bool terminalIdentityDrift = false, Clock? exactClock = null, CancellationToken token = default)
+        double rate, bool tail, bool missingTail = false, bool missingOwn = false, bool extension = true, bool exact = true, bool workload = false, int privateGrowthMiB = 0, int commitTail = 0, bool missingCommitTail = false, bool sparseCommit = false, bool terminalUnavailable = false, bool terminalIdentityDrift = false, Clock? exactClock = null, CancellationToken token = default, int? ownReadMiB = null, int? ownWriteMiB = null, bool diskRead = false, bool diskWrite = false, bool diskIdleTail = false, bool diskSparse = false, bool diskMissingTail = false, bool ioReset = false)
     {
-        var clock = exactClock ?? new Clock(); var probe = new Probe(clock, tail, missingTail, workload, commitTail, missingCommitTail, sparseCommit);
-        var own = new OwnCounters(clock, rate, missingOwn, privateGrowthMiB, terminalUnavailable, terminalIdentityDrift);
+        var clock = exactClock ?? new Clock(); var probe = new Probe(clock, tail, missingTail, workload, commitTail, missingCommitTail, sparseCommit, diskRead, diskWrite, diskIdleTail, diskSparse, diskMissingTail);
+        var own = new OwnCounters(clock, rate, missingOwn, privateGrowthMiB, terminalUnavailable, terminalIdentityDrift, ownReadMiB, ownWriteMiB, ioReset);
         var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new MonitoringWorker(probe, () => released.SetResult(), clock);
         try
@@ -177,6 +188,85 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [InlineData(64, 0, true, false, false, false, false, false, true, true, true)]
+    [InlineData(0, 64, false, true, false, false, false, false, true, true, true)]
+    [InlineData(63, 0, true, false, false, false, false, false, true, true, false)]
+    [InlineData(64, 0, false, true, false, false, false, false, true, true, false)]
+    [InlineData(64, 0, true, false, true, false, false, false, true, true, false)]
+    [InlineData(64, 0, true, false, false, true, false, false, true, true, false)]
+    [InlineData(64, 0, true, false, false, false, true, false, true, true, false)]
+    [InlineData(64, 0, true, false, false, false, false, true, true, true, false)]
+    [InlineData(64, null, true, false, false, false, false, false, true, true, false)]
+    [InlineData(64, 0, true, false, false, false, false, false, true, false, false)]
+    [InlineData(64, 0, true, false, false, false, false, false, false, true, false)]
+    public async Task StorageBudgetRequiresExactSameDirectionOwnTransfersAndActiveCoveredDiskReads(int? read, int? write,
+        bool diskRead, bool diskWrite, bool idleTail, bool sparse, bool missingTail, bool reset, bool extension, bool exact, bool stop)
+    {
+        var run = await Run(20, false, ownReadMiB:read, ownWriteMiB:write, diskRead:diskRead, diskWrite:diskWrite,
+            diskIdleTail:idleTail, diskSparse:sparse, diskMissingTail:missingTail, ioReset:reset, extension:extension, exact:exact);
+        Assert.Equal(stop, run.Result.Reason == BrainObservationReason.OwnResourceBudgetReached);
+        Assert.Equal(stop || !extension ? 1 : 2, run.Result.CompletedWindows);
+        Assert.Equal(60 * run.Result.CompletedWindows, run.Calls);
+        Assert.Equal(run.Result.CompletedWindows + 2, run.OwnCalls);
+        Assert.Equal(stop, run.Result.OwnProcessOverhead?.ExtensionSkip is not null);
+        if (!stop) return;
+        var skip = Assert.IsType<BrainOwnExtensionSkipReceipt>(run.Result.OwnProcessOverhead?.ExtensionSkip);
+        Assert.Equal(diskRead ? BrainOwnExtensionSkipReceipt.TriggerKind.DiskReadPressure : BrainOwnExtensionSkipReceipt.TriggerKind.DiskWritePressure, skip.Trigger);
+        Assert.Equal(60, skip.CoveredSlots);
+        Assert.Equal(30, skip.MinimumTailLatencyMilliseconds);
+        Assert.Equal(64L*1024*1024, skip.OwnTransferBytes);
+        Assert.Null(skip.MinimumTailPercent);
+        Assert.Null(skip.OwnCpuMillisecondsPerSecond);
+        Assert.Null(skip.OwnPrivateGrowthBytes);
+        Assert.False(run.Result.CanApplyAutomatically);
+        Assert.False(run.Result.CanClaimNativeTargetFrames);
+        var report = BrainMonitoringReport.Capture(run.Result, null, run.Result.LastWindow!, null, run.Result.LastWindow!.EndedUtc)!;
+        var html = MonitoringHtmlReport.Build(run.Result.LastWindow!, brain:report);
+        Assert.Contains("Счётчики всего процесса включают не только физический диск", html);
+        Assert.Contains("Не установлены диск, причина задержки или сэкономленный объём ввода-вывода", html);
+        Assert.Contains("30 мс", html);
+        Assert.Contains("64 МиБ", html);
+    }
+
+    [Fact]
+    public async Task EarlierCpuBudgetAndOwnerIdentityStillWinWhenStorageIsAlsoElevated()
+    {
+        var all = await Run(120, true, privateGrowthMiB:64, commitTail:92,
+            ownReadMiB:64, ownWriteMiB:64, diskRead:true, diskWrite:true);
+        var receipt = Assert.IsType<BrainOwnExtensionSkipReceipt>(all.Result.OwnProcessOverhead?.ExtensionSkip);
+        Assert.Equal(BrainOwnExtensionSkipReceipt.TriggerKind.CpuPressure, receipt.Trigger);
+        Assert.Null(receipt.OwnTransferBytes);
+        var changed = await Run(20, false, ownReadMiB:64, ownWriteMiB:0, diskRead:true, terminalIdentityDrift:true);
+        Assert.Equal(60, changed.Calls); // scheduler decision executed; stale receipt cannot remain authoritative.
+        Assert.Null(changed.Result.OwnProcessOverhead?.ExtensionSkip);
+    }
+
+    [Fact]
+    public async Task SameAcceptedStoragePressureAvoidsOnlyOptionalExtraOwnedWork()
+    {
+        var control = await Run(20, false, workload:true, ownReadMiB:63, ownWriteMiB:0, diskRead:true);
+        var limited = await Run(20, false, workload:true, ownReadMiB:64, ownWriteMiB:0, diskRead:true);
+        Assert.Equal(120, control.Calls);
+        Assert.Equal(60, limited.Calls);
+        Assert.Equal(60, limited.Result.LastWindow!.AttemptedSamples);
+        Assert.False(limited.Result.LastWindow.Cancelled);
+        Assert.Equal(BrainObservationReason.OwnResourceBudgetReached, limited.Result.Reason);
+        output.WriteLine($"OWN_IO_EXTENSION_CONTROLLED controlCalls={control.Calls}; limitedCalls={limited.Calls}; controlProbeWallMs={control.ProbeMs:F3}; limitedProbeWallMs={limited.ProbeMs:F3}; syntheticEndpoints=true; noNativeOrFpsClaim=true");
+    }
+
+    [Fact]
+    public void OwnIoCounterAbiAndUnknownAreBounded()
+    {
+        Assert.Equal(48, System.Runtime.InteropServices.Marshal.SizeOf<Opti.Native.ProcessMemoryNative.OwnIoCounters>());
+        Assert.Equal(24, System.Runtime.InteropServices.Marshal.OffsetOf<Opti.Native.ProcessMemoryNative.OwnIoCounters>("ReadTransferCount").ToInt32());
+        Assert.Equal(32, System.Runtime.InteropServices.Marshal.OffsetOf<Opti.Native.ProcessMemoryNative.OwnIoCounters>("WriteTransferCount").ToInt32());
+        Assert.Equal((0L, 123L), Opti.Native.ProcessMemoryNative.DecodeOwnIoTransfers(0, 123)!.Value);
+        Assert.Null(Opti.Native.ProcessMemoryNative.DecodeOwnIoTransfers(ulong.MaxValue, 0));
+        Assert.Null(Opti.Native.ProcessMemoryNative.DecodeOwnIoTransfers(0, ulong.MaxValue));
+        if (!OperatingSystem.IsWindows()) Assert.Null(Opti.Native.ProcessMemoryNative.ReadOwnProcessIoTransfers());
+    }
+
     [Fact]
     public async Task ControlledMemoryBudgetAvoidsEntireOptionalWindowWithSameActualProbeWork()
     {
@@ -247,7 +337,7 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
         Assert.Null(drift.Result.OwnProcessOverhead.ExtensionSkip);
     }
 
-    private sealed class HomeBrain(Clock clock) : IBrainMonitoringService
+    private sealed class HomeBrain(Clock clock, bool storage = false) : IBrainMonitoringService
     {
         internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -259,22 +349,27 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
         {
             Entered.TrySetResult();
             await Release.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-            var outcome = await Run(120, true, extension: budget.ExtensionApproved, exactClock: clock, token: cancellationToken);
+            var outcome = storage
+                ? await Run(20, false, extension:budget.ExtensionApproved, exactClock:clock, token:cancellationToken,
+                    ownReadMiB:64, ownWriteMiB:0, diskRead:true)
+                : await Run(120, true, extension: budget.ExtensionApproved, exactClock: clock, token: cancellationToken);
             Calls = outcome.Calls;
             return outcome.Result;
         }
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ActualHomeButtonPublishesOnlyOwnedSkipAndExistingHtmlWithoutSystemWrites(bool ownerCurrent)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ActualHomeButtonPublishesOnlyOwnedSkipAndExistingHtmlWithoutSystemWrites(bool ownerCurrent, bool storage)
     {
         var dir = Directory.CreateTempSubdirectory("opti-own-skip-home-").FullName;
         try
         {
             var clock = new Clock();
-            var service = new HomeBrain(clock);
+            var service = new HomeBrain(clock, storage);
             var host = new ViewModelTests.FakeServices(dir, "desktop-rtx", _ => 16)
                 { SystemMonitoring = service, MonitoringClock = clock };
             var main = new MainViewModel(host);
@@ -293,6 +388,7 @@ public sealed class BrainOwnExtensionBudgetTests(ITestOutputHelper output)
             await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
             var html = File.ReadAllText(Assert.Single(host.Opened));
             Assert.Equal(ownerCurrent, html.Contains("60 запланированных опросов не выполнено", StringComparison.Ordinal));
+            Assert.Equal(ownerCurrent && storage, html.Contains("Счётчики всего процесса включают не только физический диск", StringComparison.Ordinal));
             Assert.Empty(host.Journal.GetAll());
             Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
             main.QuickMonitor.Shutdown();

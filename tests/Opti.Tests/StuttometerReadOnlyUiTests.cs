@@ -609,7 +609,7 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Same(page, main.CurrentPage);
         audioPackage.DeviceName = "Audio device";
         Assert.True(page.CanOpenStuttometerAudioDrivers);
-        // Existing attention filter belongs to the user: the generic inventory route does not reset it.
+        // Existing attention filter belongs to the user: a temporary audio scope never resets it.
         main.Drivers.OnlyAttention = true;
         main.Nav[4].IsEnabled = false;
         page.OpenStuttometerAudioDriversCommand.Execute(null);
@@ -619,7 +619,106 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
         Assert.Same(main.Drivers, main.CurrentPage);
         Assert.True(main.Nav[4].IsActive);
         Assert.True(main.Drivers.OnlyAttention);
+        Assert.True(main.Drivers.AudioReviewActive);
+        Assert.False(main.Drivers.ShowAttentionFilter);
+        Assert.Equal(Opti.Core.Profile.DriverCategory.Audio, Assert.Single(main.Drivers.Groups).Category);
         Assert.False(page.CanOpenStuttometerAudioDrivers);
+        Assert.Empty(host.Opened);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+    }
+
+    [Fact]
+    public async Task ImportedAudioFocusRevealsActualPackagesAndOfficialLinksWithoutResettingFilter()
+    {
+        var main = Main(); var page = main.Stutter;
+        var host = (ViewModelTests.FakeServices)main.Services;
+        const string audioUrl = "https://pcsupport.lenovo.com/";
+        var owner = new Opti.Workflow.Sessions.TuneSession { Profile = new Opti.Core.Profile.SystemProfile
+        {
+            Device = new() { IsLaptop = true, Manufacturer = "LENOVO" },
+            Drivers = {
+                new() { Category = Opti.Core.Profile.DriverCategory.Audio, DeviceName = "Realtek Audio", Provider = "Realtek",
+                    Version = "6.0.1.1234", HardwareId = @"HDAUDIO\FUNC_01&VEN_10EC&DEV_0256&SUBSYS_123410EC&REV_1001" },
+                new() { Category = Opti.Core.Profile.DriverCategory.Display, DeviceName = "Other display", Provider = "Microsoft" },
+            },
+        }};
+        main.Session = owner;
+        main.Drivers.OnlyAttention = true;
+        main.Navigate(main.Drivers);
+        Assert.Empty(main.Drivers.Groups);
+        main.Navigate(page);
+        await ImportAudioEvidence(page, true);
+        Assert.True(page.OpenStuttometerAudioDriversCommand.CanExecute(null));
+        page.OpenStuttometerAudioDriversCommand.Execute(null);
+        Assert.Same(main.Drivers, main.CurrentPage);
+        Assert.Same(owner, main.Session);
+        Assert.True(main.Drivers.AudioReviewActive);
+        Assert.True(main.Drivers.OnlyAttention);
+        Assert.False(main.Drivers.ShowAttentionFilter);
+        var group = Assert.Single(main.Drivers.Groups);
+        Assert.Equal(Opti.Core.Profile.DriverCategory.Audio, group.Category);
+        var audio = Assert.Single(group.Rows);
+        Assert.Equal(audioUrl, audio.Url);
+        Assert.Contains("активный выход", audio.Details);
+        Assert.DoesNotContain("VEN_", audio.Details);
+        Assert.Empty(host.Opened); // navigation is not opening any external destination
+        Assert.False(main.Drivers.OpenLinkCommand.CanExecute("https://example.invalid/"));
+        Assert.True(main.Drivers.OpenLinkCommand.CanExecute(audio.Url));
+        main.Drivers.OpenLinkCommand.Execute(audio.Url);
+        Assert.Equal(audioUrl, Assert.Single(host.Opened));
+        Assert.True(main.Drivers.ClearAudioReviewCommand.CanExecute(null));
+        main.Drivers.ClearAudioReviewCommand.Execute(null);
+        Assert.False(main.Drivers.AudioReviewActive);
+        Assert.True(main.Drivers.ShowAttentionFilter);
+        Assert.True(main.Drivers.OnlyAttention);
+        Assert.Empty(main.Drivers.Groups);
+        Assert.False(main.Drivers.OpenLinkCommand.CanExecute(audioUrl));
+
+        // The temporary scope automatically retires on an ordinary navigation.
+        main.Navigate(page);
+        await ImportAudioEvidence(page, true);
+        page.OpenStuttometerAudioDriversCommand.Execute(null);
+        Assert.True(main.Drivers.AudioReviewActive);
+        main.Navigate(main.Home);
+        Assert.False(main.Drivers.AudioReviewActive);
+        main.Navigate(main.Drivers);
+        Assert.True(main.Drivers.OnlyAttention);
+        Assert.Empty(main.Drivers.Groups);
+        Assert.Single(host.Opened);
+        Assert.Empty(host.Journal.GetAll());
+        Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+    }
+
+    [Fact]
+    public async Task AudioFocusRejectsReentrantSessionRoundtripDuringNavigation()
+    {
+        var main = Main(); var page = main.Stutter;
+        var host = (ViewModelTests.FakeServices)main.Services;
+        var owner = new Opti.Workflow.Sessions.TuneSession { Profile = new Opti.Core.Profile.SystemProfile
+        {
+            Drivers = { new() { Category = Opti.Core.Profile.DriverCategory.Audio, DeviceName = "Audio package", Provider = "Microsoft" } },
+        }};
+        main.Session = owner;
+        main.Drivers.OnlyAttention = true;
+        await ImportAudioEvidence(page, true);
+        bool changed = false;
+        main.PropertyChanged += (_, e) =>
+        {
+            if (!changed && e.PropertyName == nameof(MainViewModel.CurrentPage) && ReferenceEquals(main.CurrentPage, main.Drivers))
+            {
+                changed = true;
+                main.Session = new Opti.Workflow.Sessions.TuneSession { Profile = new Opti.Core.Profile.SystemProfile() };
+                main.Session = owner;
+            }
+        };
+        page.OpenStuttometerAudioDriversCommand.Execute(null);
+        Assert.True(changed);
+        Assert.Same(owner, main.Session);
+        Assert.Same(main.Drivers, main.CurrentPage);
+        Assert.False(main.Drivers.AudioReviewActive);
+        Assert.True(main.Drivers.OnlyAttention);
+        Assert.Empty(main.Drivers.Groups);
         Assert.Empty(host.Opened);
         Assert.Empty(host.Journal.GetAll());
         Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
@@ -684,8 +783,8 @@ public sealed class StuttometerReadOnlyUiTests : IDisposable
             Assert.Equal("{StaticResource FocusRing}", (string?)audioLink.Attribute("FocusVisualStyle"));
             if(route == "AudioDrivers")
             {
-                Assert.Equal("К списку драйверов", (string?)audioLink.Attribute("Content"));
-                Assert.Contains("снимите фильтр внимания", (string?)audioLink.Attribute("AutomationProperties.HelpText"));
+                Assert.Equal("Драйверы звука", (string?)audioLink.Attribute("Content"));
+                Assert.Contains("Фильтр сохранится", (string?)audioLink.Attribute("AutomationProperties.HelpText"));
             }
             Assert.Null(audioLink.Attribute("CommandParameter"));
             Assert.Null(audioLink.Attribute("Click"));

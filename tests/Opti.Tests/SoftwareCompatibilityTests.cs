@@ -159,4 +159,40 @@ public sealed class SoftwareCompatibilityTests : IDisposable
         Assert.Equal(page.RuntimeGuide.Url, Assert.Single(_svc.Opened));
         Assert.Empty(_svc.Journal.GetAll());
     }
+
+    [Fact]
+    public void DirectDownloadRequiresCurrentSoftwarePageAndExactPinnedCatalogEntry()
+    {
+        var page = _main.Software;
+        var entries = page.Categories.SelectMany(c=>c.Items).ToArray();
+        var pinned = entries.Where(e=>e.HasDirectDownload).ToArray();
+        Assert.Equal(4,pinned.Length);
+        Assert.Equal("Софт",page.Title);
+        Assert.False(page.DownloadCommand.CanExecute(pinned[0]));
+        page.DownloadCommand.Execute(pinned[0]);
+        Assert.Empty(_svc.Opened);
+        _main.Navigate(page);
+        Assert.All(entries.Where(e=>!e.HasDirectDownload), e=>Assert.False(page.DownloadCommand.CanExecute(e)));
+        foreach(var entry in pinned)
+        {
+            var asset=entry.DirectDownload!;
+            Assert.True(asset.Bytes>0);
+            Assert.Equal(64,asset.Sha256.Length);
+            Assert.Equal("Скачать через браузер",entry.DownloadLabel);
+            Assert.Contains("Opti не проверяет",entry.DownloadDetails);
+            Assert.True(page.DownloadCommand.CanExecute(entry));
+            Assert.False(page.DownloadCommand.CanExecute(entry with {}));
+            page.DownloadCommand.Execute(entry with {});
+            Assert.False(page.DownloadCommand.CanExecute(entry with { DirectDownload=asset with { Url="https://example.invalid/evil.exe" } }));
+            page.DownloadCommand.Execute(entry with { DirectDownload=asset with { Url="https://example.invalid/evil.exe" } });
+        }
+        Assert.Empty(_svc.Opened);
+        page.DownloadCommand.Execute(pinned[0]);
+        Assert.Equal(pinned[0].DirectDownload!.Url,Assert.Single(_svc.Opened));
+        _main.Navigate(_main.Home);
+        Assert.False(page.DownloadCommand.CanExecute(pinned[0]));
+        page.DownloadCommand.Execute(pinned[0]);
+        Assert.Single(_svc.Opened);
+        Assert.Empty(_svc.Journal.GetAll());
+    }
 }

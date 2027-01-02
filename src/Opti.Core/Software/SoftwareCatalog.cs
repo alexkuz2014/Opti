@@ -1,17 +1,35 @@
 namespace Opti.Core.Software;
 
+/// <summary>Version-pinned x64 Windows installer. Exact public vendor asset metadata,
+/// not a trust/signature verdict or permission to launch. The signed CDN query is never stored.</summary>
+public sealed record SoftwareDownloadAsset(string Version, string Url, string FileName, long Bytes, string Sha256, string RedirectPath);
+
 /// <summary>Программа из списка рекомендаций. Ссылка — только на официальный сайт разработчика.</summary>
-public sealed record SoftwareEntry(string Name, string Description, string Url, bool Free = true, string? Note = null);
+public sealed record SoftwareEntry(string Name, string Description, string Url, bool Free = true, string? Note = null,
+    SoftwareDownloadAsset? DirectDownload = null)
+{
+    // Neutral application glyph, not a purported vendor logo or remote image.
+    public string Icon => "\uE71D";
+    public bool HasDirectDownload => DirectDownload is not null;
+    public string Details => string.IsNullOrEmpty(Note) ? Description : Description + " · " + Note;
+    public string DownloadDetails => DirectDownload is { } a ? $"Официальный выпуск {a.Version} · x64 · {a.Bytes:N0} байт · SHA-256: {a.Sha256}. Браузер скачивает файл; Opti не проверяет и не запускает его." : "";
+    public string DownloadLabel => HasDirectDownload ? "Скачать через браузер" : "";
+    public string DownloadVersion => DirectDownload is { } d ? $"x64 · {d.Version}" : "";
+    public string DownloadAccessibleName => HasDirectDownload ? $"Скачать {Name} через браузер, {DownloadVersion}" : "";
+}
 
 public sealed record SoftwareCategory(string Title, string Icon, IReadOnlyList<SoftwareEntry> Items);
 
 /// <summary>
-/// Рекомендуемые программы по назначению. Opti ничего не скачивает и не устанавливает сам —
-/// только открывает официальный сайт. Список намеренно короткий: по одной-две проверенные программы на задачу.
+/// Curated official sites, plus a small versioned set of exact vendor downloads.
+/// No automatic discovery, update, execution or installation.
 /// </summary>
 public static class SoftwareCatalog
 {
-    public static IReadOnlyList<SoftwareCategory> All { get; } = new SoftwareCategory[]
+    // Official release metadata and redirect paths reviewed 2027-01-02 (not a
+    // runtime latest-version assertion). The browser owns the transfer and its security checks.
+    public const string DirectDownloadCatalogDate = "2027-01-02";
+    public static IReadOnlyList<SoftwareCategory> All { get; } = Array.AsReadOnly(new SoftwareCategory[]
     {
         new("Диск и место", "\uEDA2", new SoftwareEntry[]
         {
@@ -42,7 +60,10 @@ public static class SoftwareCatalog
         }),
         new("Стрим и запись", "\uE714", new SoftwareEntry[]
         {
-            new("OBS Studio", "Стрим и запись экрана. Бесплатно, без водяных знаков.", "https://obsproject.com/"),
+            new("OBS Studio", "Стрим и запись экрана. Бесплатно, без водяных знаков.", "https://obsproject.com/",
+                DirectDownload: new("33.1.0", "https://github.com/obsproject/obs-studio/releases/download/33.1.0/OBS-Studio-33.1.0-Windows-x64-Installer.exe",
+                    "OBS-Studio-33.1.0-Windows-x64-Installer.exe", 194166512, "dd4ad6c5de5ed5ed0883d96b7eb537dae3184b99e873c8d705895b7530d1171d",
+                    "/github-production-release-asset/13233158/32d4559d-7f01-4fb5-bcbd-edf1969050bf")),
             new("ShareX", "Скриншоты и короткие записи экрана с загрузкой в облако.", "https://getsharex.com/"),
         }),
         new("Игры и разгон", "\uE7FC", new SoftwareEntry[]
@@ -61,10 +82,19 @@ public static class SoftwareCatalog
         }),
         new("Утилиты", "\uE90F", new SoftwareEntry[]
         {
-            new("7-Zip", "Архиватор: zip, 7z, rar и другие форматы.", "https://www.7-zip.org/"),
+            new("7-Zip", "Архиватор: zip, 7z, rar и другие форматы.", "https://www.7-zip.org/",
+                DirectDownload: new("26.07", "https://github.com/ip7z/7zip/releases/download/26.07/7z2607-x64.exe",
+                    "7z2607-x64.exe", 1662272, "8e060d5a418d7f546bfe731676c8eccf7955f529f17b15a33bf4059200c37e49",
+                    "/github-production-release-asset/466446150/096a4c6e-959a-4e75-828e-f7d560b89dbb")),
             new("Everything", "Мгновенный поиск файлов по имени на всех дисках.", "https://www.voidtools.com/"),
-            new("PowerToys", "Набор утилит Microsoft: раскладки окон, пипетка, переименование файлов.", "https://learn.microsoft.com/en-us/windows/powertoys/"),
-            new("Notepad++", "Удобный редактор текстов и конфигов.", "https://notepad-plus-plus.org/"),
+            new("PowerToys", "Набор утилит Microsoft: раскладки окон, пипетка, переименование файлов.", "https://learn.microsoft.com/en-us/windows/powertoys/",
+                DirectDownload: new("0.103.3622.0", "https://github.com/microsoft/PowerToys/releases/download/v0.103.3622/PowerToysUserSetup-0.103.3622.0-x64.exe",
+                    "PowerToysUserSetup-0.103.3622.0-x64.exe", 315682184, "f401c5fbe76ad0cae0245748773b60f38c0018b258909e068b7bae5064afe3d8",
+                    "/github-production-release-asset/184456251/3459f3f1-7c7f-4819-a441-530ce4b4f044")),
+            new("Notepad++", "Удобный редактор текстов и конфигов.", "https://notepad-plus-plus.org/",
+                DirectDownload: new("8.9.9.1", "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.Installer.x64.exe",
+                    "npp.8.9.9.1.Installer.x64.exe", 7048536, "ce3267f5c4e7e42f847e00f4b20234da6150647203033cdde34a69593efc3152",
+                    "/github-production-release-asset/33014811/bc004afb-3440-48a0-bfc3-787476856f1f")),
         }),
         new("Браузеры и медиа", "\uE774", new SoftwareEntry[]
         {
@@ -72,5 +102,8 @@ public static class SoftwareCatalog
             new("Google Chrome", "Самый распространённый браузер.", "https://www.google.com/chrome/"),
             new("VLC", "Плеер, который открывает почти любое видео.", "https://www.videolan.org/vlc/"),
         }),
-    };
+    }.Select(c => c with { Items = Array.AsReadOnly(c.Items.ToArray()) }).ToArray());
+
+    public static SoftwareDownloadAsset? DirectAssetFor(SoftwareEntry? entry) => entry is not null &&
+        All.Any(c => c.Items.Any(item => ReferenceEquals(item, entry))) ? entry.DirectDownload : null;
 }

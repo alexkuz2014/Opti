@@ -279,9 +279,9 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         {
             // The navigation round-trip cancels the automatic handoff, not the
             // explicitly consented passive run. The review remains available.
-            var review = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            var review = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
             Assert.Equal("Улучшить ПК", review.Title);
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(review);
+            await main.Home.ExecuteNextCommand.ExecuteAsync(review);
         }
         Assert.Same(main.Strategy, main.CurrentPage);
         Assert.Contains("FPS игры не измерен", main.Strategy.MeasurementText);
@@ -391,12 +391,12 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
         Assert.Same(owner,main.Session);
         Assert.Equal(2,host.Journal.GetAll().Count);
         main.NavigateToCommand.Execute(main.Nav[0]);
-        var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+        var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
         Assert.Contains(singleTitle + " — подтверждено при применении",card.Hint);
         Assert.DoesNotContain("Привязать игры",card.Hint);
         Assert.DoesNotContain(OneGameExe,card.Hint);
-        Assert.True(main.Home.OpenPrimaryDetailsCommand.CanExecute(card));
-        main.Home.OpenPrimaryDetailsCommand.Execute(card);
+        Assert.True(main.Home.OpenNextDetailsCommand.CanExecute(card));
+        main.Home.OpenNextDetailsCommand.Execute(card);
         var reopened = Assert.IsType<ApplyViewModel>(main.CurrentPage);
         Assert.Equal("применено",Assert.Single(reopened.Log,r=>r.Title==singleTitle).Status);
         Assert.Contains(reopened.Overview,r=>r.Summary.Contains(singleTitle,StringComparison.Ordinal));
@@ -623,7 +623,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             await main.Strategy.ApplyCommand.ExecuteAsync(null);
             Assert.Equal(afterConsent ? 1 : 0,confirmations); Assert.Same(main.Home,main.CurrentPage);
             Assert.Same(owner,main.Session); Assert.False(main.QuickMonitor.HasReviewPlan);
-            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+            Assert.Equal("Проверить настройки",main.Home.NextAction!.Title);
             Assert.Equal(1,host.MonitoringAnalyses);
             Assert.Contains("Ничего не изменено",main.Toast);
             Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
@@ -634,7 +634,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             if(both) host.Map[ChangeType.Registry].Seed(GpuTarget,StateValue.Missing);
             Assert.False(main.QuickMonitor.HasReviewPlan);
             Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
-            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+            Assert.Equal("Проверить настройки",main.Home.NextAction!.Title);
         }
         finally { main.QuickMonitor.Shutdown(); }
     }
@@ -794,7 +794,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             Assert.Equal(1,confirmations); Assert.Equal(2,liveReadsAfterConsent);
             Assert.Same(owner,main.Session); Assert.Same(main.Home,main.CurrentPage);
             Assert.False(main.QuickMonitor.HasReviewPlan);
-            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+            Assert.Equal("Проверить настройки",main.Home.NextAction!.Title);
             Assert.Contains("Ничего не изменено",main.Toast);
             Assert.Equal(1,host.MonitoringAnalyses);
             Assert.Empty(host.Journal.GetAll()); Assert.Empty(owner.SelectedFixIds);
@@ -806,7 +806,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             host.Map[ChangeType.Registry].Seed(target,gpuDrift ? StateValue.Missing : StateValue.DWord(0));
             Assert.False(main.QuickMonitor.HasReviewPlan);
             Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
-            Assert.Equal("Проверить настройки",main.Home.PrimaryAction!.Title);
+            Assert.Equal("Проверить настройки",main.Home.NextAction!.Title);
         }
         finally { callback.OnRead=null;main.QuickMonitor.Shutdown(); }
     }
@@ -1253,7 +1253,7 @@ public sealed class AdaptiveSettingRecheckRouteTests : IDisposable
             Assert.Equal(owner.Id,stored.Id);
             Assert.True(stored.BrainReviewOnly);
             Assert.Null(reopened.QuickMonitor.AdaptiveRecheckForCurrentOwner());
-            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(reopened.Home.PrimaryAction);
+            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(reopened.Home.NextAction);
             Assert.Contains("Предпочтение видеокарты",card.Hint);
             Assert.DoesNotContain("для одной игры",card.Hint);
             Assert.DoesNotContain("Привязать игры",card.Hint);

@@ -186,9 +186,12 @@ public sealed class HomeViewportOwnedScenario : IDisposable
             Assert.False(string.IsNullOrWhiteSpace(c.NextTest));
         });
         var primary = Assert.IsType<HomeViewModel.PrimaryActionCard>(Main.Home.PrimaryAction);
-        Assert.True(Main.QuickMonitor.HasReviewPlan);
-        Assert.Equal("Улучшить ПК", primary.Title);
+        Assert.Equal("Ускорить",primary.Title);
         Assert.True(Main.Home.ExecutePrimaryCommand.CanExecute(primary));
+        var review = Assert.IsType<HomeViewModel.PrimaryActionCard>(Main.Home.NextAction);
+        Assert.True(Main.QuickMonitor.HasReviewPlan);
+        Assert.Equal("Улучшить ПК",review.Title);
+        Assert.True(Main.Home.ExecuteNextCommand.CanExecute(review));
         Assert.Empty(_host.Journal.GetAll());
         Assert.All(_host.Map.Values, backend => Assert.Empty(backend.Writes));
         Assert.Empty(_host.Opened);

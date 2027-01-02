@@ -21,6 +21,12 @@ public sealed partial class ClosedLoopTrialCoordinatorTests
         public override long GetTimestamp()=>_tick;
         public override DateTimeOffset GetUtcNow()=>Epoch.AddTicks(_tick);
         internal void Advance(TimeSpan by)=>_tick+=by.Ticks;
+        internal TimeSpan? LastTimerDue;
+        public override ITimer CreateTimer(TimerCallback callback,object? state,TimeSpan dueTime,TimeSpan period)
+        {
+            LastTimerDue=dueTime;
+            return base.CreateTimer(callback,state,dueTime,period);
+        }
     }
 
     private static readonly AdaptiveProtectedWorkload Workloads=AdaptiveProtectedWorkload.ActiveBrowser|
@@ -39,7 +45,9 @@ public sealed partial class ClosedLoopTrialCoordinatorTests
         internal readonly CancellationTokenSource ScopeLost=new();
         public bool IsReady { get; set; }=true;
         internal bool MissingProtected, InvalidProtectedValue, ReusedBaseline, UnqualifiedPower, MissingTarget, Regression, NoRelief,
-            MissingHeldRead, DifferentHeldPost, DifferentHeldRetention;
+            MissingHeldRead, DifferentHeldPost, DifferentHeldRetention, BaselineUnequalSpan, BaselineUnequalIntervals;
+        internal ClosedLoopObservationStage? UnequalSpanStage, UnequalIntervalsStage;
+        internal TimeSpan AdvanceBeforeDeferredRead;
         internal int BaselineReads, CandidateReads, HoldReads;
         internal TaskCompletionSource<ClosedLoopResourceWindow?>? DeferredRead;
         internal ClosedLoopResourceWindow Make(ClosedLoopTrialScope scope,ClosedLoopObservationStage stage,
@@ -63,17 +71,25 @@ public sealed partial class ClosedLoopTrialCoordinatorTests
             var a=Make(scope,ClosedLoopObservationStage.BaselineFirst,now.AddSeconds(-22),now.AddSeconds(-14),tick-22*TimeSpan.TicksPerSecond,tick-14*TimeSpan.TicksPerSecond);
             var b=Make(scope,ClosedLoopObservationStage.BaselineSecond,now.AddSeconds(-12),now.AddSeconds(-4),tick-12*TimeSpan.TicksPerSecond,tick-4*TimeSpan.TicksPerSecond);
             if(ReusedBaseline)b=b with{CaptureId=a.CaptureId};
+            if(BaselineUnequalSpan)b=b with{StartedUtc=b.StartedUtc.AddSeconds(2),StartedTick=b.StartedTick+2*TimeSpan.TicksPerSecond};
+            if(BaselineUnequalIntervals)b=b with{CoveredIntervals=b.CoveredIntervals+1};
             return new(a,b,ScopeLost.Token);
         }
         public ValueTask<ClosedLoopResourceWindow?> ObserveAsync(ClosedLoopTrialScope scope,ClosedLoopObservationStage stage,TimeSpan maximumDuration,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if(stage==ClosedLoopObservationStage.Retention)HoldReads++;else CandidateReads++;
-            if(DeferredRead is { } deferred) return new ValueTask<ClosedLoopResourceWindow?>(deferred.Task); // ignores cancellation on purpose
+            if(DeferredRead is { } deferred)
+            {
+                clock.Advance(AdvanceBeforeDeferredRead);
+                return new ValueTask<ClosedLoopResourceWindow?>(deferred.Task); // ignores cancellation on purpose
+            }
             if(MissingTarget)return ValueTask.FromResult<ClosedLoopResourceWindow?>(null); // never count a missing task as zero CPU
             Assert.InRange(maximumDuration,TimeSpan.FromSeconds(6),TimeSpan.FromSeconds(12));
-            var start=clock.GetUtcNow();var tick=clock.GetTimestamp();clock.Advance(TimeSpan.FromSeconds(8));
-            return ValueTask.FromResult<ClosedLoopResourceWindow?>(Make(scope,stage,start,clock.GetUtcNow(),tick,clock.GetTimestamp(),post:true));
+            var start=clock.GetUtcNow();var tick=clock.GetTimestamp();clock.Advance(TimeSpan.FromSeconds(UnequalSpanStage==stage?6:8));
+            var value=Make(scope,stage,start,clock.GetUtcNow(),tick,clock.GetTimestamp(),post:true);
+            if(UnequalIntervalsStage==stage)value=value with{CoveredIntervals=value.CoveredIntervals+1};
+            return ValueTask.FromResult<ClosedLoopResourceWindow?>(value);
         }
         public void Dispose()=>ScopeLost.Dispose();
     }
@@ -277,6 +293,79 @@ public sealed partial class ClosedLoopTrialCoordinatorTests
         Assert.Equal(scenario=="target-only-not-relief"?ClosedLoopTrialEffect.Inconclusive:ClosedLoopTrialEffect.RegressionOrQualityUnconfirmed,result.Effect);
         Assert.Equal(1,f.Lease.Restores);Assert.Equal(0,f.Source.HoldReads);Assert.False(result.CanClaimFps);
         Assert.Equal(scenario=="target-only-not-relief"?2:1,f.Source.CandidateReads);
+    }
+
+    [Theory]
+    [InlineData(true)][InlineData(false)]
+    public void UnequalActualBaselineSamplingCannotOfferAnAction(bool unequalSpan)
+    {
+        using var f=new Fixture();
+        f.Source.BaselineUnequalSpan=unequalSpan;f.Source.BaselineUnequalIntervals=!unequalSpan;
+        Assert.Null(f.Coordinator.Prepare(f.Admission));
+        Assert.Equal(0,f.Lease.Reviews);Assert.Equal(0,f.Lease.Claims);
+        Assert.Null(f.Coordinator.Prepare(f.Admission)); // exact failed admission consumed once
+        Assert.Equal(1,f.Source.BaselineReads);
+    }
+
+    [Theory]
+    [InlineData(2,true)]
+    [InlineData(2,false)]
+    [InlineData(3,true)]
+    [InlineData(3,false)]
+    [InlineData(4,true)]
+    [InlineData(4,false)]
+    public async Task UnequalActualSamplingCannotGrantRetentionOrCreditRelief(int stageValue,bool unequalSpan)
+    {
+        var stage=(ClosedLoopObservationStage)stageValue;
+        using var f=new Fixture();var offer=f.Offer();
+        if(unequalSpan)f.Source.UnequalSpanStage=stage;else f.Source.UnequalIntervalsStage=stage;
+        var result=await f.Coordinator.ApproveAsync(offer,true);
+        Assert.Equal(ClosedLoopTrialEffect.RegressionOrQualityUnconfirmed,result.Effect);
+        Assert.False(result.RetainedWithinLease);Assert.Equal(ClosedLoopTrialRestoration.Restored,result.Restoration);
+        Assert.Equal(stage==ClosedLoopObservationStage.CandidateFirst?1:2,f.Source.CandidateReads);
+        Assert.Equal(stage==ClosedLoopObservationStage.Retention?1:0,f.Source.HoldReads);
+        Assert.Equal(1,f.Lease.Claims);Assert.Equal(1,f.Lease.Restores);Assert.False(result.CanClaimFps);
+        Assert.Null(f.Coordinator.Prepare(f.Admission)); // no replay/oscillating reapply
+    }
+
+    [Theory]
+    [InlineData(4,8)][InlineData(12,0)]
+    public async Task ActualTrialChargesSynchronousDispatchToSameObservationDeadline(int dispatchSeconds,int remainingSeconds)
+    {
+        using var f=new Fixture();var offer=f.Offer();
+        var pending=new TaskCompletionSource<ClosedLoopResourceWindow?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Source.DeferredRead=pending;f.Source.AdvanceBeforeDeferredRead=TimeSpan.FromSeconds(dispatchSeconds);
+        var active=f.Coordinator.ApproveAsync(offer,true);
+        try
+        {
+            if(remainingSeconds==0)
+            {
+                // No timer/wait and restoration can finish before a hostile read drains.
+                Assert.True(active.IsCompleted);
+                Assert.Null(f.Clock.LastTimerDue);
+                var receipt=await active;
+                Assert.Equal(ClosedLoopTrialEffect.RegressionOrQualityUnconfirmed,receipt.Effect);
+                Assert.Equal(ClosedLoopTrialRestoration.Restored,receipt.Restoration);
+            }
+            else
+            {
+                Assert.False(active.IsCompleted);
+                Assert.Equal(TimeSpan.FromSeconds(remainingSeconds),f.Clock.LastTimerDue);
+                var stopped=await f.Coordinator.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(ClosedLoopTrialOutcome.Stopped,stopped!.Outcome);
+                Assert.Equal(ClosedLoopTrialRestoration.Restored,stopped.Restoration);
+            }
+            Assert.False(pending.Task.IsCompleted);
+            Assert.Equal(1,f.Source.CandidateReads);Assert.Equal(0,f.Source.HoldReads);Assert.Equal(1,f.Lease.Restores);
+            Assert.Null(f.Coordinator.Prepare(f.Admission));
+        }
+        finally
+        {
+            // Baseline negative comparator must not leak a fake task/timer even if an assertion fails.
+            if(!active.IsCompleted) await f.Coordinator.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            pending.TrySetResult(null);
+            await active.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     [Fact]

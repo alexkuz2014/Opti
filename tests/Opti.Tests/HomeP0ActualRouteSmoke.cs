@@ -14,7 +14,7 @@ public sealed class HomeP0ActualRouteSmoke
         var svc = new ViewModelTests.FakeServices(root.Path,"desktop-rtx",_=>16);
         var main = new MainViewModel(svc);
         var cold = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
-        Assert.Equal("Проверить настройки", cold.Title);
+        Assert.Equal("Ускорить", cold.Title);
         Assert.Equal("Проверка ПК", cold.Heading);
         Assert.Equal("\uE9D9", cold.StateGlyph);
         await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
@@ -23,11 +23,11 @@ public sealed class HomeP0ActualRouteSmoke
         Assert.Empty(svc.Journal.GetAll());
         main.NavigateToCommand.Execute(main.Nav[0]);
         Assert.Same(main.Home,main.CurrentPage);
-        var review=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+        var review=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
         Assert.Equal("Улучшить ПК",review.Title);
         Assert.Equal("Есть исправления",review.Heading);
         Assert.Equal("\uE90F",review.StateGlyph);
-        await main.Home.ExecutePrimaryCommand.ExecuteAsync(review);
+        await main.Home.ExecuteNextCommand.ExecuteAsync(review);
         Assert.Same(main.Strategy,main.CurrentPage);
         Assert.Same(owner,main.Session);
         Assert.Empty(svc.Journal.GetAll());
@@ -42,12 +42,12 @@ public sealed class HomeP0ActualRouteSmoke
         Assert.IsType<ApplyViewModel>(main.CurrentPage);
         Assert.Contains(svc.Journal.GetAll(),r=>r.FixId==FixIds.GameModeOn);
         main.NavigateToCommand.Execute(main.Nav[0]);
-        var next=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+        var next=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
         Assert.Equal("Продолжить оптимизацию",next.Title);
         Assert.Equal("Следующая проверка",next.Heading);
         Assert.Equal("\uE9D9",next.StateGlyph);
         var count=svc.Journal.GetAll().Count;
-        await main.Home.ExecutePrimaryCommand.ExecuteAsync(next);
+        await main.Home.ExecuteNextCommand.ExecuteAsync(next);
         Assert.Same(main.Analysis,main.CurrentPage);
         Assert.NotSame(owner,main.Session);
         Assert.Equal(count,svc.Journal.GetAll().Count);
@@ -63,7 +63,7 @@ public sealed class HomeP0ActualRouteSmoke
         var cold=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
         await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
         main.NavigateToCommand.Execute(main.Nav[0]);
-        var current=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+        var current=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
         var owner=main.Session;
         await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
         Assert.Same(main.Home,main.CurrentPage);
@@ -89,7 +89,7 @@ public sealed class HomeP0ActualRouteSmoke
         try
         {
             var cold = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
-            Assert.Equal("Проверить настройки",cold.Title);
+            Assert.Equal("Ускорить",cold.Title);
             await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
             Assert.Same(main.Analysis,main.CurrentPage);
             var owner = Assert.IsType<TuneSession>(main.Session);
@@ -100,7 +100,7 @@ public sealed class HomeP0ActualRouteSmoke
             string sessionFile = svc.Workflow.Store.PathOf(owner.Id);
             byte[] original = File.ReadAllBytes(sessionFile);
             main.NavigateToCommand.Execute(main.Nav[0]);
-            var report = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            var report = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
             Assert.Equal("Посмотреть отчёт",report.Title);
             Assert.Equal("Проверка завершена",report.Heading);
             Assert.Equal("\uE946",report.StateGlyph);
@@ -111,8 +111,8 @@ public sealed class HomeP0ActualRouteSmoke
                 Assert.True(main.Home.ShowSecondaryAnalyze);
                 Assert.True(main.Home.AnalyzeCommand.CanExecute(null));
             }
-            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(report));
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(report);
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(report));
+            await main.Home.ExecuteNextCommand.ExecuteAsync(report);
             Assert.Same(main.Analysis,main.CurrentPage);
             Assert.Same(owner,main.Session);
             Assert.False(main.Analysis.CanAutoFix);

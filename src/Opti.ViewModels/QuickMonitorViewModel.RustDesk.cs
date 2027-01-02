@@ -14,6 +14,7 @@ public sealed partial class QuickMonitorViewModel
     private readonly record struct RustDeskStamp(long Tick,long Frequency,DateTimeOffset Utc);
     private RustDeskContext? _rustDeskContext;
     private RustDeskStage _rustDeskStage;
+    private bool _rustDeskChangeWasConfirmed;
     private MonitoringResult? _rustDeskCandidate;
     private RustDeskStamp _rustDeskStamp,_rustDeskApprovedStamp;
     private DateTimeOffset _rustDeskPersistenceEndUtc;
@@ -68,8 +69,11 @@ public sealed partial class QuickMonitorViewModel
     private void RetireRustDeskCooperative()
     {
         if(_rustDeskContext is null && _rustDeskStage==RustDeskStage.None)return;
-        _rustDeskContext?.Review.Retire();_rustDeskContext=null;_rustDeskCandidate=null;_rustDeskStamp=default;_rustDeskApprovedStamp=default;_rustDeskPersistenceEndUtc=default;
+        var reminder=_rustDeskChangeWasConfirmed?CooperativeRestoreKind.RustDeskCap:CooperativeRestoreKind.None;
+        _rustDeskContext?.Review.Retire();_rustDeskContext=null;_rustDeskCandidate=null;_rustDeskStamp=default;_rustDeskApprovedStamp=default;_rustDeskPersistenceEndUtc=default;_rustDeskChangeWasConfirmed=false;
+        bool changed=RememberCooperativeRestore(reminder);
         PublishRustDeskState(RustDeskStage.None,null);
+        if(changed)NotifyCooperativeRestore();
     }
     private void EndRustDeskCooperative(string text,bool justConfirmed=false)
     {
@@ -102,6 +106,7 @@ public sealed partial class QuickMonitorViewModel
             !ReferenceEquals(main.Session,windowOwner)||!ReferenceEquals(main.Services.SystemMonitoring,service))return;
         if(_rustDeskContext is null)
         {
+            if(HasPendingRustDeskRestore)return; // settle the previous human choice before another RustDesk review
             var owner=new object();var clock=main.Services.MonitoringClock;
             _rustDeskContext=new(service,clock,windowOwner,lifetime,owner,new RustDeskCpuCooperativeReview(service,clock,owner));
         }
@@ -147,6 +152,8 @@ public sealed partial class QuickMonitorViewModel
     {
         if(!CanConfirmRustDeskChoice||_rustDeskContext is not { } c){RefreshRustDeskCooperativeContext();return;}
         bool confirmed=c.Review.ConfirmOwnChoice(c.Owner,RustDeskFpsChoice.ManuallyLoweredExistingCustomPeerCap,true);
+        if(confirmed && ReferenceEquals(_rustDeskContext,c) && _rustDeskStage==RustDeskStage.AwaitingChoice)
+            _rustDeskChangeWasConfirmed=true; // hold before the next reentrant clock read
         bool stamped=TryRustDeskStamp(c.Clock,out var stamp);
         if(!ReferenceEquals(_rustDeskContext,c)||_rustDeskStage!=RustDeskStage.AwaitingChoice)return;
         if(!RustDeskContextCurrent()){RetireRustDeskCooperative();return;}
@@ -175,7 +182,12 @@ public sealed partial class QuickMonitorViewModel
     {
         if(!HasRustDeskCooperativeCard){RefreshRustDeskCooperativeContext();return;}
         var c=_rustDeskContext;bool remind=_rustDeskStage is RustDeskStage.WaitingWindow or RustDeskStage.AwaitingPersistence;
-        _rustDeskContext?.Review.Retire();_rustDeskCandidate=null;_rustDeskPersistenceEndUtc=default;PublishRustDeskState(RustDeskStage.Dismissed,null);
+        _rustDeskContext?.Review.Retire();_rustDeskCandidate=null;_rustDeskPersistenceEndUtc=default;
+        var reminder=_rustDeskChangeWasConfirmed?CooperativeRestoreKind.RustDeskCap:CooperativeRestoreKind.None;
+        _rustDeskChangeWasConfirmed=false;
+        bool changed=RememberCooperativeRestore(reminder);
+        PublishRustDeskState(RustDeskStage.Dismissed,null);
+        if(changed)NotifyCooperativeRestore();
         if(remind&&ReferenceEquals(_rustDeskContext,c)&&RustDeskContextCurrent()&&_rustDeskStage==RustDeskStage.Dismissed)main.ShowMessage(RustDeskReminder);
     }
 }

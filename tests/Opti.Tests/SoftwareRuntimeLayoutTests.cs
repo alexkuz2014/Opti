@@ -100,24 +100,31 @@ public sealed class SoftwareRuntimeLayoutTests
         Assert.Equal("{Binding}", (string?)site.Attribute("CommandParameter"));
         Assert.Equal("{Binding Url}", (string?)site.Attribute("AutomationProperties.HelpText"));
         Assert.Equal("{StaticResource FocusRing}", (string?)site.Attribute("FocusVisualStyle"));
-        Assert.Equal(new[] { Check, Executable, Guide, site }, Page.Descendants().Where(e => e.Attribute("Command") is not null));
-        Assert.All(new[] { Check, Executable, Guide, site }, action => Assert.Null(action.Attribute("IsEnabled")));
+        var download = Find("Command", "{Binding DataContext.DownloadCommand, RelativeSource={RelativeSource AncestorType=UserControl}}");
+        Assert.Equal(new[] { Check, Executable, Guide, site, download }, Page.Descendants().Where(e => e.Attribute("Command") is not null));
+        Assert.All(new[] { Check, Executable, Guide, site, download }, action => Assert.Null(action.Attribute("IsEnabled")));
     }
 
     [Fact]
-    public void NarrowCardsWrapFullUrlAndReadDetailsBeforeOpeningTheBrowser()
+    public void EqualTilesExposeNameAndOptionalDirectBrowserDownload()
     {
-        var url = Text("Url");
+        var panel = Assert.Single(Page.Descendants(), e => e.Name.LocalName == "WrapPanel");
+        Assert.Equal("240", (string?)panel.Attribute("ItemWidth"));
+        Assert.Equal("174", (string?)panel.Attribute("ItemHeight"));
         var site = Find("Content", "Открыть сайт");
-        Assert.Equal("Wrap", (string?)url.Attribute("TextWrapping"));
-        Assert.Equal("StackPanel", url.Parent!.Name.LocalName);
-        Assert.Same(url.Parent, site.Parent);
-        foreach (var field in new[] { "Name", "Description", "Note" })
-            Before(Text(field), url);
-        Before(url, site);
-        Assert.Equal("{Binding Note, Converter={StaticResource StrToVis}}", (string?)Text("Note").Attribute("Visibility"));
+        var download = Find("Content", "{Binding DownloadLabel}");
+        var name = Text("Name");
+        Before(name, site);
+        Before(site, download);
+        Assert.Equal("{Binding Details}", (string?)name.Attribute("ToolTip"));
+        Assert.Equal("Wrap", (string?)name.Attribute("TextWrapping"));
+        Assert.Equal("{Binding}", (string?)download.Attribute("CommandParameter"));
+        Assert.Equal("{Binding HasDirectDownload, Converter={StaticResource BoolToVis}}", (string?)download.Attribute("Visibility"));
+        Assert.Equal("{Binding DownloadAccessibleName}", (string?)download.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding DownloadDetails}", (string?)download.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)download.Attribute("FocusVisualStyle"));
+        Assert.Contains(site.Ancestors(), e => e.Descendants().Contains(name) && e.Descendants().Contains(download));
         Assert.DoesNotContain(Page.Descendants(), e => e.Attribute("Width") is not null ||
-            e.Attribute("TextTrimming") is not null || (string?)e.Attribute("TextWrapping") == "NoWrap" ||
-            (string?)e.Attribute("Orientation") == "Horizontal");
+            e.Attribute("TextTrimming") is not null || (string?)e.Attribute("TextWrapping") == "NoWrap");
     }
 }

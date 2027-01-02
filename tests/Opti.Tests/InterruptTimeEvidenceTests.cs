@@ -25,7 +25,7 @@ public sealed class InterruptTimeEvidenceTests
         sample[MonitoringMetric.CommitUsedPercent] = MetricReading.Valid(40);
         sample[MonitoringMetric.DpcPercent] = MetricReading.Valid(0);
         sample[MonitoringMetric.InterruptPercent] = MetricReading.Valid(0);
-        if (pattern.StartsWith("cpu-",StringComparison.Ordinal))
+        if (pattern.StartsWith("cpu-",StringComparison.Ordinal) || pattern.StartsWith("joint-",StringComparison.Ordinal))
         {
             // Flat, complete joint context, no memory pressure and no active disk I/O.
             sample[MonitoringMetric.MemoryPagesInputPerSecond] = MetricReading.Valid(0);
@@ -61,6 +61,25 @@ public sealed class InterruptTimeEvidenceTests
                 break;
             case "cpu-high-mean":
                 sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(index==12 ? 65 : 95);
+                break;
+            case "joint-high":
+            case "joint-low":
+            case "joint-mixed":
+            case "joint-mid":
+            case "joint-sparse":
+                if (index is 4 or 5 or 20) sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(95);
+                if (pattern is "joint-high" or "joint-mixed" or "joint-sparse" && index is 4 or 5 or 20)
+                    sample[MonitoringMetric.DpcPercent] = MetricReading.Valid(20);
+                if (pattern is "joint-low" or "joint-mixed" or "joint-mid" && index is 7 or 40 or 41)
+                {
+                    sample[MonitoringMetric.DpcPercent] = MetricReading.Valid(20);
+                    if (pattern == "joint-mid") sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(80);
+                }
+                if (pattern == "joint-sparse")
+                {
+                    if (index >= 48) sample[MonitoringMetric.CpuPercent] = MetricReading.Unknown;
+                    if (index is >=30 and <42) sample[MonitoringMetric.DpcPercent] = MetricReading.Unknown;
+                }
                 break;
             case "separated":
                 if (index is 4 or 5 or 20) sample[MonitoringMetric.DpcPercent] = MetricReading.Valid(20);
@@ -279,7 +298,79 @@ public sealed class InterruptTimeEvidenceTests
         Assert.Null(report.CompactCard(decision with {StabilityStop=true}));
     }
 
-    private sealed class CpuBurstHomeBrain(Clock clock) : IBrainMonitoringService
+    [Theory]
+    [InlineData("joint-high", true, false)]
+    [InlineData("joint-low", false, true)]
+    [InlineData("joint-mixed", true, true)]
+    public async Task ExactJointCpuAndInterruptPollsChooseChecksWithoutSuppressingIndependentCpu(string pattern, bool high, bool low)
+    {
+        var clock = new Clock(); var result = await Run(clock, pattern);
+        var decision = Decide(result, clock.GetUtcNow());
+        var cpu = Assert.Single(decision.NextSteps, x=>x.Step==DiagnosticDecisionStep.CheckCpuAndBackground);
+        var irq = Assert.Single(decision.NextSteps, x=>x.Step==DiagnosticDecisionStep.MeasureInterruptDurations);
+        Assert.Contains(cpu.Evidence,e=>e.Reason==DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups);
+        Assert.Contains(irq.Evidence,e=>e.Reason==DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare);
+        var joint = irq.Evidence.Where(e=>e.Source==DiagnosticEvidenceSource.JointPollingReceipt).ToArray();
+        Assert.Equal((high ? 1 : 0)+(low ? 1 : 0),joint.Length);
+        Assert.Equal(high,joint.Any(e=>e.Reason==DiagnosticDecisionReason.InterruptHighWithHighCpuPolls));
+        Assert.Equal(low,joint.Any(e=>e.Reason==DiagnosticDecisionReason.InterruptHighWithLowCpuPolls));
+        Assert.All(joint,e=>{
+            Assert.Equal(DiagnosticEvidenceStrength.CoObservedWithinPolls,e.Strength);
+            Assert.Equal(MonitoringMetric.DpcPercent,e.Metric);
+            Assert.Equal(60,e.Covered); Assert.Equal(60,e.Expected); Assert.Equal(3,e.PatternSlots);
+            Assert.Equal(20,e.WindowMaximum); Assert.Null(e.WindowAverage);
+        });
+        Assert.Equal(high,Array.IndexOf(decision.NextSteps.ToArray(),irq)<Array.IndexOf(decision.NextSteps.ToArray(),cpu));
+        Assert.Contains("Не отключайте",irq.Instruction);
+        Assert.False(decision.HasNativeFrameEvidence || decision.CanApplyAutomatically);
+        var cards=PracticalMonitoringResolution.Project(result).ToArray();
+        var interrupt=Assert.Single(cards,x=>x.Title=="Прерывания и звук");
+        var cpuCard=Assert.Single(cards,x=>x.Title=="Игра и запись: нагрузка CPU");
+        Assert.Equal(high,Array.IndexOf(cards,interrupt)<Array.IndexOf(cards,cpuCard));
+        Assert.Contains("3/60 совместных опросах",interrupt.Observed);
+        if(high) Assert.Contains("CPU ≥85%",interrupt.Observed);
+        if(low) Assert.Contains("CPU <70%",interrupt.Observed);
+        Assert.Contains("официальный драйвер",interrupt.NextTest);
+        Assert.Contains("Нет доказательства виновного драйвера",interrupt.Tradeoff);
+        Assert.Contains("отдельно",interrupt.CompactNextStep);
+        var html=System.Net.WebUtility.HtmlDecode(MonitoringHtmlReport.Build(result));
+        Assert.Contains("3/60 совместных опросах",html);
+        Assert.DoesNotContain("ActualRead",html);
+        Assert.DoesNotContain("InterruptCpuJointSignal",JsonSerializer.Serialize(result));
+    }
+
+    [Theory]
+    [InlineData("joint-mid")]
+    [InlineData("joint-sparse")]
+    public async Task IndividuallyCoveredCountersCannotInventJointHighOrLowCpuPolls(string pattern)
+    {
+        var clock=new Clock();var result=await Run(clock,pattern);
+        var decision=Decide(result,clock.GetUtcNow());
+        Assert.Contains(decision.NextSteps,x=>x.Step==DiagnosticDecisionStep.CheckCpuAndBackground);
+        Assert.Contains(decision.NextSteps,x=>x.Step==DiagnosticDecisionStep.MeasureInterruptDurations);
+        Assert.DoesNotContain(decision.NextSteps.SelectMany(x=>x.Evidence),e=>e.Reason is
+            DiagnosticDecisionReason.InterruptHighWithHighCpuPolls or DiagnosticDecisionReason.InterruptHighWithLowCpuPolls);
+    }
+
+    [Fact]
+    public async Task JointEvidenceRejectsDispatchOnlyClonesMismatchedRowsStaleAndImportedInput()
+    {
+        var clock=new Clock();var dispatch=await Run(clock,"joint-high",actualRead:false);
+        var result=await Run(clock,"joint-high");
+        bool Joint(DiagnosticDecisionEvidence e)=>e.Reason is DiagnosticDecisionReason.InterruptHighWithHighCpuPolls or DiagnosticDecisionReason.InterruptHighWithLowCpuPolls;
+        Assert.DoesNotContain(Decide(dispatch,clock.GetUtcNow()).NextSteps.SelectMany(x=>x.Evidence),Joint);
+        Assert.DoesNotContain(Decide(result with { },clock.GetUtcNow()).NextSteps.SelectMany(x=>x.Evidence),Joint);
+        foreach(var metric in new[]{MonitoringMetric.CpuPercent,MonitoringMetric.DpcPercent})
+        {
+            var mismatch=result with {Metrics=result.Metrics.Select(m=>m.Metric==metric?m with {Maximum=m.Maximum+1}:m).ToArray()};
+            Assert.DoesNotContain(DiagnosticDecisionEngine.Evaluate(new(mismatch,null,null,clock.GetUtcNow(),DiagnosticDecisionScope.SystemMonitorAll),result)
+                .NextSteps.SelectMany(x=>x.Evidence),Joint);
+        }
+        Assert.DoesNotContain(Decide(result,clock.GetUtcNow().AddMinutes(6)).NextSteps.SelectMany(x=>x.Evidence),Joint);
+        Assert.DoesNotContain(Decide(result,clock.GetUtcNow(),DiagnosticDecisionScope.ImportedReport).NextSteps.SelectMany(x=>x.Evidence),Joint);
+    }
+
+    private sealed class CpuBurstHomeBrain(Clock clock, string pattern="cpu-separated") : IBrainMonitoringService
     {
         public BrainObservationResult? Outcome;
         public int Calls;
@@ -289,7 +380,7 @@ public sealed class InterruptTimeEvidenceTests
             => Outcome=await new BrainObservationRunner(clock).RunAsync(budget,(_,ct)=>
             {
                 Calls++;
-                return Run(clock,"cpu-separated",token:ct);
+                return Run(clock,pattern,token:ct);
             },progress,cancellationToken);
     }
     private sealed class UnexpectedWorkloadRead : IWorkloadResourceObservationService
@@ -365,6 +456,35 @@ public sealed class InterruptTimeEvidenceTests
         finally {main.QuickMonitor.Shutdown();Directory.Delete(dir,true);}
     }
 
+    [Fact]
+    public async Task ActualHomeBrainUsesJointPollsToPutAudioCheckBeforeCpuWithoutAnotherProbeOrWrite()
+    {
+        string dir=Directory.CreateTempSubdirectory("opti-joint-interrupt-").FullName;
+        var clock=new Clock();var provider=new CpuBurstHomeBrain(clock,"joint-high");var workload=new UnexpectedWorkloadRead();
+        var host=new ViewModelTests.FakeServices(dir,"desktop-rtx",_=>throw new InvalidOperationException("No benchmark"))
+        {SystemMonitoring=provider,MonitoringClock=clock,WorkloadResourceObservation=workload};
+        host.Settings.ExcludedFixIds=host.Workflow.Catalog.Select(f=>f.Id).ToList();
+        var main=new MainViewModel(host);
+        try
+        {
+            var primary=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(primary));
+            await main.Home.ExecutePrimaryCommand.ExecuteAsync(primary).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(main.QuickMonitor.HasResult);
+            Assert.Equal(1,provider.Calls);Assert.Equal(0,workload.Calls);
+            var cards=main.QuickMonitor.BrainResolutionCards.ToArray();
+            var irq=Assert.Single(cards,c=>c.Title=="Прерывания и звук");
+            var cpu=Assert.Single(cards,c=>c.Title=="Игра и запись: нагрузка CPU");
+            Assert.True(Array.IndexOf(cards,irq)<Array.IndexOf(cards,cpu));
+            Assert.Equal("CPU и DPC/ISR: совместные опросы",irq.BriefObserved);
+            Assert.Contains(main.QuickMonitor.HomeBriefCards,c=>c.BriefObserved==irq.BriefObserved);
+            await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
+            Assert.Contains("3/60 совместных опросах",System.Net.WebUtility.HtmlDecode(File.ReadAllText(Assert.Single(host.Opened))));
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally {main.QuickMonitor.Shutdown();Directory.Delete(dir,true);}
+    }
+
     private sealed class StartupProvider(Clock clock) : IMonitoringService
     {
         internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -403,9 +523,9 @@ public sealed class InterruptTimeEvidenceTests
             await provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(4));
             provider.Complete.TrySetResult();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-            while (main.Home.PrimaryAction?.Title != "Посмотреть наблюдения") await Task.Delay(10, timeout.Token);
-            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
+            while (main.Home.NextAction?.Title != "Посмотреть наблюдения") await Task.Delay(10, timeout.Token);
+            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.NextAction);
+            await main.Home.ExecuteNextCommand.ExecuteAsync(card);
             Assert.Contains("Повторная нагрузка DPC (история всего ПК", quick.FlightRecorderSummaryText);
             Assert.Contains("3/60", quick.FlightRecorderSummaryText);
             Assert.Contains("не длительность прерывания или виновный драйвер", quick.FlightRecorderSummaryText);

@@ -137,33 +137,57 @@
                     Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     Visibility="{Binding PrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
-                <ContentControl Content="{Binding PrimaryAction}" Focusable="False">
-                    <ContentControl.ContentTemplate>
-                        <DataTemplate>
-                            <StackPanel>
-                                <TextBlock Text="{Binding StateGlyph}" Style="{StaticResource Icon}" FontSize="32" Margin="0,0,0,12"
-                                           HorizontalAlignment="Left" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
-                                           Visibility="{Binding StateGlyph, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
-                                <TextBlock Text="{Binding Heading}" Style="{StaticResource WorkspacePageTitle}" FontSize="26" Margin="0,0,0,6"
-                                           AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap"/>
-                                <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,0,0,16"
-                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
-                                           AutomationProperties.AutomationId="HomePrimaryHint"/>
-                                <Button Content="{Binding Title}" Style="{StaticResource HomePrimaryButton}" MinWidth="220"
-                                        Command="{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
-                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
-                                        AutomationProperties.AutomationId="HomePrimaryAction"
-                                        AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Hint}"/>
-                                <Button Content="Посмотреть изменения" Style="{StaticResource LinkButton}" Margin="0,6,0,0"
-                                        Command="{Binding DataContext.OpenPrimaryDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
-                                        CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
-                                        Visibility="{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                        AutomationProperties.AutomationId="HomeAppliedDetails"
-                                        AutomationProperties.HelpText="Открыть доступный исходный отчёт применения или сохранённую историю. Настройки не меняются."/>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ContentControl.ContentTemplate>
-                </ContentControl>
+                <StackPanel>
+                    <ContentControl Content="{Binding PrimaryAction}" Focusable="False">
+                        <ContentControl.ContentTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding StateGlyph}" Style="{StaticResource Icon}" FontSize="32" Margin="0,0,0,12"
+                                               HorizontalAlignment="Left" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                               Visibility="{Binding StateGlyph, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                                    <TextBlock Text="{Binding Heading}" Style="{StaticResource WorkspacePageTitle}" FontSize="26" Margin="0,0,0,6"
+                                               AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,0,0,16"
+                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                               AutomationProperties.AutomationId="HomePrimaryHint"/>
+                                    <Button Content="{Binding Title}" Style="{StaticResource HomePrimaryButton}" MinWidth="220"
+                                            Command="{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                            CommandParameter="{Binding}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                            AutomationProperties.AutomationId="HomePrimaryAction"
+                                            AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Hint}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ContentControl.ContentTemplate>
+                    </ContentControl>
+                    <ContentControl Content="{Binding NextAction}" Focusable="False" Margin="0,14,0,0"
+                                    AutomationProperties.AutomationId="HomeNextActionCard"
+                                    Visibility="{Binding NextAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                        <ContentControl.ContentTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <Border Style="{StaticResource Divider}" Margin="0,0,0,10"/>
+                                    <TextBlock Text="{Binding Heading}" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                               AutomationProperties.HeadingLevel="Level2" AutomationProperties.AutomationId="HomeNextHeading"/>
+                                    <TextBlock Text="{Binding Hint}" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,2"
+                                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="HomeNextHint"/>
+                                    <WrapPanel>
+                                        <Button Content="{Binding Title}" Style="{StaticResource LinkButton}" MinHeight="32" Margin="0,0,16,0"
+                                                Command="{Binding DataContext.ExecuteNextCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                CommandParameter="{Binding}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                AutomationProperties.AutomationId="HomeNextAction" AutomationProperties.Name="{Binding Title}"
+                                                AutomationProperties.HelpText="{Binding Hint}"/>
+                                        <Button Content="Посмотреть изменения" Style="{StaticResource LinkButton}" MinHeight="32"
+                                                Command="{Binding DataContext.OpenNextDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                CommandParameter="{Binding}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                Visibility="{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                AutomationProperties.AutomationId="HomeAppliedDetails"
+                                                AutomationProperties.HelpText="Открыть доступный исходный отчёт применения или сохранённую историю. Настройки не меняются."/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ContentControl.ContentTemplate>
+                    </ContentControl>
+                </StackPanel>
             </Border>
 
             <!-- Неизвестные состояния требуют проверки, а не повторной записи. -->
@@ -438,12 +462,6 @@
                                         HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="AnalyzeOnly"
                                         AutomationProperties.Name="Проверить настройки"
                                         AutomationProperties.HelpText="Показать отчёт без изменения настроек ПК и без 3D-теста."/>
-                                <Button Content="Новое умное наблюдение" Style="{StaticResource LinkButton}"
-                                        Command="{Binding ExecuteOptionalBrainCommand}" CommandParameter="{Binding PrimaryAction}"
-                                        Visibility="{Binding ShowSecondaryBrain, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                        HorizontalAlignment="Left" MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}"
-                                        AutomationProperties.AutomationId="HomeOptionalBrain"
-                                        AutomationProperties.HelpText="Если нужен новый замер от пяти минут, запустить отдельную умную проверку с подтверждением. Настройки не изменяются."/>
                             </WrapPanel>
                         <!-- Действующие проверки, не черновик из настроек и не результат сетевого запроса. -->
                         <Expander Margin="0,6,0,6" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
@@ -709,9 +727,9 @@
                         <StackPanel>
                             <TextBlock Text="ПК недавно стал медленнее" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
                             <TextBlock Style="{StaticResource RouteNote}"
-                                       Text="В «Программах» выберите день, когда заметили замедление. Нажмите «Проверить изменения», чтобы сверить даты программ и записей Opti. Совпадение по дате не доказывает причину."/>
+                                       Text="В «Софт» выберите день, когда заметили замедление. Нажмите «Проверить изменения», чтобы сверить даты программ и записей Opti. Совпадение по дате не доказывает причину."/>
                             <WrapPanel>
-                                <Button Content="Открыть «Программы»" Command="{Binding OpenSoftwareCommand}" Style="{StaticResource RouteAction}"
+                                <Button Content="Открыть «Софт»" Command="{Binding OpenSoftwareCommand}" Style="{StaticResource RouteAction}"
                                         AutomationProperties.HelpText="Перейти к выбору даты. Проверка не запустится сама."/>
                                 <Button Content="История Opti" Command="{Binding OpenHistoryCommand}" Style="{StaticResource RouteAction}"
                                         AutomationProperties.HelpText="Посмотреть записи Opti без отката."/>

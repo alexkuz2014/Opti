@@ -504,7 +504,7 @@ public sealed partial class HomeViewModel : PageViewModel
     {
         if (!Main.CanPrepareMonitoringPlan(expectedOwner) || !CanAnalyzeCore() || !Main.QuickMonitor.MonitoringPlanAllowed) return null;
         CheckPendingHistory();
-        if (RequiresAttentionForNewPlan || !Main.QuickMonitor.MonitoringPlanAllowed || token.IsCancellationRequested) return null;
+        if (RequiresAttentionForNewPlan || !Main.QuickMonitor.MonitoringPlanAllowed || token.IsCancellationRequested || !RepeatPlanCustodyCurrent(expectedOwner)) return null;
         var goal = Main.SelectedGoal;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         _cts = cts;
@@ -518,7 +518,7 @@ public sealed partial class HomeViewModel : PageViewModel
                 expectedOwner is { AutomaticApplyPending: true } ||
                 BlocksNewSession(NextFor(expectedOwner)) || Main.History.IsBusy) return null;
             CheckPendingHistory();
-            if (RequiresAttentionForNewPlan || !Main.QuickMonitor.MonitoringPlanAllowed) return null;
+            if (RequiresAttentionForNewPlan || !Main.QuickMonitor.MonitoringPlanAllowed || !RepeatPlanCustodyCurrent(expectedOwner)) return null;
             cts.Token.ThrowIfCancellationRequested();
             var session = Main.Services.Workflow.StartSession(result, goal, monitoringReviewOnly: true, brainReviewOnly: brainReviewOnly);
             Main.QuickMonitor.RegisterReviewOwner(session);

@@ -8,15 +8,15 @@ namespace Opti.ViewModels;
 
 public sealed partial class HomeViewModel
 {
-    internal enum PrimaryKind { History, Resume, BrainReview, OrdinaryReview, Report, ContinueAnalyze, Analyze, BackgroundReview, BackgroundAnalyze, Brain, AttentionBrain }
+    internal enum PrimaryKind { History, Resume, BrainReview, OrdinaryReview, Report, ContinueAnalyze, Analyze, BackgroundReview, BackgroundAnalyze, Brain, AttentionBrain, RepeatBrain }
 
     // The WPF DataTemplate uses this exact immutable object for caption, hint
     // and command parameter. It is not approval to apply or change anything.
     public sealed class PrimaryActionCard
     {
-        internal PrimaryActionCard(PrimaryKind kind, TuneSession? owner, string title, string hint, string planKey, object? receipt, bool hasDetails)
+        internal PrimaryActionCard(PrimaryKind kind, TuneSession? owner, string title, string hint, string planKey, object? receipt, bool hasDetails, long pageEpoch)
         {
-            Kind=kind;Owner=owner;Title=title;Hint=hint;PlanKey=planKey;Receipt=receipt;HasDetails=hasDetails;
+            Kind=kind;Owner=owner;Title=title;Hint=hint;PlanKey=planKey;Receipt=receipt;HasDetails=hasDetails;PageEpoch=pageEpoch;
             Stage=owner?.Stage;Outcome=owner?.Outcome;Goal=owner?.Goal;
             OwnerId=owner?.Id;CreatedAt=owner?.CreatedAt;
             Profile=owner?.Profile;Findings=owner?.Findings;
@@ -49,6 +49,7 @@ public sealed partial class HomeViewModel
         };
         public string Hint { get; }
         public bool HasDetails { get; }
+        internal long PageEpoch { get; }
         internal PrimaryKind Kind { get; }
         internal TuneSession? Owner { get; }
         internal SessionStage? Stage { get; }
@@ -61,14 +62,15 @@ public sealed partial class HomeViewModel
         internal string PlanKey { get; }
         internal object? Receipt { get; }
         internal bool SameRoute(PrimaryActionCard other) =>
-            Kind==other.Kind && ReferenceEquals(Owner,other.Owner) && Stage==other.Stage && Outcome==other.Outcome &&
+            PageEpoch==other.PageEpoch && Kind==other.Kind && ReferenceEquals(Owner,other.Owner) && Stage==other.Stage && Outcome==other.Outcome &&
             Goal==other.Goal && OwnerId==other.OwnerId && CreatedAt==other.CreatedAt &&
             ReferenceEquals(Profile,other.Profile) && ReferenceEquals(Findings,other.Findings) &&
             PlanKey==other.PlanKey && ReferenceEquals(Receipt,other.Receipt) && HasDetails==other.HasDetails && Title==other.Title && Hint==other.Hint;
     }
 
-    private PrimaryActionCard? _primaryAction;
-    private bool _primaryInitialized, _primarySubscribed, _refreshingPrimary;
+    private PrimaryActionCard? _primaryAction, _nextAction;
+    private bool _primaryInitialized, _primarySubscribed, _refreshingPrimary, _pageRefreshPending, _pageRefreshBlocked;
+    private long _homePageEpoch;
 
     public PrimaryActionCard? PrimaryAction
     {
@@ -79,15 +81,38 @@ public sealed partial class HomeViewModel
         }
     }
 
-    public bool ShowSecondarySessionAction => PrimaryAction?.Kind != PrimaryKind.Resume;
-    public bool ShowSecondaryAnalyze => PrimaryAction?.Kind is not (PrimaryKind.Analyze or PrimaryKind.ContinueAnalyze or PrimaryKind.BackgroundAnalyze) &&
-        !(PrimaryAction?.Kind == PrimaryKind.AttentionBrain && RequiresAttentionForNewPlan);
-    public bool ShowSecondaryBrain => PrimaryAction?.Kind is PrimaryKind.BackgroundReview or PrimaryKind.BackgroundAnalyze;
+    public PrimaryActionCard? NextAction
+    {
+        get
+        {
+            if (!_primaryInitialized) RefreshPrimaryAction();
+            return _nextAction;
+        }
+    }
+
+    public bool ShowSecondarySessionAction => NextAction?.Kind != PrimaryKind.Resume;
+    public bool ShowSecondaryAnalyze => NextAction?.Kind is not (PrimaryKind.Analyze or PrimaryKind.ContinueAnalyze or PrimaryKind.BackgroundAnalyze) &&
+        !(PrimaryAction?.Kind == PrimaryKind.AttentionBrain && RequiresAttentionForNewPlan) &&
+        PrimaryAction?.Kind != PrimaryKind.Analyze;
+    public bool ShowSecondaryBrain => false; // The one primary always exposes the actual Brain start.
 
     private void EnsurePrimarySubscriptions()
     {
         if (_primarySubscribed || Main.QuickMonitor is not { } q || Main.History is not { } history) return;
         _primarySubscribed=true;
+        // Retire both immutable tokens as soon as Home is left. Returning to the
+        // same owner/page must not resurrect a queued click from the old visual.
+        Main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(MainViewModel.CurrentPage)) return;
+            // Invalidate immediately even when a synchronous binding observer is
+            // already inside RefreshPrimaryAction. A leave/return must never make
+            // previously issued cards executable again during that callback.
+            unchecked { _homePageEpoch++; }
+            _pageRefreshPending=true;
+            if (!_refreshingPrimary) _pageRefreshBlocked=false;
+            RefreshPrimaryAction();
+        };
         // These are notifications only, never another monitor or polling timer.
         q.PropertyChanged += (_, e) =>
         {
@@ -113,32 +138,58 @@ public sealed partial class HomeViewModel
 
     internal void RefreshPrimaryAction()
     {
-        if (_refreshingPrimary || Main.QuickMonitor is null || Main.History is null) return;
+        if (_refreshingPrimary || _pageRefreshBlocked || Main.QuickMonitor is null || Main.History is null) return;
         _refreshingPrimary=true;
         try
         {
             EnsurePrimarySubscriptions();
-            var next=ChoosePrimary();
-            _primaryInitialized=true;
-            if ((_primaryAction is null && next is null) ||
-                (_primaryAction is { } current && next is not null && current.SameRoute(next)))
+            // Only page changes queue another pass. Normal notifications keep the
+            // existing single-pass cost. Bound synchronous observer churn and fail
+            // closed if an observer will not let a page context settle.
+            for (int pass=0; pass<4; pass++)
             {
-                ExecutePrimaryCommand.NotifyCanExecuteChanged();
-                OpenPrimaryDetailsCommand.NotifyCanExecuteChanged();
-                ExecuteOptionalBrainCommand.NotifyCanExecuteChanged();
-                return;
+                _pageRefreshPending=false;
+                long epoch=_homePageEpoch;
+                var primary=ChoosePrimary();
+                var next=primary is null?null:ChooseNextAction();
+                if (epoch!=_homePageEpoch) continue;
+                PublishPrimaryActions(primary,next);
+                if (!_pageRefreshPending) return;
             }
-            _primaryAction=next;
-            OnPropertyChanged(nameof(PrimaryAction));
-            OnPropertyChanged(nameof(ShowSecondarySessionAction));
-            OnPropertyChanged(nameof(ShowSecondaryAnalyze));
-            OnPropertyChanged(nameof(ShowSecondaryBrain));
-            ExecutePrimaryCommand.NotifyCanExecuteChanged();
-            OpenPrimaryDetailsCommand.NotifyCanExecuteChanged();
-            ExecuteOptionalBrainCommand.NotifyCanExecuteChanged();
+            // Do not immediately reopen the failed publication from another
+            // notification in the same Navigation/OnShown stack. A later genuine
+            // page change outside the reducer can make a new attempt.
+            _pageRefreshBlocked=true;
+            PublishPrimaryActions(null,null);
+            _pageRefreshPending=false;
         }
         finally { _refreshingPrimary=false; }
     }
+
+    private void PublishPrimaryActions(PrimaryActionCard? primary, PrimaryActionCard? next)
+    {
+        bool primaryChanged=!Same(_primaryAction,primary);
+        bool nextChanged=!Same(_nextAction,next);
+        _primaryInitialized=true;
+        // Publish both before observable notifications: reentrant readers never
+        // see a new primary paired with an obsolete secondary action token.
+        if (primaryChanged) _primaryAction=primary;
+        if (nextChanged) _nextAction=next;
+        if (primaryChanged) OnPropertyChanged(nameof(PrimaryAction));
+        if (nextChanged) OnPropertyChanged(nameof(NextAction));
+        if (primaryChanged || nextChanged)
+        {
+            OnPropertyChanged(nameof(ShowSecondarySessionAction));
+            OnPropertyChanged(nameof(ShowSecondaryAnalyze));
+            OnPropertyChanged(nameof(ShowSecondaryBrain));
+        }
+        ExecutePrimaryCommand.NotifyCanExecuteChanged();
+        ExecuteNextCommand.NotifyCanExecuteChanged();
+        OpenNextDetailsCommand.NotifyCanExecuteChanged();
+    }
+
+    private static bool Same(PrimaryActionCard? left, PrimaryActionCard? right) => left is null
+        ? right is null : right is not null && left.SameRoute(right);
 
     private string? OrdinaryPlanKey(TuneSession s)
     {
@@ -179,20 +230,47 @@ public sealed partial class HomeViewModel
     private PrimaryActionCard? ChoosePrimary()
     {
         var q=Main.QuickMonitor;
-        if (q is null || Main.CurrentPage!=this || !IsIdle || q.IsRunning || Main.History.IsBusy || !Main.CanBeginMonitoring()) return null;
+        if (q is null || Main.CurrentPage!=this || !IsIdle || q.IsRunning) return null;
+        long epoch=_homePageEpoch;
+        var owner=Main.Session;
+        bool repeat=CanOfferSettledRepeat(owner);
+        bool independent=owner is not null || RequiresAttentionForNewPlan;
+        // An unavailable monitoring source may fall back to the existing safe,
+        // static analysis only on the genuinely cold, unblocked path.
+        var kind=!q.Available && !independent ? PrimaryKind.Analyze
+            : repeat && q.Available ? PrimaryKind.RepeatBrain : independent ? PrimaryKind.AttentionBrain : PrimaryKind.Brain;
+        var hint=RequiresAttentionForNewPlan
+            ? "Проверка без изменений. Исправления — после проверки истории."
+            : repeat && q.Available ? "Новая проверка, прежняя сессия останется в истории."
+            : independent ? "Новое наблюдение без изменений. Текущая сессия сохраняется."
+            : "Проверка от 5 минут. Без изменения настроек.";
+        if (!q.Available) hint=kind==PrimaryKind.Analyze
+            ? "Системное наблюдение недоступно. Проверка настроек без изменений."
+            : "Системное наблюдение недоступно. Текущая сессия сохранена.";
+        if (Main.History.IsBusy || !Main.CanBeginMonitoring()) hint="Дождитесь завершения текущей операции Opti.";
+        return new(kind,owner,"Ускорить",hint,NextFor(owner).ToString(),null,false,epoch);
+    }
+
+    private PrimaryActionCard? ChooseNextAction()
+    {
+        var q=Main.QuickMonitor;
+        if (q is null || Main.CurrentPage!=this || !IsIdle || q.IsRunning || q.IsBrainConsentPending ||
+            Main.History.IsBusy || !Main.CanBeginMonitoring()) return null;
+        long epoch=_homePageEpoch;
         var s=Main.Session;
         PrimaryActionCard Card(PrimaryKind kind,string title,string hint,string key="",object? receipt=null,bool hasDetails=false)
-            =>new(kind,s,title,hint,key,receipt,hasDetails);
+            =>new(kind,s,title,hint,key,receipt,hasDetails,epoch);
         var step=NextFor(s);
-        PrimaryActionCard AttentionCard(string hint, object? receipt=null, bool hasDetails=false) =>
-            Card(PrimaryKind.AttentionBrain,"Ускорить",q.Available ? hint
-                : "Системное наблюдение недоступно. Проверьте историю.",step.ToString(),receipt,hasDetails);
+        PrimaryActionCard HistoryCard(string hint, object? receipt=null, bool hasDetails=false) =>
+            Card(PrimaryKind.History,"Проверить историю",hint,step.ToString(),receipt,hasDetails);
 
-        // An unresolved prior change blocks fresh write authority, not independent
-        // read-only system observation. Keep the existing owner and explicit
-        // recovery/continue commands in the secondary section.
         if (RequiresAttentionForNewPlan)
-            return AttentionCard("Проверка без изменений. Исправления — после проверки истории.");
+        {
+            if (!ReferenceEquals(s,null) && BlocksNewSession(step) && HistoryIssue is null &&
+                Main.History.RecoveryNotice is null && s is not { AutomaticApplyPending:true })
+                return Card(PrimaryKind.Resume,ContinueText??"Продолжить проверку",OpenSessionText??"Продолжите ранее начатую проверку.",step.ToString());
+            return HistoryCard("Исправления — после проверки истории.");
+        }
 
         // The existing monitoring receipt remains the only source of a Brain batch.
         if (s is { MonitoringReviewOnly:true } && q.HasReviewPlan && q.ReviewPlanCommand.CanExecute(null) &&
@@ -216,21 +294,21 @@ public sealed partial class HomeViewModel
         {
             string named=q.HomeNamedAppliedActions(s)??"Доступен исходный отчёт применения; эффект не измерен.";
             if (q.HomeApplyRequiresAttention(s) || StoredApplyRequiresAttention(s))
-                return AttentionCard(named+" Требуется проверка результата. Новое наблюдение не меняет настройки.",receipt,hasDetails:true);
+                return HistoryCard(named+" Требуется проверка результата. Новое наблюдение не меняет настройки.",receipt,hasDetails:true);
             return CanAnalyze()?Card(PrimaryKind.ContinueAnalyze,"Продолжить оптимизацию",
                 named+" Следующий шаг — новый анализ без изменений.",receipt:receipt,hasDetails:true):null;
         }
         if (s is not null && (q.HomeApplyRequiresAttention(s) || s.Outcome==SessionOutcome.RolledBack))
-            return AttentionCard("Проверьте изменения или откат в истории. Новое наблюдение не меняет настройки.");
+            return HistoryCard("Проверьте изменения или откат в истории. Новое наблюдение не меняет настройки.");
         if (s is { Stage:>=SessionStage.Applied, AppliedAt:not null })
         {
             if (StoredApplyRequiresAttention(s))
-                return AttentionCard(NamedStoredActions(s)+" Есть замечания к сохранённому результату. Новое наблюдение не меняет настройки.",hasDetails:true);
+                return HistoryCard(NamedStoredActions(s)+" Есть замечания к сохранённому результату. Новое наблюдение не меняет настройки.",hasDetails:true);
             return CanAnalyze()?Card(PrimaryKind.ContinueAnalyze,"Продолжить оптимизацию",
                 NamedStoredActions(s)+" Следующий шаг — новый анализ без изменений.",hasDetails:true):null;
         }
 
-        if (q.HasResult || s?.Profile is not null || !q.Available)
+        if (q.HasResult || s?.Profile is not null || s is not null)
         {
             string hint;
             if(q.LastBrainDecision?.StabilityStop==true)
@@ -258,20 +336,43 @@ public sealed partial class HomeViewModel
         if (q.AcknowledgedHomeFlightReviewToken() is { } acknowledged)
             return CanAnalyze()?Card(PrimaryKind.BackgroundAnalyze,"Проверить настройки",
                 "Фоновые наблюдения просмотрены. Проверка настроек без изменений.",receipt:acknowledged):null;
-        return Card(PrimaryKind.Brain,"Ускорить","Проверка от 5 минут. Без изменения настроек.");
+        return null;
     }
 
+    private bool IdleHome() => Main.CurrentPage==this && IsIdle && !Main.QuickMonitor.IsRunning &&
+        !Main.QuickMonitor.IsBrainConsentPending && !Main.History.IsBusy && Main.CanBeginMonitoring();
+
     private bool CanExecutePrimary(PrimaryActionCard? displayed) => displayed is not null &&
-        ReferenceEquals(displayed,_primaryAction) && Main.CurrentPage==this && IsIdle && !Main.QuickMonitor.IsRunning && !Main.History.IsBusy &&
-        (displayed.Kind != PrimaryKind.AttentionBrain || Main.QuickMonitor.CanStart && Main.CanBeginMonitoring());
+        ReferenceEquals(displayed,_primaryAction) && displayed.PageEpoch==_homePageEpoch && IdleHome() &&
+        (displayed.Kind == PrimaryKind.Analyze ? AnalyzeCommand.CanExecute(null) : Main.QuickMonitor.CanStart);
+
+    private bool CanExecuteNext(PrimaryActionCard? displayed) => displayed is not null &&
+        ReferenceEquals(displayed,_nextAction) && displayed.PageEpoch==_homePageEpoch && IdleHome();
 
     [RelayCommand(CanExecute=nameof(CanExecutePrimary))]
     private async Task ExecutePrimaryAsync(PrimaryActionCard? displayed)
     {
-        // Re-evaluate the exact displayed action after recovery checks. A stale
-        // button must not silently launch another analysis, plan or operation.
         CheckPendingHistory();
-        if (!CanExecutePrimary(displayed) || ChoosePrimary() is not { } live || !displayed!.SameRoute(live))
+        if (!CanExecutePrimary(displayed) || ChoosePrimary() is not { } live || !displayed!.SameRoute(live) || displayed.PageEpoch!=_homePageEpoch)
+        {
+            RefreshPrimaryAction();
+            Main.ShowMessage("Состояние проверки изменилось. Повторите выбор.");
+            return;
+        }
+        if (displayed!.Kind == PrimaryKind.Analyze)
+        {
+            if (AnalyzeCommand.CanExecute(null)) await AnalyzeCommand.ExecuteAsync(null);
+        }
+        else await RunGuidedBrainAsync(displayed);
+    }
+
+    [RelayCommand(CanExecute=nameof(CanExecuteNext))]
+    private async Task ExecuteNextAsync(PrimaryActionCard? displayed)
+    {
+        // Re-evaluate the exact secondary action after recovery checks; the
+        // main button never inherits this route or an earlier plan's authority.
+        CheckPendingHistory();
+        if (!CanExecuteNext(displayed) || ChooseNextAction() is not { } live || !displayed!.SameRoute(live) || displayed.PageEpoch!=_homePageEpoch)
         {
             RefreshPrimaryAction();
             Main.ShowMessage("Состояние проверки изменилось. Посмотрите обновлённый следующий шаг.");
@@ -310,28 +411,7 @@ public sealed partial class HomeViewModel
             case PrimaryKind.Analyze:
                 if(AnalyzeCommand.CanExecute(null))await AnalyzeCommand.ExecuteAsync(null);
                 break;
-            case PrimaryKind.AttentionBrain:
-            case PrimaryKind.Brain:
-                await RunGuidedBrainAsync(displayed!);
-                break;
         }
-    }
-
-    private bool CanExecuteOptionalBrain(PrimaryActionCard? displayed) =>
-        displayed?.Kind is PrimaryKind.BackgroundReview or PrimaryKind.BackgroundAnalyze &&
-        CanExecutePrimary(displayed) && Main.QuickMonitor.StartBrainCommand.CanExecute(null);
-
-    [RelayCommand(CanExecute=nameof(CanExecuteOptionalBrain))]
-    private async Task ExecuteOptionalBrainAsync(PrimaryActionCard? displayed)
-    {
-        CheckPendingHistory();
-        if (!CanExecuteOptionalBrain(displayed) || ChoosePrimary() is not { } live || !displayed!.SameRoute(live))
-        {
-            RefreshPrimaryAction();
-            Main.ShowMessage("Состояние проверки изменилось. Посмотрите обновлённый следующий шаг.");
-            return;
-        }
-        await RunGuidedBrainAsync(displayed!);
     }
 
     // Only the explicit Home start can guide the user straight to the existing
@@ -358,7 +438,23 @@ public sealed partial class HomeViewModel
                 await q.StartAttentionObservationAsync();
                 return; // A diagnostic-only start cannot turn into a review even if attention clears.
             }
-            await q.StartBrainCommand.ExecuteAsync(null);
+            if (displayed.Kind == PrimaryKind.RepeatBrain)
+            {
+                // Only the exact visible settled owner can authorize a separate review.
+                // If saved custody is unavailable, the same button remains an honest
+                // independent observation rather than silently dropping the history.
+                if (CaptureRepeatReview(displayed) is not { } permit)
+                {
+                    await q.StartAttentionObservationAsync();
+                    return;
+                }
+                _repeatReview=permit;
+                Main.PropertyChanged+=ObserveRepeatContext;
+                PropertyChanged+=ObserveRepeatContext;
+                try { await q.StartSettledRepeatObservationAsync(); }
+                finally { Main.PropertyChanged-=ObserveRepeatContext;PropertyChanged-=ObserveRepeatContext;_repeatReview=null; }
+            }
+            else await q.StartBrainCommand.ExecuteAsync(null);
             if (Volatile.Read(ref leftHome) != 0 || !ReferenceEquals(Main.CurrentPage, this) ||
                 !ReferenceEquals(source, Main.Services.SystemMonitoring) ||
                 !ReferenceEquals(clock, Main.Services.MonitoringClock)) return;
@@ -366,7 +462,7 @@ public sealed partial class HomeViewModel
             // Re-evaluate the exact new live owner, fresh batch and recovery state.
             // Opening Strategy only presents preselected compatible settings. Its
             // own immutable explicit confirmation and guarded readback still apply.
-            if (Volatile.Read(ref leftHome) == 0 && ChoosePrimary() is { Kind: PrimaryKind.BrainReview,
+            if (Volatile.Read(ref leftHome) == 0 && ChooseNextAction() is { Kind: PrimaryKind.BrainReview,
                 Owner: { BrainReviewOnly: true } owner } && !ReferenceEquals(owner, displayed.Owner) &&
                 ReferenceEquals(owner, Main.Session) && q.ReviewPlanCommand.CanExecute(null))
                 q.ReviewPlanCommand.Execute(null);
@@ -374,13 +470,13 @@ public sealed partial class HomeViewModel
         finally { Main.PropertyChanged -= observeNavigation; }
     }
 
-    private bool CanOpenPrimaryDetails(PrimaryActionCard? displayed) =>
-        displayed?.HasDetails==true && CanExecutePrimary(displayed);
+    private bool CanOpenNextDetails(PrimaryActionCard? displayed) =>
+        displayed?.HasDetails==true && CanExecuteNext(displayed);
 
-    [RelayCommand(CanExecute=nameof(CanOpenPrimaryDetails))]
-    private void OpenPrimaryDetails(PrimaryActionCard? displayed)
+    [RelayCommand(CanExecute=nameof(CanOpenNextDetails))]
+    private void OpenNextDetails(PrimaryActionCard? displayed)
     {
-        if(!CanOpenPrimaryDetails(displayed) || ChoosePrimary() is not { } live || !displayed!.SameRoute(live))
+        if(!CanOpenNextDetails(displayed) || ChooseNextAction() is not { } live || !displayed!.SameRoute(live) || displayed.PageEpoch!=_homePageEpoch)
         {
             RefreshPrimaryAction();
             Main.ShowMessage("Состояние проверки изменилось. Посмотрите обновлённый следующий шаг.");

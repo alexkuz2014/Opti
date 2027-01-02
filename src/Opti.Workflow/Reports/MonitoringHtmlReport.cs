@@ -235,12 +235,21 @@ public static class MonitoringHtmlReport
             Text(html, skip.ShortText + " Одно следующее пятиминутное окно не запущено: 60 запланированных опросов не выполнено. Завершённое окно сохранено.");
             html.Append("</p><dl class=\"summary\">");
             Field(html, "Подтверждённые точки в завершённом окне", Int(skip.CoveredSlots) + " из " + Int(skip.ExpectedSlots));
-            Field(html, "Минимум трёх последних подтверждённых опросов", skip.MinimumTailPercent.ToString("0.##", Ru) + " %");
+            if (skip.MinimumTailPercent is double percentage)
+                Field(html, "Минимум трёх последних подтверждённых опросов", percentage.ToString("0.##", Ru) + " %");
+            if (skip.MinimumTailLatencyMilliseconds is double latency && skip.OwnTransferBytes is long transferred)
+            {
+                var direction = skip.Trigger == BrainOwnExtensionSkipReceipt.TriggerKind.DiskReadPressure ? "чтения" : "записи";
+                Field(html, "Минимум трёх последних опросов задержки " + direction + " дисков с ненулевыми операциями", latency.ToString("0.##", Ru) + " мс");
+                Field(html, "Учтённый объём " + direction + " всего процесса Opti", (transferred / 1048576d).ToString("0.###", Ru) + " МиБ");
+            }
             if (skip.OwnCpuMillisecondsPerSecond is double cpu)
                 Field(html, "CPU всего процесса Opti в точках границ окна", cpu.ToString("0.###", Ru) + " мс/с");
             if (skip.OwnPrivateGrowthBytes is long bytes)
                 Field(html, "Рост частной памяти всего процесса Opti", (bytes / 1048576d).ToString("0.###", Ru) + " МиБ");
             html.Append("</dl><p class=\"note\">Настройки и приложения не менялись. Не измерены сэкономленное процессорное время, освобождённая ОЗУ или прирост FPS.</p>");
+            if (skip.OwnTransferBytes is not null)
+                html.Append("<p class=\"note\">Счётчики всего процесса включают не только физический диск. Не установлены диск, причина задержки или сэкономленный объём ввода-вывода.</p>");
         }
         if (own.State == BrainOwnProcessOverhead.ReceiptState.Unavailable)
         {

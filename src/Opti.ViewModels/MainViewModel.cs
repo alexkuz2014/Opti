@@ -64,7 +64,7 @@ public sealed partial class MainViewModel : ObservableObject
             new() { Title = "Игра", Icon = "\uE7FC", Page = () => Game },
             new() { Title = "Фризы", Icon = "\uE916", Page = () => Stutter },
             new() { Title = "Очистка", Icon = "\uEA99", Page = () => Cleanup },
-            new() { Title = "Программы", Icon = "\uE71D", Page = () => Software },
+            new() { Title = "Софт", Icon = "\uE71D", Page = () => Software },
             new() { Title = "История", Icon = "\uE81C", Page = () => History, IsFooter = true },
             new() { Title = "Настройки", Icon = "\uE713", Page = () => SettingsPage, IsFooter = true },
         };

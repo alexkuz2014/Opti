@@ -15,7 +15,7 @@ public sealed partial class QuickMonitorViewModel
     private readonly record struct SteamStamp(long Tick, long Frequency, DateTimeOffset Utc);
     private SteamContext? _steamContext;
     private SteamStage _steamStage;
-    private bool _steamRateLimit;
+    private bool _steamRateLimit, _steamChangeWasConfirmed;
     private MonitoringResult? _steamCandidate;
     private SteamStamp _steamStamp, _steamApprovedStamp;
     private DateTimeOffset _steamPersistenceEndUtc;
@@ -83,8 +83,11 @@ public sealed partial class QuickMonitorViewModel
     private void RetireSteamCooperative()
     {
         if(_steamContext is null && _steamStage==SteamStage.None) return;
-        _steamContext?.Review.Retire();_steamContext=null;_steamCandidate=null;_steamStamp=default;_steamApprovedStamp=default;_steamRateLimit=false;_steamPersistenceEndUtc=default;
+        var reminder = _steamChangeWasConfirmed ? (_steamRateLimit ? CooperativeRestoreKind.SteamLimit : CooperativeRestoreKind.SteamPause) : CooperativeRestoreKind.None;
+        _steamContext?.Review.Retire();_steamContext=null;_steamCandidate=null;_steamStamp=default;_steamApprovedStamp=default;_steamRateLimit=false;_steamPersistenceEndUtc=default;_steamChangeWasConfirmed=false;
+        bool changed=RememberCooperativeRestore(reminder);
         PublishSteamState(SteamStage.None,null);
+        if(changed)NotifyCooperativeRestore();
     }
     private const string SteamResumeReminder = "После игры, если загрузка ещё на паузе, возобновите её вручную в Steam.";
     private const string SteamLimitReminder = "После проверки при необходимости вручную верните запомненный лимит загрузки Steam.";
@@ -133,6 +136,7 @@ public sealed partial class QuickMonitorViewModel
             !ReferenceEquals(main.Session,windowOwner) || !ReferenceEquals(main.Services.SystemMonitoring,service)) return;
         if(_steamContext is null)
         {
+            if (HasPendingSteamRestore) return; // settle the previous human choice before another Steam review
             var owner=new object();var clock=main.Services.MonitoringClock;
             _steamContext=new(service,clock,windowOwner,lifetime,owner,new SteamCooperativeReview(service,clock,owner));
         }
@@ -219,6 +223,7 @@ public sealed partial class QuickMonitorViewModel
         if(!SteamContextCurrent()) { RetireSteamCooperative();return; }
         if(!confirmed)
         { EndSteamCooperative(limit ? "Изменение лимита Steam не подтверждено. Opti ничего не менял." : "Пауза Steam не подтверждена. Opti ничего не менял.");return; }
+        _steamChangeWasConfirmed=true; // snapshot the human attestation before further reentrant clock reads
         bool stamped=TrySteamStamp(c.Clock,out var pauseStamp);
         if(!ReferenceEquals(_steamContext,c) || _steamStage!=awaiting) return;
         if(!SteamContextCurrent()) { RetireSteamCooperative();return; }
@@ -275,7 +280,12 @@ public sealed partial class QuickMonitorViewModel
         if(!HasSteamCooperativeCard) { RefreshSteamCooperativeContext();return; }
         var context = _steamContext;
         bool remind = _steamStage is SteamStage.WaitingWindow or SteamStage.AwaitingPersistence;
-        _steamContext?.Review.Retire();_steamCandidate=null;_steamPersistenceEndUtc=default;PublishSteamState(SteamStage.Dismissed,null);
+        _steamContext?.Review.Retire();_steamCandidate=null;_steamPersistenceEndUtc=default;
+        var reminder = _steamChangeWasConfirmed ? (_steamRateLimit ? CooperativeRestoreKind.SteamLimit : CooperativeRestoreKind.SteamPause) : CooperativeRestoreKind.None;
+        _steamChangeWasConfirmed=false;
+        bool changed=RememberCooperativeRestore(reminder);
+        PublishSteamState(SteamStage.Dismissed,null);
+        if(changed)NotifyCooperativeRestore();
         // One transient message only for explicit dismissal of a confirmed pause.
         // Do not resurrect the card or disclose an old owner's state after reentrant navigation.
         if(remind && ReferenceEquals(_steamContext,context) && SteamContextCurrent() && _steamStage==SteamStage.Dismissed)

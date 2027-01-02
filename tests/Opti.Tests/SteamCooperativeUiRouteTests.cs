@@ -299,8 +299,8 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
                 case "unconfirmed-dismiss":
                     q.DismissSteamCooperativeCommand.Execute(null);
                     Assert.False(q.HasSteamCooperativeCard);Assert.Null(q.SteamCooperativeText);
-                    if(!unconfirmed) Assert.Equal(ResumeReminder,main.Toast);
-                    else Assert.NotEqual(ResumeReminder,main.Toast);
+                    if(!unconfirmed) { Assert.Equal(ResumeReminder,main.Toast); Assert.NotNull(q.CooperativeRestoreReminder); }
+                    else { Assert.NotEqual(ResumeReminder,main.Toast); Assert.Null(q.CooperativeRestoreReminder); }
                     main.ShowMessage("fixture-next-message");
                     q.DismissSteamCooperativeCommand.Execute(null);
                     Assert.Equal("fixture-next-message",main.Toast); // no repeated reminder
@@ -421,9 +421,119 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
             // Old context's expiry predicate returns unsuccessful after reentry. It
             // must not dismiss, complete or show a result for the new offer.
             AcceptExactSteamWindow(q,source,old,after);
-            Assert.True(switched);Assert.True(q.CanConfirmSteamDownloading);Assert.False(q.CanConfirmSteamPersistence);
+            Assert.True(switched);Assert.False(q.HasSteamCooperativeCard);Assert.False(q.CanConfirmSteamPersistence);
+            var notice=Assert.IsType<QuickMonitorViewModel.CooperativeRestoreNotice>(q.CooperativeRestoreReminder);
+            Assert.Contains("Steam",notice.Text);Assert.Null(q.SteamCooperativeText);
+            // Old expiry cannot publish/consume a new offer. A second human
+            // change is not offered before the first reminder is reviewed.
+            q.AcknowledgeCooperativeRestoreCommand.Execute(notice);
+            var fresh=await OwnedWindow(source,clock,48);
+            AcceptExactSteamWindow(q,source,main.Session,fresh);
+            Assert.True(q.CanConfirmSteamDownloading);Assert.False(q.CanConfirmSteamPersistence);
             Assert.DoesNotContain("истёк",q.SteamCooperativeText);Assert.DoesNotContain("48/60 →",q.SteamCooperativeText);
             Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally{main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AttestedSteamOrRustDeskChoiceSurvivesActualBackgroundPause(bool limit, bool rustDesk)
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,rustDesk?0:48,cpu:95,missingCpuSlot:0);
+            if(rustDesk)
+            {
+                AcceptExactRustDeskWindow(q,source,main.Session,before);q.ConfirmRustDeskRunningCommand.Execute(null);q.ConfirmRustDeskChoiceCommand.Execute(null);
+                Assert.Contains("без нового теста",q.RustDeskCooperativeText);
+            }
+            else
+            {
+                AcceptExactSteamWindow(q,source,main.Session,before);
+                if(limit){q.ConfirmSteamNetworkDownloadingCommand.Execute(null);q.ConfirmSteamLimitedCommand.Execute(null);}
+                else {q.ConfirmSteamDownloadingCommand.Execute(null);q.ConfirmSteamPausedCommand.Execute(null);}
+                Assert.Contains("дополнительная проверка не запускается",q.SteamCooperativeText);
+            }
+            Assert.Null(q.CooperativeRestoreReminder); // active card already explains the conditional return
+            q.PauseStartupObservationCommand.Execute(null);
+            var notice=Assert.IsType<QuickMonitorViewModel.CooperativeRestoreNotice>(q.CooperativeRestoreReminder);
+            Assert.Contains(rustDesk?"прежний FPS":limit?"прежний лимит":"та же загрузка на паузе",notice.Text);
+            Assert.Contains("ничего не возвращает автоматически",notice.Text);
+            Assert.False(q.HasSteamCooperativeCard);Assert.False(q.HasRustDeskCooperativeCard);
+            Assert.Null(q.SteamCooperativeText);Assert.Null(q.RustDeskCooperativeText);
+            Assert.False(q.CanConfirmSteamPersistence);Assert.False(q.CanConfirmRustDeskPersistence);
+            q.ConfirmSteamPersistenceCommand.Execute(null);q.ConfirmRustDeskPersistenceCommand.Execute(null);
+            Assert.Same(notice,q.CooperativeRestoreReminder);
+            // Repeated pause and owner churn cannot duplicate or retire the notice.
+            q.PauseStartupObservationCommand.Execute(null);var old=main.Session;
+            main.Session=new TuneSession{Id="fixture-pause-roundtrip",CreatedAt=clock.GetUtcNow()};main.Session=old;
+            Assert.Same(notice,q.CooperativeRestoreReminder);
+            Assert.True(q.AcknowledgeCooperativeRestoreCommand.CanExecute(notice));q.AcknowledgeCooperativeRestoreCommand.Execute(notice);
+            Assert.Null(q.CooperativeRestoreReminder);Assert.False(q.AcknowledgeCooperativeRestoreCommand.CanExecute(notice));
+            Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally{main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
+    }
+
+    [Fact]
+    public async Task PendingHumanRestorationBlocksRepeatedOfferButAnotherAppCanJoinWithoutStaleAcknowledgment()
+    {
+        var(main,host,clock,blocked)=Make();
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,main.Session,before);
+            q.ConfirmSteamDownloadingCommand.Execute(null);q.ConfirmSteamPausedCommand.Execute(null);
+            main.Session=new TuneSession{Id="fixture-new-owner",CreatedAt=clock.GetUtcNow()};
+            var first=Assert.IsType<QuickMonitorViewModel.CooperativeRestoreNotice>(q.CooperativeRestoreReminder);
+            var fresh=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,main.Session,fresh);
+            Assert.False(q.HasSteamCooperativeCard);Assert.Same(first,q.CooperativeRestoreReminder);
+            var cpu=await OwnedWindow(source,clock,0,cpu:95,missingCpuSlot:0);AcceptExactRustDeskWindow(q,source,main.Session,cpu);
+            Assert.True(q.CanConfirmRustDeskRunning);q.ConfirmRustDeskRunningCommand.Execute(null);q.ConfirmRustDeskChoiceCommand.Execute(null);
+            main.Session=new TuneSession{Id="fixture-newer-owner",CreatedAt=clock.GetUtcNow()};
+            var second=Assert.IsType<QuickMonitorViewModel.CooperativeRestoreNotice>(q.CooperativeRestoreReminder);
+            Assert.NotSame(first,second);Assert.Contains("Steam",second.Text);Assert.Contains("RustDesk",second.Text);
+            Assert.False(q.AcknowledgeCooperativeRestoreCommand.CanExecute(first));q.AcknowledgeCooperativeRestoreCommand.Execute(first);
+            Assert.Same(second,q.CooperativeRestoreReminder);
+            q.AcknowledgeCooperativeRestoreCommand.Execute(second);Assert.Null(q.CooperativeRestoreReminder);
+            var again=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,main.Session,again);Assert.True(q.CanConfirmSteamDownloading);
+            Assert.Equal(2,host.Opened.Count);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally{main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
+    }
+
+    [Fact]
+    public async Task ActualHomeAccelerationRetiresCooperativeAuthorityButKeepsManualRestoreNotice()
+    {
+        var(main,host,clock,blocked)=Make();
+        var owner=new TuneSession{Id="fixture-existing-owner",CreatedAt=clock.GetUtcNow()};main.Session=owner;
+        try
+        {
+            var q=main.QuickMonitor;q.StartStartupObservation();await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var source=blocked.NativeSource;host.SystemMonitoring=source;
+            var before=await OwnedWindow(source,clock,48);AcceptExactSteamWindow(q,source,owner,before);
+            q.ConfirmSteamDownloadingCommand.Execute(null);q.ConfirmSteamPausedCommand.Execute(null);
+            Assert.True(q.HasSteamCooperativeCard);Assert.Null(q.CooperativeRestoreReminder);
+            // Only the controlled provider can run the literal Home command: the
+            // stamped source is never used to open a native Windows probe here.
+            host.SystemMonitoring=blocked;host.Confirm=(_,_)=>Task.FromResult(true);
+            var card=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Ускорить",card.Title);Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(card));
+            var execution=main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
+            await UntilAsync(()=>blocked.Calls>=2);
+            var notice=Assert.IsType<QuickMonitorViewModel.CooperativeRestoreNotice>(q.CooperativeRestoreReminder);
+            Assert.Contains("Steam",notice.Text);Assert.False(q.HasSteamCooperativeCard);Assert.False(q.CanConfirmSteamPersistence);
+            // Stop the actual owned Brain run rather than opening a third provider after it finishes.
+            q.StopCommand.Execute(null);await execution.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Same(owner,main.Session);Assert.Same(notice,q.CooperativeRestoreReminder);
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));Assert.Single(host.Opened);
         }
         finally{main.QuickMonitor.Shutdown();blocked.Release.TrySetResult();await blocked.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5));}
     }

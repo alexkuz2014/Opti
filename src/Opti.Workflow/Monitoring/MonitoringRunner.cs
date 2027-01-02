@@ -60,7 +60,7 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
     {
         ArgumentNullException.ThrowIfNull(budget);
         return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken,
-            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource,
+            ownProcessSource: () => new CurrentOptiProcessCounterSource(budget.ExtensionApproved), gameEligibilitySource: CreateForegroundSource,
             readDomain: worker.ReadDomain));
     }
 
@@ -70,7 +70,7 @@ public sealed class WindowsMonitoringService : IBrainPressureMonitoringService, 
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(request);
         return WithWorker(worker => RunBrainCoreAsync(TimeProvider.System, budget, worker.TryStart, progress, cancellationToken, request,
-            ownProcessSource: static () => new CurrentOptiProcessCounterSource(), gameEligibilitySource: CreateForegroundSource,
+            ownProcessSource: () => new CurrentOptiProcessCounterSource(budget.ExtensionApproved), gameEligibilitySource: CreateForegroundSource,
             readDomain: worker.ReadDomain));
     }
 
@@ -290,24 +290,40 @@ internal sealed class MonitoringRunner(TimeProvider clock,
                 timing.Skip(slot, currentSlot);
                 skipped += currentSlot - slot;
                 slot = currentSlot + 1;
-                var budget = requested - elapsed;
+                long dispatchedAt = clock.GetTimestamp();
+                // One deadline for dispatch plus observation, capped by the exact
+                // nominal window. A slow synchronous dispatch must not grant a
+                // fresh four seconds to the same worker after it returns.
+                var budget = requested - clock.GetElapsedTime(start, dispatchedAt);
                 if (budget > SampleBudget) budget = SampleBudget;
                 if (budget <= TimeSpan.Zero) { timing.Skip(currentSlot, currentSlot + 1); skipped++; break; }
-                long dispatchedAt = clock.GetTimestamp();
                 Task<MonitoringSample>? task;
                 bool dispatchFailed = false;
                 try { task = tryStart(); }
                 catch (Exception) { task = Task.FromResult(MonitoringSample.Failed()); dispatchFailed = true; }
                 if (task is null) { timing.Skip(currentSlot, currentSlot + 1); skipped++; Report(); continue; }
                 attempted++;
-                var readStart = Elapsed();
                 MonitoringSample sample;
                 var timingState = dispatchFailed ? MonitoringSlotState.Failed : MonitoringSlotState.Completed;
                 try
                 {
-                    sample = await _wait(task, budget, cancellationToken).ConfigureAwait(false);
-                    // A completed callback outside the allotted observation window is not a valid slot sample.
-                    if (Elapsed() - readStart > budget) { sample = MonitoringSample.Failed(); timingState = MonitoringSlotState.Failed; }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var remaining = budget - clock.GetElapsedTime(dispatchedAt, clock.GetTimestamp());
+                    if (remaining < TimeSpan.Zero || remaining == TimeSpan.Zero && !task.IsCompleted)
+                    {
+                        // Do not wait again on an exhausted slot. The existing worker
+                        // still owns its in-flight read and drain/cleanup lease.
+                        sample = MonitoringSample.Failed();
+                        timingState = MonitoringSlotState.Failed;
+                    }
+                    else
+                    {
+                        sample = await _wait(task, remaining, cancellationToken).ConfigureAwait(false);
+                        // The observer can wake late, even when the wait was correctly
+                        // limited. No value outside the shared budget is accepted.
+                        if (clock.GetElapsedTime(dispatchedAt, clock.GetTimestamp()) > budget)
+                        { sample = MonitoringSample.Failed(); timingState = MonitoringSlotState.Failed; }
+                    }
                     if (cancellationToken.IsCancellationRequested) { sample = MonitoringSample.Unknown(); timingState = MonitoringSlotState.Unknown; cancelled = true; }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

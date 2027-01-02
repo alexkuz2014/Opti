@@ -22,6 +22,7 @@ public sealed class ShellWorkspaceLayoutTests
             // sets of conditional cooperative links in the bounded details area;
             // never another operation/start button.
             "{Binding QuickMonitor.OpenFlightRecorderSummaryCommand}",
+            "{Binding QuickMonitor.AcknowledgeCooperativeRestoreCommand}",
             "{Binding QuickMonitor.ConfirmSteamDownloadingCommand}",
             "{Binding QuickMonitor.ConfirmSteamNetworkDownloadingCommand}",
             "{Binding QuickMonitor.ConfirmSteamPausedCommand}",
@@ -126,6 +127,14 @@ public sealed class ShellWorkspaceLayoutTests
         var latest = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
         var history = ById("OpenFlightRecorderSummary");
         var summary = ById("FlightRecorderSummary");
+        var reminder = ById("CooperativeRestoreReminder");
+        var acknowledge = ById("AcknowledgeCooperativeRestore");
+        Assert.Equal("{Binding QuickMonitor.CooperativeRestoreReminder.Text, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)reminder.Attribute("Visibility"));
+        Assert.Same(acknowledge, Assert.Single(reminder.Descendants().Where(e => e.Attribute("Command") is not null)));
+        Assert.Equal("{Binding QuickMonitor.AcknowledgeCooperativeRestoreCommand}", (string?)acknowledge.Attribute("Command"));
+        Assert.Equal("{Binding QuickMonitor.CooperativeRestoreReminder}", (string?)acknowledge.Attribute("CommandParameter"));
+        Assert.Equal("{StaticResource LinkButton}", (string?)acknowledge.Attribute("Style"));
+        Assert.Contains("не меняет настройки", (string?)acknowledge.Attribute("AutomationProperties.HelpText"));
         var steam = ById("SteamCooperativeCard");
         var downloading = ById("ConfirmSteamDownloading");
         var paused = ById("ConfirmSteamPaused");
@@ -146,7 +155,7 @@ public sealed class ShellWorkspaceLayoutTests
         var rustDeskDecline = ById("DeclineRustDeskPersistence");
         var rustDeskDismiss = ById("DismissRustDeskCooperative");
         Assert.Equal(new[]{rustDeskRunning,rustDeskChoice,rustDeskPersistence,rustDeskDecline,rustDeskDismiss},rustDesk.Descendants().Where(e=>e.Attribute("Command") is not null));
-        Assert.Equal(new[] { history, downloading, networkDownloading, paused, limited, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss, rustDeskRunning, rustDeskChoice, rustDeskPersistence, rustDeskDecline, rustDeskDismiss },
+        Assert.Equal(new[] { history, acknowledge, downloading, networkDownloading, paused, limited, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss, rustDeskRunning, rustDeskChoice, rustDeskPersistence, rustDeskDecline, rustDeskDismiss },
             card.Descendants().Where(e => e.Attribute("Command") is not null));
         Assert.Equal(new[] { downloading, networkDownloading, paused, limited, persistence, decline, dismiss }, steam.Descendants().Where(e => e.Attribute("Command") is not null));
         Assert.Equal("{Binding QuickMonitor.HasSteamCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
@@ -191,6 +200,7 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Equal("ScrollViewer", viewport.Name.LocalName);
         Assert.Contains(viewport, latest.Ancestors());
         Assert.Contains(viewport, summary.Ancestors());
+        Assert.Contains(viewport, reminder.Ancestors());
         Assert.Contains(viewport, steam.Ancestors());
         Assert.Contains(viewport, chrome.Ancestors());
         Assert.Contains(chrome, chromeText.Ancestors());

@@ -243,6 +243,17 @@
                                               AutomationProperties.AutomationId="BackgroundDetailsViewport"
                                               AutomationProperties.Name="Последние данные и история фона">
                                     <StackPanel>
+                                        <!-- Conditional manual recovery only: independent of the retired comparison and its owner. -->
+                                        <StackPanel Margin="0,2,0,6" AutomationProperties.AutomationId="CooperativeRestoreReminder"
+                                                    Visibility="{Binding QuickMonitor.CooperativeRestoreReminder.Text, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                                            <TextBlock Text="{Binding QuickMonitor.CooperativeRestoreReminder.Text}" Style="{StaticResource Caption}"
+                                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                            <Button Content="Проверено" HorizontalAlignment="Left" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
+                                                    Command="{Binding QuickMonitor.AcknowledgeCooperativeRestoreCommand}"
+                                                    CommandParameter="{Binding QuickMonitor.CooperativeRestoreReminder}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                    AutomationProperties.AutomationId="AcknowledgeCooperativeRestore"
+                                                    AutomationProperties.HelpText="Подтверждаю, что проверил прежний ручной выбор. Opti не меняет настройки и не проверяет их возврат."/>
+                                        </StackPanel>
                                         <!-- Optional cooperative solution in the same bounded viewport, never a competing primary action. -->
                                         <StackPanel Margin="0,2,0,6" AutomationProperties.AutomationId="SteamCooperativeCard"
                                                     Visibility="{Binding QuickMonitor.HasSteamCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">

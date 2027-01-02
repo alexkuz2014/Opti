@@ -29,6 +29,32 @@ public static partial class ProcessMemoryNative
         return (kernel + user, (long)privateUsage);
     }
 
+    /// <summary>Optional accounting for the caller's read/write I/O transfers. The Windows
+    /// counters include all I/O, not only physical disk; no path, device or external process identity.</summary>
+    public static (long ReadBytes, long WriteBytes)? ReadOwnProcessIoTransfers()
+    {
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64) return null;
+        nint own = GetCurrentProcess();
+        if (own == 0) return null;
+        // Microsoft IO_COUNTERS (winnt.h): six ULONGLONG fields, in this order.
+        // https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-io_counters
+        // https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessiocounters
+        var counters = new OwnIoCounters { ReadTransferCount = ulong.MaxValue, WriteTransferCount = ulong.MaxValue };
+        return GetOwnIoCounters(own, ref counters) ? DecodeOwnIoTransfers(counters.ReadTransferCount, counters.WriteTransferCount) : null;
+    }
+    internal static (long ReadBytes, long WriteBytes)? DecodeOwnIoTransfers(ulong read, ulong write) =>
+        read <= long.MaxValue && write <= long.MaxValue ? ((long)read, (long)write) : null;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct OwnIoCounters
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+    [DllImport("kernel32.dll", EntryPoint = "GetProcessIoCounters", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetOwnIoCounters(nint process, ref OwnIoCounters counters);
+
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern nint GetCurrentProcess();
     [DllImport("kernel32.dll", EntryPoint = "GetProcessTimes", ExactSpelling = true, SetLastError = true)]

@@ -58,9 +58,10 @@ public sealed partial class SoftwareViewModel : PageViewModel
         ++_reviewGeneration;
         GameRuntimeSummary = null;
         Recent.Reset();
+        DownloadCommand.NotifyCanExecuteChanged();
     }
 
-    public override string Title => "Программы";
+    public override string Title => "Софт";
     public IReadOnlyList<SoftwareCategory> Categories => SoftwareCatalog.All;
     public SoftwareEntry RuntimeGuide => Categories.SelectMany(c => c.Items).Single(e => e.Name == "Visual C++ Redistributable");
     public string GuideLabel => $"Открыть справку Microsoft · {new Uri(RuntimeGuide.Url).Host}";

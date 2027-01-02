@@ -45,6 +45,7 @@ public sealed class DriverRow
 public sealed class DriverGroup
 {
     public required string Title { get; init; }
+    public DriverCategory? Category { get; init; }
     public required List<DriverRow> Rows { get; init; }
 }
 
@@ -55,6 +56,7 @@ public sealed partial class DriversViewModel : PageViewModel
     private readonly List<DriverGroup> _all = [];
     private readonly HashSet<string> _visibleLinks = new(StringComparer.Ordinal);
     private SystemProfile? _profile;
+    private SystemProfile? _audioReviewProfile;
     private DriverLink? _oem;
 
     public DriversViewModel(MainViewModel main) : base(main)
@@ -62,6 +64,8 @@ public sealed partial class DriversViewModel : PageViewModel
         main.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(MainViewModel.Session) && ReferenceEquals(main.CurrentPage, this)) OnShown();
+            else if (e.PropertyName == nameof(MainViewModel.CurrentPage) && !ReferenceEquals(main.CurrentPage, this))
+                ClearAudioReview();
         };
     }
 
@@ -79,12 +83,48 @@ public sealed partial class DriversViewModel : PageViewModel
     [ObservableProperty] private bool _onlyAttention;
     partial void OnOnlyAttentionChanged(bool value) => Filter();
 
+    // The imported audio route is a temporary presentation scope, not a new scan,
+    // a candidate update or a change to the user's ordinary attention filter.
+    public bool AudioReviewActive => _audioReviewProfile is not null &&
+        ReferenceEquals(_audioReviewProfile, _profile) && IsCurrent;
+    public bool ShowAttentionFilter => !AudioReviewActive;
+
+    internal bool TryShowAudioReview(SystemProfile profile)
+    {
+        if (!IsCurrent || !ReferenceEquals(_profile, profile) || !_all.Any(g => g.Category == DriverCategory.Audio)) return false;
+        _audioReviewProfile = profile;
+        NotifyAudioScope();
+        Filter();
+        return AudioReviewActive;
+    }
+
+    private void NotifyAudioScope()
+    {
+        OnPropertyChanged(nameof(AudioReviewActive));
+        OnPropertyChanged(nameof(ShowAttentionFilter));
+        ClearAudioReviewCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanClearAudioReview() => AudioReviewActive;
+
+    [RelayCommand(CanExecute = nameof(CanClearAudioReview))]
+    private void ClearAudioReview()
+    {
+        if (_audioReviewProfile is null) return;
+        _audioReviewProfile = null;
+        NotifyAudioScope();
+        Filter();
+    }
+
     public override void OnShown() => Load(Main.Session?.Profile, DateTimeOffset.Now);
 
     public void Load(SystemProfile? p, DateTimeOffset now)
     {
         _visibleLinks.Clear();
+        bool hadAudioScope = _audioReviewProfile is not null;
+        _audioReviewProfile = null;
         _profile = p;
+        if (hadAudioScope) NotifyAudioScope();
         _all.Clear();
         _oem = p is not null && DriverAdvisor.OemSupport(p.Device) is { } site && IsSupportPage(site.Url) ? site : null;
         OnPropertyChanged(nameof(OemTitle));
@@ -148,7 +188,7 @@ public sealed partial class DriversViewModel : PageViewModel
                         Evidence = DriverEvidence.BasicDisplay,
                         LinkTitle = (_oem ?? Windows).Title, Url = (_oem ?? Windows).Url,
                     });
-            if (rows.Count > 0) _all.Add(new DriverGroup { Title = DriverAdvisor.CategoryName(cat), Rows = rows });
+            if (rows.Count > 0) _all.Add(new DriverGroup { Title = DriverAdvisor.CategoryName(cat), Category = cat, Rows = rows });
         }
 
         var records = _all.SelectMany(g => g.Rows).ToArray();
@@ -221,12 +261,14 @@ public sealed partial class DriversViewModel : PageViewModel
     {
         Groups.Clear();
         _visibleLinks.Clear();
+        bool audioReview = AudioReviewActive;
         foreach (var g in _all)
         {
-            var rows = g.Rows.Where(r => !OnlyAttention || r.NeedsAttention).ToList();
+            if (audioReview && g.Category != DriverCategory.Audio) continue;
+            var rows = g.Rows.Where(r => audioReview || !OnlyAttention || r.NeedsAttention).ToList();
             if (rows.Count == 0) continue;
             foreach (var row in rows) _visibleLinks.Add(row.Url);
-            Groups.Add(new DriverGroup { Title = g.Title, Rows = rows });
+            Groups.Add(new DriverGroup { Title = g.Title, Category = g.Category, Rows = rows });
         }
         EmptyText = Groups.Count != 0 ? null : _all.Count != 0
             ? "Нет записей с пометкой «требует внимания». Снимите фильтр, чтобы увидеть остальные."

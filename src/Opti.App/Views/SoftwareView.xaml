@@ -13,9 +13,9 @@
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" KeyboardNavigation.TabNavigation="Continue">
         <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
-            <TextBlock Text="Библиотеки и программы" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
+            <TextBlock Text="Софт" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
             <TextBlock Style="{StaticResource Secondary}"
-                       Text="Проверки работают без интернета. Opti ничего не скачивает и не устанавливает."/>
+                       Text="Проверки работают без интернета. Скачивание — через браузер по нажатию. Без установки."/>
 
             <views:RecentActivityPanel DataContext="{Binding Recent}" Margin="0,20,0,0"/>
 
@@ -62,8 +62,8 @@
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="Официальные сайты · по желанию" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
-            <TextBlock Style="{StaticResource Secondary}" Text="Ссылки не зависят от результатов проверки. Сайт откроется в браузере только по нажатию."/>
+            <TextBlock Text="Софт · по желанию" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock Style="{StaticResource Secondary}" Text="Официальные сайты и проверенные ссылки на конкретные выпуски. Opti не проверяет скачанный файл."/>
             <Button Style="{StaticResource LinkButton}" Content="{Binding GuideLabel}" HorizontalAlignment="Left" Margin="0,10,0,0"
                     Command="{Binding OpenCommand}" CommandParameter="{Binding RuntimeGuide}" ToolTip="{Binding RuntimeGuide.Url}"
                     AutomationProperties.Name="{Binding GuideLabel}" AutomationProperties.HelpText="{Binding RuntimeGuide.Url}"/>
@@ -77,23 +77,34 @@
                             </DockPanel>
                             <ItemsControl ItemsSource="{Binding Items}">
                                 <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                    <ItemsPanelTemplate><WrapPanel ItemWidth="240" ItemHeight="174"/></ItemsPanelTemplate>
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource Card}" MaxWidth="300" Margin="0,0,8,8">
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}"/>
-                                                <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
-                                                <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" FontStyle="Italic" Margin="0,4,0,0"
-                                                           Visibility="{Binding Note, Converter={StaticResource StrToVis}}"/>
-                                                <TextBlock Text="{Binding Url}" ToolTip="{Binding Url}" Style="{StaticResource Caption}"
-                                                           TextWrapping="Wrap" Margin="0,10,0,6"/>
-                                                <Button Content="Открыть сайт" HorizontalAlignment="Left" CommandParameter="{Binding}" ToolTip="{Binding Url}"
-                                                        FocusVisualStyle="{StaticResource FocusRing}" MinHeight="34"
+                                        <Border Style="{StaticResource Card}" Margin="0,0,8,8">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="*"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Icon}" Style="{StaticResource Icon}"
+                                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,0,4"/>
+                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}" TextWrapping="Wrap"
+                                                               ToolTip="{Binding Details}" AutomationProperties.HelpText="{Binding Details}"/>
+                                                    <TextBlock Text="{Binding DownloadVersion}" Style="{StaticResource Caption}" Visibility="{Binding HasDirectDownload, Converter={StaticResource BoolToVis}}"/>
+                                                </StackPanel>
+                                                <Button Grid.Row="1" Content="Открыть сайт" HorizontalAlignment="Left" CommandParameter="{Binding}" ToolTip="{Binding Url}"
+                                                        FocusVisualStyle="{StaticResource FocusRing}" MinHeight="30"
                                                         AutomationProperties.Name="{Binding Name, StringFormat='Открыть сайт {0}'}" AutomationProperties.HelpText="{Binding Url}"
                                                         Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                            </StackPanel>
+                                                <Button Grid.Row="2" Content="{Binding DownloadLabel}" HorizontalAlignment="Left" CommandParameter="{Binding}"
+                                                        ToolTip="{Binding DownloadDetails}" FocusVisualStyle="{StaticResource FocusRing}" MinHeight="30"
+                                                        Margin="0,4,0,0" Visibility="{Binding HasDirectDownload, Converter={StaticResource BoolToVis}}"
+                                                        AutomationProperties.Name="{Binding DownloadAccessibleName}" AutomationProperties.HelpText="{Binding DownloadDetails}"
+                                                        Command="{Binding DataContext.DownloadCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                                            </Grid>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>

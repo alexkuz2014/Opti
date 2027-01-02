@@ -56,7 +56,7 @@ internal sealed record UniversalOptimizationReview(string Summary, string? Pause
 
         return new(string.Join(Environment.NewLine,
             "Windows: " + windows,
-            "Недавние изменения: " + recent + " Сверьте даты в «Программах».",
+            "Недавние изменения: " + recent + " Сверьте даты в «Софт».",
             "Обслуживание: " + space + ". " + startup,
             "Игры: " + games + " Проверьте игровой эпизод в разделе «Фризы»."), pause);
     }

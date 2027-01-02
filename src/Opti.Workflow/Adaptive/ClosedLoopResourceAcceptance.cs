@@ -51,13 +51,21 @@ internal static class ClosedLoopResourceAcceptance
     internal static bool OrderedIndependent(ClosedLoopResourceWindow a, ClosedLoopResourceWindow b) =>
         a.CaptureId != b.CaptureId && a.EndedUtc <= b.StartedUtc && a.EndedTick <= b.StartedTick;
 
+    // These are actual accepted monotonic brackets, not intended durations or
+    // nominal counts. Percentages/rates from different observation spans or
+    // interval counts are not a fair paired trial. No resampling/truncation.
+    private static bool SameSampling(ClosedLoopResourceWindow a, ClosedLoopResourceWindow b) =>
+        a.CoveredIntervals == b.CoveredIntervals && a.MissingIntervals == b.MissingIntervals &&
+        a.EndedTick > a.StartedTick && b.EndedTick > b.StartedTick &&
+        (decimal)a.EndedTick - a.StartedTick == (decimal)b.EndedTick - b.StartedTick;
+
     internal static bool ValidBaseline(ClosedLoopBaseline? baseline, ClosedLoopTrialScope scope, TimeProvider clock)
     {
         if (baseline is null || !baseline.ScopeLost.CanBeCanceled || baseline.ScopeLost.IsCancellationRequested ||
             !ValidWindow(baseline.First, scope, ClosedLoopObservationStage.BaselineFirst, BackgroundEfficiency.SystemManaged, clock) ||
             !ValidWindow(baseline.Second, scope, ClosedLoopObservationStage.BaselineSecond, BackgroundEfficiency.SystemManaged, clock)) return false;
         var a = baseline.First; var b = baseline.Second; var accepted = scope.Admission.Final;
-        if (!SameContext(a,b) || !OrderedIndependent(a,b) || a.StartedUtc < accepted.StartedUtc ||
+        if (!SameContext(a,b) || !SameSampling(a,b) || !OrderedIndependent(a,b) || a.StartedUtc < accepted.StartedUtc ||
             b.EndedUtc > accepted.EndedUtc || accepted.EndedUtc - b.EndedUtc > TimeSpan.FromSeconds(30) ||
             clock.GetUtcNow() - b.EndedUtc > TimeSpan.FromMinutes(2) ||
             a.SystemBusyPercent < 95 || b.SystemBusyPercent < 95 || a.TargetSharePercent < 10 || b.TargetSharePercent < 10 ||
@@ -74,10 +82,12 @@ internal static class ClosedLoopResourceAcceptance
     internal static bool SafeObservedContext(ClosedLoopBaseline baseline, ClosedLoopResourceWindow observed)
     {
         var reference = observed.Stage == ClosedLoopObservationStage.CandidateSecond ? baseline.Second : baseline.First;
-        return SameContext(reference,observed) && ProtectedNoRegression(reference,observed) &&
+        return SameContext(reference,observed) && SameSampling(reference,observed) &&
+            OrderedIndependent(baseline.Second,observed) && observed.CaptureId != baseline.First.CaptureId &&
+            ProtectedNoRegression(reference,observed) &&
             observed.GameSharePercent+2>=reference.GameSharePercent &&
             (observed.Stage!=ClosedLoopObservationStage.Retention ||
-             (SameContext(baseline.Second,observed) && ProtectedNoRegression(baseline.Second,observed) &&
+             (SameContext(baseline.Second,observed) && SameSampling(baseline.Second,observed) && ProtectedNoRegression(baseline.Second,observed) &&
               observed.GameSharePercent+2>=baseline.Second.GameSharePercent));
     }
 
@@ -88,7 +98,8 @@ internal static class ClosedLoopResourceAcceptance
             !ValidWindow(second,scope,ClosedLoopObservationStage.CandidateSecond,BackgroundEfficiency.EcoQoS,clock))
             return ClosedLoopTrialEffect.RegressionOrQualityUnconfirmed;
         var a = baseline.First; var b = baseline.Second; var x = first!; var y = second!;
-        if (!SameContext(a,x) || !SameContext(b,y) || !OrderedIndependent(b,x) || !OrderedIndependent(x,y) ||
+        if (!SameContext(a,x) || !SameContext(b,y) || !SameSampling(a,b) || !SameSampling(a,x) || !SameSampling(b,y) ||
+            !OrderedIndependent(b,x) || !OrderedIndependent(x,y) ||
             new[] {a.CaptureId,b.CaptureId,x.CaptureId,y.CaptureId}.Distinct().Count()!=4 ||
             !ProtectedNoRegression(a,x) || !ProtectedNoRegression(b,y) ||
             x.GameSharePercent+2<a.GameSharePercent || y.GameSharePercent+2<b.GameSharePercent)
@@ -101,7 +112,8 @@ internal static class ClosedLoopResourceAcceptance
     {
         if (!ValidWindow(retained,scope,ClosedLoopObservationStage.Retention,BackgroundEfficiency.EcoQoS,clock)) return false;
         var r = retained!;
-        return SameContext(baseline.First,r) && SameContext(baseline.Second,r) && OrderedIndependent(second,r) &&
+        return SameContext(baseline.First,r) && SameContext(baseline.Second,r) &&
+            SameSampling(baseline.First,r) && SameSampling(baseline.Second,r) && OrderedIndependent(second,r) &&
             new[]{baseline.First.CaptureId,baseline.Second.CaptureId,first.CaptureId,second.CaptureId,r.CaptureId}.Distinct().Count()==5 &&
             Relief(baseline.First,r) && Relief(baseline.Second,r) && ProtectedNoRegression(baseline.First,r) &&
             ProtectedNoRegression(baseline.Second,r) && r.GameSharePercent+2>=Math.Max(baseline.First.GameSharePercent,baseline.Second.GameSharePercent);

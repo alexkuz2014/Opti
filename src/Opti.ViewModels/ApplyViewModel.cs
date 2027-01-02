@@ -249,12 +249,12 @@ public sealed partial class ApplyViewModel : PageViewModel
             }
             bool live = Main.QuickMonitor.CanContinueAfterConfirmedBrainApply(s,_reviewedApplyToken);
             Main.Navigate(Main.Home);
-            if (live && ReferenceEquals(Main.Session,s) && Main.Home.PrimaryAction is
+            if (live && ReferenceEquals(Main.Session,s) && Main.Home.NextAction is
                 { Kind:HomeViewModel.PrimaryKind.ContinueAnalyze, Owner:var owner, Receipt:var token } next &&
                 ReferenceEquals(owner,s) && ReferenceEquals(token,_reviewedApplyToken) &&
                 Main.QuickMonitor.CanContinueAfterConfirmedBrainApply(s,token) &&
-                Main.Home.ExecutePrimaryCommand.CanExecute(next))
-                await Main.Home.ExecutePrimaryCommand.ExecuteAsync(next);
+                Main.Home.ExecuteNextCommand.CanExecute(next))
+                await Main.Home.ExecuteNextCommand.ExecuteAsync(next);
             else Main.ShowMessage("Состояние результата изменилось. Посмотрите обновлённый следующий шаг; настройки не изменены.");
             return;
         }

@@ -45,7 +45,7 @@ public sealed class HomeVisualHierarchyTests
 
         Assert.Equal("Главная", (string?)Home.Attribute("AutomationProperties.Name"));
         Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("Text") == "Opti Brain");
-        var heading=By(Home,"Text","{Binding Heading}");
+        var heading=By(By(Home, "AutomationProperties.AutomationId", "HomeLaunch").Descendants().Single(e => (string?)e.Attribute("Content") == "{Binding PrimaryAction}"),"Text","{Binding Heading}");
         Assert.Equal("{StaticResource WorkspacePageTitle}", (string?)heading.Attribute("Style"));
         Assert.Equal("Level1", (string?)heading.Attribute("AutomationProperties.HeadingLevel"));
         var analysisHeading=By(Analysis,"AutomationProperties.AutomationId","AnalysisHeading");
@@ -120,11 +120,55 @@ public sealed class HomeVisualHierarchyTests
         Assert.Equal("{StaticResource LinkButton}", (string?)details.Attribute("Style"));
         Assert.Equal("{Binding}", (string?)details.Attribute("CommandParameter"));
         Assert.Equal("{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)details.Attribute("Visibility"));
-        Assert.Equal("{Binding DataContext.OpenPrimaryDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", (string?)details.Attribute("Command"));
+        Assert.Equal("{Binding DataContext.OpenNextDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", (string?)details.Attribute("Command"));
         Assert.Equal("{StaticResource LinkButton}", (string?)By(result, "AutomationProperties.AutomationId", "ApproveClosedLoopTrial").Attribute("Style"));
         Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("Command") is "{Binding Main.QuickMonitor.StartBrainCommand}" or "{Binding Main.QuickMonitor.ReviewPlanCommand}");
         Assert.DoesNotContain(new[] { primary, details }, e => e.Attribute("Click") is not null);
         Assert.DoesNotContain(Home.Descendants(), e => (string?)e.Attribute("IsDefault") == "True");
+    }
+
+    [Fact]
+    public void ContextualNextActionIsSeparateAndSecondaryWithoutLosingItsExactToken()
+    {
+        var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
+        var primary = By(launch, "AutomationProperties.AutomationId", "HomePrimaryAction");
+        var primaryCard = Assert.Single(primary.Ancestors(), e=>e.Name.LocalName=="ContentControl");
+        var next = By(launch, "AutomationProperties.AutomationId", "HomeNextActionCard");
+        var action = By(next, "AutomationProperties.AutomationId", "HomeNextAction");
+        var details = By(next, "AutomationProperties.AutomationId", "HomeAppliedDetails");
+        var heading = By(next, "AutomationProperties.AutomationId", "HomeNextHeading");
+        var hint = By(next, "AutomationProperties.AutomationId", "HomeNextHint");
+        Assert.Same(primaryCard.Parent, next.Parent);
+        Assert.Equal("{Binding PrimaryAction}", (string?)primaryCard.Attribute("Content"));
+        Assert.Equal("{Binding NextAction}", (string?)next.Attribute("Content"));
+        Assert.Equal("{Binding NextAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)next.Attribute("Visibility"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(primary,next) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(heading,hint) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(hint,action) < 0);
+        Assert.Equal("{Binding Heading}", (string?)heading.Attribute("Text"));
+        Assert.Equal("Level2", (string?)heading.Attribute("AutomationProperties.HeadingLevel"));
+        Assert.Equal("{Binding Hint}", (string?)hint.Attribute("Text"));
+        Assert.Equal("Polite", (string?)hint.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("Wrap", (string?)hint.Attribute("TextWrapping"));
+        Assert.Equal("{Binding Title}", (string?)action.Attribute("Content"));
+        Assert.Equal("{Binding Title}", (string?)action.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding Hint}", (string?)action.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{Binding DataContext.ExecuteNextCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", (string?)action.Attribute("Command"));
+        Assert.Equal("{Binding DataContext.OpenNextDetailsCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}", (string?)details.Attribute("Command"));
+        Assert.Equal("{Binding HasDetails, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)details.Attribute("Visibility"));
+        foreach(var button in new[]{action,details})
+        {
+            Assert.Equal("{Binding}", (string?)button.Attribute("CommandParameter"));
+            Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
+            Assert.Null(button.Attribute("Click"));
+            Assert.Null(button.Attribute("IsDefault"));
+            Assert.Same(next, Assert.Single(button.Ancestors(),e=>e.Name.LocalName=="ContentControl"));
+        }
+        Assert.DoesNotContain(primaryCard,next.Ancestors());
+        Assert.DoesNotContain(next.Ancestors(),e=>e.Name.LocalName=="Expander");
+        Assert.DoesNotContain(next.Descendants(),e=>e.Attribute("TextTrimming") is not null || e.Attribute("MaxHeight") is not null);
+        Assert.Single(launch.Descendants(), e=>(string?)e.Attribute("Style")=="{StaticResource HomePrimaryButton}");
     }
 
     [Fact]

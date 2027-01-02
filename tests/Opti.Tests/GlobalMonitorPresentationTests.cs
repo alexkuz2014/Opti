@@ -15,7 +15,7 @@ public sealed class GlobalMonitorPresentationTests
         Assert.NotEmpty(monitor.BrainResolutionCards);
         Assert.Equal(Opti.Workflow.Monitoring.BrainObservationReason.QualifiedSystemEvidence, monitor.BrainObservation!.Reason);
         Assert.Equal("Проверка завершена.", monitor.HomeObservationSummary);
-        Assert.Equal("Есть исправления", main.Home.PrimaryAction!.Heading);
+        Assert.Equal("Есть исправления", main.Home.NextAction!.Heading);
         Assert.Equal(monitor.BrainResolutionCards.Take(3), monitor.HomeBriefCards);
         Assert.InRange(monitor.HomeBriefCards.Count, 1, 3);
         Assert.Contains(monitor.BrainObservationText!, monitor.ResultText!);

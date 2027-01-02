@@ -2,33 +2,39 @@ namespace Opti.Workflow.Monitoring;
 
 // Exact own-process endpoint pair from the existing checkpoint reads. CPU rate is
 // not PC capacity; private bytes are commit, not resident RAM. Neither isolates Brain.
-internal readonly record struct BrainOwnWindowCpu(long StartTick, long EndTick, long Frequency, double CpuMillisecondsPerSecond, long FirstPrivateBytes, long LastPrivateBytes);
+internal readonly record struct BrainOwnWindowCpu(long StartTick, long EndTick, long Frequency, double CpuMillisecondsPerSecond, long FirstPrivateBytes, long LastPrivateBytes, long? OwnReadTransferBytes = null, long? OwnWriteTransferBytes = null);
 
 /// <summary>One actually suppressed next optional observation window. Aggregate evidence
 /// from the accepted preceding window only; no raw timestamps, process identity or benefit.
 /// This is not permission to change settings or applications.</summary>
 public sealed class BrainOwnExtensionSkipReceipt
 {
-    public enum TriggerKind { CpuPressure, CommitPressure }
+    public enum TriggerKind { CpuPressure, CommitPressure, DiskReadPressure, DiskWritePressure }
     private readonly MonitoringResult _exactWindow;
     internal BrainOwnExtensionSkipReceipt(MonitoringResult exactWindow, TriggerKind trigger, int coveredSlots,
-        double minimumTailPercent, double? ownCpuMillisecondsPerSecond = null, long? ownPrivateGrowthBytes = null)
-        => (_exactWindow, Trigger, CoveredSlots, MinimumTailPercent, OwnCpuMillisecondsPerSecond, OwnPrivateGrowthBytes)
-            = (exactWindow, trigger, coveredSlots, minimumTailPercent, ownCpuMillisecondsPerSecond, ownPrivateGrowthBytes);
+        double? minimumTailPercent, double? ownCpuMillisecondsPerSecond = null, long? ownPrivateGrowthBytes = null,
+        double? minimumTailLatencyMilliseconds = null, long? ownTransferBytes = null)
+        => (_exactWindow, Trigger, CoveredSlots, MinimumTailPercent, OwnCpuMillisecondsPerSecond, OwnPrivateGrowthBytes, MinimumTailLatencyMilliseconds, OwnTransferBytes)
+            = (exactWindow, trigger, coveredSlots, minimumTailPercent, ownCpuMillisecondsPerSecond, ownPrivateGrowthBytes, minimumTailLatencyMilliseconds, ownTransferBytes);
 
     public TriggerKind Trigger { get; }
     public int CoveredSlots { get; }
     public int ExpectedSlots => 60;
     public int ConsecutiveTailSlots => 3;
-    public double MinimumTailPercent { get; }
+    public double? MinimumTailPercent { get; }
+    public double? MinimumTailLatencyMilliseconds { get; }
+    public long? OwnTransferBytes { get; }
     public double? OwnCpuMillisecondsPerSecond { get; }
     public long? OwnPrivateGrowthBytes { get; }
     public int NextWindowsSkipped => 1;
     public int NextScheduledSlotsNotRun => 60;
     internal bool Matches(MonitoringResult? window) => ReferenceEquals(_exactWindow, window);
-    internal string ShortText => Trigger == TriggerKind.CpuPressure
-        ? "Opti не запустил следующее окно: высокая нагрузка ЦП и бюджет собственного процесса."
-        : "Opti не запустил следующее окно: высокий commit и рост частной памяти собственного процесса.";
+    internal string ShortText => Trigger switch
+    {
+        TriggerKind.CpuPressure => "Opti не запустил следующее окно: высокая нагрузка ЦП и бюджет собственного процесса.",
+        TriggerKind.CommitPressure => "Opti не запустил следующее окно: высокий commit и рост частной памяти собственного процесса.",
+        _ => "Opti не запустил следующее окно: высокая задержка дисковых операций и бюджет ввода-вывода собственного процесса."
+    };
 }
 
 internal static class BrainOwnExtensionBudget
@@ -44,6 +50,10 @@ internal static class BrainOwnExtensionBudget
     // Conservative engineering thresholds, not a diagnosis of a leak or paging.
     internal const double HighCommitPercent = 90;
     internal const long OwnPrivateGrowthBudgetBytes = 64L * 1024 * 1024;
+    // Optional stop threshold, not a diagnosis of a slow/failing disk. Whole-process
+    // I/O is not physical-disk attribution (may include cached, network or device I/O).
+    internal const long OwnTransferBudgetBytes = 64L * 1024 * 1024;
+    internal const double ElevatedDiskLatencyMilliseconds = 25;
     private static readonly TimeSpan TailCadenceMin = TimeSpan.FromSeconds(4), TailCadenceMax = TimeSpan.FromSeconds(6);
     internal static BrainOwnExtensionSkipReceipt? Evaluate(MonitoringResult window, MonitoringReadDomain? domain, BrainOwnWindowCpu? own)
     {
@@ -79,17 +89,29 @@ internal static class BrainOwnExtensionBudget
                     MonitoringTimeMeaning.InstantaneousWithinRead, HighCommitPercent) is { } memory)
                 return new(window, BrainOwnExtensionSkipReceipt.TriggerKind.CommitPressure, memory.Covered,
                     memory.Minimum, ownPrivateGrowthBytes: pair.LastPrivateBytes - pair.FirstPrivateBytes);
+            if (pair.OwnReadTransferBytes is long read && read >= OwnTransferBudgetBytes &&
+                CoveredTail(MonitoringMetric.DiskAverageReadLatencyMilliseconds, MonitoringTimeMeaning.IntervalBoundsUnconfirmed,
+                    ElevatedDiskLatencyMilliseconds, MonitoringMetric.DiskReadOperationsPerSecond) is { } readTail)
+                return new(window, BrainOwnExtensionSkipReceipt.TriggerKind.DiskReadPressure, readTail.Covered, null,
+                    minimumTailLatencyMilliseconds: readTail.Minimum, ownTransferBytes: read);
+            if (pair.OwnWriteTransferBytes is long write && write >= OwnTransferBudgetBytes &&
+                CoveredTail(MonitoringMetric.DiskAverageWriteLatencyMilliseconds, MonitoringTimeMeaning.IntervalBoundsUnconfirmed,
+                    ElevatedDiskLatencyMilliseconds, MonitoringMetric.DiskWriteOperationsPerSecond) is { } writeTail)
+                return new(window, BrainOwnExtensionSkipReceipt.TriggerKind.DiskWritePressure, writeTail.Covered, null,
+                    minimumTailLatencyMilliseconds: writeTail.Minimum, ownTransferBytes: write);
             return null;
 
-            (int Covered, double Minimum)? CoveredTail(MonitoringMetric metric, MonitoringTimeMeaning meaning, double threshold)
+            (int Covered, double Minimum)? CoveredTail(MonitoringMetric metric, MonitoringTimeMeaning meaning, double threshold, MonitoringMetric? operations = null)
             {
                 int covered = 0;
-                double minimum = 100;
+                double minimum = double.MaxValue;
                 long? previousTailRead = null;
                 for (int i = 0; i < ledger.Slots.Count; i++)
                 {
                     var slot = ledger.Slots[i];
                     double? value = AcceptedMetric(slot, i, ledger, metric, meaning);
+                    if (operations is { } operationMetric && !(AcceptedMetric(slot, i, ledger, operationMetric, meaning) > 0))
+                        value = null; // latency with no matching operations is not observed pressure
                     if (value.HasValue) covered++;
                     if (i < 57) continue;
                     // Three successive actual reads near the end. No dispatch-only

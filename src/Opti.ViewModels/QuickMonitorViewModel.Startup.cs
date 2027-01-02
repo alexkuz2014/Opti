@@ -72,6 +72,7 @@ public sealed partial class QuickMonitorViewModel
         if (!enabled)
         {
             PauseFlightRecorder();
+            StartupObservationSummary = null;
             RetireSteamCooperative();
             RetireChromeCooperative(); RetireRustDeskCooperative();
             _startupLifetime?.Cancel();
@@ -101,6 +102,7 @@ public sealed partial class QuickMonitorViewModel
         if (_startupLifetime is { IsCancellationRequested: false } lifetime)
             _startupPowerCancellation = lifetime.CancelAsync();
         PauseFlightRecorder(); // completed same-owner history remains historical; retire the ticket
+        StartupObservationSummary = null;
         RetireSteamCooperative();
         RetireChromeCooperative(); RetireRustDeskCooperative();
         StartupObservationProgress = 0;
@@ -145,6 +147,8 @@ public sealed partial class QuickMonitorViewModel
         bool CanObserve() => IsCurrent() && ReferenceEquals(main.Services.SystemMonitoring, service) &&
             StartupObservationEnabled && _startupHolds == 0 && _active is null && main.CanBeginMonitoring();
         bool readFailed = false;
+        int softFailures = 0;
+        const int MaximumSoftRetries = 2;
         try
         {
             while (IsCurrent())
@@ -156,23 +160,35 @@ public sealed partial class QuickMonitorViewModel
                     CloseFlightRecorder();
                     RetireSteamCooperative();
                     RetireChromeCooperative(); RetireRustDeskCooperative();
+                    StartupObservationSummary = null;
                     StartupObservationStatus = "Фон: источник изменился. Возобновите вручную.";
                     return;
                 }
                 if (!CanObserve())
                 {
+                    BreakFlightRecorderRecurrence();
+                    StartupObservationSummary = null;
                     StartupObservationStatus = "Фон: ждёт окончания операции.";
                     await Task.Delay(TimeSpan.FromSeconds(5), token);
                     continue;
                 }
                 if (!await WaitForStartupSourceIdleAsync(service, token))
                 {
+                    BreakFlightRecorderRecurrence();
+                    StartupObservationSummary = null;
                     StartupObservationStatus = "Фон остановлен: источник занят. Пауза → возобновить.";
                     return;
                 }
                 if (!CanObserve()) continue;
                 var windowOwner = main.Session;
+                var windowClock = main.Services.MonitoringClock;
                 var flightTicket = BeginFlightRecorderWindow(service);
+                var windowRecorder = _flightRecorder;
+                // The recorder object retires on an observed owner/source/clock
+                // mismatch, even if the same references later return. Never
+                // accept a prior window or comparison after that round trip.
+                bool WindowContextCurrent() => CanObserve() && ReferenceEquals(main.Session, windowOwner) &&
+                    ReferenceEquals(main.Services.MonitoringClock, windowClock) && ReferenceEquals(_flightRecorder, windowRecorder);
                 using var window = CancellationTokenSource.CreateLinkedTokenSource(token);
                 try
                 {
@@ -183,14 +199,21 @@ public sealed partial class QuickMonitorViewModel
                     using var progress = new StartupMonitoringProgress(value =>
                     {
                         if (!IsCurrent() || !ReferenceEquals(_startupWindow, window) || window.IsCancellationRequested) return;
-                        if (!CanObserve()) { RetireSteamCooperative(); RetireChromeCooperative(); RetireRustDeskCooperative(); window.Cancel(); return; }
+                        if (!WindowContextCurrent()) { RetireSteamCooperative(); RetireChromeCooperative(); RetireRustDeskCooperative(); window.Cancel(); return; }
                         RefreshSteamCooperativeContext();
                         RefreshChromeCooperativeContext(); RefreshRustDeskCooperativeContext();
                         if (value.Duration != MonitoringDuration.Minutes5) return;
                         StartupObservationProgress = Math.Max(StartupObservationProgress, Math.Clamp(value.Elapsed.TotalMinutes / 5 * 100, 0, 100));
                     });
                     MonitoringResult? result = null;
-                    try { result = await Task.Run(() => service.RunAsync(MonitoringDuration.Minutes5, progress, window.Token)); }
+                    try
+                    {
+                        // A synchronous presentation callback may pause or replace
+                        // scope after the window was prepared. Recheck admission
+                        // before dispatch, not just during a later progress event.
+                        if (WindowContextCurrent() && !window.IsCancellationRequested)
+                            result = await Task.Run(() => service.RunAsync(MonitoringDuration.Minutes5, progress, window.Token));
+                    }
                     catch (OperationCanceledException) when (window.IsCancellationRequested) { }
                     finally
                     {
@@ -203,24 +226,40 @@ public sealed partial class QuickMonitorViewModel
                         StartupObservationProgress = 0;
                     }
                     if (!IsCurrent()) { AbandonFlightRecorderWindow(flightTicket); return; }
-                    if (CanObserve() && ReferenceEquals(main.Session, windowOwner) && !window.IsCancellationRequested && result is { Cancelled: false, Duration: MonitoringDuration.Minutes5 })
+                    if (WindowContextCurrent() && !window.IsCancellationRequested && (result is null || !result.Cancelled))
                     {
-                        var now = main.Services.MonitoringClock.GetUtcNow();
-                        var details = DiagnosticDecisionEngine.ValidatedDetails(result, null, now);
-                        if (!details.LedgerValid || !details.ClockAligned || result.Elapsed < TimeSpan.FromMinutes(5) ||
+                        var now = windowClock.GetUtcNow();
+                        var details = result is null ? default : DiagnosticDecisionEngine.ValidatedDetails(result, null, now);
+                        if (!WindowContextCurrent()) { AbandonFlightRecorderWindow(flightTicket); StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
+                        if (result is null || result.Duration != MonitoringDuration.Minutes5 || !details.LedgerValid || !details.ClockAligned || result.Elapsed < TimeSpan.FromMinutes(5) ||
                             result.Elapsed > TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(5)) || now - result.EndedUtc > TimeSpan.FromMinutes(5) ||
                             !details.Metrics.Any(m => m.ValidSamples > 0))
                         {
                             AbandonFlightRecorderWindow(flightTicket);
                             RetireSteamCooperative();
                             RetireChromeCooperative(); RetireRustDeskCooperative();
-                            StartupObservationStatus = "Фон остановлен: нет пригодных показаний. Пауза → возобновить.";
-                            return;
+                            StartupObservationSummary = null;
+                            // A completed but unusable window is not a calm one.
+                            // Give transient missing counters at most two paced
+                            // additional attempts, on the same live lifetime.
+                            // Provider cancellation, busy drain and exceptions
+                            // retain their explicit-restart semantics below.
+                            if (softFailures >= MaximumSoftRetries)
+                            {
+                                StartupObservationStatus = "Фон остановлен: нет пригодных показаний. Пауза → возобновить.";
+                                return;
+                            }
+                            softFailures++;
+                            StartupObservationStatus = $"Фон: нет пригодных показаний; повтор {softFailures}/{MaximumSoftRetries}.";
+                            await Task.Delay(TimeSpan.FromSeconds(5 * softFailures), token);
+                            continue;
                         }
+                        softFailures = 0;
                         // Retain completed system-wide evidence before optional follow-ups. Never
                         // obtain a game scope or a mutation permission from this aggregate.
                         AcceptFlightRecorderWindow(flightTicket, result);
                         AbandonFlightRecorderWindow(flightTicket);
+                        if (!WindowContextCurrent()) { StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
                         // Offer/compare only the already accepted passive window, before optional follow-ups.
                         // Failure of this optional cooperative card cannot invalidate the normal observation.
                         // Preserve one cooperative card: finish any active Chrome or RustDesk review.
@@ -230,16 +269,19 @@ public sealed partial class QuickMonitorViewModel
                             try { AcceptSteamCooperativeWindow(service, windowOwner, result); }
                             catch (Exception) { RetireSteamCooperative(); }
                         }
+                        if (!WindowContextCurrent()) { BreakFlightRecorderRecurrence(); StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
                         if (!HasSteamCooperativeCard && !HasRustDeskCooperativeCard)
                         {
                             try { AcceptChromeCooperativeWindow(service, windowOwner, result); }
                             catch (Exception) { RetireChromeCooperative(); }
                         }
+                        if (!WindowContextCurrent()) { BreakFlightRecorderRecurrence(); StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
                         if (!HasSteamCooperativeCard && !HasChromeCooperativeCard)
                         {
                             try { AcceptRustDeskCooperativeWindow(service, windowOwner, result); }
                             catch (Exception) { RetireRustDeskCooperative(); }
                         }
+                        if (!WindowContextCurrent()) { BreakFlightRecorderRecurrence(); StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
                         // Fixed-size summary only. Never authorize a fix, infer FPS, or label cause.
                         var cpu = details.Metrics.FirstOrDefault(m => m.Metric == MonitoringMetric.CpuPercent && m.ValidSamples > 0);
                         var ram = details.Metrics.FirstOrDefault(m => m.Metric == MonitoringMetric.MemoryUsedPercent && m.ValidSamples > 0);
@@ -258,7 +300,7 @@ public sealed partial class QuickMonitorViewModel
                             {
                                 var quietClock=main.Services.MonitoringClock;
                                 var budget=main.TryGetQuietOwnBudget(quietClock);
-                                bool SameQuietOwner()=>CanObserve() && ReferenceEquals(main.Session,windowOwner) &&
+                                bool SameQuietOwner()=>WindowContextCurrent() &&
                                     ReferenceEquals(main.Services.SystemMonitoring,service) &&
                                     ReferenceEquals(main.Services.SecurityEvidence,securitySource) &&
                                     ReferenceEquals(main.Services.QuietForegroundSource,foreground) &&
@@ -275,8 +317,8 @@ public sealed partial class QuickMonitorViewModel
                                             var read = await ReadSecurityForWindowAsync(securitySource, result, ct);
                                             return read is { } value ? new(value.Receipt, value.AcceptedUtc) : null;
                                         }, quietSource.WaitForQuietDrainAsync, token, SameQuietOwner);
-                                    if (!CanObserve() || !ReferenceEquals(main.Session, windowOwner))
-                                    { await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
+                                    if (!WindowContextCurrent())
+                                    { BreakFlightRecorderRecurrence(); StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
                                     if (SameQuietOwner() && quiet.Value is { } read &&
                                         Opti.Workflow.Reports.BrainSecurityResolution.Project(read.Receipt, result, read.AcceptedUtc) is { } card)
                                         factCard = card;
@@ -293,23 +335,28 @@ public sealed partial class QuickMonitorViewModel
                             }
                             else quietNote = "Глубокая сводка отложена: источник занят или контекст окна недоступен.";
                         }
-                        if (!CanObserve() || !ReferenceEquals(main.Session, windowOwner))
-                        { await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
+                        if (!WindowContextCurrent())
+                        { BreakFlightRecorderRecurrence(); StartupObservationSummary = null; await Task.Delay(TimeSpan.FromSeconds(5), token); continue; }
                         string fact = factCard is not null ? factCard.Observed + " " + factCard.NextTest
                             : (systemFacts.Count > 0 ? "Среднее: " + string.Join(" · ", systemFacts) + "." : "ЦП/ОЗУ: данных нет.");
+                        // Use the already accepted recorder aggregate; never run
+                        // another poll or infer absence of pressure from a gap.
+                        var recurrence = RecentFlightRecorderRecurrenceForBrain();
+                        string recurringFact = recurrence is { } currentRecurrence && currentRecurrence.LatestWindowEndedUtc == result.EndedUtc ? " " + currentRecurrence.Summary : "";
                         StartupObservationSummary = $"{result.EndedUtc.ToLocalTime():HH:mm} · {result.AttemptedSamples}/{result.ExpectedSamples} опросов. {fact}" +
-                            (quietNote is null ? "" : " " + quietNote);
+                            recurringFact + (quietNote is null ? "" : " " + quietNote);
                         StartupObservationStatus = "Фон: следующее окно скоро.";
                     }
-                    else if (CanObserve() && result is { Cancelled: true } && !window.IsCancellationRequested)
+                    else if (WindowContextCurrent() && result is { Cancelled: true } && !window.IsCancellationRequested)
                     {
                         AbandonFlightRecorderWindow(flightTicket);
                         RetireSteamCooperative();
                         RetireChromeCooperative(); RetireRustDeskCooperative();
+                        StartupObservationSummary = null;
                         StartupObservationStatus = "Фон остановлен источником. Пауза → возобновить.";
                         return;
                     }
-                    else { RetireSteamCooperative(); RetireChromeCooperative(); RetireRustDeskCooperative(); } // cancelled or rejected window cannot keep a stale cooperative review
+                    else { StartupObservationSummary = null; RetireSteamCooperative(); RetireChromeCooperative(); RetireRustDeskCooperative(); } // cancelled or rejected window cannot keep a stale cooperative review
                     AbandonFlightRecorderWindow(flightTicket);
                     // No retry storm or tight native acquisition loop. Even fast synthetic providers
                     // and cancelled/busy windows have a minimum interval; no catch-up polling.
@@ -385,13 +432,15 @@ public sealed partial class QuickMonitorViewModel
     public async Task<IDisposable?> SuspendStartupObservationAsync(CancellationToken token = default)
     {
         if (_shutdown || token.IsCancellationRequested) return null;
-        RetireSteamCooperative();
-        RetireChromeCooperative(); RetireRustDeskCooperative();
         var hold = new StartupHold(this);
-        _startupHolds++;
+        _startupHolds++; // own admission before any reentrant presentation notification
         bool success = false;
         try
         {
+            RetireSteamCooperative();
+            RetireChromeCooperative(); RetireRustDeskCooperative();
+            BreakFlightRecorderRecurrence();
+            StartupObservationSummary = null;
             var pending = _startupTask;
             _startupLifetime?.Cancel();
             if (!_startupOpened && pending is null) { success = true; return hold; }

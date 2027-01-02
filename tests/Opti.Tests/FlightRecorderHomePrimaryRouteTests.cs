@@ -59,7 +59,7 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
 
     private static HomeViewModel.PrimaryActionCard Card(MainViewModel main, string title)
     {
-        var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+        var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(title=="Ускорить"?main.Home.PrimaryAction:main.Home.NextAction);
         Assert.Equal(title, card.Title);
         return card;
     }
@@ -71,29 +71,29 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
         try
         {
             quick.StartStartupObservation(); (await provider.NextAsync()).TrySetResult();
-            await UntilAsync(() => main.Home.PrimaryAction?.Title == "Посмотреть наблюдения");
+            await UntilAsync(() => main.Home.NextAction?.Title == "Посмотреть наблюдения");
             using var hold = Assert.IsAssignableFrom<IDisposable>(await quick.SuspendStartupObservationAsync());
             var card = Card(main, "Посмотреть наблюдения");
             for (int i = 0; i < 200; i++)
             {
                 _ = quick.HasFlightRecorderHistory;
                 _ = quick.OpenFlightRecorderSummaryCommand.CanExecute(null);
-                _ = main.Home.ExecutePrimaryCommand.CanExecute(card);
+                _ = main.Home.ExecuteNextCommand.CanExecute(card);
             }
             int accepted = 0;
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < 10_000; i++)
             {
                 if (quick.HasFlightRecorderHistory && quick.OpenFlightRecorderSummaryCommand.CanExecute(null) &&
-                    main.Home.ExecutePrimaryCommand.CanExecute(card)) accepted++;
+                    main.Home.ExecuteNextCommand.CanExecute(card)) accepted++;
             }
             long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
             Console.WriteLine($"OWN_FLIGHT_HOME_ROUTE_BYTES={bytes};iterations=10000");
             Assert.Equal(10_000, accepted);
             Assert.InRange(bytes, 0, 4096);
             Assert.Equal(1, provider.Calls);
-            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(card));
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(card));
+            await main.Home.ExecuteNextCommand.ExecuteAsync(card);
             Assert.Contains("60/60", quick.FlightRecorderSummaryText);
             Assert.Equal(1, provider.Calls); Assert.Equal(0, host.MonitoringAnalyses);
             Assert.Empty(host.Journal.GetAll()); Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
@@ -111,12 +111,13 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
             Assert.False(main.Home.ShowSecondaryBrain);
             quick.StartStartupObservation();
             (await provider.NextAsync()).TrySetResult();
-            await UntilAsync(() => main.Home.PrimaryAction?.Title == "Посмотреть наблюдения");
+            await UntilAsync(() => main.Home.NextAction?.Title == "Посмотреть наблюдения");
             using var hold = Assert.IsAssignableFrom<IDisposable>(await quick.SuspendStartupObservationAsync());
             var historical = Card(main, "Посмотреть наблюдения");
             Assert.Equal("Фон собрал данные", historical.Heading);
-            Assert.True(main.Home.ShowSecondaryBrain);
-            Assert.False(main.Home.ExecutePrimaryCommand.CanExecute(cold));
+            Assert.False(main.Home.ShowSecondaryBrain);
+            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(cold));
+            Assert.Same(cold,main.Home.PrimaryAction);
             int approvals = 0;
             host.Confirm = (_, text) =>
             {
@@ -124,12 +125,12 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
                 Assert.Contains("пяти минут", text);
                 return Task.FromResult(false);
             };
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold); // queued stale click fails closed
+            await main.Home.ExecuteNextCommand.ExecuteAsync(cold); // fixed primary token cannot dispatch as secondary
             Assert.Null(quick.FlightRecorderSummaryText);
             Assert.Equal(0, approvals);
-            // Optional deliberate new Brain still reaches the original consent; decline does not start it.
-            Assert.True(main.Home.ExecuteOptionalBrainCommand.CanExecute(historical));
-            await main.Home.ExecuteOptionalBrainCommand.ExecuteAsync(historical);
+            // Permanent primary reaches the same explicit consent; decline does not start it.
+            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(cold));
+            await main.Home.ExecutePrimaryCommand.ExecuteAsync(cold);
             Assert.Equal(1, approvals);
             Assert.Equal(1, provider.Calls);
             Assert.Null(quick.FlightRecorderSummaryText);
@@ -142,15 +143,15 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
             Assert.Equal(historical.Heading, renewed.Heading);
             Assert.Equal(historical.Hint, renewed.Hint);
             Assert.Equal(1, provider.Calls); // same accepted observation, no new provider call
+            Assert.False(main.Home.ExecuteNextCommand.CanExecute(historical));
             Assert.False(main.Home.ExecutePrimaryCommand.CanExecute(historical));
-            Assert.False(main.Home.ExecuteOptionalBrainCommand.CanExecute(historical));
 
             // An already-open shell summary must remain open (not toggle closed) on the main action.
             quick.OpenFlightRecorderSummaryCommand.Execute(null);
             Assert.NotNull(quick.FlightRecorderSummaryText);
             host.Confirm = (_, _) => throw new InvalidOperationException("History is not consent");
-            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(renewed));
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(renewed);
+            Assert.True(main.Home.ExecuteNextCommand.CanExecute(renewed));
+            await main.Home.ExecuteNextCommand.ExecuteAsync(renewed);
             Assert.Same(main.Home, main.CurrentPage);
             Assert.Contains("60/60", quick.FlightRecorderSummaryText);
             Assert.Contains("Без кадров игры", quick.FlightRecorderSummaryText);
@@ -158,10 +159,10 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
             Assert.Null(quick.LastBrainDecision);
             Assert.Equal(1, provider.Calls); Assert.Equal(0, host.MonitoringAnalyses);
             var next = Card(main, "Проверить настройки");
-            Assert.True(main.Home.ShowSecondaryBrain);
+            Assert.False(main.Home.ShowSecondaryBrain);
             Assert.False(main.Home.ShowSecondaryAnalyze);
+            Assert.False(main.Home.ExecuteNextCommand.CanExecute(renewed));
             Assert.False(main.Home.ExecutePrimaryCommand.CanExecute(renewed));
-            Assert.False(main.Home.ExecuteOptionalBrainCommand.CanExecute(renewed));
 
             // A later accepted passive window does not force the user to reopen history again.
             hold.Dispose();
@@ -169,10 +170,10 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
             secondWindow.TrySetResult();
             await UntilAsync(() => quick.RecentFlightRecorderContextForBrain()?.EndedUtc == DateTimeOffset.UnixEpoch.AddYears(55).AddMinutes(10));
             using var secondHold = Assert.IsAssignableFrom<IDisposable>(await quick.SuspendStartupObservationAsync());
-            Assert.Same(next, main.Home.PrimaryAction);
+            Assert.Same(next, main.Home.NextAction);
             Assert.Contains("60/60", quick.FlightRecorderSummaryText); // opening-time immutable summary
             Assert.Equal(2, provider.Calls);
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(next);
+            await main.Home.ExecuteNextCommand.ExecuteAsync(next);
             Assert.Same(main.Analysis, main.CurrentPage);
             var owner = Assert.IsType<TuneSession>(main.Session);
             Assert.False(owner.MonitoringReviewOnly || owner.BrainReviewOnly);
@@ -199,34 +200,34 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
             _ = Card(main, "Ускорить");
             quick.StartStartupObservation();
             (await provider.NextAsync()).TrySetResult();
-            await UntilAsync(() => main.Home.PrimaryAction?.Title == "Посмотреть наблюдения");
+            await UntilAsync(() => main.Home.NextAction?.Title == "Посмотреть наблюдения");
             var first = Card(main, "Посмотреть наблюдения");
             using (var hold = Assert.IsAssignableFrom<IDisposable>(await quick.SuspendStartupObservationAsync()))
             {
                 // Capture first immutable token, then allow one fresh accepted window.
             }
             (await provider.NextAsync()).TrySetResult();
-            await UntilAsync(() => main.Home.PrimaryAction is not null && !ReferenceEquals(main.Home.PrimaryAction, first));
+            await UntilAsync(() => main.Home.NextAction is not null && !ReferenceEquals(main.Home.NextAction, first));
             using var secondHold = Assert.IsAssignableFrom<IDisposable>(await quick.SuspendStartupObservationAsync());
             var current = Card(main, "Посмотреть наблюдения");
             Assert.NotSame(first, current);
             int approvals = 0;
             host.Confirm = (_, _) => { approvals++; return Task.FromResult(false); };
+            await main.Home.ExecuteNextCommand.ExecuteAsync(first);
             await main.Home.ExecutePrimaryCommand.ExecuteAsync(first);
-            await main.Home.ExecuteOptionalBrainCommand.ExecuteAsync(first);
             Assert.Equal(0, approvals);
             Assert.Null(quick.FlightRecorderSummaryText);
             Assert.Equal(2, provider.Calls);
-            Assert.Same(current, main.Home.PrimaryAction);
+            Assert.Same(current, main.Home.NextAction);
 
             // Process/session context replacement closes the old recorder. An
             // owner round-trip cannot resurrect its abandoned review card.
             main.Session = new TuneSession { Profile = host.Profile, Stage = SessionStage.AwaitingReboot, RebootRequired = true };
             Assert.False(quick.HasFlightRecorderHistory);
-            Assert.NotEqual("Посмотреть наблюдения", main.Home.PrimaryAction?.Title);
+            Assert.NotEqual("Посмотреть наблюдения", main.Home.NextAction?.Title);
             main.Session = null;
             Assert.Equal("Ускорить", main.Home.PrimaryAction?.Title);
-            await main.Home.ExecutePrimaryCommand.ExecuteAsync(current);
+            await main.Home.ExecuteNextCommand.ExecuteAsync(current);
             Assert.Null(quick.FlightRecorderSummaryText);
             Assert.Null(main.Session); Assert.False(quick.HasReviewPlan);
             Assert.Empty(host.Journal.GetAll()); Assert.Equal(2, provider.Calls);
@@ -235,21 +236,18 @@ public sealed class FlightRecorderHomePrimaryRouteTests : IDisposable
     }
 
     [Fact]
-    public void OptionalNewBrainIsInsideExistingFoldedDetailsAndUsesSameImmutableCard()
+    public void PermanentMainAndBackgroundNextUseSeparateExactImmutableCards()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","Opti.App"))) root = root.Parent;
         Assert.NotNull(root);
         var view = XDocument.Load(Path.Combine(root.FullName,"src","Opti.App","Views","HomeView.xaml"));
-        var optional = Assert.Single(view.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "HomeOptionalBrain");
-        var folded = Assert.Single(view.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
-        Assert.Same(folded, optional.Ancestors().First(x => x.Name.LocalName == "Expander"));
-        Assert.Equal("{StaticResource LinkButton}", (string?)optional.Attribute("Style"));
-        Assert.Equal("{Binding ExecuteOptionalBrainCommand}", (string?)optional.Attribute("Command"));
-        Assert.Equal("{Binding PrimaryAction}", (string?)optional.Attribute("CommandParameter"));
-        Assert.Equal("{Binding ShowSecondaryBrain, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)optional.Attribute("Visibility"));
-        Assert.Equal("{StaticResource FocusRing}", (string?)optional.Attribute("FocusVisualStyle"));
-        Assert.Null(optional.Attribute("IsDefault"));
+        var next = Assert.Single(view.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "HomeNextAction");
+        Assert.Equal("{StaticResource LinkButton}",(string?)next.Attribute("Style"));
+        Assert.Equal("{Binding DataContext.ExecuteNextCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",(string?)next.Attribute("Command"));
+        Assert.Equal("{Binding}",(string?)next.Attribute("CommandParameter"));
+        Assert.Contains(next.Ancestors(),x=>(string?)x.Attribute("Content")=="{Binding NextAction}");
+        Assert.DoesNotContain(view.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "HomeOptionalBrain");
         Assert.Single(view.Descendants(), x => (string?)x.Attribute("Style") == "{StaticResource HomePrimaryButton}");
         Assert.DoesNotContain(view.Descendants(), x => (string?)x.Attribute("Command") == "{Binding Main.QuickMonitor.StartBrainCommand}");
     }

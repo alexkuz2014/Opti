@@ -42,6 +42,7 @@ public enum DiagnosticDecisionReason
     ElevatedReadWithPressureAndPageReads, ElevatedReadWithoutPressureOrPageReads, ElevatedReadWithOtherMemorySignals,
     SingleGameGpuPreferenceNotSet,
     RepeatedElevatedInterruptCpuShare, DnsClientEventClue, RepeatedElevatedCpuReadGroups,
+    InterruptHighWithHighCpuPolls, InterruptHighWithLowCpuPolls,
 }
 public enum DiagnosticReviewFix { DisplayMaxHz, GameModeOn, WindowedOptimizations, SingleGameGpuPreference }
 
@@ -72,6 +73,13 @@ public static class DiagnosticRecommendationText
         bool Has(DiagnosticDecisionReason reason) => evidence.Any(e => e.Reason == reason);
         if (step == DiagnosticDecisionStep.ReviewVerifiedConfiguration && Has(DiagnosticDecisionReason.SingleGameGpuPreferenceNotSet))
             return "Для одного обнаруженного файла игры можно отдельно проверить предпочтение GPU. Отсутствие явной настройки ещё нужно подтвердить чтением; это не диагноз и не измеренный эффект. Только выбранные вами настройки, проверка записи и доступный откат.";
+        if (step == DiagnosticDecisionStep.MeasureInterruptDurations)
+        {
+            bool high = Has(DiagnosticDecisionReason.InterruptHighWithHighCpuPolls), low = Has(DiagnosticDecisionReason.InterruptHighWithLowCpuPolls);
+            if (high && low) return "Повышенная доля DPC/ISR отмечена в совместных опросах как при высоком, так и при более низком CPU. Сначала сверяйте момент сбоя звука, ввода или сети с официальными сведениями о соответствующем драйвере, а нагрузку приложений проверяйте отдельно. Эти опросы не измеряют длительность прерывания или причину фриза. Не отключайте рабочие устройства.";
+            if (high) return "Высокий CPU и повышенная доля DPC/ISR отмечены в одних опросах. Сначала проверьте время сбоя звука или ввода и официальный драйвер соответствующего устройства; затем проверьте нагрузку приложений отдельно. Нельзя считать прерывания доказанной причиной высокой загрузки или фриза. Не отключайте рабочие устройства.";
+            if (low) return "Повышенная доля DPC/ISR отмечена и в опросах с CPU ниже порога высокой нагрузки. Сверьте время сбоя звука или ввода с официальными сведениями о соответствующем драйвере отдельно от проверки CPU. Не отключайте звук, сеть и рабочие устройства; виновный драйвер не установлен.";
+        }
         if (step == DiagnosticDecisionStep.CheckCpuAndBackground && Has(DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups))
             return "Высокие общесистемные показания CPU повторились, хотя среднее за окно ниже порога. В той же сцене с нужными приложениями проверьте CPU в диспетчере задач; если используете OBS, сверяйте пропуски кодирования отдельно от рендера. Только при подтверждённом программном кодировании сравните поддерживаемый аппаратный кодек в отдельной пробной записи, сохранив текущую. Эти опросы не устанавливают длительность нагрузки или виновника рывка.";
         if (step == DiagnosticDecisionStep.CheckMemoryAndCommit)
@@ -119,7 +127,7 @@ public static class DiagnosticRecommendationText
         DiagnosticDecisionStep.CompareBrowserMemory => ("Сравните память браузера",
             "Повторите одинаковые вкладки, время и фон. Для Chrome откройте Shift+Esc и отсортируйте по памяти; экономию памяти проверяйте вручную. Сравните частную ОЗУ, private commit и системный запас отдельно, не сумму общих рабочих наборов."),
         DiagnosticDecisionStep.CheckCpuAndBackground => ("Проверьте нагрузку процессора",
-            "Во время той же сцены посмотрите загрузку нужного приложения и фона. Сохраните работу и сравните повтор с одним ненужным приложением, закрытым штатно. Средняя загрузка не доказывает узкое место игры."),
+            "Во время той же сцены посмотрите загрузку нужного приложения и фона. Сравните тот же участок с рабочими приложениями; по своему выбору проверьте штатную паузу необязательной работы, если она доступна. Средняя загрузка не доказывает узкое место игры."),
         DiagnosticDecisionStep.MeasureInterruptDurations => ("Уточните DPC/ISR",
             "Нужны подтверждённые длительности прерываний и источник в том же временном окне. Процент CPU, занятый прерываниями, не является задержкой и не называет виновный драйвер."),
         DiagnosticDecisionStep.CheckActiveStorageIo => ("Проверьте активный ввод-вывод",
@@ -361,6 +369,37 @@ public static class DiagnosticDecisionEngine
                                 WindowMaximum: signal.MaximumPercent, PatternSlots: signal.ElevatedSamples));
                 }
 
+            // Both independent existing decisions must already qualify this exact window.
+            // Joint poll evidence refines the order of checks, never creates CPU or interrupt
+            // pressure from unqualified means, and never suppresses a valid CPU review.
+            if (exactInterruptSource is { } jointSource && InterruptTimeEvidence.SameWindow(jointSource, window.Result) &&
+                input.Scope != DiagnosticDecisionScope.ImportedReport && input.ImportedSummary is null &&
+                steps.Any(s => s.Step == DiagnosticDecisionStep.CheckCpuAndBackground) &&
+                steps.FirstOrDefault(s => s.Step == DiagnosticDecisionStep.MeasureInterruptDurations) is { } irqStep &&
+                window.CoveredMetric(MonitoringMetric.CpuPercent) is { } cpuCovered &&
+                InterruptTimeEvidence.MatchesBoundedMetric(jointSource, cpuCovered))
+            {
+                foreach (var metric in new[] { MonitoringMetric.DpcPercent, MonitoringMetric.InterruptPercent })
+                {
+                    if (!irqStep.Evidence.Any(e => e.Metric == metric &&
+                        e.FromUtc == window.Result.StartedUtc && e.ToUtc == window.Result.EndedUtc &&
+                        e.Reason is DiagnosticDecisionReason.HighMeanInterruptCpuShare or DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare) ||
+                        window.CoveredMetric(metric) is not { } covered || !InterruptTimeEvidence.MatchesBoundedMetric(jointSource, covered) ||
+                        InterruptTimeEvidence.AssessJoint(jointSource, metric, now) is not { } jointPolls) continue;
+                    void AddJoint(DiagnosticDecisionReason reason, int count, double maximum)
+                    {
+                        if (count < 3) return;
+                        Add(DiagnosticDecisionStep.MeasureInterruptDurations, DiagnosticStepPriority.NextMeasurement,
+                            new DiagnosticDecisionEvidence(reason, DiagnosticEvidenceSource.JointPollingReceipt,
+                                DiagnosticEvidenceStrength.CoObservedWithinPolls, window.Result.StartedUtc, window.Result.EndedUtc,
+                                DiagnosticCoverageKind.MonitoringSlots, jointPolls.CoveredSamples, jointPolls.PlannedSamples, metric,
+                                WindowMaximum: maximum, PatternSlots: count));
+                    }
+                    AddJoint(DiagnosticDecisionReason.InterruptHighWithHighCpuPolls, jointPolls.HighCpuSamples, jointPolls.HighCpuInterruptMaximum);
+                    AddJoint(DiagnosticDecisionReason.InterruptHighWithLowCpuPolls, jointPolls.LowCpuSamples, jointPolls.LowCpuInterruptMaximum);
+                }
+            }
+
             bool ActiveRead(Window w) => w.CoveredMetric(MonitoringMetric.DiskReadOperationsPerSecond)?.Average > 0;
             bool ActiveWrite(Window w) => w.CoveredMetric(MonitoringMetric.DiskWriteOperationsPerSecond)?.Average > 0;
             Observe(MonitoringMetric.DiskQueueLength, DiagnosticDecisionReason.ActiveDiskQueue, DiagnosticDecisionStep.CheckActiveStorageIo,
@@ -502,7 +541,10 @@ public static class DiagnosticDecisionEngine
         if (candidates.Length > 0)
             Add(DiagnosticDecisionStep.ReviewVerifiedConfiguration, DiagnosticStepPriority.ConfigurationReview, candidates.Select(c => c.Evidence).ToArray());
 
-        return new(stableStop, Array.AsReadOnly(steps.OrderBy(s => s.Priority).ThenBy(s => s.Step).ToArray()),
+        return new(stableStop, Array.AsReadOnly(steps.OrderBy(s => s.Priority)
+            .ThenBy(s => s.Step == DiagnosticDecisionStep.MeasureInterruptDurations &&
+                s.Evidence.Any(e => e.Reason == DiagnosticDecisionReason.InterruptHighWithHighCpuPolls)
+                ? (int)DiagnosticDecisionStep.CheckCpuAndBackground * 2 - 1 : (int)s.Step * 2).ToArray()),
             Array.AsReadOnly(candidates));
     }
 

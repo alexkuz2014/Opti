@@ -106,8 +106,33 @@ public sealed partial class StutterViewModel
     [RelayCommand(CanExecute = nameof(CanOpenStuttometerAudioDrivers))]
     private void OpenStuttometerAudioDrivers()
     {
-        if (!CanOpenStuttometerAudioDrivers || StuttometerDriversRoute() is not { } drivers) return;
-        Main.NavigateToCommand.Execute(drivers);
+        if (!CanOpenStuttometerAudioDrivers || StuttometerDriversRoute() is not { } drivers ||
+            Main.Session is not { Profile: { } profile } owner || _localStuttometerSummary is not { } receipt) return;
+
+        // The standard rail gate remains authoritative. Only its single expected
+        // page transition may hand off the audio view; a reentrant navigation or
+        // session change (even a roundtrip) must not focus a different snapshot.
+        int pageChanges = 0;
+        bool stale = false;
+        void ObserveNavigation(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(MainViewModel.Session)) stale = true;
+            else if (e.PropertyName == nameof(MainViewModel.CurrentPage))
+            {
+                pageChanges++;
+                if (pageChanges != 1 || !ReferenceEquals(Main.CurrentPage, Main.Drivers)) stale = true;
+            }
+        }
+        Main.PropertyChanged += ObserveNavigation;
+        try
+        {
+            if (!ReferenceEquals(_localStuttometerSummary, receipt) || !CanOpenStuttometerAudioDrivers) return;
+            Main.NavigateToCommand.Execute(drivers);
+            if (!stale && pageChanges == 1 && ReferenceEquals(Main.CurrentPage, Main.Drivers) &&
+                ReferenceEquals(Main.Session, owner) && ReferenceEquals(owner.Profile, profile))
+                Main.Drivers.TryShowAudioReview(profile);
+        }
+        finally { Main.PropertyChanged -= ObserveNavigation; }
     }
 
     private void NotifyStuttometerBrainCheck()

@@ -121,6 +121,15 @@ public sealed partial class QuickMonitorViewModel
             recorder.AbandonWindow(owner, ticket);
     }
 
+    private void BreakFlightRecorderRecurrence()
+    {
+        if (_flightRecorder is { } recorder && _flightOwner is { } owner) recorder.BreakRecurrence(owner);
+    }
+
+    // Consumers must not reuse historical context after an owner/source/clock change.
+    public PassivePressureRecurrence? RecentFlightRecorderRecurrenceForBrain() => FlightContextMatches()
+        ? _flightRecorder!.RecentRecurrence(_flightOwner!) : null;
+
     private void PauseFlightRecorder()
     {
         _pendingHomeFlightReview = null;
@@ -134,6 +143,7 @@ public sealed partial class QuickMonitorViewModel
         if (_flightRecorder is { } recorder && _flightOwner is { } owner) recorder.Close(owner);
         _flightRecorder = null; _flightOwner = null; _flightClock = null; _flightSource = null; _flightSession = null;
         _pendingHomeFlightReview = null; _acknowledgedHomeFlightReview = null;
+        StartupObservationSummary = null;
         FlightRecorderSummaryText = null;
         OnPropertyChanged(nameof(HasFlightRecorderHistory));
         OpenFlightRecorderSummaryCommand.NotifyCanExecuteChanged();

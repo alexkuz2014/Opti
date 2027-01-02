@@ -52,6 +52,8 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     private sealed record Retained(FlightRecorderWindowSummary Summary, long ReceivedAt,
         FlightRecorderHeldGameScope? Scope);
     private readonly List<Retained> _history = [];
+    private readonly PassivePressureRecurrenceTracker _recurrence = new();
+    private static readonly TimeSpan MaximumRecurrenceHandoff = TimeSpan.FromSeconds(30);
     private object? _owner;
     private Ticket? _pending;
     // One immutable system-wide projection, shared by repeated UI reads only while the
@@ -75,14 +77,14 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     {
         ArgumentNullException.ThrowIfNull(owner);
         if (State != PassiveFlightRecorderState.Closed) return false;
-        _owner = owner; _history.Clear(); _pending = null; _latestAcceptedSinceResume = null; _systemSnapshot = null;
+        _owner = owner; _history.Clear(); _pending = null; _latestAcceptedSinceResume = null; _systemSnapshot = null; _recurrence.Reset();
         State = PassiveFlightRecorderState.Observing; return true;
     }
 
     public bool Pause(object owner)
     {
         if (!Owns(owner) || State != PassiveFlightRecorderState.Observing) return false;
-        _pending = null; _latestAcceptedSinceResume = null; _systemSnapshot = null; State = PassiveFlightRecorderState.Paused; return true;
+        _pending = null; _latestAcceptedSinceResume = null; _systemSnapshot = null; _recurrence.Reset(); State = PassiveFlightRecorderState.Paused; return true;
     }
 
     public bool Resume(object owner)
@@ -90,13 +92,13 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
         if (!Owns(owner) || State != PassiveFlightRecorderState.Paused) return false;
         // Preserve the same owner's completed bounded history across a pause. It
         // remains historical until a new full window has actually completed.
-        Prune(); _latestAcceptedSinceResume = null; _systemSnapshot = null; State = PassiveFlightRecorderState.Observing; return true;
+        Prune(); _latestAcceptedSinceResume = null; _systemSnapshot = null; _recurrence.Reset(); State = PassiveFlightRecorderState.Observing; return true;
     }
 
     public bool Close(object owner)
     {
         if (!Owns(owner)) return false;
-        _pending = null; _history.Clear(); _owner = null; _latestAcceptedSinceResume = null; _systemSnapshot = null;
+        _pending = null; _history.Clear(); _owner = null; _latestAcceptedSinceResume = null; _systemSnapshot = null; _recurrence.Reset();
         State = PassiveFlightRecorderState.Closed; return true;
     }
 
@@ -111,7 +113,7 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     public bool AbandonWindow(object owner, Ticket ticket)
     {
         if (!Owns(owner) || !ReferenceEquals(_pending, ticket)) return false;
-        _pending = null; return true;
+        _pending = null; _recurrence.Reset(); return true;
     }
 
     public bool AcceptWindow(object owner, Ticket ticket, MonitoringResult result,
@@ -119,7 +121,8 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     {
         if (!Owns(owner) || State != PassiveFlightRecorderState.Observing || !ReferenceEquals(_pending, ticket)) return false;
         _pending = null; // no retry with a different result, even if the first is invalid.
-        if (!ReferenceEquals(ticket.Scope, exactScope) || exactScope is { IsHeld: false }) return false;
+        bool Reject() { _recurrence.Reset(); return false; }
+        if (!ReferenceEquals(ticket.Scope, exactScope) || exactScope is { IsHeld: false }) return Reject();
         var now = clock.GetUtcNow(); var stamp = clock.GetTimestamp();
         var age = clock.GetElapsedTime(ticket.StartedAt, stamp);
         if (result.Cancelled || result.Duration != MonitoringDuration.Minutes5 || result.ExpectedSamples != 60 ||
@@ -128,9 +131,9 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
             result.StartedUtc < ticket.StartedUtc || result.StartedUtc - ticket.StartedUtc > ClockTolerance ||
             now < result.EndedUtc || now - result.EndedUtc > ClockTolerance ||
             (now - ticket.StartedUtc - age).Duration() > ClockTolerance ||
-            _history.Count > 0 && result.StartedUtc < _history[^1].Summary.EndedUtc) return false;
+            _history.Count > 0 && result.StartedUtc < _history[^1].Summary.EndedUtc) return Reject();
         var details = DiagnosticDecisionEngine.ValidatedDetails(result, null, now);
-        if (!details.LedgerValid || !details.ClockAligned) return false;
+        if (!details.LedgerValid || !details.ClockAligned) return Reject();
         var rows = details.Metrics.ToArray();
         var core = new[] { MonitoringMetric.CpuPercent, MonitoringMetric.MemoryUsedPercent, MonitoringMetric.CommitUsedPercent };
         int covered = core.Count(m => rows.Any(r => r.Metric == m && r.ValidSamples == result.ExpectedSamples));
@@ -149,6 +152,18 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
         var summary = new FlightRecorderWindowSummary(result.StartedUtc, result.EndedUtc, result.ExpectedSamples,
             result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows)) { Congestion = congestion, InterruptTimeSignals = InterruptTimeEvidence.Assess(result, now) };
         Prune();
+        // Both monotonic handoff and wall time must agree. Neither a pause,
+        // rejected ticket, old game scope nor a long optional follow-up is
+        // treated as one continuous covered observation.
+        bool contiguous = false;
+        if (exactScope is null && _history.LastOrDefault() is { Scope: null } previous)
+        {
+            var monotonicGap = clock.GetElapsedTime(previous.ReceivedAt, ticket.StartedAt);
+            var wallGap = summary.StartedUtc - previous.Summary.EndedUtc;
+            contiguous = monotonicGap >= TimeSpan.Zero && monotonicGap <= MaximumRecurrenceHandoff &&
+                wallGap >= TimeSpan.Zero && wallGap <= MaximumRecurrenceHandoff && (wallGap - monotonicGap).Duration() <= ClockTolerance;
+        }
+        if (exactScope is null) _recurrence.Observe(summary, contiguous); else _recurrence.Reset();
         _history.Add(new(summary, stamp, exactScope));
         _latestAcceptedSinceResume = summary;
         if (_history.Count > MaximumWindows) _history.RemoveAt(0);
@@ -199,6 +214,13 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
             (utcAge - age).Duration() <= ClockTolerance ? latest.Summary : null;
     }
 
+    /// <summary>Break only the recurrence chain; completed local history is not deleted.</summary>
+    public void BreakRecurrence(object owner) { if (Owns(owner)) _recurrence.Reset(); }
+
+    /// <summary>Latest fresh system-wide recurrence is advisory only, never authorization.</summary>
+    public PassivePressureRecurrence? RecentRecurrence(object owner) => LatestForBrain(owner) is { } latest &&
+        _recurrence.Current is { } current && current.LatestWindowEndedUtc == latest.EndedUtc ? current : null;
+
     private bool Owns(object owner) => State != PassiveFlightRecorderState.Closed && ReferenceEquals(owner, _owner);
     private void Prune()
     {
@@ -213,7 +235,7 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
             if (age < TimeSpan.Zero || age > MaxHistoryAge || utcAge < TimeSpan.Zero ||
                 utcAge > MaxHistoryAge || (utcAge - age).Duration() > ClockTolerance)
             {
-                if (ReferenceEquals(entry.Summary, _latestAcceptedSinceResume)) _latestAcceptedSinceResume = null;
+                if (ReferenceEquals(entry.Summary, _latestAcceptedSinceResume)) { _latestAcceptedSinceResume = null; _recurrence.Reset(); }
                 _history.RemoveAt(i);
                 _systemSnapshot = null;
             }

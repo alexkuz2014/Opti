@@ -36,6 +36,18 @@ public sealed class DriversDestinationLayoutTests
     }
 
     [Fact]
+    public void AudioScopeAndOrdinaryAttentionFilterHaveDistinctAccessiblePaths()
+    {
+        var exit = Match(Page, "Command", "{Binding ClearAudioReviewCommand}");
+        Assert.Equal("DriversClearAudioReview", (string?)exit.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)exit.Attribute("FocusVisualStyle"));
+        Assert.Contains(exit.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.StartsWith("{Binding AudioReviewActive,") is true);
+        var filter = Match(Page, "IsChecked", "{Binding OnlyAttention}");
+        Assert.Contains(filter.Ancestors(), e => ((string?)e.Attribute("Visibility"))?.StartsWith("{Binding ShowAttentionFilter,") is true);
+        Assert.Null(exit.Attribute("CommandParameter"));
+    }
+
+    [Fact]
     public void LongDeviceNameAndStatusCanWrap_AndReasonsPrecedeTheDestination()
     {
         var rows = Match(Page, "ItemsSource", "{Binding Rows}");

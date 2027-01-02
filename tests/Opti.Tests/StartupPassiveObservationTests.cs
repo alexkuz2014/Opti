@@ -647,10 +647,13 @@ public sealed class StartupPassiveObservationTests : IDisposable
                 default:throw new InvalidOperationException();
             }
             foreground.Release.TrySetResult();
-            if(replace=="session")
+            if(replace is "session" or "clock")
             {
+                // A new clock, like a new owner, retires the prior complete
+                // window for current presentation; wait for its fresh successor.
                 await provider.Started.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
                 Assert.Null(main.QuickMonitor.StartupObservationSummary);
+                Assert.Null(main.QuickMonitor.RecentFlightRecorderRecurrenceForBrain());
             }
             else
             {
