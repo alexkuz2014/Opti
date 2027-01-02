@@ -1,5 +1,5 @@
-# Reviewed exact synthetic software and passive Brain verification only; no release or native mutation.
-name: Opti exact software and Brain Windows verification
+# Reviewed one-time native inert downloader correction only; no product activation, release, or original managed/visual replay.
+name: Opti exact inert downloader correction verification
 
 on:
   push:
@@ -9,6 +9,10 @@ permissions:
   contents: read
 
 env:
+  OPTI_EXPECTED_ORIGINAL_HEAD: '9dff5baf0b727bd0c5829cf0c9af2f46c5bc55b1'
+  OPTI_EXPECTED_ORIGINAL_TREE: '4c1fbd5ebfd7d03c25a8681b080af26e5bd06dc6'
+  OPTI_EXPECTED_CORRECTION_PARENT: '7536288407c21add6b7011a73af1f0cc8ff8d9e6'
+  OPTI_EXPECTED_CORRECTION_TREE: 'f485fc0d01dcd1e6118114a0357e0887e7b7dc5c'
   OPTI_EXPECTED_PRODUCT_PARENT: '9e75dbe1a9f1c06db78c9dc3e644c5c6481a9782'
   OPTI_EXPECTED_PRODUCT_TREE: 'bc89cdff55e6cf75b18ee42c1d66df175e5b5fd5'
   OPTI_EXPECTED_FIXTURE_PARENT: 'b6f52da37df5129776eb6c5f1d2dd7c234ba281c'
@@ -32,546 +36,6 @@ env:
   PYTHONUTF8: '1'
 
 jobs:
-  verify:
-    if: github.event_name == 'push' && github.repository_id == '1449877776' && github.ref == 'refs/heads/dots/opti-software-verification-20270102' && github.run_attempt == 1
-    runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [ordinary, dev]
-    env:
-      OPTI_VARIANT: ${{ matrix.variant }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 5
-          persist-credentials: false
-      - name: Bind exact source and hosted identity
-        id: identity
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
-          if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
-              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64 -or
-              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
-              $env:GITHUB_REPOSITORY -cne 'alexkuz2014/Opti' -or $env:GITHUB_REPOSITORY_ID -cne '1449877776' -or
-              $env:GITHUB_REF -cne 'refs/heads/dots/opti-software-verification-20270102' -or
-              $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z') {throw 'Unexpected exact hosted verification context.'}
-          function GitValue([string[]]$Arguments) {
-            $v=& git @Arguments
-            if ($LASTEXITCODE -ne 0) {throw 'Git identity verification failed.'}
-            return ($v | Out-String).Trim()
-          }
-          $head=GitValue @('rev-parse','HEAD');$tree=GitValue @('rev-parse','HEAD^{tree}')
-          $product=$env:OPTI_EXPECTED_PRODUCT_PARENT;$fixture=$env:OPTI_EXPECTED_FIXTURE_PARENT;$native=$env:OPTI_EXPECTED_NATIVE_PARENT
-          if ($head -cne $env:GITHUB_SHA -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or
-              (GitValue @('show','-s','--format=%P','HEAD')) -cne $fixture -or
-              (GitValue @('show','-s','--format=%P',$fixture)) -cne $native -or
-              (GitValue @('show','-s','--format=%P',$native)) -cne $product -or
-              (GitValue @('rev-parse',"${native}^{tree}")) -cne $env:OPTI_EXPECTED_NATIVE_TREE -or
-              (GitValue @('rev-parse',"${fixture}^{tree}")) -cne $env:OPTI_EXPECTED_FIXTURE_TREE -or
-              (GitValue @('rev-parse',"${product}^{tree}")) -cne $env:OPTI_EXPECTED_PRODUCT_TREE -or
-              (GitValue @('show','-s','--format=%P',$product)) -cne 'bff887de7597c4a388eec27f22853eb9e66e8b78') {throw 'Wrong reviewed source ancestry.'}
-          $fixtureChanges=@(git diff-tree --no-commit-id --name-status --no-renames -r $product $fixture)
-          $expectedFixtureChanges=@(
-            "A`texperiments/Opti.SoftwareDownloadQualification/BoundedVendorTransport.cs"
-            "A`texperiments/Opti.SoftwareDownloadQualification/NativeCustodyWitness.cs"
-            "A`texperiments/Opti.SoftwareDownloadQualification/Opti.SoftwareDownloadQualification.csproj"
-            "A`texperiments/Opti.SoftwareDownloadQualification/PortableTests.cs"
-            "A`texperiments/Opti.SoftwareDownloadQualification/Program.cs"
-            "A`texperiments/Opti.SoftwareDownloadQualification/README.md"
-            "A`ttests/Opti.SoftwareViewportFixture/FixtureResourceProjection.cs"
-            "A`ttests/Opti.SoftwareViewportFixture/Opti.SoftwareViewportFixture.csproj"
-            "A`ttests/Opti.SoftwareViewportFixture/Program.cs"
-            "A`ttests/Opti.Tests/SoftwareViewportOwnedScenario.cs"
-          )
-          if ($LASTEXITCODE -ne 0 -or $fixtureChanges.Count -ne $expectedFixtureChanges.Count) {throw 'Unexpected overlay count.'}
-          foreach($change in $expectedFixtureChanges){if($fixtureChanges -cnotcontains $change){throw 'Unexpected overlay path.'}}
-          if ((GitValue @('rev-parse',"${product}:.github")) -cne (GitValue @('rev-parse',"${fixture}:.github")) -or
-              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$fixture,$head)) -cne "A`t.github/workflows/opti-software-verification.yml" -or
-              (GitValue @('status','--porcelain','--untracked-files=all')) -cne '') {throw 'Wrong final workflow-only checkout.'}
-          if (@(Get-ChildItem Env: | Where-Object {$_.Name -like 'OPTI_*' -and $_.Value -eq '1'}).Count -ne 0){throw 'Unexpected ambient Opti opt-in.'}
-          $scratch=Join-Path $env:RUNNER_TEMP 'opti-software-owned-scratch'
-          if (Test-Path -LiteralPath $scratch){throw 'Owned scratch must be fresh.'}
-          $null=New-Item -ItemType Directory -Path $scratch
-          $imageOs=if($env:ImageOS -cmatch '\Awin[0-9]{2}\z'){$env:ImageOS}else{'Unknown'}
-          $imageVersion=if($env:ImageVersion -cmatch '\A[0-9]{4,8}(?:\.[0-9]{1,6}){1,4}\z'){$env:ImageVersion}else{'Unknown'}
-          $os=[Environment]::OSVersion.Version
-          "- Exact reviewed product: $product; fixture: $fixture; head: $head; tree: $tree. Hosted Windows image: $imageOs / $imageVersion; actual OS: $($os.Major).$($os.Minor).$($os.Build); x64." >> $env:GITHUB_STEP_SUMMARY
-          "headTree=$tree" >> $env:GITHUB_OUTPUT
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.405
-      - name: Build shared fixture graph and run FULL managed suites
-        id: managed
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version=([xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)).Project.PropertyGroup.Version
-          if ($version -cne '2.4.1') {throw 'Expected literal release candidate version.'}
-          $sdk = dotnet --version
-          if ($LASTEXITCODE -ne 0 -or $sdk -cne '10.0.405') { throw 'Unexpected SDK.' }
-          if ($env:OPTI_VARIANT -cnotin @('ordinary','dev')) { throw 'Unexpected build variant.' }
-          $dev = if ($env:OPTI_VARIANT -ceq 'dev') { 'true' } else { 'false' }
-          $flags = @("-p:DevBuild=$dev", '-p:OptiIncludeExperimentalCapture=false', '-p:OptiBlockUnsafeLegacyEtw=true', '-p:OptiPublicUpdateChannel=false', "-p:SourceRevisionId=$env:GITHUB_SHA", '-p:ContinuousIntegrationBuild=true')
-          $fixtureProject = 'tests/Opti.SoftwareViewportFixture/Opti.SoftwareViewportFixture.csproj'
-          $buildLog=Join-Path $env:RUNNER_TEMP 'opti-software-owned-scratch'
-          if (-not (Test-Path -LiteralPath $buildLog -PathType Container)) {throw 'Missing owned proof scratch.'}
-          # The fixture graph includes the tests project and the actual WPF App project.
-          # One managed graph restore/build per matrix job; full test invocation reuses it.
-          dotnet restore $fixtureProject --source 'https://api.nuget.org/v3/index.json' --nologo -m:1 @flags *> (Join-Path $buildLog 'managed-restore.log')
-          if ($LASTEXITCODE -ne 0) { throw 'Managed fixture graph restore failed.' }
-          dotnet build $fixtureProject -c Release --no-restore --nologo -m:1 @flags *> (Join-Path $buildLog 'managed-build.log')
-          if ($LASTEXITCODE -ne 0) { throw 'Managed fixture graph build failed.' }
-          $fixtureRoot = 'tests/Opti.SoftwareViewportFixture/bin/Release/net10.0-windows'
-          # The exact Home fixture graph includes the same tested application and test binaries.
-          $testDll = 'tests/Opti.Tests/bin/Release/net10.0/Opti.Tests.dll'
-          $testSha = (Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash
-          $copies = [ordered]@{
-            $testDll = 'Opti.Tests.dll'
-            'src/Opti.App/bin/Release/net10.0-windows/Opti.dll' = 'Opti.dll'
-            'src/Opti.ViewModels/bin/Release/net10.0/Opti.ViewModels.dll' = 'Opti.ViewModels.dll'
-          }
-          $originHashes = [ordered]@{}
-          foreach ($path in $copies.Keys) {
-            $originHashes[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-            if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot $copies[$path]) -Algorithm SHA256).Hash -cne $originHashes[$path]) { throw 'Home fixture did not receive exact built assembly.' }
-          }
-          function Require-SharedOrigins {
-            foreach ($path in $copies.Keys) {
-              if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $originHashes[$path]) { throw 'Common assembly drift.' }
-              if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot $copies[$path]) -Algorithm SHA256).Hash -cne $originHashes[$path]) { throw 'Home fixture did not receive exact common assembly.' }
-            }
-          }
-          Require-SharedOrigins
-          $allowedWindowsSkips = @(
-            'GameCaptureEvidenceTests.PresentMonEntryPoint_ConfirmsExitCodeAndTargetAndCleansPrivateCsv',
-            'SyntheticRunnerLifecycleTests.Exit_CleansResultAndErrorFiles_WithoutChangingExitSemantics',
-            'SyntheticRunnerLifecycleTests.InterruptedWait_StopsTheOwnedChildAndRemovesPartialFiles',
-            'SyntheticRunnerLifecycleTests.ClosedWindowStopsBeforePartialResultOrFollowUpRun'
-          )
-          $base = Join-Path $env:RUNNER_TEMP 'opti-software-full-tests'
-          if (Test-Path -LiteralPath $base) { throw 'Test directory already exists.' }
-          $null = New-Item -ItemType Directory -Path $base
-          $env:OPTI_DATA_DIR=Join-Path $base 'profile'
-          $null=New-Item -ItemType Directory -Path $env:OPTI_DATA_DIR
-          function Read-ActualTrx([string]$path) {
-            $file=Get-Item -LiteralPath $path -Force
-            if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 2 -or $file.Length -gt 67108864) { throw 'Bounded TRX unavailable.' }
-            $settings=[Xml.XmlReaderSettings]::new();$settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$settings.XmlResolver=$null;$settings.MaxCharactersInDocument=67108864
-            $reader=[Xml.XmlReader]::Create($file.FullName,$settings)
-            try {$result=[Xml.XmlDocument]::new();$result.XmlResolver=$null;$result.Load($reader)} finally {$reader.Dispose()}
-            $summaries = @($result.SelectNodes("//*[local-name()='ResultSummary']"))
-            if ($summaries.Count -ne 1 -or $summaries[0].GetAttribute('outcome') -cne 'Completed') { throw 'Missing unique completed TRX summary.' }
-            $nodes = @($summaries[0].SelectNodes("*[local-name()='Counters']"))
-            if ($nodes.Count -ne 1) { throw 'Missing unique TRX counters.' }
-            $counts = @{}
-            # VSTest 17.14.1 reports zero notExecuted even for explicit NotExecuted rows.
-            # Count those rows below, while rejecting all other summary error states.
-            $nonPassingCounters = @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','disconnected','warning','completed','inProgress','pending')
-            foreach ($key in (@('total','executed','passed','notExecuted') + $nonPassingCounters)) {
-              $n = 0
-              if (-not [int]::TryParse($nodes[0].GetAttribute($key), [ref]$n) -or $n -lt 0) { throw "Invalid TRX counter: $key" }
-              $counts[$key] = $n
-            }
-            foreach ($key in $nonPassingCounters) { if ($counts[$key] -ne 0) { throw "Non-passing TRX counter: $key" } }
-            if ($counts.total -lt 1 -or $counts.passed -lt 1 -or $counts.executed -ne $counts.passed -or $counts.total -lt $counts.passed) { throw 'Invalid/non-passing TRX coverage.' }
-            $definitions = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-            foreach ($def in $result.SelectNodes("//*[local-name()='TestDefinitions']/*[local-name()='UnitTest']")) {
-              $method = $def.SelectSingleNode("*[local-name()='TestMethod']")
-              if ($null -eq $method) { continue }
-              $class = ($method.GetAttribute('className') -split ',', 2)[0]
-              $name = ($method.GetAttribute('name') -split '\(', 2)[0]
-              if ($class.StartsWith('Opti.Tests.', [StringComparison]::Ordinal)) { $class = $class.Substring('Opti.Tests.'.Length) }
-              $id = $def.GetAttribute('id')
-              if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($class) -or [string]::IsNullOrWhiteSpace($name)) { throw 'Missing test definition.' }
-              $methodKey = "$class.$name"
-              if ($definitions.ContainsKey($id) -and $definitions[$id] -cne $methodKey) { throw 'Conflicting test identity.' }
-              $definitions[$id] = $methodKey
-            }
-            $cases = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
-            $methods = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
-            $skips = [System.Collections.Generic.List[string]]::new()
-            $executions = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            $resultNodes = @($result.SelectNodes("//*[local-name()='Results']/*[local-name()='UnitTestResult']"))
-            if ($resultNodes.Count -ne $counts.total) { throw 'TRX result count mismatch.' }
-            $passed = 0
-            foreach ($test in $resultNodes) {
-              $id = $test.GetAttribute('testId'); $execution = $test.GetAttribute('executionId'); $display = $test.GetAttribute('testName')
-              if (-not $definitions.ContainsKey($id) -or [string]::IsNullOrWhiteSpace($execution) -or -not $executions.Add($execution) -or [string]::IsNullOrWhiteSpace($display)) { throw 'Missing or duplicate test-result identity.' }
-              $method = $definitions[$id]
-              $outcome = $test.GetAttribute('outcome')
-              if ($outcome -ceq 'Passed') {
-                $passed += 1
-                $key = "$method|$display"
-                if (-not $cases.ContainsKey($key)) { $cases[$key] = 0 }; $cases[$key] = $cases[$key] + 1
-                if (-not $methods.ContainsKey($method)) { $methods[$method] = 0 }; $methods[$method] = $methods[$method] + 1
-              } elseif ($outcome -cin @('NotExecuted','Skipped')) { $skips.Add($method) }
-              else { throw 'Unexpected non-passing test result.' }
-            }
-            if ($passed -ne $counts.passed -or $counts.total -ne ($passed + $skips.Count) -or
-                ($counts.notExecuted -ne 0 -and $counts.notExecuted -ne $skips.Count)) { throw 'TRX per-test outcomes disagree with counters.' }
-            return @{ Counts = $counts; Cases = $cases; Methods = $methods; Skips = $skips }
-          }
-          # Failure-only bounded source identity. Never emit display names, parameters,
-          # messages, stack traces, runner paths, raw logs or raw XML.
-          function Test-TrackedMethodIdentity([string]$class,[string]$method) {
-            if ($class -cnotmatch '\AOpti\.Tests\.([A-Za-z][A-Za-z0-9_]{0,95})\z' -or
-                $method -cnotmatch '\A[A-Za-z][A-Za-z0-9_]{0,127}\z') {return $false}
-            $typeName=$class.Substring('Opti.Tests.'.Length)
-            $paths=@(git grep -l --fixed-strings -e "class $typeName" $env:GITHUB_SHA -- 'tests/Opti.Tests/*.cs' 2>$null)
-            if ($LASTEXITCODE -ne 0 -or $paths.Count -lt 1 -or $paths.Count -gt 16) {return $false}
-            $typePattern='(?m)\bclass\s+'+[regex]::Escape($typeName)+'\b'
-            $methodPattern='(?m)^\s*(?:public|internal|protected|private)\s+(?:(?:static|async|sealed|override|new|virtual)\s+)*(?:[A-Za-z][A-Za-z0-9_.<>,?\[\] ]{0,127})\s+'+[regex]::Escape($method)+'\s*\('
-            foreach($spec in $paths) {
-              $prefix=$env:GITHUB_SHA+':'
-              if (-not $spec.StartsWith($prefix,[StringComparison]::Ordinal)) {continue}
-              $path=$spec.Substring($prefix.Length)
-              if ($path -cnotmatch '\Atests/Opti\.Tests/[A-Za-z0-9_./-]{1,240}\.cs\z' -or $path.Contains('..')) {continue}
-              $sizeRaw=& git cat-file -s $spec 2>$null;$size=0
-              if ($LASTEXITCODE -ne 0 -or -not [int]::TryParse([string]$sizeRaw,[ref]$size) -or $size -lt 1 -or $size -gt 2097152) {continue}
-              $source=(& git show $spec 2>$null | Out-String)
-              if ($LASTEXITCODE -eq 0 -and $source -cmatch $typePattern -and $source -cmatch $methodPattern) {return $true}
-            }
-            return $false
-          }
-          function Report-ManagedFailure([string]$path,[int]$exitCode) {
-            $exitCategory=if($exitCode -eq 1){'1'}else{'OtherNonzero'}
-            Write-Output "OPTI_SOFTWARE_MANAGED_FAILURE_V1=NONZERO;variant:$env:OPTI_VARIANT;exit:$exitCategory"
-            try {
-              $file=Get-Item -LiteralPath $path -Force -ErrorAction Stop
-              if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 2 -or $file.Length -gt 67108864) {throw 'Unavailable'}
-              $settings=[Xml.XmlReaderSettings]::new();$settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$settings.XmlResolver=$null;$settings.MaxCharactersInDocument=67108864
-              $reader=[Xml.XmlReader]::Create($file.FullName,$settings)
-              try {$doc=[Xml.XmlDocument]::new();$doc.XmlResolver=$null;$doc.Load($reader)} finally {$reader.Dispose()}
-              $bad=@($doc.SelectNodes("//*[local-name()='Results']/*[local-name()='UnitTestResult']") | Where-Object {$_.GetAttribute('outcome') -cnotin @('Passed','NotExecuted','Skipped')})
-              if($bad.Count -eq 0){Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=NoNonPassingRows';return}
-              if($bad.Count -gt 16){Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=OverLimit';return}
-              $definitions=@($doc.SelectNodes("//*[local-name()='TestDefinitions']/*[local-name()='UnitTest']"))
-              if($definitions.Count -gt 20000){throw 'Unavailable'}
-              $reported=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-              foreach($row in $bad) {
-                $id=$row.GetAttribute('testId');$guid=[Guid]::Empty
-                if(-not [Guid]::TryParseExact($id,'D',[ref]$guid)){Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=UnknownIdentity';continue}
-                $matching=@($definitions | Where-Object {$_.GetAttribute('id') -ceq $id})
-                if($matching.Count -lt 1 -or $matching.Count -gt 32){Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=UnknownIdentity';continue}
-                $identities=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                $class='';$method='';$valid=$true
-                foreach($definition in $matching) {
-                  $node=$definition.SelectSingleNode("*[local-name()='TestMethod']")
-                  if($null -eq $node){$valid=$false;break}
-                  $class=($node.GetAttribute('className') -split ',',2)[0]
-                  $method=($node.GetAttribute('name') -split '\(',2)[0]
-                  if($class -cnotmatch '\AOpti\.Tests\.[A-Za-z][A-Za-z0-9_]{0,95}\z' -or $method -cnotmatch '\A[A-Za-z][A-Za-z0-9_]{0,127}\z'){$valid=$false;break}
-                  $null=$identities.Add("$class.$method")
-                }
-                if(-not $valid -or $identities.Count -ne 1){Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=UnknownIdentity';continue}
-                if(-not (Test-TrackedMethodIdentity $class $method)){Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=UnknownIdentity';continue}
-                $outcome=$row.GetAttribute('outcome')
-                if($outcome -cnotin @('Failed','Error','Timeout','Aborted','Inconclusive','NotRunnable','Disconnected')){$outcome='OtherFailure'}
-                $detail="$class.$method;outcome:$outcome"
-                if($reported.Add($detail)){Write-Output "OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=$detail"}
-              }
-            } catch {Write-Output 'OPTI_SOFTWARE_MANAGED_FAILURE_DETAIL=Unavailable'}
-          }
-          dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo -m:1 @flags --results-directory $base --logger 'trx;LogFileName=full.trx' *> (Join-Path $base 'full.log')
-          $managedExit=$LASTEXITCODE
-          if ($managedExit -ne 0) { Report-ManagedFailure (Join-Path $base 'full.trx') $managedExit; throw 'Complete managed tests failed.' }
-          $full = Read-ActualTrx (Join-Path $base 'full.trx')
-          # Historical actual Windows lower bound; never assert Linux totals or claim native activity from disabled test rows.
-          $floor = if ($env:OPTI_VARIANT -ceq 'dev') { 6691 } else { 6690 }
-          if ($full.Counts.passed -lt $floor) { throw 'Full passing count below reviewed Windows floor.' }
-          $uniqueSkips = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-          foreach ($method in $full.Skips) {
-            if ($allowedWindowsSkips -cnotcontains $method -or -not $uniqueSkips.Add($method)) { throw 'Unapproved or duplicate skipped method identity.' }
-          }
-          # Confirm current exact named route/privacy/safety and new portable fixtures in FULL result, no redundant focused rerun.
-          $required=@(
-            'LegacyEtwPolicyTests.CompiledPolicyKeepsNativeLabAndLegacyCaptureDisabledForEveryVersion'
-            'CoreLoopHomeEndToEndTests.ReopenedReadOnlyOrSettledOwnerCanReenterFreshReviewAndOnlyExplicitApplyAndRestoreWrite'
-            'CoreLoopHomeEndToEndTests.BlockedOrUnqualifiedRepeatCannotSilentlyAcquireNewReview'
-            'CoreLoopHomeEndToEndTests.EarlierSavedOwnerChangesDuringConsentInvalidateFreshReviewEvenWithoutSafetyFlagChange'
-            'CoreLoopHomeEndToEndTests.ActualBackgroundLoopPublishesRepeatedThenUnconfirmedPressureAndNeverAuthorizesAction'
-            'SoftwareCompatibilityTests.DirectDownloadRequiresCurrentSoftwarePageAndExactPinnedCatalogEntry'
-            'SoftwareRuntimeLayoutTests.EqualTilesExposeNameAndOptionalDirectBrowserDownload'
-            'SoftwareViewportOwnedScenarioTests.OwnedSoftwareNavigationAndBrowserOfferRemainReadOnly'
-          )
-          foreach($method in $required){if(-not $full.Methods.ContainsKey($method) -or $full.Methods[$method] -lt 1){throw 'Required current managed route missing.'}}
-          if ($env:OPTI_VARIANT -ceq 'ordinary') {
-            $roDir=Join-Path $env:RUNNER_TEMP 'opti-software-native-passive'
-            if(Test-Path -LiteralPath $roDir){throw 'Fresh passive result root required.'}
-            $null=New-Item -ItemType Directory -Path $roDir
-            $nativeMethod='WindowsBrainNativeSmokeTests.OptInRealBrainFirstWindowReceiptAndCancellation'
-            $priorGate=$env:OPTI_BRAIN_WINDOWS_FULL
-            try {
-              if($priorGate -cne '0' -or @(Get-ChildItem Env: | Where-Object {$_.Name -like 'OPTI_*' -and $_.Value -eq '1'}).Count -ne 0){throw 'Unexpected passive gate scope.'}
-              $env:OPTI_BRAIN_WINDOWS_FULL='1'
-              $PSNativeCommandUseErrorActionPreference=$false
-              dotnet test tests/Opti.Tests/Opti.Tests.csproj -c Release --no-build --no-restore --nologo -m:1 @flags --filter "FullyQualifiedName=Opti.Tests.$nativeMethod" --results-directory $roDir --logger 'trx;LogFileName=passive.trx' --logger 'console;verbosity=detailed' *> (Join-Path $roDir 'passive.log')
-              $nativeCode=$LASTEXITCODE
-              if($nativeCode -ne 0){throw 'Actual bounded passive qualification failed.'}
-              $actual = Read-ActualTrx (Join-Path $roDir 'passive.trx')
-              if($actual.Counts.total -ne 1 -or $actual.Counts.passed -ne 1 -or $actual.Methods.Count -ne 1 -or -not $actual.Methods.ContainsKey($nativeMethod) -or $actual.Skips.Count -ne 0){throw 'Actual passive identity or outcome mismatch.'}
-              $trxFile=Get-Item -LiteralPath (Join-Path $roDir 'passive.trx') -Force
-              if($trxFile -isnot [IO.FileInfo] -or ($trxFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $trxFile.Length -lt 2 -or $trxFile.Length -gt 67108864){throw 'Bounded passive receipt unavailable.'}
-              $roSettings=[Xml.XmlReaderSettings]::new();$roSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$roSettings.XmlResolver=$null;$roSettings.MaxCharactersInDocument=67108864
-              $roReader=[Xml.XmlReader]::Create($trxFile.FullName,$roSettings)
-              try{$roDoc=[Xml.XmlDocument]::new();$roDoc.XmlResolver=$null;$roDoc.Load($roReader)}finally{$roReader.Dispose()}
-              $roStdout=@($roDoc.SelectNodes("//*[local-name()='Results']/*[local-name()='UnitTestResult']/*[local-name()='Output']/*[local-name()='StdOut']"))
-              if($roStdout.Count -ne 1){throw 'Missing unique passive result output.'}
-              $marker='PASS: actual Brain first-window native receipt, held lease refusal, exact local reliability and process/workload projections, and short accepted-poll cancellation. No optimizer action, native frame capture, raw export, or forced provider stall.'
-              $markers=@($roStdout[0].InnerText -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -ceq $marker})
-              if($markers.Count -ne 1){throw 'Missing unique actual native observation proof.'}
-              '- Actual hosted passive Brain first window, overlapping lease refusal, fresh short session and cancellation: PASS. No optimizer action or frame capture.' >> $env:GITHUB_STEP_SUMMARY
-            } finally { $env:OPTI_BRAIN_WINDOWS_FULL=$priorGate }
-          }
-          Require-SharedOrigins
-          $tested = [ordered]@{
-            OPTI_TESTED_APP_SHA = $originHashes['src/Opti.App/bin/Release/net10.0-windows/Opti.dll']
-            OPTI_TESTED_VM_SHA = $originHashes['src/Opti.ViewModels/bin/Release/net10.0/Opti.ViewModels.dll']
-            OPTI_TESTED_TEST_SHA = $originHashes[$testDll]
-            OPTI_TESTED_HOME_SHA = (Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'Opti.SoftwareViewportFixture.dll') -Algorithm SHA256).Hash
-          }
-          foreach ($key in $tested.Keys) {
-            $digest = $tested[$key].ToLowerInvariant()
-            if ($digest -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tested assembly identity.' }
-            "$key=$digest" >> $env:GITHUB_ENV
-          }
-          if ((Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash -cne $testSha) { throw 'Managed test assembly changed during verification.' }
-          '- FULL managed tests: PASS; exact current route identities and allowlisted platform-only skips checked. Native gates default off here; not hardware/FPS proof.' >> $env:GITHUB_STEP_SUMMARY
-      - name: Actual synthetic WPF software screenshots and verify exact artifact before publishing smoke builds
-        id: software
-        shell: pwsh
-        env:
-          VERIFIED_TREE: ${{ steps.identity.outputs.headTree }}
-        run: |
-          $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-          $fixtureRoot='tests/Opti.SoftwareViewportFixture/bin/Release/net10.0-windows'
-          $fixture=Join-Path $fixtureRoot 'Opti.SoftwareViewportFixture.dll'
-          $env:OPTI_VISUAL_ROOT=Join-Path $fixtureRoot 'software-viewport-results'
-          $env:OPTI_VISUAL_STAGE=Join-Path $env:RUNNER_TEMP "opti-software-artifact-$env:OPTI_VARIANT"
-          $tested=[ordered]@{'Opti.dll'=$env:OPTI_TESTED_APP_SHA;'Opti.ViewModels.dll'=$env:OPTI_TESTED_VM_SHA;'Opti.Tests.dll'=$env:OPTI_TESTED_TEST_SHA;'Opti.SoftwareViewportFixture.dll'=$env:OPTI_TESTED_HOME_SHA}
-          function Require-TestedBytes {
-            foreach($name in $tested.Keys){
-              if($tested[$name] -cnotmatch '\A[0-9a-f]{64}\z' -or
-                (Get-FileHash -LiteralPath (Join-Path $fixtureRoot $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tested[$name]){throw 'Visual input assembly drift.'}
-            }
-          }
-          Require-TestedBytes
-          if(Test-Path -LiteralPath $env:OPTI_VISUAL_ROOT){throw 'Fresh fixture output required.'}
-          $result=@(& dotnet $fixture --synthetic-software-viewport 2>&1)
-          $code=$LASTEXITCODE
-          Require-TestedBytes
-          if($code -ne 0){
-            if($result.Count -eq 1 -and ([string]$result[0]) -cmatch '\AOPTI_SOFTWARE_VIEWPORT_V1=FAIL;[A-Za-z0-9_]{1,60}\z'){Write-Output ([string]$result[0])}
-            throw 'Software native fixture failed; no artifact retention.'
-          }
-          if($result.Count -ne 1 -or ([string]$result[0]) -cnotmatch '\AOPTI_SOFTWARE_VIEWPORT_V1=PASS;mandatory1044=true;wider1166=(qualified|unavailable);syntheticOnly=true\z') {throw 'Invalid native marker.'}
-          $env:OPTI_VISUAL_MARKER=[string]$result[0]
-          $script=Join-Path $env:RUNNER_TEMP 'opti-software-owned-scratch/verify-software.py'
-          @'
-          import hashlib, json, math, os, pathlib, re, shutil, stat, struct, sys
-          from itertools import product
-          
-          def need(ok):
-              if not ok: raise ValueError("Invalid bounded software artifact")
-          def keys(o, expected):
-              need(type(o) is dict and set(o) == set(expected.split()))
-          def unique(pairs):
-              out={}
-              for k,v in pairs:
-                  need(k not in out);out[k]=v
-              return out
-          def bounded_number(x, lo, hi):
-              need(type(x) in (int,float) and math.isfinite(x) and lo<=x<=hi);return x
-          def boolean(x):
-              need(type(x) is bool);return x
-          def exact_int(x, y):
-              need(type(x) is int and x==y)
-          def sha(x):
-              need(type(x) is str and re.fullmatch(r"[a-f0-9]{64}",x) is not None);return x
-          def no_link(p, directory=False):
-              st=p.lstat()
-              need(not (getattr(st,"st_file_attributes",0)&0x400))
-              need(stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode))
-              return st
-          def load_file(p, lo, hi):
-              st=no_link(p);need(lo<=st.st_size<=hi);data=p.read_bytes()
-              need(len(data)==st.st_size);return data
-          def digest(b): return hashlib.sha256(b).hexdigest()
-          def decode_json(b):
-              def no_constant(_): raise ValueError("Nonfinite JSON")
-              return json.loads(b.decode("utf-8"), object_pairs_hook=unique, parse_constant=no_constant)
-          def box(b, w,h):
-              keys(b,"X Y Width Height")
-              x=bounded_number(b["X"],-0.75,w);y=bounded_number(b["Y"],-0.75,h)
-              bw=bounded_number(b["Width"],1,w+1);bh=bounded_number(b["Height"],1,h+1)
-              need(x+bw<=w+0.75 and y+bh<=h+0.75)
-              return x,y,bw,bh
-          def main():
-              root=pathlib.Path(os.environ["OPTI_VISUAL_ROOT"])
-              stage=pathlib.Path(os.environ["OPTI_VISUAL_STAGE"])
-              mode=sys.argv[1]
-              need(mode in ("stage","recheck"))
-              if mode=="stage":
-                  need(not stage.exists())
-                  no_link(root,True)
-                  receipt_bytes=load_file(root/"receipt.json",2,32768)
-              else:
-                  no_link(stage,True)
-                  receipt_bytes=load_file(stage/"receipt.json",2,32768)
-              receipt=decode_json(receipt_bytes)
-              keys(receipt,"schema syntheticOnly productionStartupInvoked realWindowsSettingsWritten gameFramesMeasured desktopCapture browserOpened installerLaunched networkTransfer resourceProjectionSha256 productAssemblySha256 viewModelsAssemblySha256 scenarioAssemblySha256 fixtureAssemblySha256 fullRequestedViewportMatrixQualified nativeKeyInjectionOrFullUiAutomationTested viewports captures")
-              need(receipt["schema"]=="opti.software-viewport.v1" and receipt["syntheticOnly"] is True)
-              for k in ("productionStartupInvoked","realWindowsSettingsWritten","gameFramesMeasured","desktopCapture","browserOpened","installerLaunched","networkTransfer","nativeKeyInjectionOrFullUiAutomationTested"):
-                  need(receipt[k] is False)
-              need(receipt["resourceProjectionSha256"]=="f9ce3604c8fd611f08627fab2e60f951d4b9dad96cda141b1dc7bf8511ae73c1")
-              for field, env in (("productAssemblySha256","OPTI_TESTED_APP_SHA"),("viewModelsAssemblySha256","OPTI_TESTED_VM_SHA"),("scenarioAssemblySha256","OPTI_TESTED_TEST_SHA"),("fixtureAssemblySha256","OPTI_TESTED_HOME_SHA")):
-                  need(sha(receipt[field])==sha(os.environ[env]))
-              need(type(receipt["viewports"]) is list and len(receipt["viewports"])==4)
-              seen=set(); exact=set()
-              for row in receipt["viewports"]:
-                  keys(row,"Width Height Dark ActualWidth ActualHeight Exact")
-                  w,h=row["Width"],row["Height"];need(type(w) is int and type(h) is int and (w,h) in ((1044,709),(1166,773)))
-                  dark=boolean(row["Dark"]); key=(w,h,dark);need(key not in seen);seen.add(key)
-                  aw=bounded_number(row["ActualWidth"],1,1600);ah=bounded_number(row["ActualHeight"],1,1200)
-                  matches=abs(aw-w)<=1 and abs(ah-h)<=1
-                  need(boolean(row["Exact"])==matches)
-                  if matches:exact.add(key)
-                  if w==1044:need(matches)
-              need(len(seen)==4 and boolean(receipt["fullRequestedViewportMatrixQualified"])==(len(exact)==4))
-              need(type(receipt["captures"]) is list and len(receipt["captures"])==2*len(exact))
-              expected={(w,h,dark,state) for w,h,dark in exact for state in ("top","catalog")}
-              seen_captures=set(); names=set(); digests=set(); files=[]
-              source=root if mode=="stage" else stage
-              for row in receipt["captures"]:
-                  keys(row,"File Sha256 Width Height Dark State TileWidth TileHeight VisibleDirectButtons DpiX DpiY")
-                  w,h=row["Width"],row["Height"];need(type(w) is int and type(h) is int)
-                  dark=boolean(row["Dark"]);state=row["State"];need(type(state) is str and state in ("top","catalog"));k=(w,h,dark,state)
-                  need(k in expected and k not in seen_captures);seen_captures.add(k)
-                  name=f"software-{'dark' if dark else 'light'}-{w}x{h}-{state}.png"
-                  need(row["File"]==name and name not in names);names.add(name)
-                  bounded_number(row["TileWidth"],1,w);bounded_number(row["TileHeight"],1,h)
-                  visible=row["VisibleDirectButtons"];need(type(visible) is int and 0<=visible<=64 and (state!="catalog" or visible>=1))
-                  bounded_number(row["DpiX"],0.25,8);bounded_number(row["DpiY"],0.25,8)
-                  data=load_file(source/name,4097,8*1024*1024)
-                  need(data[:16]==b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" and struct.unpack(">II",data[16:24])==(w,h))
-                  d=digest(data);need(d==sha(row["Sha256"]) and d not in digests);digests.add(d)
-                  files.append({"name":name,"bytes":len(data),"sha256":d,"width":w,"height":h})
-              need(seen_captures==expected)
-              env=os.environ
-              for k in ("GITHUB_SHA","VERIFIED_TREE","OPTI_EXPECTED_PRODUCT_PARENT","OPTI_EXPECTED_FIXTURE_PARENT"):
-                  need(re.fullmatch(r"[a-f0-9]{40}",env[k]) is not None)
-              need(re.fullmatch(r"[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]) is not None)
-              need(env["OPTI_VARIANT"] in ("ordinary","dev"))
-              verified={"schema":"opti.software-visual-artifact.v1","syntheticOnly":True,"variant":env["OPTI_VARIANT"],"head":env["GITHUB_SHA"],"tree":env["VERIFIED_TREE"],"reviewedProductParent":env["OPTI_EXPECTED_PRODUCT_PARENT"],"reviewedFixtureParent":env["OPTI_EXPECTED_FIXTURE_PARENT"],"runId":env["GITHUB_RUN_ID"],"receiptSha256":digest(receipt_bytes),"wider1166":"qualified" if len(exact)==4 else "unavailable","files":sorted(files,key=lambda f:f["name"])}
-              verified_bytes=json.dumps(verified,sort_keys=True,separators=(",",":")).encode()
-              if mode=="stage":
-                  need({p.name for p in root.iterdir()}==names|{"receipt.json"})
-                  need(env["OPTI_VISUAL_MARKER"]==f"OPTI_SOFTWARE_VIEWPORT_V1=PASS;mandatory1044=true;wider1166={verified['wider1166']};syntheticOnly=true")
-                  stage.mkdir()
-                  (stage/"receipt.json").write_bytes(receipt_bytes)
-                  for f in files:
-                      data=load_file(root/f["name"],4097,8*1024*1024)
-                      need(len(data)==f["bytes"] and digest(data)==f["sha256"])
-                      (stage/f["name"]).write_bytes(data)
-                  (stage/"verification.json").write_bytes(verified_bytes)
-              else:
-                  need(env["OPTI_VISUAL_VERIFICATION_SHA"]==digest(verified_bytes))
-                  need(load_file(stage/"verification.json",2,16384)==verified_bytes)
-              need({p.name for p in stage.iterdir()}==names|{"receipt.json","verification.json"})
-              if mode=="stage":
-                  with open(env["GITHUB_ENV"],"a",encoding="utf-8") as f:f.write("OPTI_VISUAL_VERIFICATION_SHA="+digest(verified_bytes)+"\n")
-              print("OPTI_SOFTWARE_ARTIFACT=PASS;wider1166="+verified["wider1166"])
-          try:
-              main()
-          except Exception:
-              print("OPTI_SOFTWARE_ARTIFACT=FAIL",file=sys.stderr);sys.exit(1)
-          '@ | Set-Content -LiteralPath $script -Encoding utf8NoBOM
-          $scriptSha=(Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()
-          "OPTI_VISUAL_SCRIPT_SHA=$scriptSha" >> $env:GITHUB_ENV
-          python $script stage
-          if($LASTEXITCODE -ne 0){throw 'Software artifact strict verification failed.'}
-          Write-Output $env:OPTI_VISUAL_MARKER
-          '- Native synthetic Software: exact required 1044 both themes top/catalog, optional 1166 reported only if measured. Real tile and browser-fallback layout; no downloads, launch, native user settings or FPS.' >> $env:GITHUB_STEP_SUMMARY
-      - name: Actual Windows WPF and CLI entry points (no native capture)
-        if: ${{ success() }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dev = if ($env:OPTI_VARIANT -ceq 'dev') { 'true' } else { 'false' }
-          $flags = @("-p:DevBuild=$dev", '-p:OptiIncludeExperimentalCapture=false', '-p:OptiBlockUnsafeLegacyEtw=true', '-p:OptiPublicUpdateChannel=false', "-p:SourceRevisionId=$env:GITHUB_SHA", '-p:ContinuousIntegrationBuild=true', '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=false', '-p:IncludeAllContentForSelfExtract=true', '-p:DebugType=none', '-p:DebugSymbols=false')
-          $root = Join-Path $env:RUNNER_TEMP "opti-next-full-exe-$env:OPTI_VARIANT"
-          if (Test-Path -LiteralPath $root) { throw 'Executable directory already exists.' }
-          $null = New-Item -ItemType Directory -Path $root
-          $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $root 'bundle-extract'
-          $appDir = Join-Path $root 'app'
-          $cliDir = Join-Path $root 'cli'
-          dotnet publish src/Opti.App/Opti.App.csproj -c Release -r win-x64 --self-contained false --nologo -m:1 -o $appDir @flags
-          if ($LASTEXITCODE -ne 0) { throw 'WPF publish failed.' }
-          $app = Join-Path $appDir 'Opti.exe'
-          $appSha = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
-          try {
-            ./build/windows-ui-smoke.ps1 -Executable $app -ExpectedSha256 $appSha -VerifyOnly
-            if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $appSha) { throw 'WPF candidate changed before startup smoke.' }
-            ./build/windows-ui-smoke.ps1 -Executable $app
-            if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $appSha) { throw 'WPF candidate changed after startup smoke.' }
-            "- WPF hidden startup and XAML layout: PASS (SHA-256 $appSha)." >> $env:GITHUB_STEP_SUMMARY
-          } catch {
-            '- WPF native startup/layout: NOT VERIFIED (failed or unavailable on this hosted runner).' >> $env:GITHUB_STEP_SUMMARY
-            throw
-          }
-          dotnet publish src/Opti.Cli/Opti.Cli.csproj -c Release -r win-x64 --self-contained false --nologo -m:1 -o $cliDir @flags
-          if ($LASTEXITCODE -ne 0) { throw 'CLI publish failed.' }
-          $cli = Join-Path $cliDir 'opti-cli.exe'
-          $cliSha = (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash
-          $version = @(& $cli version --offline)
-          if ($LASTEXITCODE -ne 0 -or $version.Count -ne 1 -or $version[0] -cne 'Opti 2.4.1') { throw 'CLI offline version failed.' }
-          $demoJson = @(& $cli stutter-demo game)
-          if ($LASTEXITCODE -ne 0 -or $demoJson.Count -ne 1) { throw 'CLI synthetic demo failed.' }
-          $demo = $demoJson[0] | ConvertFrom-Json
-          if ($demo.mode -cne 'game' -or $demo.synthetic -isnot [bool] -or -not $demo.synthetic -or
-              $demo.nativeCaptureAvailable -isnot [bool] -or $demo.nativeCaptureAvailable -or
-              $demo.experimentalNativeControlCompiledIn -isnot [bool] -or $demo.experimentalNativeControlCompiledIn -or
-              $demo.hasNativeEvidence -isnot [bool] -or $demo.hasNativeEvidence -or $demo.comparable -isnot [bool] -or $demo.comparable) { throw 'Unexpected CLI synthetic/capture identity.' }
-          if ((Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash -cne $cliSha) { throw 'CLI changed during smoke.' }
-          @("- Actual CLI offline version and explicitly synthetic stutter demo: PASS (SHA-256 $cliSha).", '- FDD local smoke binaries only; no binary upload, release, signing, user-PC changes, native frame or FPS claim.') >> $env:GITHUB_STEP_SUMMARY
-      - name: Confirm exact source unchanged before any screenshot staging or upload
-        if: ${{ success() }}
-        shell: pwsh
-        env:
-          VERIFIED_TREE: ${{ steps.identity.outputs.headTree }}
-        run: |
-          $ErrorActionPreference='Stop'
-          if ($env:VERIFIED_TREE -cnotmatch '\A[0-9a-f]{40}\z' -or (& git rev-parse HEAD) -cne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0 -or (& git rev-parse 'HEAD^{tree}') -cne $env:VERIFIED_TREE -or $LASTEXITCODE -ne 0 -or @(& git status --porcelain --untracked-files=all).Count -ne 0 -or $LASTEXITCODE -ne 0) {throw 'Exact source changed during verification or admission incomplete.'}
-      - name: Reverify staged synthetic-only artifacts after all required gates
-        id: post
-        if: ${{ success() && steps.software.outcome == 'success' }}
-        shell: pwsh
-        env:
-          VERIFIED_TREE: ${{ steps.identity.outputs.headTree }}
-        run: |
-          $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-          $env:OPTI_VISUAL_ROOT='tests/Opti.SoftwareViewportFixture/bin/Release/net10.0-windows/software-viewport-results'
-          $env:OPTI_VISUAL_STAGE=Join-Path $env:RUNNER_TEMP "opti-software-artifact-$env:OPTI_VARIANT"
-          $script=Join-Path $env:RUNNER_TEMP 'opti-software-owned-scratch/verify-software.py'
-          if($env:OPTI_VISUAL_SCRIPT_SHA -cnotmatch '\A[0-9a-f]{64}\z' -or (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:OPTI_VISUAL_SCRIPT_SHA){throw 'Verification script custody changed.'}
-          python $script recheck
-          if($LASTEXITCODE -ne 0){throw 'Post-smoke exact staged artifact verification failed.'}
-      - name: Retain verified synthetic software PNGs and receipts for 1 day
-        if: ${{ success() && steps.post.outcome == 'success' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: opti-software-${{ matrix.variant }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/opti-software-artifact-${{ matrix.variant }}
-          retention-days: 1
-          if-no-files-found: error
-          include-hidden-files: false
-          compression-level: 0
-
   downloader:
     if: github.event_name == 'push' && github.repository_id == '1449877776' && github.ref == 'refs/heads/dots/opti-software-verification-20270102' && github.run_attempt == 1
     runs-on: windows-latest
@@ -580,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 5
+          fetch-depth: 8
           persist-credentials: false
       - name: Bind exact source and hosted identity
         id: identity
@@ -601,8 +65,15 @@ jobs:
           }
           $head=GitValue @('rev-parse','HEAD');$tree=GitValue @('rev-parse','HEAD^{tree}')
           $product=$env:OPTI_EXPECTED_PRODUCT_PARENT;$fixture=$env:OPTI_EXPECTED_FIXTURE_PARENT;$native=$env:OPTI_EXPECTED_NATIVE_PARENT
+          $original=$env:OPTI_EXPECTED_ORIGINAL_HEAD;$correction=$env:OPTI_EXPECTED_CORRECTION_PARENT
+          $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if($event.before -cne $original -or $event.after -cne $head -or $event.forced -ne $false -or $event.deleted -ne $false -or $event.created -ne $false){throw 'Require exactly one reviewed non-forced correction push from original head.'}
           if ($head -cne $env:GITHUB_SHA -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or
-              (GitValue @('show','-s','--format=%P','HEAD')) -cne $fixture -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne $correction -or
+              (GitValue @('show','-s','--format=%P',$correction)) -cne $original -or
+              (GitValue @('show','-s','--format=%P',$original)) -cne $fixture -or
+              (GitValue @('rev-parse',"${correction}^{tree}")) -cne $env:OPTI_EXPECTED_CORRECTION_TREE -or
+              (GitValue @('rev-parse',"${original}^{tree}")) -cne $env:OPTI_EXPECTED_ORIGINAL_TREE -or
               (GitValue @('show','-s','--format=%P',$fixture)) -cne $native -or
               (GitValue @('show','-s','--format=%P',$native)) -cne $product -or
               (GitValue @('rev-parse',"${native}^{tree}")) -cne $env:OPTI_EXPECTED_NATIVE_TREE -or
@@ -624,9 +95,23 @@ jobs:
           )
           if ($LASTEXITCODE -ne 0 -or $fixtureChanges.Count -ne $expectedFixtureChanges.Count) {throw 'Unexpected overlay count.'}
           foreach($change in $expectedFixtureChanges){if($fixtureChanges -cnotcontains $change){throw 'Unexpected overlay path.'}}
+          $workflow='.github/workflows/opti-software-verification.yml'
+          $nativeSource='experiments/Opti.SoftwareDownloadQualification/NativeCustodyWitness.cs'
+          $nativeReadme='experiments/Opti.SoftwareDownloadQualification/README.md'
+          $expectedChanges=@("M`t$nativeSource","M`t$nativeReadme")
+          $correctionChanges=@(git diff-tree --no-commit-id --name-status --no-renames -r $original $correction)
+          if($LASTEXITCODE -ne 0 -or $correctionChanges.Count -ne $expectedChanges.Count){throw 'Unexpected corrected fixture change count.'}
+          foreach($change in $expectedChanges){if($correctionChanges -cnotcontains $change){throw 'Unexpected corrected fixture path.'}}
           if ((GitValue @('rev-parse',"${product}:.github")) -cne (GitValue @('rev-parse',"${fixture}:.github")) -or
-              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$fixture,$head)) -cne "A`t.github/workflows/opti-software-verification.yml" -or
-              (GitValue @('status','--porcelain','--untracked-files=all')) -cne '') {throw 'Wrong final workflow-only checkout.'}
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$fixture,$original)) -cne "A`t$workflow" -or
+              (GitValue @('rev-parse',"${original}:$workflow")) -cne '68c7591d9e7c5b3fa70e73b7b5914a829d8840b8' -or
+              (GitValue @('rev-parse',"${original}:$nativeSource")) -cne 'a86f707932b29f79ebb86e1d74e98ae36a998961' -or
+              (GitValue @('rev-parse',"${original}:$nativeReadme")) -cne 'd8075e9a9bf266d0415f7688d9bb7a5bdf4e8148' -or
+              (GitValue @('rev-parse',"${correction}:$nativeSource")) -cne '4deabd63502ec84885c8830abd405b8423964a8c' -or
+              (GitValue @('rev-parse',"${correction}:$nativeReadme")) -cne 'a3c76281726a8036e6a33987f1eb4fc4d78ef731' -or
+              (GitValue @('rev-parse',"${original}:.github")) -cne (GitValue @('rev-parse',"${correction}:.github")) -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$correction,$head)) -cne "M`t$workflow" -or
+              (GitValue @('status','--porcelain','--untracked-files=all')) -cne '') {throw 'Wrong exact original/correction/workflow-only checkout.'}
           if (@(Get-ChildItem Env: | Where-Object {$_.Name -like 'OPTI_*' -and $_.Value -eq '1'}).Count -ne 0){throw 'Unexpected ambient Opti opt-in.'}
           $scratch=Join-Path $env:RUNNER_TEMP 'opti-software-owned-scratch'
           if (Test-Path -LiteralPath $scratch){throw 'Owned scratch must be fresh.'}
@@ -634,7 +119,7 @@ jobs:
           $imageOs=if($env:ImageOS -cmatch '\Awin[0-9]{2}\z'){$env:ImageOS}else{'Unknown'}
           $imageVersion=if($env:ImageVersion -cmatch '\A[0-9]{4,8}(?:\.[0-9]{1,6}){1,4}\z'){$env:ImageVersion}else{'Unknown'}
           $os=[Environment]::OSVersion.Version
-          "- Exact reviewed product: $product; fixture: $fixture; head: $head; tree: $tree. Hosted Windows image: $imageOs / $imageVersion; actual OS: $($os.Major).$($os.Minor).$($os.Build); x64." >> $env:GITHUB_STEP_SUMMARY
+          "- Exact reviewed product: $product; fixture: $fixture; original failed run source: $original; exact correction: $correction; head: $head; tree: $tree. Hosted Windows image: $imageOs / $imageVersion; actual OS: $($os.Major).$($os.Minor).$($os.Build); x64." >> $env:GITHUB_STEP_SUMMARY
           "headTree=$tree" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@v4
         with:
@@ -679,9 +164,9 @@ jobs:
             $line=[string]$lines[0]
             if($code -eq 1 -and $line -cmatch '^OWNED_FILE_NATIVE=(FAIL|INDETERMINATE);reason=[A-Za-z][A-Za-z0-9]{0,62};nativeCalls=[0-9]{1,9};production=Unavailable$'){Write-Output $line;throw 'Native witness failed or indeterminate.'}
             if($code -ne 2){throw 'Unexpected native exit code.'}
-            if($line -cmatch '^OWNED_FILE_NATIVE=PARTIAL;reason=ReparseMutationNotQualified;inertTransfer=PASS;cancelPartialCleanup=PASS;heldIdentity=PASS;shareDenial=PASS;marker=PASS;noReplace=PASS;independentReadback=PASS;cleanup=PASS;nativeCalls=[1-9][0-9]{0,8};production=Unavailable$'){
+            if($line -cmatch '^OWNED_FILE_NATIVE=PARTIAL;reason=ReparseMutationNotQualified;inertTransfer=PASS;cancelPartialCleanup=PASS;heldIdentity=PASS;shareDenial=PASS;strictDirectoryShareDenial=PASS;renameDirectoryWriteSharing=Allowed;renameDirectoryDeleteShareDenial=PASS;marker=PASS;noReplace=PASS;independentReadback=PASS;cleanup=PASS;nativeCalls=[1-9][0-9]{0,8};production=Unavailable$'){
               Write-Output $line
-              '- Downloader native PARTIAL (held inert local fixed NTFS fixture only), not full qualification. Production unavailable; reparse mutation, arbitrary destination and large-payload ADS not qualified.' >> $env:GITHUB_STEP_SUMMARY
+              '- Downloader native PARTIAL (held inert local fixed NTFS fixture only; rename-test directory allows write sharing but denies delete sharing), not full qualification. Production unavailable; reparse mutation, arbitrary destination and large-payload ADS not qualified.' >> $env:GITHUB_STEP_SUMMARY
             } elseif($line -cmatch '^OWNED_FILE_NATIVE=UNAVAILABLE;reason=(RootUnavailable|RootIdentity|RootNotLocalFixedNtfs|AbiContractFailed);nativeCalls=[0-9]{1,9};production=Unavailable$'){
               Write-Output $line
               '- Downloader native UNAVAILABLE; no positive native custody proof, production unavailable.' >> $env:GITHUB_STEP_SUMMARY
