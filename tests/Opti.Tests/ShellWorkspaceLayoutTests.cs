@@ -34,8 +34,9 @@ public sealed class ShellWorkspaceLayoutTests
             "{Binding QuickMonitor.DismissChromeCooperativeCommand}",
             "{Binding QuickMonitor.ConfirmRustDeskRunningCommand}",
             "{Binding QuickMonitor.ConfirmRustDeskChoiceCommand}",
+            "{Binding QuickMonitor.ConfirmRustDeskPersistenceCommand}",
+            "{Binding QuickMonitor.DeclineRustDeskPersistenceCommand}",
             "{Binding QuickMonitor.DismissRustDeskCooperativeCommand}",
-            "{Binding QuickMonitor.PauseStartupObservationCommand}", "{Binding QuickMonitor.ResumeStartupObservationCommand}",
             "{Binding QuickMonitor.StopCommand}", "{Binding QuickMonitor.OpenResultCommand}", "{Binding QuickMonitor.StopClosedLoopTrialCommand}",
         }, header.Descendants().Where(e => e.Attribute("Command") is not null).Select(e => (string?)e.Attribute("Command")));
 
@@ -82,8 +83,40 @@ public sealed class ShellWorkspaceLayoutTests
         XElement ById(string id) => Assert.Single(Window.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == id);
         var card = ById("StartupObservationStatusCard");
         var status = ById("StartupObservationStatus");
-        var pause = ById("PauseStartupObservation");
-        var resume = ById("ResumeStartupObservation");
+        var toggle = Assert.Single(card.Descendants(), e => (string?)e.Attribute(X + "Name") == "BackgroundObservationControl");
+        Assert.Equal("Button", toggle.Name.LocalName);
+        Assert.Equal("{StaticResource BackgroundObservationButton}", (string?)toggle.Attribute("Style"));
+        Assert.Null(toggle.Attribute("Command"));
+        Assert.Null(toggle.Attribute("Visibility"));
+        Assert.Null(toggle.Attribute("Click"));
+        Assert.Null(toggle.Attribute("IsDefault"));
+        Assert.Equal("{StaticResource FocusRing}", (string?)toggle.Attribute("FocusVisualStyle"));
+        var style = Assert.Single(Window.Descendants(), e => (string?)e.Attribute(X+"Key") == "BackgroundObservationButton");
+        string? Value(XElement scope, string property) => (string?)Assert.Single(scope.Elements(),
+            e => (string?)e.Attribute("Property") == property).Attribute("Value");
+        var state = Assert.Single(style.Elements().Single(e=>e.Name.LocalName=="Style.Triggers").Elements());
+        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled}", (string?)state.Attribute("Binding"));
+        Assert.Equal("True", (string?)state.Attribute("Value"));
+        Assert.Equal("{Binding QuickMonitor.ResumeStartupObservationCommand}", Value(style,"Command"));
+        Assert.Equal("{Binding QuickMonitor.PauseStartupObservationCommand}", Value(state,"Command"));
+        Assert.Equal("ResumeStartupObservation", Value(style,"AutomationProperties.AutomationId"));
+        Assert.Equal("PauseStartupObservation", Value(state,"AutomationProperties.AutomationId"));
+        Assert.Equal("Возобновить фон", Value(style,"Content"));
+        Assert.Equal("Пауза фона", Value(state,"Content"));
+        Assert.Equal(Value(style,"Content"), Value(style,"AutomationProperties.Name"));
+        Assert.Equal(Value(state,"Content"), Value(state,"AutomationProperties.Name"));
+        Assert.Contains("Закрытие Opti завершает наблюдение", Value(state,"AutomationProperties.HelpText"));
+        Assert.Contains("без изменения настроек", Value(style,"AutomationProperties.HelpText"));
+        Assert.Equal("{DynamicResource CardBackgroundFillColorDefaultBrush}", Value(style,"Background"));
+        Assert.Equal("{DynamicResource TextFillColorPrimaryBrush}", Value(style,"Foreground"));
+        Assert.Contains(style.Descendants(), e=>(string?)e.Attribute(X+"Name")=="StateIcon" &&
+            (string?)e.Attribute("Text")=="\uE768");
+        Assert.Contains(style.Descendants(), e=>(string?)e.Attribute("TargetName")=="StateIcon" &&
+            (string?)e.Attribute("Value")=="\uE769");
+        Assert.Contains(style.Descendants(), e=>(string?)e.Attribute("Property")=="IsMouseOver" &&
+            e.Elements().Any(v=>(string?)v.Attribute("TargetName")=="Surface"));
+        Assert.Equal(2, style.Descendants().Count(e=>(string?)e.Attribute("Property")=="Command"));
+        Assert.DoesNotContain(style.Descendants(), e=>(string?)e.Attribute("Property") is "Visibility" or "IsDefault");
         Assert.Equal("{Binding QuickMonitor.StartupObservationStatus, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}", (string?)card.Attribute("Visibility"));
         Assert.Contains(ById("WorkspaceHeader"), card.Ancestors());
         Assert.DoesNotContain(ById("CurrentPage"), card.Ancestors());
@@ -91,8 +124,6 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
         Assert.Null(status.Attribute("TargetUpdated")); // passive status must not take keyboard focus
         var latest = Assert.Single(card.Descendants(), e => (string?)e.Attribute("Text") == "{Binding QuickMonitor.StartupObservationSummary}");
-        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Attribute("Visibility"));
-        Assert.Equal("{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}", (string?)resume.Attribute("Visibility"));
         var history = ById("OpenFlightRecorderSummary");
         var summary = ById("FlightRecorderSummary");
         var steam = ById("SteamCooperativeCard");
@@ -111,9 +142,11 @@ public sealed class ShellWorkspaceLayoutTests
         var rustDesk = ById("RustDeskCooperativeCard");
         var rustDeskRunning = ById("ConfirmRustDeskRunning");
         var rustDeskChoice = ById("ConfirmRustDeskChoice");
+        var rustDeskPersistence = ById("ConfirmRustDeskPersistence");
+        var rustDeskDecline = ById("DeclineRustDeskPersistence");
         var rustDeskDismiss = ById("DismissRustDeskCooperative");
-        Assert.Equal(new[]{rustDeskRunning,rustDeskChoice,rustDeskDismiss},rustDesk.Descendants().Where(e=>e.Attribute("Command") is not null));
-        Assert.Equal(new[] { history, downloading, networkDownloading, paused, limited, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss, rustDeskRunning, rustDeskChoice, rustDeskDismiss, pause, resume },
+        Assert.Equal(new[]{rustDeskRunning,rustDeskChoice,rustDeskPersistence,rustDeskDecline,rustDeskDismiss},rustDesk.Descendants().Where(e=>e.Attribute("Command") is not null));
+        Assert.Equal(new[] { history, downloading, networkDownloading, paused, limited, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss, rustDeskRunning, rustDeskChoice, rustDeskPersistence, rustDeskDecline, rustDeskDismiss },
             card.Descendants().Where(e => e.Attribute("Command") is not null));
         Assert.Equal(new[] { downloading, networkDownloading, paused, limited, persistence, decline, dismiss }, steam.Descendants().Where(e => e.Attribute("Command") is not null));
         Assert.Equal("{Binding QuickMonitor.HasSteamCooperativeCard, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}",
@@ -186,18 +219,16 @@ public sealed class ShellWorkspaceLayoutTests
         Assert.All(new[] { latest, summary, steamText, chromeText }, text => Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping")));
         Assert.DoesNotContain(viewport.Descendants(), e => e.Attribute("TextTrimming") is not null ||
             e.Attribute("MaxHeight") is not null);
-        foreach (var control in new[] { status, history, pause, resume })
+        foreach (var control in new[] { status, history, toggle })
             Assert.DoesNotContain(viewport, control.Ancestors()); // original always-reachable controls remain outside scrolling
-        Assert.Same(pause.Parent, resume.Parent);
-        Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)pause.Parent?.Attribute("Visibility"));
-        foreach (var button in new[] { history, pause, resume, downloading, paused, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss })
+        Assert.Equal("{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}", (string?)toggle.Parent?.Attribute("Visibility"));
+        foreach (var button in new[] { history, downloading, paused, persistence, decline, dismiss, chromeRunning, chromeChoice, chromeDismiss })
         {
             Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
             Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
             Assert.Null(button.Attribute("IsDefault"));
             Assert.Null(button.Attribute("Click"));
         }
-        Assert.Contains("Закрытие Opti завершает наблюдение", (string?)pause.Attribute("AutomationProperties.HelpText"));
         Assert.DoesNotContain(card.Descendants(), e => e.Name.LocalName == "ProgressBar");
     }
 

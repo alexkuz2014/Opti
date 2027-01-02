@@ -80,8 +80,13 @@ public sealed partial class AnalysisViewModel : PageViewModel
         {
             if (e.PropertyName == nameof(HomeViewModel.IsAnalyzing) && !main.Home.IsAnalyzing && ReferenceEquals(main.CurrentPage, this))
                 RefreshAnalysisPrimary();
-            else if (e.PropertyName is nameof(HomeViewModel.HistoryIssue) or nameof(HomeViewModel.HasDriftChanges))
+            else if (e.PropertyName is nameof(HomeViewModel.HistoryIssue) or nameof(HomeViewModel.HasDriftChanges) or nameof(HomeViewModel.RequiresAttentionForNewPlan))
+            {
                 InvalidateAnalysisPrimary();
+                OnPropertyChanged(nameof(CanAutoFix));
+                AutoFixCommand.NotifyCanExecuteChanged();
+                MeasureBeforeCommand.NotifyCanExecuteChanged();
+            }
         };
     }
     public override string Title => "Отчёт анализа";
@@ -297,7 +302,7 @@ public sealed partial class AnalysisViewModel : PageViewModel
     private bool CanReanalyze() => _projectionOwnerEpoch == _analysisOwnerEpoch && Main.CurrentPage == this && !Main.History.IsBusy
         && Main.Session is { Profile: not null } s && ReferenceEquals(s, _session) && PendingStep(s) is null;
 
-    private bool CanStartPlan() => CanReanalyze() && _session is { Stage: < SessionStage.Applied,
+    private bool CanStartPlan() => CanReanalyze() && !Main.Home.RequiresAttentionForNewPlan && _session is { Stage: < SessionStage.Applied,
         Outcome: not SessionOutcome.RolledBack } s && Matches(s);
 
     private void UpdateActions(TuneSession s)

@@ -128,6 +128,39 @@ public sealed class HomeVisualHierarchyTests
     }
 
     [Fact]
+    public void IndependentDriftWarningFollowsMainActionWithoutHidingRecoveryOrReadout()
+    {
+        var launch = By(Home, "AutomationProperties.AutomationId", "HomeLaunch");
+        var warning = By(Home, "AutomationProperties.AutomationId", "HomeDriftWarning");
+        var readout = By(warning, "Text", "{Binding DriftText}");
+        var history = By(warning, "AutomationProperties.AutomationId", "OpenDriftHistory");
+        var restore = By(warning, "AutomationProperties.AutomationId", "RestoreDrift");
+        Assert.True(XNode.DocumentOrderComparer.Compare(launch, warning) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(warning, By(Home, "AutomationProperties.AutomationId", "MonitorResult")) < 0);
+        Assert.Same(launch.Parent, warning.Parent);
+        Assert.Equal("680", (string?)warning.Attribute("MaxWidth"));
+        Assert.Equal("{Binding DriftText, Converter={StaticResource StrToVis}}", (string?)warning.Attribute("Visibility"));
+        Assert.Equal("{Binding IsIdle}", (string?)warning.Attribute("IsEnabled"));
+        Assert.Equal("Wrap", (string?)readout.Attribute("TextWrapping"));
+        Assert.Equal("Polite", (string?)readout.Attribute("AutomationProperties.LiveSetting"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(readout, history) < 0);
+        Assert.True(XNode.DocumentOrderComparer.Compare(readout, restore) < 0);
+        Assert.Equal("{Binding OpenHistoryCommand}", (string?)history.Attribute("Command"));
+        Assert.Equal("{Binding RestoreDriftCommand}", (string?)restore.Attribute("Command"));
+        Assert.Equal("Повторно применить настройки Opti", (string?)restore.Attribute("Content"));
+        Assert.Equal("{Binding HasDriftChanges, Converter={StaticResource BoolToVis}}", (string?)restore.Attribute("Visibility"));
+        Assert.Contains("Это не откат", (string?)restore.Attribute("AutomationProperties.HelpText"));
+        foreach (var button in new[]{history,restore})
+        {
+            Assert.Equal("{StaticResource LinkButton}", (string?)button.Attribute("Style"));
+            Assert.Equal("{StaticResource FocusRing}", (string?)button.Attribute("FocusVisualStyle"));
+            Assert.Null(button.Attribute("Click"));
+            Assert.Null(button.Attribute("IsDefault"));
+        }
+        Assert.DoesNotContain(warning.Descendants(), e => e.Attribute("TextTrimming") is not null || e.Attribute("MaxHeight") is not null);
+    }
+
+    [Fact]
     public void StaticInspectionAndAutomaticActionAreSeparateFromThePrimaryAndKeepConsent()
     {
         var disclosure = By(Home, "AutomationProperties.AutomationId", "HomeLegacyChecks");

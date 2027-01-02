@@ -48,7 +48,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     public bool CanStart => !_shutdown && !_brainConsentPending && !IsRunning && !IsTrialActive && main.Services.SystemMonitoring is not null;
     public bool HasResult => !string.IsNullOrEmpty(ResultText);
     public bool Available => main.Services.SystemMonitoring is not null;
-    public bool HasReviewPlan => HasResult && !IsRunning && !IsTrialActive && !_shutdown && ReferenceEquals(main.Session, _planSession) &&
+    public bool HasReviewPlan => HasResult && !IsRunning && !IsTrialActive && !_shutdown && !main.Home.RequiresAttentionForNewPlan && ReferenceEquals(main.Session, _planSession) &&
         ReviewedDefaultFixIds is { Count: > 0 };
     internal void RefreshPlanState()
     {
@@ -58,6 +58,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         RefreshRustDeskCooperativeContext();
         RefreshPassportOwnership();
         ObserveReviewRunContext();
+        RetireAttentionReview();
         RefreshAdaptiveRecheckOwnership();
         CancelPressureIfOwnerChanged();
         _ = OwnProcessScopeCurrent();
@@ -216,7 +217,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
     }
 
     private async Task RunAsync(MonitoringDuration duration, BrainObservationBudget? brain = null, IWorkloadResourceObservationService? workload = null, IGpuResourceObservationService? gpu = null,
-        ISecurityEvidenceService? consentSecurity = null, IHardwareBehaviorSnapshotService? consentHardware = null, IIdleProcessObservationService? consentIdle = null)
+        ISecurityEvidenceService? consentSecurity = null, IHardwareBehaviorSnapshotService? consentHardware = null, IIdleProcessObservationService? consentIdle = null, bool observationOnly = false)
     {
         if (!CanStart || _active is not null || main.Services.SystemMonitoring is not { } service) return;
         if (!main.CanBeginMonitoring())
@@ -227,6 +228,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         }
 
         var reviewRun = new ReviewRunBinding(service, main.Services.MonitoringClock);
+        if (observationOnly || main.Home.RequiresAttentionForNewPlan) reviewRun.RetirePlan();
         using var cts = new CancellationTokenSource();
         _active = cts;
         _reviewRun = reviewRun;
@@ -235,6 +237,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
         BeginClosedLoopTrialObservation();
         ClearReviewReceipt();
         _lastDecision = null;
+        _lastObservationOnly = false;
         _brainMode = brain is not null;
         _brainObservation = null;
         _brainOverallReliability = null;
@@ -412,7 +415,7 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
                 }
             }
             Opti.Analysis.AnalysisResult? acceptedAnalysis = null;
-            if (!stopped && brainAllowsReview && ReviewRunCurrent(reviewRun) && main.CanPrepareMonitoringPlan(originalSession))
+            if (!stopped && brainAllowsReview && MonitoringPlanAllowed && ReviewRunCurrent(reviewRun) && main.CanPrepareMonitoringPlan(originalSession))
             {
                 StatusText = "Проверяю текущие настройки ПК…";
                 RemainingText = "";
@@ -558,9 +561,10 @@ public sealed partial class QuickMonitorViewModel(MainViewModel main) : Observab
             }
             // Freeze the exact original/accepted-plan owner before publishing a UI
             // result; property notifications cannot substitute a later session token.
-            CaptureAcceptedClosedLoopTrialObservation(_brainMode && !stopped && brainAllowsReview && OwnProcessScopeCurrent(),
+            CaptureAcceptedClosedLoopTrialObservation(_brainMode && !stopped && brainAllowsReview && MonitoringPlanAllowed && OwnProcessScopeCurrent(),
                 acceptedAnalysis is null ? originalSession : _planSession);
             AcceptPassportResult(result, acceptedAnalysis, stopped || cts.IsCancellationRequested);
+            _lastObservationOnly = reviewRun.ObservationOnly && acceptedAnalysis is null;
             ResultText = summary;
             bool hasReadings = DiagnosticDecisionEngine.ValidatedDetails(result, reliability, main.Services.MonitoringClock.GetUtcNow()).Metrics.Any(m => m.ValidSamples > 0);
             StatusText = _brainObservation is { } completedBrain && !cts.IsCancellationRequested ? completedBrain.Summary

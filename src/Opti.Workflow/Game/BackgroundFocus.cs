@@ -16,7 +16,7 @@ public sealed class BackgroundFocusChoice
 
 public enum BackgroundFocusReviewOutcome { Unavailable, Empty, Ready, LeaseInUse }
 public sealed record BackgroundFocusReview(BackgroundFocusReviewOutcome Outcome, IReadOnlyList<BackgroundFocusChoice> Choices);
-public enum BackgroundFocusEnd { Requested, Elapsed, NotBackground, Shutdown, LowCpuPressure }
+public enum BackgroundFocusEnd { Requested, Elapsed, NotBackground, Shutdown, LowCpuPressure, OtherOptiWork }
 public enum BackgroundFocusFollowUp { None, Stop, CheckThenRestore, CheckOnly }
 public enum BackgroundFocusOutcome
 {
@@ -192,6 +192,21 @@ public sealed class BackgroundFocus
         }
     }
 
+    // The automatic game controller yields its existing lease to another Opti operation.
+    // Never start or repeat a restore here. A prior uncertain ending remains read-only.
+    internal BackgroundFocusReceipt YieldToOtherOptiWork()
+    {
+        lock (_gate)
+        {
+            if (_lease is not { } lease) return _receipt;
+            var state = Read(lease);
+            if (lease.Ending is not null) return ObserveEnding(lease, state);
+            var reason = _clock.GetElapsedTime(lease.Since) >= Duration
+                ? BackgroundFocusEnd.Elapsed : BackgroundFocusEnd.OtherOptiWork;
+            return End(lease, reason, state);
+        }
+    }
+
     public BackgroundFocusReceipt Stop()
     {
         lock (_gate)
@@ -231,6 +246,9 @@ public sealed class BackgroundFocus
         if (state.Efficiency != BackgroundEfficiency.EcoQoS || lease.RestoreAttempted)
             return ObserveEnding(lease, state);
 
+        // Mark uncertainty before entering the native setter: an unexpected exception
+        // must never let a caller's catch/cleanup path dispatch a second restore.
+        lease.RestoreAttempted = true;
         var write = Write(lease.Target.RestoreSystemManaged);
         // Refused — новая проверка остановила вызов до записи. Можно только явно перепроверить позднее.
         lease.RestoreAttempted = write != BackgroundFocusWrite.Refused;

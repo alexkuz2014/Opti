@@ -405,7 +405,7 @@ public sealed partial class MainViewModel : ObservableObject
     // Monitoring is passive and does not block navigation. Starting it during another Opti operation is refused.
     internal bool CanBeginMonitoring() => !Home.IsAnalyzing && !IsOperationBusy;
     internal bool CanPrepareMonitoringPlan(TuneSession? expectedOwner) => MainAtHome() && ReferenceEquals(Session, expectedOwner)
-        && expectedOwner is not { AutomaticApplyPending: true } && !Home.IsAnalyzing && !IsOperationBusy;
+        && expectedOwner is not { AutomaticApplyPending: true } && !Home.RequiresAttentionForNewPlan && !Home.IsAnalyzing && !IsOperationBusy;
     private bool MainAtHome() => ReferenceEquals(CurrentPage, Home);
 
     private const string WaitingMessage = "Сначала перезагрузите компьютер или откатите изменения в «Истории».";
@@ -430,6 +430,8 @@ public sealed partial class MainViewModel : ObservableObject
     public IReadOnlyList<IFix> RecommendedFixes(TuneSession s) => s.MonitoringReviewOnly
         ? Array.Empty<IFix>() : Services.Workflow.BuildPlan(s).Fixes.Where(AutoFixPolicy.IsUnattended).Select(p => p.Fix).ToList();
 
+    internal const string PlanAttentionNotice = "Сначала проверьте состояние сохранённых изменений в истории. Наблюдение доступно без изменений.";
+
     private const string MonitoringReviewNotice = "Результат наблюдения предназначен для просмотра и явного выбора исправлений. Автоматический режим для него недоступен.";
 
     /// <summary>«Исправить автоматически»: сначала страница настройки (что исправлять, какой тест или без теста).</summary>
@@ -444,6 +446,11 @@ public sealed partial class MainViewModel : ObservableObject
         if (SessionBlocker(s) is { } blocker)
         {
             ShowMessage(blocker);
+            return Task.CompletedTask;
+        }
+        if (Home.RequiresAttentionForNewPlan)
+        {
+            ShowMessage(PlanAttentionNotice);
             return Task.CompletedTask;
         }
         if (!AutoCandidates(s).Any())
@@ -475,6 +482,18 @@ public sealed partial class MainViewModel : ObservableObject
     public async Task<bool> RunMaximumExtrasAsync(TuneSession s)
     {
         if (s.MonitoringReviewOnly) throw new InvalidOperationException(MonitoringReviewNotice);
+        // This may continue the exact already-authorized automatic batch after
+        // its first stage sets AwaitingReboot. Preserve that existing path.
+        // If a newly observed unresolved issue blocks extras, use the existing
+        // cancelled route to publish the prior writes instead of losing its receipt.
+        if (Home.HistoryIssue is not null || Home.HasUnresolvedDriftReview || History.RecoveryNotice is not null || QuickMonitor.HasTrialRecoveryAttention)
+        {
+            if (!_applying || !ReferenceEquals(Session, s)) throw new InvalidOperationException(PlanAttentionNotice);
+            s.AutoMode = false;
+            Services.Workflow.Store.Save(s);
+            Services.KeepAwake(false);
+            return false;
+        }
         if (History.IsBusy) throw new InvalidOperationException("Сначала дождитесь окончания отката.");
         if (s.AutomaticApplyPending || s.FailedFixes.Count > 0)
             throw new InvalidOperationException("Предыдущее автоприменение требует проверки. Проверьте «Историю» и выполните новый анализ.");
@@ -520,6 +539,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (IsOperationBusy) throw new InvalidOperationException("Дождитесь окончания текущей операции.");
         if ((SessionBlocker(s) ?? SessionBlocker(Session)) is { } blocker)
             throw new InvalidOperationException(blocker);
+        if (Home.RequiresAttentionForNewPlan) throw new InvalidOperationException(PlanAttentionNotice);
         if (!s.SkipMeasure && s.Before.Count > 0 && !AutoBaseline.CanUse(s.Before))
             throw new InvalidOperationException(AutoBaseline.RetryNotice);
         Services.Workflow.Store.AssertCanApply(s);
@@ -578,6 +598,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (s.MonitoringReviewOnly) throw new InvalidOperationException(MonitoringReviewNotice);
         if (IsOperationBusy) throw new InvalidOperationException("Дождитесь окончания текущей операции.");
         if (SessionBlocker(s) is { } blocker) throw new InvalidOperationException(blocker);
+        if (Home.RequiresAttentionForNewPlan) throw new InvalidOperationException(PlanAttentionNotice);
         if (!s.AutoMode) throw new InvalidOperationException("Автоплан не активен. Проверьте результат или выберите новый план.");
         if (!s.SkipMeasure && !AutoBaseline.CanUse(s.Before))
         {

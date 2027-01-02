@@ -339,9 +339,14 @@ public sealed partial class QuickMonitorViewModel
     private bool CanStartBrain() => CanStart && !_brainConsentPending;
 
     [RelayCommand(CanExecute = nameof(CanStartBrain))]
-    private async Task StartBrainAsync()
+    private Task StartBrainAsync() => RunBrainConsentAsync(observationOnly: false);
+
+    internal Task StartAttentionObservationAsync() => RunBrainConsentAsync(observationOnly: true);
+
+    private async Task RunBrainConsentAsync(bool observationOnly)
     {
         if (!CanStartBrain()) return;
+        observationOnly |= main.Home.RequiresAttentionForNewPlan;
         if (!main.CanBeginMonitoring())
         {
             // Clicking an available entry during another operation must not look like a lost click.
@@ -390,7 +395,9 @@ public sealed partial class QuickMonitorViewModel
             if (localReads.Count > 0) lines.Add("• Также прочитаем, если доступны: " + string.Join("; ", localReads) + ".");
             lines.Add("• Можно работать, играть, свернуть окно или остановить проверку. Активные браузер, удалённое соединение, звук и запись не будут приостановлены.");
             lines.Add("• Без записи кадров игры и изменения процессов или настроек.");
-            lines.Add("• Любое изменение настроек потребует отдельного подтверждения.");
+            lines.Add(observationOnly
+                ? "• Только наблюдение: предыдущая сессия сохраняется; исправления не будут предложены до проверки истории."
+                : "• Любое изменение настроек потребует отдельного подтверждения.");
             agreed = await main.Services.ConfirmAsync("Начать умную проверку Opti?", string.Join("\n", lines));
         }
         catch (Exception)
@@ -423,7 +430,8 @@ public sealed partial class QuickMonitorViewModel
             ReferenceEquals(main.Services.GpuResourceObservation, gpu) ? gpu : null,
             ReferenceEquals(main.Services.SecurityEvidence, securitySource) ? securitySource : null,
             ReferenceEquals(main.Services.HardwareBehaviorSnapshot, hardwareSource) ? hardwareSource : null,
-            ReferenceEquals(main.Services.IdleProcessObservation, idleSource) ? idleSource : null);
+            ReferenceEquals(main.Services.IdleProcessObservation, idleSource) ? idleSource : null,
+            observationOnly: observationOnly || main.Home.RequiresAttentionForNewPlan);
     }
 
     private void NotifyBrainConsent()

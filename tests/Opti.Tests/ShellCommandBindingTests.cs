@@ -75,6 +75,53 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
         return path;
     }
 
+    // The persistent background Button has two explicit state commands in one
+    // window-local style, rather than a local Command attribute. Accept only this
+    // exact owner/scope and both fully typed branches; all other buttons still
+    // use the ordinary strict resolver.
+    private static string[]? ResolveBackgroundActions(XElement node, Type model)
+    {
+        const string styleKey = "BackgroundObservationButton";
+        const string statePath = "QuickMonitor.StartupObservationEnabled";
+        var chain = node.AncestorsAndSelf().ToArray();
+        var root = chain[^1];
+        if (model != typeof(MainViewModel) || root.Name != Wpf + "Window" ||
+            (string?)root.Attribute(X + "Class") != "Opti.App.MainWindow" ||
+            node.Name != Wpf + "Button" || (string?)node.Attribute(X + "Name") != "BackgroundObservationControl" ||
+            (string?)node.Attribute("Style") != "{StaticResource " + styleKey + "}" ||
+            node.Attribute("Command") is not null || node.Attribute("CommandParameter") is not null ||
+            node.Attribute("Click") is not null || node.Attribute("IsDefault") is not null ||
+            chain.Any(e => e.Name == Wpf + "DataTemplate" || e.Name == Wpf + "ControlTemplate" ||
+                e.Attribute("DataContext") is not null || e.Elements().Any(c => c.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal))) ||
+            !chain.Any(e => (string?)e.Attribute("AutomationProperties.AutomationId") == "StartupObservationStatusCard"))
+            return null;
+
+        var styles = root.Descendants().Where(e => (string?)e.Attribute(X + "Key") == styleKey).ToArray();
+        if (styles.Length != 1 || styles[0] is not { } style || style.Name != Wpf + "Style" ||
+            style.Parent?.Name != Wpf + "Window.Resources" || style.Parent.Parent != root ||
+            (string?)style.Attribute("TargetType") != "Button" || style.Attribute("BasedOn") is not null) return null;
+        var triggers = style.Elements(Wpf + "Style.Triggers").ToArray();
+        if (triggers.Length != 1) return null;
+        var states = triggers[0].Elements().ToArray();
+        if (states.Length != 1 || states[0].Name != Wpf + "DataTrigger" ||
+            (string?)states[0].Attribute("Binding") != "{Binding " + statePath + "}" ||
+            (string?)states[0].Attribute("Value") != "True" ||
+            ResolvePath(model, statePath) != typeof(bool)) return null;
+
+        var commands = style.Descendants().Where(e => (string?)e.Attribute("Property") == "Command").ToArray();
+        if (commands.Length != 2 || commands.Any(e => e.Name != Wpf + "Setter") ||
+            commands.Count(e => e.Parent == style) != 1 || commands.Count(e => e.Parent == states[0]) != 1)
+            return null;
+        var resume = "QuickMonitor." + nameof(QuickMonitorViewModel.ResumeStartupObservationCommand);
+        var pause = "QuickMonitor." + nameof(QuickMonitorViewModel.PauseStartupObservationCommand);
+        if ((string?)commands.Single(e => e.Parent == style).Attribute("Value") != "{Binding " + resume + "}" ||
+            (string?)commands.Single(e => e.Parent == states[0]).Attribute("Value") != "{Binding " + pause + "}" ||
+            ResolvePath(model, resume) is not { } resumeType || !typeof(ICommand).IsAssignableFrom(resumeType) ||
+            ResolvePath(model, pause) is not { } pauseType || !typeof(ICommand).IsAssignableFrom(pauseType))
+            return null;
+        return [resume, pause];
+    }
+
     private static Type? ResolvePath(Type model, string path)
     {
         // Walk each exact public instance property, never invoke getters.
@@ -134,6 +181,13 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             Assert.NotEmpty(nodes);
             foreach (var node in nodes)
             {
+                if ((string?)node.Attribute(X + "Name") == "BackgroundObservationControl")
+                {
+                    var stateCommands = ResolveBackgroundActions(node, owner);
+                    Assert.NotNull(stateCommands);
+                    actions.AddRange(stateCommands.Select(name => (owner, name, false)));
+                    continue;
+                }
                 var name = Resolve(node, owner);
                 Assert.True(name is not null, $"{owner.Name}, line {((IXmlLineInfo)node).LineNumber}: " +
                     $"expected a public ICommand in the correct scope, got {(string?)node.Attribute("Command") ?? "<missing>"}");
@@ -141,6 +195,7 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             }
         }
 
+        Assert.Single(shell.Descendants(Wpf + "Button"), e => (string?)e.Attribute(X + "Name") == "BackgroundObservationControl");
         Check(shell, typeof(MainViewModel));
         var host = Assert.Single(shell.Descendants(Wpf + "ContentControl"),
             e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CurrentPage");
@@ -186,6 +241,33 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             files.Order());
         output.WriteLine($"Shell + {files.Count} pages: {actions.Count} bindings, {actions.Count(a => a.Nested)} in templates, " +
             $"{actions.DistinctBy(a => (a.Model, a.Name)).Count()} compiled commands.");
+    }
+
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("pause")]
+    [InlineData("state")]
+    [InlineData("context")]
+    [InlineData("extra")]
+    [InlineData("owner")]
+    public void ActualBackgroundButtonRejectsChangedStateCommandOrScope(string mutation)
+    {
+        var shell = XElement.Load(Path.Combine(AppDirectory(), "MainWindow.xaml"));
+        var button = Assert.Single(shell.Descendants(Wpf + "Button"), e => (string?)e.Attribute(X+"Name") == "BackgroundObservationControl");
+        var style = Assert.Single(shell.Descendants(Wpf + "Style"), e => (string?)e.Attribute(X+"Key") == "BackgroundObservationButton");
+        var state = Assert.Single(style.Elements(Wpf + "Style.Triggers").SelectMany(e=>e.Elements()));
+        Assert.Equal(new[]{ "QuickMonitor.ResumeStartupObservationCommand", "QuickMonitor.PauseStartupObservationCommand" },
+            ResolveBackgroundActions(button, typeof(MainViewModel)));
+        switch (mutation)
+        {
+            case "resume": Assert.Single(style.Elements(Wpf+"Setter"), e=>(string?)e.Attribute("Property")=="Command").SetAttributeValue("Value","{Binding QuickMonitor.PauseStartupObservationCommand}"); break;
+            case "pause": Assert.Single(state.Elements(Wpf+"Setter"), e=>(string?)e.Attribute("Property")=="Command").SetAttributeValue("Value","{Binding QuickMonitor.MissingCommand}"); break;
+            case "state": state.SetAttributeValue("Binding","{Binding QuickMonitor.IsTrialActive}"); break;
+            case "context": button.Parent!.SetAttributeValue("DataContext","{Binding QuickMonitor}"); break;
+            case "extra": state.Add(new XElement(Wpf+"Setter",new XAttribute("Property","Command"),new XAttribute("Value","{Binding QuickMonitor.StopCommand}"))); break;
+            case "owner": Assert.Null(ResolveBackgroundActions(button,typeof(HomeViewModel))); return;
+        }
+        Assert.Null(ResolveBackgroundActions(button,typeof(MainViewModel)));
     }
 
     [Theory]

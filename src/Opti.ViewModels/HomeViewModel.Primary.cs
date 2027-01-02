@@ -8,7 +8,7 @@ namespace Opti.ViewModels;
 
 public sealed partial class HomeViewModel
 {
-    internal enum PrimaryKind { History, Resume, BrainReview, OrdinaryReview, Report, ContinueAnalyze, Analyze, BackgroundReview, BackgroundAnalyze, Brain }
+    internal enum PrimaryKind { History, Resume, BrainReview, OrdinaryReview, Report, ContinueAnalyze, Analyze, BackgroundReview, BackgroundAnalyze, Brain, AttentionBrain }
 
     // The WPF DataTemplate uses this exact immutable object for caption, hint
     // and command parameter. It is not approval to apply or change anything.
@@ -27,6 +27,7 @@ public sealed partial class HomeViewModel
         public string Heading => Kind switch
         {
             PrimaryKind.History => "Требуется внимание",
+            PrimaryKind.AttentionBrain => "Проверка ПК",
             PrimaryKind.Resume => "Есть незавершённый шаг",
             PrimaryKind.BrainReview or PrimaryKind.OrdinaryReview => "Есть исправления",
             PrimaryKind.Report => "Проверка завершена",
@@ -79,7 +80,8 @@ public sealed partial class HomeViewModel
     }
 
     public bool ShowSecondarySessionAction => PrimaryAction?.Kind != PrimaryKind.Resume;
-    public bool ShowSecondaryAnalyze => PrimaryAction?.Kind is not (PrimaryKind.Analyze or PrimaryKind.ContinueAnalyze or PrimaryKind.BackgroundAnalyze);
+    public bool ShowSecondaryAnalyze => PrimaryAction?.Kind is not (PrimaryKind.Analyze or PrimaryKind.ContinueAnalyze or PrimaryKind.BackgroundAnalyze) &&
+        !(PrimaryAction?.Kind == PrimaryKind.AttentionBrain && RequiresAttentionForNewPlan);
     public bool ShowSecondaryBrain => PrimaryAction?.Kind is PrimaryKind.BackgroundReview or PrimaryKind.BackgroundAnalyze;
 
     private void EnsurePrimarySubscriptions()
@@ -94,12 +96,18 @@ public sealed partial class HomeViewModel
                 or nameof(QuickMonitorViewModel.IsRunning) or nameof(QuickMonitorViewModel.IsTrialActive)
                 or nameof(QuickMonitorViewModel.HasTrialRecoveryAttention) or nameof(QuickMonitorViewModel.PlanText)
                 or nameof(QuickMonitorViewModel.HasFlightRecorderHistory))
+            {
+                if (e.PropertyName == nameof(QuickMonitorViewModel.HasTrialRecoveryAttention)) NotifyAttentionChanged();
                 RefreshPrimaryAction();
+            }
         };
         history.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(HistoryViewModel.IsBusy) or nameof(HistoryViewModel.RecoveryNotice))
+            {
+                if (e.PropertyName == nameof(HistoryViewModel.RecoveryNotice)) NotifyAttentionChanged();
                 RefreshPrimaryAction();
+            }
         };
     }
 
@@ -176,13 +184,15 @@ public sealed partial class HomeViewModel
         PrimaryActionCard Card(PrimaryKind kind,string title,string hint,string key="",object? receipt=null,bool hasDetails=false)
             =>new(kind,s,title,hint,key,receipt,hasDetails);
         var step=NextFor(s);
+        PrimaryActionCard AttentionCard(string hint, object? receipt=null, bool hasDetails=false) =>
+            Card(PrimaryKind.AttentionBrain,"Ускорить",q.Available ? hint
+                : "Системное наблюдение недоступно. Проверьте историю.",step.ToString(),receipt,hasDetails);
 
-        // Recovery and actual pending stages precede any new session or improvement.
-        if (HistoryIssue is not null || s is { AutomaticApplyPending:true } || Main.History.RecoveryNotice is not null ||
-            q.HasTrialRecoveryAttention || HasDriftChanges || _driftReviewIncomplete)
-            return Card(PrimaryKind.History,"Проверить историю","Есть незавершённое или неподтверждённое состояние. Сначала проверьте записи; настройки автоматически не восстанавливаются.");
-        if (BlocksNewSession(step))
-            return Card(PrimaryKind.Resume,ContinueText??"Продолжить проверку",OpenSessionText??"Продолжите ранее начатую проверку.",step.ToString());
+        // An unresolved prior change blocks fresh write authority, not independent
+        // read-only system observation. Keep the existing owner and explicit
+        // recovery/continue commands in the secondary section.
+        if (RequiresAttentionForNewPlan)
+            return AttentionCard("Проверка без изменений. Исправления — после проверки истории.");
 
         // The existing monitoring receipt remains the only source of a Brain batch.
         if (s is { MonitoringReviewOnly:true } && q.HasReviewPlan && q.ReviewPlanCommand.CanExecute(null) &&
@@ -206,16 +216,16 @@ public sealed partial class HomeViewModel
         {
             string named=q.HomeNamedAppliedActions(s)??"Доступен исходный отчёт применения; эффект не измерен.";
             if (q.HomeApplyRequiresAttention(s) || StoredApplyRequiresAttention(s))
-                return Card(PrimaryKind.History,"Проверить историю",named+" Требуется проверка результата.",receipt:receipt,hasDetails:true);
+                return AttentionCard(named+" Требуется проверка результата. Новое наблюдение не меняет настройки.",receipt,hasDetails:true);
             return CanAnalyze()?Card(PrimaryKind.ContinueAnalyze,"Продолжить оптимизацию",
                 named+" Следующий шаг — новый анализ без изменений.",receipt:receipt,hasDetails:true):null;
         }
         if (s is not null && (q.HomeApplyRequiresAttention(s) || s.Outcome==SessionOutcome.RolledBack))
-            return Card(PrimaryKind.History,"Проверить историю","Состав изменений или отката требует проверки. Не повторяйте применение ради отметки.");
+            return AttentionCard("Проверьте изменения или откат в истории. Новое наблюдение не меняет настройки.");
         if (s is { Stage:>=SessionStage.Applied, AppliedAt:not null })
         {
             if (StoredApplyRequiresAttention(s))
-                return Card(PrimaryKind.History,"Проверить историю",NamedStoredActions(s)+" Есть замечания к сохранённому результату.");
+                return AttentionCard(NamedStoredActions(s)+" Есть замечания к сохранённому результату. Новое наблюдение не меняет настройки.",hasDetails:true);
             return CanAnalyze()?Card(PrimaryKind.ContinueAnalyze,"Продолжить оптимизацию",
                 NamedStoredActions(s)+" Следующий шаг — новый анализ без изменений.",hasDetails:true):null;
         }
@@ -252,7 +262,8 @@ public sealed partial class HomeViewModel
     }
 
     private bool CanExecutePrimary(PrimaryActionCard? displayed) => displayed is not null &&
-        ReferenceEquals(displayed,_primaryAction) && Main.CurrentPage==this && IsIdle && !Main.QuickMonitor.IsRunning && !Main.History.IsBusy;
+        ReferenceEquals(displayed,_primaryAction) && Main.CurrentPage==this && IsIdle && !Main.QuickMonitor.IsRunning && !Main.History.IsBusy &&
+        (displayed.Kind != PrimaryKind.AttentionBrain || Main.QuickMonitor.CanStart && Main.CanBeginMonitoring());
 
     [RelayCommand(CanExecute=nameof(CanExecutePrimary))]
     private async Task ExecutePrimaryAsync(PrimaryActionCard? displayed)
@@ -299,6 +310,7 @@ public sealed partial class HomeViewModel
             case PrimaryKind.Analyze:
                 if(AnalyzeCommand.CanExecute(null))await AnalyzeCommand.ExecuteAsync(null);
                 break;
+            case PrimaryKind.AttentionBrain:
             case PrimaryKind.Brain:
                 await RunGuidedBrainAsync(displayed!);
                 break;
@@ -341,6 +353,11 @@ public sealed partial class HomeViewModel
         Main.PropertyChanged += observeNavigation;
         try
         {
+            if (displayed.Kind == PrimaryKind.AttentionBrain)
+            {
+                await q.StartAttentionObservationAsync();
+                return; // A diagnostic-only start cannot turn into a review even if attention clears.
+            }
             await q.StartBrainCommand.ExecuteAsync(null);
             if (Volatile.Read(ref leftHome) != 0 || !ReferenceEquals(Main.CurrentPage, this) ||
                 !ReferenceEquals(source, Main.Services.SystemMonitoring) ||

@@ -81,7 +81,10 @@ internal sealed class IdleHardwareTrendAccumulator
     private int _previous=-2,_idle,_cpu,_disk,_commit,_maxIdle,_maxCpu,_maxDisk,_maxCommit;
     internal IdleHardwareTrendAccumulator(int expected)=>_minutes=Enumerable.Range(0,expected/12).Select(_=>new Bucket()).ToArray();
 
-    private sealed class Mean
+    // Inline only the private accumulators; all public snapshots remain immutable copies.
+    // A long window owns three groups per minute, including empty groups. Do not allocate
+    // a separate heap object for each numeric mean before any accepted sample arrives.
+    private struct Mean
     {
         internal int Count;internal double Average;
         internal void Add(double n){Count++;Average+=(n-Average)/Count;}
@@ -90,8 +93,10 @@ internal sealed class IdleHardwareTrendAccumulator
     private sealed class Group
     {
         internal int Slots,Ac,Battery,UnknownPower,HighCpu,Disk,Commit,CpuCovered,DiskCovered,CommitCovered;
-        private readonly Mean _cpu=new(),_ram=new(),_commit=new();
-        private readonly Mean[] _optional=IdleHardwareTrendEvidence.OptionalMetrics.Select(_=>new Mean()).ToArray();
+        // Mutable value fields (not readonly copies); array index accesses are mutable
+        // elements too. Default field/array values are the previous empty means.
+        private Mean _cpu,_ram,_commit;
+        private readonly Mean[] _optional=new Mean[IdleHardwareTrendEvidence.OptionalMetrics.Length];
         internal void Add(MonitoringSample sample,bool highCpu,bool disk,bool commit,bool cpuCovered,bool diskCovered,bool commitCovered)
         {
             Slots++;

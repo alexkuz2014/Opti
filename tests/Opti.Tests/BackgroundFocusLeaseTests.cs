@@ -235,6 +235,20 @@ public sealed class BackgroundFocusLeaseTests
         Assert.Equal(2, f.Target.Writes.Count);
     }
 
+    [Fact]
+    public void UnexpectedRestoreExceptionCannotAuthorizeASecondWrite()
+    {
+        var f = new Fixture();
+        Assert.Equal(BackgroundFocusOutcome.Active, f.Focus.Start(f.ReviewOne()).Outcome);
+        f.Target.OnRestore = _ => throw new Exception("synthetic restore transport fault");
+        Assert.Throws<Exception>(() => f.Focus.YieldToOtherOptiWork());
+        var result = f.Focus.Stop();
+        Assert.Equal(BackgroundFocusOutcome.RestoreUnconfirmed, result.Outcome);
+        Assert.Equal(BackgroundFocusFollowUp.CheckOnly, result.FollowUp);
+        Assert.Equal(result, f.Focus.Poll());
+        Assert.Equal(2, f.Target.Writes.Count);
+    }
+
     [Theory]
     [InlineData("native-refused")]
     [InlineData("no-readback")]

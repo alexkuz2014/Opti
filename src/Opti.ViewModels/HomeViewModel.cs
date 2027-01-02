@@ -35,9 +35,9 @@ public sealed partial class HomeViewModel : PageViewModel
     private bool _canStartNewSession = true;
     public bool IsIdle => !IsAnalyzing && Main.QuickMonitor?.IsTrialActive != true;
     partial void OnCanStartNewSessionChanged(bool value)
-    { Main.QuickMonitor?.RefreshClosedLoopTrialPresentation(); RefreshPrimaryAction(); }
+    { Main.QuickMonitor?.RefreshClosedLoopTrialPresentation(); NotifyAttentionChanged(); RefreshPrimaryAction(); }
     partial void OnHistoryIssueChanged(string? value)
-    { Main.QuickMonitor?.RefreshClosedLoopTrialPresentation(); RefreshPrimaryAction(); }
+    { Main.QuickMonitor?.RefreshClosedLoopTrialPresentation(); NotifyAttentionChanged(); RefreshPrimaryAction(); }
     partial void OnIsAnalyzingChanged(bool value) => RefreshPrimaryAction();
     [ObservableProperty] private string? _progressText;
     /// <summary>Номер текущего шага анализа и их общее число; если число неизвестно — полоса «бегущая».</summary>
@@ -54,6 +54,26 @@ public sealed partial class HomeViewModel : PageViewModel
     private bool _driftReviewIncomplete;
     public bool HasDriftChanges => _drift.Count != 0;
     internal bool HasUnresolvedDriftReview => HasDriftChanges || _driftReviewIncomplete;
+    internal bool RequiresAttentionForNewPlan => HistoryIssue is not null || Main.Session is { AutomaticApplyPending: true } ||
+        Main.History?.RecoveryNotice is not null || Main.QuickMonitor?.HasTrialRecoveryAttention == true ||
+        HasUnresolvedDriftReview || BlocksNewSession(NextFor(Main.Session));
+
+    private bool _notifyingAttention;
+    private void NotifyAttentionChanged()
+    {
+        if (_notifyingAttention || Main.QuickMonitor is null) return;
+        _notifyingAttention = true;
+        try
+        {
+            Main.QuickMonitor.RetireAttentionReview();
+            OnPropertyChanged(nameof(RequiresAttentionForNewPlan));
+            OnPropertyChanged(nameof(ShowSecondaryAnalyze));
+            AnalyzeCommand.NotifyCanExecuteChanged();
+            OptimizeCommand.NotifyCanExecuteChanged();
+            MaximumCommand.NotifyCanExecuteChanged();
+        }
+        finally { _notifyingAttention = false; }
+    }
     /// <summary>«Анализ этой сессии: 1 критичная, 2 важные, 3 совета» — реальные находки вместо абстрактной оценки; null, если анализа ещё не было.</summary>
     [ObservableProperty] private string? _lastAnalysisText;
     [ObservableProperty] private string? _lastAnalysisHint;
@@ -419,6 +439,7 @@ public sealed partial class HomeViewModel : PageViewModel
             DriftText = "Не удалось прочитать журнал для проверки настроек.";
         }
         OnPropertyChanged(nameof(HasDriftChanges));
+        NotifyAttentionChanged();
         RestoreDriftCommand.NotifyCanExecuteChanged();
         RefreshPrimaryAction();
     }
@@ -429,7 +450,7 @@ public sealed partial class HomeViewModel : PageViewModel
         return t != r.FixId ? t : Main.Services.Workflow.Catalog.FirstOrDefault(f => f.Id == r.FixId)?.Title ?? t;
     }
 
-    private bool CanRestoreDrift() => CanOptimize() && HasDriftChanges;
+    private bool CanRestoreDrift() => CanAnalyzeCore() && !Main.QuickMonitor.IsRunning && HistoryIssue is null && HasDriftChanges;
 
     [RelayCommand(CanExecute = nameof(CanRestoreDrift))]
     private void RestoreDrift()
@@ -452,7 +473,8 @@ public sealed partial class HomeViewModel : PageViewModel
     // Новая сессия не должна подменять ту, которая продолжится после входа в Windows.
     private bool CanAnalyzeCore() => IsIdle && !Main.History.IsBusy && Main.Session is not { AutomaticApplyPending: true } &&
         !BlocksNewSession(NextFor(Main.Session));
-    private bool CanAnalyze() => CanAnalyzeCore() && !Main.QuickMonitor.IsRunning;
+    private bool CanAnalyze() => CanAnalyzeCore() && !Main.QuickMonitor.IsRunning && !HasUnresolvedDriftReview &&
+        !Main.QuickMonitor.HasTrialRecoveryAttention;
     internal void OnMonitoringChanged()
     {
         OnPropertyChanged(nameof(IsIdle));
@@ -463,25 +485,26 @@ public sealed partial class HomeViewModel : PageViewModel
         RefreshPrimaryAction();
     }
     private bool CanOptimize() => CanAnalyze() && HistoryIssue is null;
+    private bool CanOptimizeNewPlan() => CanOptimize() && !RequiresAttentionForNewPlan;
 
     [RelayCommand(CanExecute = nameof(CanAnalyze))]
     private Task AnalyzeAsync() => RunAsync(HomeAction.Analyze);
 
     /// <summary>Прежний короткий цикл без дополнительных настроек, оставлен для совместимости.</summary>
-    [RelayCommand(CanExecute = nameof(CanOptimize))]
+    [RelayCommand(CanExecute = nameof(CanOptimizeNewPlan))]
     private Task OptimizeAsync() => RunAsync(HomeAction.Optimize);
 
     /// <summary>«Оптимизировать ПК»: анализ, тест, рекомендованные исправления и обратимые настройки, повторный тест.</summary>
-    [RelayCommand(CanExecute = nameof(CanOptimize))]
+    [RelayCommand(CanExecute = nameof(CanOptimizeNewPlan))]
     private Task MaximumAsync() => RunAsync(HomeAction.Maximum);
 
     /// <summary>One read-only follow-up on the original Home context. No active probes, measures or changes.
     /// A navigation/session change or pending recovery makes it ineligible, leaving the independent observation intact.</summary>
     internal async Task<(TuneSession Session, Opti.Analysis.AnalysisResult Analysis)?> ReadMonitoringPlanAsync(TuneSession? expectedOwner, CancellationToken token, bool brainReviewOnly = false)
     {
-        if (!Main.CanPrepareMonitoringPlan(expectedOwner) || !CanAnalyzeCore()) return null;
+        if (!Main.CanPrepareMonitoringPlan(expectedOwner) || !CanAnalyzeCore() || !Main.QuickMonitor.MonitoringPlanAllowed) return null;
         CheckPendingHistory();
-        if (HistoryIssue is not null || token.IsCancellationRequested) return null;
+        if (RequiresAttentionForNewPlan || !Main.QuickMonitor.MonitoringPlanAllowed || token.IsCancellationRequested) return null;
         var goal = Main.SelectedGoal;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         _cts = cts;
@@ -495,7 +518,7 @@ public sealed partial class HomeViewModel : PageViewModel
                 expectedOwner is { AutomaticApplyPending: true } ||
                 BlocksNewSession(NextFor(expectedOwner)) || Main.History.IsBusy) return null;
             CheckPendingHistory();
-            if (HistoryIssue is not null) return null;
+            if (RequiresAttentionForNewPlan || !Main.QuickMonitor.MonitoringPlanAllowed) return null;
             cts.Token.ThrowIfCancellationRequested();
             var session = Main.Services.Workflow.StartSession(result, goal, monitoringReviewOnly: true, brainReviewOnly: brainReviewOnly);
             Main.QuickMonitor.RegisterReviewOwner(session);
@@ -513,7 +536,7 @@ public sealed partial class HomeViewModel : PageViewModel
     private async Task RunAsync(HomeAction action)
     {
         CheckPendingHistory();
-        if (!CanAnalyze() || action != HomeAction.Analyze && !CanOptimize()) return;
+        if (!CanAnalyze() || action != HomeAction.Analyze && !CanOptimizeNewPlan()) return;
         var owner = Main.Session;
         var goal = Main.SelectedGoal;
         bool maximum = action == HomeAction.Maximum;
@@ -540,7 +563,8 @@ public sealed partial class HomeViewModel : PageViewModel
             if (!ReferenceEquals(Main.Session, owner) || owner is { AutomaticApplyPending: true } ||
                 BlocksNewSession(NextFor(owner)) || Main.History.IsBusy) return;
             CheckPendingHistory();
-            if (action != HomeAction.Analyze && HistoryIssue is not null) return;
+            if (action != HomeAction.Analyze && RequiresAttentionForNewPlan) return;
+            if (HasUnresolvedDriftReview || Main.QuickMonitor.HasTrialRecoveryAttention) return; // diagnostics use the independent monitoring route without replacing the prior owner
             // Нельзя затмить ожидающую восстановления сессию новым сохранением. Такой отчёт
             // доступен только для чтения и не может перейти к применению из раздела «Анализ».
             var session = HistoryIssue is null ? Main.Services.Workflow.StartSession(result, goal)

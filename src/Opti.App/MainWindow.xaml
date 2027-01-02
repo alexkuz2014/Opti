@@ -40,6 +40,66 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+        <!-- One stable keyboard target: the read-only background action changes with its actual state. -->
+        <Style x:Key="BackgroundObservationButton" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="MinWidth" Value="156"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Command" Value="{Binding QuickMonitor.ResumeStartupObservationCommand}"/>
+            <Setter Property="Content" Value="Возобновить фон"/>
+            <Setter Property="AutomationProperties.AutomationId" Value="ResumeStartupObservation"/>
+            <Setter Property="AutomationProperties.Name" Value="Возобновить фон"/>
+            <Setter Property="AutomationProperties.HelpText" Value="Продолжить пассивное наблюдение без изменения настроек ПК."/>
+            <Setter Property="ToolTip" Value="Продолжить пассивное наблюдение без изменения настроек ПК."/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" CornerRadius="7" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}">
+                                <TextBlock x:Name="StateIcon" Style="{StaticResource Icon}" Text="&#xE768;" Margin="0,0,7,0" Foreground="{TemplateBinding Foreground}"/>
+                                <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding QuickMonitor.StartupObservationEnabled}" Value="True">
+                                <Setter TargetName="StateIcon" Property="Text" Value="&#xE769;"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource OptiRailSelectionBrush}"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource OptiRailSelectionBrush}"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding QuickMonitor.StartupObservationEnabled}" Value="True">
+                    <Setter Property="Command" Value="{Binding QuickMonitor.PauseStartupObservationCommand}"/>
+                    <Setter Property="Content" Value="Пауза фона"/>
+                    <Setter Property="AutomationProperties.AutomationId" Value="PauseStartupObservation"/>
+                    <Setter Property="AutomationProperties.Name" Value="Пауза фона"/>
+                    <Setter Property="AutomationProperties.HelpText" Value="Приостановить пассивное наблюдение Brain. Его можно возобновить вручную. Закрытие Opti завершает наблюдение."/>
+                    <Setter Property="ToolTip" Value="Приостановить пассивное наблюдение Brain. Его можно возобновить вручную."/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <DataTemplate x:Key="NavItemTemplate">
             <StackPanel>
                 <Grid>
@@ -271,6 +331,15 @@
                                                         AutomationProperties.HelpText="Подтверждаю, что запомнил исходный FPS, вручную снизил его только для той же активной сессии RustDesk в Custom. Не менял качество, кодек, звук, глобальные настройки, не прерывал соединение. Игра, Spotify и OBS и тот же рабочий сценарий продолжаются. Если FPS не менялся, сменился пир или сценарий, не подтверждаю.">
                                                     <TextBlock Text="Снизил FPS этой сессии; сценарий тот же" TextWrapping="Wrap"/>
                                                 </Button>
+                                                <Button Content="Условия сохранялись" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.ConfirmRustDeskPersistenceCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmRustDeskPersistence, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="ConfirmRustDeskPersistence"
+                                                        AutomationProperties.HelpText="Подтверждаю, что весь указанный период та же сессия RustDesk сохраняла сниженный FPS в Custom, без переподключения или изменения качества, кодека, звука, игра и нужные программы работали в том же сценарии. Если условия изменились, качество ухудшилось или не знаю, не подтверждаю."/>
+                                                <Button Content="Изменились / не знаю" Style="{StaticResource LinkButton}" Margin="0,2,12,0"
+                                                        Command="{Binding QuickMonitor.DeclineRustDeskPersistenceCommand}" FocusVisualStyle="{StaticResource FocusRing}"
+                                                        Visibility="{Binding QuickMonitor.CanConfirmRustDeskPersistence, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
+                                                        AutomationProperties.AutomationId="DeclineRustDeskPersistence"/>
                                                 <Button Content="Скрыть" Style="{StaticResource LinkButton}" Margin="0,2,0,0"
                                                         Command="{Binding QuickMonitor.DismissRustDeskCooperativeCommand}" FocusVisualStyle="{StaticResource FocusRing}"
                                                         AutomationProperties.AutomationId="DismissRustDeskCooperative" AutomationProperties.Name="Скрыть решение RustDesk"/>
@@ -285,14 +354,8 @@
                                 </ScrollViewer>
                             </StackPanel>
                             <Grid Grid.Column="1" Visibility="{Binding QuickMonitor.StartupObservationControlsAvailable, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
-                                <Button Content="Пауза фона" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.PauseStartupObservationCommand}"
-                                        Visibility="{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"
-                                        MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="PauseStartupObservation"
-                                        AutomationProperties.HelpText="Приостановить пассивное наблюдение Brain. Его можно возобновить вручную. Закрытие Opti завершает наблюдение."/>
-                                <Button Content="Возобновить фон" Style="{StaticResource LinkButton}" Command="{Binding QuickMonitor.ResumeStartupObservationCommand}"
-                                        Visibility="{Binding QuickMonitor.StartupObservationEnabled, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}"
-                                        MinHeight="32" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="ResumeStartupObservation"
-                                        AutomationProperties.HelpText="Продолжить пассивное наблюдение без изменения настроек ПК."/>
+                                <Button x:Name="BackgroundObservationControl" Style="{StaticResource BackgroundObservationButton}"
+                                        FocusVisualStyle="{StaticResource FocusRing}"/>
                             </Grid>
                         </Grid>
                     </Border>

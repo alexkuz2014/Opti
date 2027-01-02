@@ -94,10 +94,13 @@ public sealed class BackgroundThrottler
         if (_receipt is { Outcome: BackgroundFocusOutcome.ApplyUnconfirmed, CanStop: false })
             return Status(null); // неизвестный результат записи не даёт разрешения пробовать снова
 
-        if (!allowStart && _receipt?.CanStop != true)
+        if (!allowStart)
         {
             _cpu.Reset();
             _relief.Reset();
+            // No new CPU sample or target review while the exclusive operation is active.
+            // A lease we already own may be restored only through its existing held handle.
+            if (_receipt?.CanStop == true) AcceptReceipt(_focus.YieldToOtherOptiWork());
             return Status(null);
         }
         var sample = GameCpuMonitor.Sample(_procs, _games.Contains, includeTargets: _receipt?.CanStop != true);
@@ -108,7 +111,7 @@ public sealed class BackgroundThrottler
             // No extra process measurement. Only the already active confirmed lease can
             // use consecutive valid post-apply intervals to shorten its own lifetime.
             bool releaseForLowPressure = false;
-            if (allowStart && activeReceipt.Outcome == BackgroundFocusOutcome.Active)
+            if (activeReceipt.Outcome == BackgroundFocusOutcome.Active)
                 releaseForLowPressure = _relief.Observe(sample);
             else _relief.Reset();
             AcceptReceipt(_focus.Poll(releaseForLowPressure));

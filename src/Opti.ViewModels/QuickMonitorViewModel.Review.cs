@@ -19,6 +19,7 @@ public sealed partial class QuickMonitorViewModel
     private ReviewRunBinding? _reviewRun;
     private CancellationTokenSource? _reviewExpiry;
     private DiagnosticDecisionResult? _lastDecision;
+    private bool _lastObservationOnly;
     private sealed record ReviewReceipt(TuneSession Owner, AnalysisResult Analysis,
         IMonitoringService Source, MonitoringResult Observation, ReliabilityResult? Reliability, TimeProvider Clock,
         DateTimeOffset ReviewedAtUtc, long Timestamp, byte[] InputDigest, IReadOnlySet<string> InitialIds, AdaptiveCandidateEvaluation? BrainReview);
@@ -27,13 +28,28 @@ public sealed partial class QuickMonitorViewModel
     {
         public IMonitoringService Source { get; } = source;
         public TimeProvider Clock { get; } = clock;
-        private int lost;
+        private int lost, planRetired;
+        public bool ObservationOnly => Volatile.Read(ref planRetired) != 0;
+        public void RetirePlan() => Interlocked.Exchange(ref planRetired, 1);
         public bool Check(IMonitoringService? currentSource, TimeProvider currentClock, bool shutdown)
         {
             if (shutdown || !ReferenceEquals(Source, currentSource) || !ReferenceEquals(Clock, currentClock))
                 Interlocked.Exchange(ref lost, 1);
             return Volatile.Read(ref lost) == 0;
         }
+    }
+
+    internal bool MonitoringPlanAllowed => _reviewRun?.ObservationOnly != true && !main.Home.RequiresAttentionForNewPlan;
+
+    internal void RetireAttentionReview()
+    {
+        if (!main.Home.RequiresAttentionForNewPlan) return;
+        _reviewRun?.RetirePlan();
+        if (_reviewReceipt is null) return;
+        ClearReviewReceipt();
+        OnPropertyChanged(nameof(HasReviewPlan));
+        OnPropertyChanged(nameof(ReviewedDefaultFixIds));
+        ReviewPlanCommand.NotifyCanExecuteChanged();
     }
 
     private bool ReviewRunCurrent(ReviewRunBinding run) => ReferenceEquals(_reviewRun, run) &&
@@ -90,7 +106,7 @@ public sealed partial class QuickMonitorViewModel
         ObserveReviewRunContext();
         if (_reviewReceipt is { } existing) _ = ReviewScopeCurrent(existing);
         if (!session.MonitoringReviewOnly) return null;
-        if (_shutdown || IsRunning || _reviewReceipt is not { } receipt) return NoReviewDefaults;
+        if (_shutdown || IsRunning || !MonitoringPlanAllowed || _reviewReceipt is not { } receipt) return NoReviewDefaults;
         if (!ReferenceEquals(session, main.Session) || !ReferenceEquals(session, receipt.Owner) ||
             !ReferenceEquals(session, _planSession)) return NoReviewDefaults;
         if (session.Stage >= SessionStage.Applied || session.Outcome == SessionOutcome.RolledBack ||
@@ -161,7 +177,7 @@ public sealed partial class QuickMonitorViewModel
         var source = run.Source;
         var clock = run.Clock;
         var now = clock.GetUtcNow();
-        if (!stopped && ReviewRunCurrent(run) && ReviewInputsCurrent(source, result, reliability, clock) &&
+        if (!stopped && MonitoringPlanAllowed && ReviewRunCurrent(run) && ReviewInputsCurrent(source, result, reliability, clock) &&
             owner is { MonitoringReviewOnly: true } && analysis is not null &&
             ReferenceEquals(main.Session, owner) && ReferenceEquals(_planSession, owner) &&
             ReferenceEquals(owner.Profile, analysis.Profile) && ReferenceEquals(owner.Findings, analysis.Findings))
@@ -181,13 +197,13 @@ public sealed partial class QuickMonitorViewModel
                 }
                 else decision = DiagnosticDecisionEngine.Evaluate(input);
                 var ids = decision.ReviewCandidates.Select(c => c.FixId).ToFrozenSet(StringComparer.Ordinal);
-                if (ReviewRunCurrent(run) && ReviewInputsCurrent(source, result, reliability, clock))
+                if (MonitoringPlanAllowed && ReviewRunCurrent(run) && ReviewInputsCurrent(source, result, reliability, clock))
                 {
                     if (ids.Count != 0)
                     {
                         var receipt = new ReviewReceipt(owner, analysis, source, result, reliability, clock,
                             now, clock.GetTimestamp(), InputDigest(owner), ids, _brainMode ? _brainEvaluation : null);
-                        if (ReviewRunCurrent(run) && ReviewInputsCurrent(source, result, reliability, clock))
+                        if (MonitoringPlanAllowed && ReviewRunCurrent(run) && ReviewInputsCurrent(source, result, reliability, clock))
                         {
                             _reviewReceipt = receipt;
                             return decision;
@@ -273,6 +289,11 @@ public sealed partial class QuickMonitorViewModel
         if (IsRunning || _lastDecision is not { } decision || !HasResult) return;
         // Once an actual action receipt exists, do not resurrect "nothing changed" from the before-review.
         if (_reviewedApply is not null) { PlanText = null; return; }
+        if (_lastObservationOnly)
+        {
+            PlanText = "Проверка без изменений. Предыдущая сессия сохранена; исправления не предлагались.";
+            return;
+        }
         var ids = ReviewedDefaultFixIds;
         // A qualified Brain row is an observed current mismatch, not a measured benefit.
         // Never project this line from a merely retained/historical observation.

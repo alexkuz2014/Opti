@@ -139,7 +139,7 @@ public sealed partial class CleanupItem : ObservableObject
         IsChecked = false;
     }
 
-    internal async Task MeasureAsync()
+    internal async Task MeasureAsync(Func<bool> mayStart)
     {
         Measured = false;
         Preview = null;
@@ -154,6 +154,8 @@ public sealed partial class CleanupItem : ObservableObject
             IsChecked = false;
             return;
         }
+        // Presentation notifications above can synchronously navigate away.
+        if (!mayStart()) return;
         try
         {
             var e = await Target.EstimateAsync();
@@ -366,7 +368,18 @@ public sealed partial class CleanupViewModel : PageViewModel
                 (item.IsManual ? ManualItems : AutoItems).Add(item);
             }
 
-        await Task.WhenAll(Items.Select(i => i.MeasureAsync()));
+        // These are optional own metadata scans, not cleanup writes. Avoid
+        // starting every category concurrently (especially on one disk).
+        // A retired page never admits another category, even after reentry.
+        // Wait for the one already admitted read to settle: cancelling a wait
+        // would not stop a provider that cannot cooperatively cancel.
+        bool MayStart() => PreviewPageCurrent && !_retireWhenSettled;
+        foreach (var item in Items)
+        {
+            if (!MayStart()) return;
+            await item.MeasureAsync(MayStart);
+        }
+        if (!MayStart()) return;
         var estimable = Items.Where(i => i.Target.CanEstimate).ToArray();
         int measured = estimable.Count(i => i.Measured);
         CoverageText = estimable.Length == 0 ? "Нет категорий для оценки."

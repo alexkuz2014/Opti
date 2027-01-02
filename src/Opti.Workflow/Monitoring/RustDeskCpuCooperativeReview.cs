@@ -1,11 +1,13 @@
 namespace Opti.Workflow.Monitoring;
 
 public enum RustDeskFpsChoice { Unknown, ManuallyLoweredExistingCustomPeerCap, ChangedPeerOrWorkloadOrNoChange }
+public enum RustDeskPersistenceObservation { Unknown, SamePeerCustomCapAndProtectedWorkloadThroughoutWindow }
 public sealed record RustDeskCpuWindow(int CoveredPolls, int HighCpuPolls, double MeanCpuPercent, bool AcObserved);
 public sealed record RustDeskCpuGuide(string Instructions, Uri OfficialSupport);
 public sealed record RustDeskCpuComparison(RustDeskCpuWindow? Before, RustDeskCpuWindow? After)
 {
-    public bool Comparable => Before is not null && After is not null;
+    public bool AwaitingPersistence { get; init; }
+    public bool Comparable => !AwaitingPersistence && Before is not null && After is not null;
     public bool CanAttributeRustDeskCause => false;
     public bool CanVerifyPeerOrFpsSetting => false;
     public bool CanAttributeSettingEffect => false;
@@ -17,7 +19,7 @@ public sealed record RustDeskCpuComparison(RustDeskCpuWindow? Before, RustDeskCp
 /// remote ID, session traffic, extra scan or setting operation. Exact ordinary system CPU only.</summary>
 public sealed class RustDeskCpuCooperativeReview
 {
-    private enum Stage { Idle, Approved, Confirmed, Retired }
+    private enum Stage { Idle, Approved, Confirmed, AwaitingPersistence, Retired }
     private readonly record struct Point(long Tick, DateTimeOffset Utc);
     private sealed record Observation(Point Start, Point End, RustDeskCpuWindow Reading);
     private static readonly TimeSpan Fresh = TimeSpan.FromMinutes(2), MaxTrial = TimeSpan.FromMinutes(15);
@@ -27,7 +29,8 @@ public sealed class RustDeskCpuCooperativeReview
     private readonly long _frequency;
     private Stage _stage;
     private Point? _lastClock;
-    private Point _approved, _confirmed;
+    private Point _approved, _confirmed, _observed;
+    private RustDeskCpuComparison? _pending;
     private Observation? _baseline;
     public RustDeskCpuCooperativeReview(IMonitoringService source, TimeProvider clock, object owner)
     {
@@ -58,7 +61,7 @@ public sealed class RustDeskCpuCooperativeReview
         catch(Exception){return false;}
     }
     private bool Current(object owner,Stage stage)=>ReferenceEquals(owner,_owner)&&_stage==stage;
-    private void RetireCore(){_stage=Stage.Retired;_baseline=null;}
+    private void RetireCore(){_stage=Stage.Retired;_baseline=null;_pending=null;_observed=default;}
     public void Retire(){lock(_gate)RetireCore();}
     private MonitoringTimingLedger? ExactLedger(MonitoringResult result)
     {
@@ -107,7 +110,7 @@ public sealed class RustDeskCpuCooperativeReview
         lock(_gate)
         {
             if(!Current(owner,Stage.Idle)||ExactLedger(result) is not { } ledger)return null;
-            if(!TryClock(out var now)){RetireCore();return null;}
+            if(!TryClock(out var now)||!Current(owner,Stage.Idle)){RetireCore();return null;}
             var measured=Measure(result,ledger,now);return Qualifies(measured)?measured!.Reading:null;
         }
     }
@@ -117,7 +120,7 @@ public sealed class RustDeskCpuCooperativeReview
         {
             if(!Current(owner,Stage.Idle))return null;
             if(!userConfirmedSameActivePeerCustomModeAndWorkload || ExactLedger(result) is not { } ledger || !TryClock(out var now) ||
-                Measure(result,ledger,now) is not { } measured || !Qualifies(measured) || !TryClock(out _approved) || !Aligned(measured.End,_approved,Fresh))
+                Measure(result,ledger,now) is not { } measured || !Qualifies(measured) || !TryClock(out _approved) || !Aligned(measured.End,_approved,Fresh)||!Current(owner,Stage.Idle))
             {RetireCore();return null;}
             _baseline=measured;_stage=Stage.Approved;
             return new("Только для этой активной сессии RustDesk, если уже выбран режим качества Custom: запомните исходный FPS и вручную задайте меньший в настройках изображения именно этого пира (допустимый диапазон 5–120). Не переключайте режим качества, кодек, звук, не меняйте глобальные настройки и не разрывайте соединение. Если управление, читаемость или отклик хуже, сразу верните исходный FPS. Сохраните тот же игровой и рабочий сценарий, запись OBS и музыку. Opti откроет только официальную инструкцию, не меняет RustDesk.",
@@ -130,7 +133,7 @@ public sealed class RustDeskCpuCooperativeReview
         {
             if(!Current(owner,Stage.Approved))return false;
             if(choice!=RustDeskFpsChoice.ManuallyLoweredExistingCustomPeerCap || !samePeerCustomModeWorkloadAndProtectedApps ||
-                !TryClock(out _confirmed)||!Aligned(_approved,_confirmed,Fresh)){RetireCore();return false;}
+                !TryClock(out _confirmed)||!Aligned(_approved,_confirmed,Fresh)||!Current(owner,Stage.Approved)){RetireCore();return false;}
             _stage=Stage.Confirmed;return true;
         }
     }
@@ -139,15 +142,33 @@ public sealed class RustDeskCpuCooperativeReview
         lock(_gate)
         {
             if(!Current(owner,Stage.Confirmed)||_baseline is not { } before)return null;
-            if(!TryClock(out var now)||!Aligned(_approved,now,MaxTrial)||!Aligned(_confirmed,now,MaxTrial))
+            if(!TryClock(out var now)||!Current(owner,Stage.Confirmed)||!Aligned(_approved,now,MaxTrial)||!Aligned(_confirmed,now,MaxTrial))
             {RetireCore();return new(null,null);}
             if(ExactLedger(result) is not { } ledger || ledger.StartTick<=_confirmed.Tick || result.StartedUtc<=_confirmed.Utc)return null;
-            // The first complete subsequent exact window consumes this comparison even if unknown.
-            RetireCore();
+            // The first complete subsequent exact window consumes the measurement even if unknown.
+            // Its aggregate is private until the user confirms the same conditions throughout.
+            _baseline=null;
             if(Measure(result,ledger,now) is not { } after || !Aligned(_confirmed,after.Start,MaxTrial) ||
                 before.Reading.AcObserved!=after.Reading.AcObserved || !TryClock(out var terminal) ||
-                !Aligned(_approved,terminal,MaxTrial)||!Aligned(after.End,terminal,Fresh))return new(null,null);
-            return new(before.Reading,after.Reading);
+                !Current(owner,Stage.Confirmed)||!Aligned(_approved,terminal,MaxTrial)||!Aligned(after.End,terminal,Fresh))
+            {RetireCore();return new(null,null);}
+            _observed=after.End;_pending=new(before.Reading,after.Reading);_stage=Stage.AwaitingPersistence;
+            return new(null,null){AwaitingPersistence=true};
         }
     }
+
+    /// <summary>One-use user attestation over the already completed window, not a verified app state or effect.</summary>
+    public RustDeskCpuComparison? ConfirmPersistence(object owner,RustDeskPersistenceObservation observation)
+    {
+        lock(_gate)
+        {
+            if(!Current(owner,Stage.AwaitingPersistence)||_pending is not { } pending)return null;
+            if(observation!=RustDeskPersistenceObservation.SamePeerCustomCapAndProtectedWorkloadThroughoutWindow||
+                !TryClock(out var now)||!Current(owner,Stage.AwaitingPersistence)||!Aligned(_approved,now,MaxTrial)||
+                !Aligned(_confirmed,now,MaxTrial)||!Aligned(_observed,now,Fresh))
+            {RetireCore();return new(null,null);}
+            RetireCore();return pending;
+        }
+    }
+
 }

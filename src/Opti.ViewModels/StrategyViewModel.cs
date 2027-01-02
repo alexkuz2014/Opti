@@ -18,7 +18,15 @@ namespace Opti.ViewModels;
 
 public sealed partial class StrategyViewModel : PageViewModel
 {
-    public StrategyViewModel(MainViewModel main) : base(main) { }
+    public StrategyViewModel(MainViewModel main) : base(main)
+    {
+        main.Home.PropertyChanged += (_, e) =>
+        {
+            if (ReferenceEquals(Main.CurrentPage, this) &&
+                e.PropertyName is nameof(HomeViewModel.HistoryIssue) or nameof(HomeViewModel.HasDriftChanges) or nameof(HomeViewModel.RequiresAttentionForNewPlan))
+                UpdateExtras();
+        };
+    }
     public override string Title => "Исправления";
 
     // Порядок применения задаёт план, не порядок групп на экране.
@@ -233,6 +241,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             return "Сначала перезагрузите ПК или откатите предыдущие изменения в «Истории».";
         if (_session.AbTests.Any(a => a.Phase == AbPhase.MeasureB))
             return "Сначала завершите A/B-проверку или откатите её изменения в «Истории».";
+        if (Main.Home.RequiresAttentionForNewPlan) return MainViewModel.PlanAttentionNotice;
         return null;
     }
 

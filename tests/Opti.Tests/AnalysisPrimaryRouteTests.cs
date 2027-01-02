@@ -231,6 +231,53 @@ public sealed class AnalysisPrimaryRouteTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task DirectExistingPlanCannotApplyAfterAttentionButHistoryRemainsReachable(bool fromStrategy)
+    {
+        var journal = new UnreadableDriftJournal();
+        using var f = new Fixture(journal, FixIds.GameModeOn);
+        var owner = await f.Analyze();
+        var analysis = f.Main.Analysis;
+        var old = Assert.IsType<AnalysisViewModel.AnalysisPrimaryActionCard>(analysis.AnalysisPrimaryAction);
+        Assert.True(old.IsReview);
+        var source = f.Host.Workflow.Store.PathOf(owner.Id);
+        var bytes = File.ReadAllBytes(source);
+        if (fromStrategy)
+        {
+            analysis.ExecuteAnalysisPrimaryCommand.Execute(old);
+            Assert.Same(f.Main.Strategy, f.Main.CurrentPage);
+            Assert.True(f.Main.Strategy.ApplyCommand.CanExecute(null));
+        }
+        journal.FailReads = true;
+        f.Main.Home.CheckDrift();
+        Assert.False(f.Main.Home.OptimizeCommand.CanExecute(null));
+        if (!fromStrategy)
+        {
+            Assert.False(analysis.MeasureBeforeCommand.CanExecute(null));
+            Assert.False(analysis.AutoFixCommand.CanExecute(null));
+            analysis.MeasureBeforeCommand.Execute(null);
+            await analysis.AutoFixCommand.ExecuteAsync(null);
+            await f.Main.StartAutoFlowAsync();
+            Assert.Same(analysis, f.Main.CurrentPage);
+            f.Main.Navigate(f.Main.Strategy);
+        }
+        var strategy = f.Main.Strategy;
+        Assert.False(strategy.ApplyCommand.CanExecute(null));
+        Assert.False(strategy.CanEdit);
+        await strategy.ApplyCommand.ExecuteAsync(null);
+        Assert.Same(strategy, f.Main.CurrentPage);
+        Assert.Same(owner, f.Main.Session);
+        Assert.Equal(bytes, File.ReadAllBytes(source));
+        Assert.Single(f.Host.Workflow.Store.All());
+        // Existing History page remains explicit, even when its journal read is blocked.
+        journal.FailReads = false;
+        f.Main.Navigate(f.Main.History);
+        Assert.Same(f.Main.History, f.Main.CurrentPage);
+        f.NoActions(owner);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task KnownPendingWindowsSetupBlockerKeepsOrdinaryReportToolsWithoutEitherPrimary(bool review)
     {
         using var f = new Fixture(review ? [FixIds.GameModeOn] : []);

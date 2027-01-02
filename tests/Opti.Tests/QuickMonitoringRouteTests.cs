@@ -2,6 +2,9 @@ using Opti.Analysis;
 using Opti.Analysis.Collectors;
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
+using Opti.Core.Registry;
+using Opti.Fixes.Backends;
+using Opti.Fixes.Catalog;
 using Opti.Core.Strategy;
 using Opti.ViewModels;
 using Opti.Workflow.Sessions;
@@ -111,6 +114,127 @@ public sealed class QuickMonitoringRouteTests : IDisposable
         monitor.Release.TrySetResult();
         await work.WaitAsync(TimeSpan.FromSeconds(5));
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionPrimaryRunsOnlyIndependentBrainAndPreservesOriginalOwnerEvenIfDriftClears(bool clearDuringRun)
+    {
+        var (main, host, monitor, clock) = Context();
+        // Brain qualifies the actual requested UTC and monotonic interval, not
+        // fabricated five-minute summaries returned by an unchanged fake clock.
+        monitor.Fixture = (duration,cancelled) =>
+        {
+            clock.Advance(TimeSpan.FromMinutes(cancelled ? 1 : (int)duration));
+            return Observation(duration,cancelled,clock.Now);
+        };
+        var owner = new TuneSession { Profile = host.Profile, Stage = SessionStage.Analyzed };
+        host.Workflow.Store.Save(owner);
+        main.Session = owner;
+        var path = host.Workflow.Store.PathOf(owner.Id);
+        var original = File.ReadAllBytes(path);
+        string hags = Targets.Reg(HagsAbFix.Key, "HwSchMode");
+        const string unreadable = "fixture-unreadable";
+        host.Journal.Append(new ChangeRecord { SessionId=owner.Id, FixId=FixIds.HagsAb, Type=ChangeType.Registry,
+            Target=hags, Before=StateValue.DWord(1), After=StateValue.DWord(2) });
+        host.Journal.Append(new ChangeRecord { SessionId=owner.Id, FixId=FixIds.PowerSchemePerf, Type=ChangeType.PowerSetting,
+            Target=unreadable, Before=StateValue.Str("original"), After=StateValue.Str("applied") });
+        host.Map[ChangeType.Registry].Seed(hags, StateValue.DWord(1));
+        main.Home.CheckDrift();
+        int reads=0, consents=0;
+        host.MonitoringAnalysisFixture = _ => { reads++; return Task.FromResult<AnalysisResult?>(null); };
+        host.Confirm = (_, copy) => { consents++; Assert.Contains("Только наблюдение",copy); return Task.FromResult(true); };
+        try
+        {
+            Assert.True(main.Home.HasDriftChanges);
+            Assert.Contains("Не удалось проверить настроек: 1",main.Home.DriftText);
+            Assert.True(main.Home.RestoreDriftCommand.CanExecute(null));
+            Assert.False(main.Home.MaximumCommand.CanExecute(null));
+            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Ускорить",card.Title);
+            Assert.Contains("без изменений",card.Hint);
+            Assert.True(main.Home.ExecutePrimaryCommand.CanExecute(card));
+            var task = main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
+            Assert.Equal(MonitoringDuration.Minutes5,await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(main.QuickMonitor.IsRunning);
+            if (clearDuringRun)
+            {
+                host.Map[ChangeType.Registry].Seed(hags,StateValue.DWord(2));
+                host.Map[ChangeType.PowerSetting].Seed(unreadable,StateValue.Str("applied"));
+                main.Home.CheckDrift();
+                Assert.False(main.Home.HasDriftChanges);
+                Assert.Null(main.Home.DriftText);
+            }
+            monitor.Release.TrySetResult();
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1,consents);
+            Assert.Equal(1,monitor.Calls);
+            Assert.Equal(0,reads);
+            Assert.Same(owner,main.Session);
+            Assert.Equal(original,File.ReadAllBytes(path));
+            Assert.Same(main.Home,main.CurrentPage);
+            Assert.True(main.QuickMonitor.HasResult, main.QuickMonitor.StatusText);
+            Assert.Equal(1,Assert.IsType<BrainObservationResult>(main.QuickMonitor.BrainObservation).CompletedWindows);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.False(main.QuickMonitor.ReviewPlanCommand.CanExecute(null));
+            Assert.Contains("сессия сохранена",main.QuickMonitor.PlanText);
+            Assert.Equal(2,host.Journal.GetAll().Count);
+            Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+            if (!clearDuringRun)
+            {
+                Assert.Equal("Ускорить",main.Home.PrimaryAction!.Title);
+                Assert.True(main.Home.RestoreDriftCommand.CanExecute(null));
+                main.Home.OpenHistoryCommand.Execute(null);
+                Assert.Same(main.History,main.CurrentPage);
+                Assert.Same(owner,main.Session);
+            }
+        }
+        finally { monitor.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task AttentionPrimaryDuringPendingRebootPreservesContinuationAndNeverRestarts()
+    {
+        var (main, host, monitor, clock) = Context();
+        // Brain qualifies the actual requested UTC and monotonic interval, not
+        // fabricated five-minute summaries returned by an unchanged fake clock.
+        monitor.Fixture = (duration,cancelled) =>
+        {
+            clock.Advance(TimeSpan.FromMinutes(cancelled ? 1 : (int)duration));
+            return Observation(duration,cancelled,clock.Now);
+        };
+        var owner = new TuneSession { Profile=host.Profile, Stage=SessionStage.AwaitingReboot, RebootRequired=true };
+        host.Workflow.Store.Save(owner);
+        main.Session=owner;
+        var file=host.Workflow.Store.PathOf(owner.Id);
+        var original=File.ReadAllBytes(file);
+        int reads=0;
+        host.MonitoringAnalysisFixture=_=>{ reads++; return Task.FromResult<AnalysisResult?>(null); };
+        host.Confirm=(_,copy)=>{ Assert.Contains("Только наблюдение",copy); return Task.FromResult(true); };
+        try
+        {
+            Assert.False(main.Home.CanStartNewSession);
+            var card=Assert.IsType<HomeViewModel.PrimaryActionCard>(main.Home.PrimaryAction);
+            Assert.Equal("Ускорить",card.Title);
+            Assert.True(main.Home.ShowSecondarySessionAction);
+            var task=main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
+            await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            monitor.Release.TrySetResult();
+            await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0,reads);
+            Assert.Same(owner,main.Session);
+            Assert.Equal(original,File.ReadAllBytes(file));
+            Assert.False(host.Restarted);
+            Assert.False(main.QuickMonitor.HasReviewPlan);
+            Assert.True(main.QuickMonitor.HasResult, main.QuickMonitor.StatusText);
+            Assert.Equal(1,Assert.IsType<BrainObservationResult>(main.QuickMonitor.BrainObservation).CompletedWindows);
+            Assert.Empty(host.Journal.GetAll());
+            main.Home.ContinueSessionCommand.Execute(null);
+            Assert.IsType<ApplyViewModel>(main.CurrentPage);
+            Assert.False(host.Restarted);
+        }
+        finally { monitor.Release.TrySetResult(); main.QuickMonitor.Shutdown(); }
+    }
+
     [Fact]
     public async Task PrimaryStartsRealServiceOnce_NavigationKeepsRunning_CompletedReportExplainsLimits()
     {

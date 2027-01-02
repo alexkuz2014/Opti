@@ -107,12 +107,68 @@ public sealed class ThrottleLowPressureSafetyTests
         finally { page.Shutdown(); }
     }
 
+    [Fact]
+    public void ExclusiveOptiWorkReturnsExistingLeaseWithoutSamplingOrReapplying()
+    {
+        var apps = new GameCpuFixture();
+        var mode = apps.Start();
+        int probes = 0;
+        apps.Modify = sample => { probes++; return sample; };
+        var returned = mode.Tick(false);
+        Assert.Equal(BackgroundFocusOutcome.Restored, returned.Receipt?.Outcome);
+        Assert.Equal(BackgroundFocusEnd.OtherOptiWork, returned.Receipt?.End);
+        Assert.Equal(0, probes);
+        Assert.Equal([BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged], apps.Writes);
+        Assert.Equal(1, apps.Disposals);
+        Assert.False(apps.Gate.IsHeld);
+        for (int i = 0; i < 3; i++) mode.Tick(false);
+        Assert.Equal(0, probes);
+        for (int i = 0; i < 8; i++) mode.Tick();
+        mode.Shutdown();
+        Assert.Equal(1, apps.Opens);
+        Assert.Equal(2, apps.Writes.Count);
+    }
+
+    [Theory]
+    [InlineData(BackgroundEfficiency.Other, BackgroundFocusOutcome.ExternalPolicyLeftAlone)]
+    [InlineData(BackgroundEfficiency.SystemManaged, BackgroundFocusOutcome.OriginalObserved)]
+    [InlineData(BackgroundEfficiency.Exited, BackgroundFocusOutcome.Exited)]
+    public void ExclusiveWorkLeavesExternalPolicyAndExitedTargetAlone(BackgroundEfficiency policy, BackgroundFocusOutcome expected)
+    {
+        var apps = new GameCpuFixture();
+        var mode = apps.Start();
+        apps.Mode = policy;
+        Assert.Equal(expected, mode.Tick(false).Receipt?.Outcome);
+        mode.Shutdown();
+        Assert.Single(apps.Writes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ExclusiveWorkUncertainReturnDoesNotAutomaticallyRetry(bool unreadable)
+    {
+        var apps = new GameCpuFixture();
+        var mode = apps.Start();
+        apps.FailRead = unreadable;
+        apps.IgnoreRestore = !unreadable;
+        var pending = mode.Tick(false).Receipt;
+        Assert.Equal(BackgroundFocusOutcome.RestoreUnconfirmed, pending?.Outcome);
+        Assert.Equal(unreadable ? BackgroundFocusFollowUp.CheckThenRestore : BackgroundFocusFollowUp.CheckOnly, pending?.FollowUp);
+        apps.FailRead = apps.IgnoreRestore = false;
+        for (int i = 0; i < 3; i++) { mode.Tick(false); mode.Tick(); }
+        Assert.Equal(unreadable ? 1 : 2, apps.Writes.Count);
+        var checkedResult = mode.Restore();
+        if (unreadable) Assert.Equal(BackgroundFocusOutcome.Restored, checkedResult.Receipt?.Outcome);
+        mode.Shutdown();
+        Assert.Equal(2, apps.Writes.Count);
+    }
+
     [Theory]
     [InlineData("busy")]
     [InlineData("idle-game")]
     [InlineData("gap")]
     [InlineData("capacity")]
-    [InlineData("operation")]
     public void InterruptedReliefNeedsFreshConsecutiveCoverage(string interruption)
     {
         var apps = new GameCpuFixture();
@@ -125,14 +181,14 @@ public sealed class ThrottleLowPressureSafetyTests
             "idle-game" => samples.Tick(mode, game: 0),
             "gap" => samples.Tick(mode, seconds: 9),
             "capacity" => samples.Tick(mode, capacity: 20),
-            _ => samples.Tick(mode, allowStart: false),
+            _ => throw new ArgumentOutOfRangeException(nameof(interruption)),
         };
         Assert.Equal(1, broken.Throttled);
         Assert.Single(apps.Writes);
         for (int i = 0; i < 2; i++) Assert.Equal(1, samples.Tick(mode).Throttled);
         Assert.Single(apps.Writes);
         ThrottleStatus returned = samples.Tick(mode);
-        if (interruption is "idle-game" or "gap" or "capacity" or "operation")
+        if (interruption is "idle-game" or "gap" or "capacity")
         {
             // Invalid/blocked observation clears the baseline too; a new baseline plus
             // the complete three intervals are required, not just three samples.

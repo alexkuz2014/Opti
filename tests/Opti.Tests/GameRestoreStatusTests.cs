@@ -3,6 +3,7 @@ using Opti.Native;
 using Opti.ViewModels;
 using Opti.Workflow;
 using Opti.Workflow.Game;
+using Opti.Workflow.Monitoring;
 using Opti.Workflow.Sessions;
 
 namespace Opti.Tests;
@@ -37,6 +38,69 @@ public sealed class GameRestoreStatusTests : IDisposable
         Assert.Contains("95 %", Page.ThrottleStatus);
         Assert.Contains("20 %", Page.ThrottleStatus);
         Assert.Contains("FPS не измерялось", Page.ThrottleStatus);
+    }
+
+    private sealed class BlockingMonitor : IMonitoringService
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<MonitoringResult> RunAsync(MonitoringDuration duration, IProgress<MonitoringProgress>? progress = null, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            var end = DateTimeOffset.UtcNow;
+            return new(duration, end, end, TimeSpan.Zero, TimeSpan.FromSeconds(5), (int)duration * 12,
+                0, 0, true, []);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActualHomeMonitoringReturnsExistingGameLeaseAtNextTickWithoutRestartingIt(bool primaryButton)
+    {
+        Start();
+        var monitor = new BlockingMonitor();
+        _services.SystemMonitoring = monitor;
+        _main.Navigate(_main.Home);
+        Task work;
+        if (primaryButton)
+        {
+            var card = Assert.IsType<HomeViewModel.PrimaryActionCard>(_main.Home.PrimaryAction);
+            Assert.Equal("Ускорить", card.Title);
+            Assert.True(_main.Home.ExecutePrimaryCommand.CanExecute(card));
+            work = _main.Home.ExecutePrimaryCommand.ExecuteAsync(card);
+        }
+        else
+        {
+            Assert.True(_main.QuickMonitor.StartQuickCommand.CanExecute(null));
+            work = _main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
+        }
+        try
+        {
+            await monitor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(_main.QuickMonitor.IsRunning);
+            int probes = 0;
+            _apps.Modify = sample => { probes++; return sample; };
+            Page.Tick();
+            Assert.Contains("Для другой операции Opti", Page.ThrottleStatus);
+            Assert.Equal([BackgroundEfficiency.EcoQoS, BackgroundEfficiency.SystemManaged], _apps.Writes);
+            Assert.True(Page.ThrottleBackground);
+            Assert.True(_services.Settings.ThrottleBackground);
+            for (int i = 0; i < 3; i++) Page.Tick();
+            Assert.Equal(0, probes);
+        }
+        finally
+        {
+            _main.QuickMonitor.StopCommand.Execute(null);
+            await work.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        for (int i = 0; i < 8; i++) Page.Tick();
+        Page.Shutdown();
+        Assert.Equal(1, _apps.Opens);
+        Assert.Equal(2, _apps.Writes.Count);
+        Assert.Empty(_services.Journal.GetAll());
+        Assert.All(_services.Map.Values, backend => Assert.Empty(backend.Writes));
     }
 
     [Fact]

@@ -305,6 +305,8 @@ public sealed partial class GameViewModel : PageViewModel
                 "Не удалось подтвердить возврат EcoQoS. Проверьте режим эффективности в Диспетчере задач.",
             BackgroundFocusOutcome.Restored when receipt?.End == BackgroundFocusEnd.LowCpuPressure =>
                 "ЦП ≤70 % три интервала подряд. Системный режим возвращён; эффект EcoQoS не доказан.",
+            BackgroundFocusOutcome.Restored when receipt?.End == BackgroundFocusEnd.OtherOptiWork =>
+                "Для другой операции Opti Windows подтвердила возврат системного режима.",
             BackgroundFocusOutcome.Restored => "Windows подтвердила возврат системного режима.",
             BackgroundFocusOutcome.ExternalPolicyLeftAlone => "Внешняя настройка изменилась. Opti её не перезаписывал.",
             BackgroundFocusOutcome.OriginalObserved => "Системный режим уже действует. Кто его вернул, неизвестно.",
@@ -334,8 +336,9 @@ public sealed partial class GameViewModel : PageViewModel
         try
         {
             _throttler!.SetGames(GameExecutables());
-            bool allowStart = IsIdle && !Main.Stutter.IsRunning && !Main.Home.IsAnalyzing &&
-                Main.CurrentPage is not MeasureViewModel { IsRunning: true } and not MaxRunViewModel { IsBusy: true };
+            // The one-primary Brain monitor is independent of Home.IsAnalyzing. Reuse
+            // the common operation boundary and also require that no monitor is running.
+            bool allowStart = IsIdle && Main.CanBeginMonitoring() && !Main.QuickMonitor.IsRunning;
             Publish(_throttler.Tick(allowStart));
         }
         catch

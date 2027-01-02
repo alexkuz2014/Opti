@@ -4,6 +4,7 @@ using Opti.Analysis.Collectors;
 using Opti.Core.Fixes;
 using Opti.Core.Tweaks;
 using Opti.Workflow;
+using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
 
@@ -16,6 +17,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
     private const int Limit = 8; // на источник: длинный список программ не вытесняет журнал
     private readonly MainViewModel _main;
     private readonly TimeProvider _clock;
+    private long _contextGeneration;
     private bool Current => _main.CurrentPage is SoftwareViewModel page && ReferenceEquals(page.Recent, this);
 
     public RecentActivityViewModel(MainViewModel main, TimeProvider clock)
@@ -23,7 +25,23 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         _main = main;
         _clock = clock;
         Reset();
+        // Retire authorization before Main publishes the new context. A round trip
+        // must not revive an already reviewed result, even if object identity returns.
+        main.PropertyChanging += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                ++_contextGeneration;
+        };
+        main.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                Clear();
+        };
     }
+
+    private bool ContextCurrent(long generation, TuneSession? owner, DayChoice? choice) =>
+        Current && generation == _contextGeneration && ReferenceEquals(_main.Session, owner) &&
+        ReferenceEquals(SelectedDay, choice) && !_main.History.IsBusy;
 
     [ObservableProperty] private IReadOnlyList<DayChoice> _days = [];
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Period)), NotifyCanExecuteChangedFor(nameof(CheckCommand))]
@@ -52,6 +70,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
 
     internal void Reset()
     {
+        ++_contextGeneration;
         Clear();
         var today = DateOnly.FromDateTime(_clock.GetLocalNow().Date);
         Days = Enumerable.Range(0, 30).Select(i =>
@@ -63,6 +82,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         SelectedDay = Days[0];
     }
 
+    partial void OnSelectedDayChanging(DayChoice? value) => ++_contextGeneration;
     partial void OnSelectedDayChanged(DayChoice? value) => Clear();
 
     private void Clear()
@@ -104,12 +124,16 @@ public sealed partial class RecentActivityViewModel : ObservableObject
     private async Task ReviewPlanAsync()
     {
         if (!Current || !CanReviewPlan || _plan is not { } plan || _main.History.IsBusy) return;
-        bool StillHere() => Current && ReferenceEquals(plan, _plan) && !_main.History.IsBusy;
+        var generation = _contextGeneration;
+        var owner = _main.Session;
+        var choice = SelectedDay;
+        bool StillHere() => ContextCurrent(generation, owner, choice) && ReferenceEquals(plan, _plan);
         IDisposable? hold = null;
         IsBusy = true;
         PlanReceipt = null;
         try
         {
+            if (!StillHere()) return;
             var result = await _main.Services.Workflow.ReviewRecentPlanAsync(plan, async () =>
             {
                 if (!StillHere()) return false;
@@ -123,6 +147,7 @@ public sealed partial class RecentActivityViewModel : ObservableObject
             });
             if (!StillHere()) return;
             if (result != PlanReviewResult.Cancelled) Clear();
+            if (!ContextCurrent(generation, owner, choice)) return;
             PlanReceipt = result switch
             {
                 PlanReviewResult.Cancelled => "Возврат отменён. Opti не менял схему.",
@@ -133,8 +158,9 @@ public sealed partial class RecentActivityViewModel : ObservableObject
         }
         catch
         {
-            Clear();
-            PlanReceipt = "Возврат схемы не подтверждён. Проверьте параметры питания и историю Opti.";
+            if (StillHere()) Clear();
+            if (ContextCurrent(generation, owner, choice))
+                PlanReceipt = "Возврат схемы не подтверждён. Проверьте параметры питания и историю Opti.";
         }
         finally { hold?.Dispose(); IsBusy = false; }
     }
@@ -154,22 +180,36 @@ public sealed partial class RecentActivityViewModel : ObservableObject
             return;
         }
 
+        var generation = _contextGeneration;
+        var owner = _main.Session;
+        bool StillHere() => ContextCurrent(generation, owner, choice);
         IsBusy = true;
         Clear();
         try
         {
+            if (!StillHere()) return;
             // Отказ в доступе к одному источнику не означает пустую выборку из другого.
             var security = ReadDefenderAsync(choice.Day);
             var result = await Task.Run(() => (Software: Programs(choice.Day), Journal: Changes(choice.Day, now)));
             var evidence = await security;
-            if (!Current || !ReferenceEquals(SelectedDay, choice)) return;
+            if (!StillHere()) return;
             SoftwareSummary = result.Software.Summary;
+            if (!StillHere()) return;
             JournalSummary = result.Journal.Summary;
-            (DefenderStatus, DefenderSummary) = DescribeDefender(evidence);
+            if (!StillHere()) return;
+            var (status, summary) = DescribeDefender(evidence);
+            DefenderStatus = status;
+            if (!StillHere()) return;
+            DefenderSummary = summary;
+            if (!StillHere()) return;
             HasHistory = result.Journal.Rows.Count != 0;
+            if (!StillHere()) return;
             Events = result.Journal.Rows.Concat(result.Software.Rows).OrderByDescending(e => e.Day).ToArray();
+            if (!StillHere()) return;
             NextStep = RecommendNextStep(choice.Day, result.Software, result.Journal, evidence);
+            if (!StillHere()) return;
             HasResult = true;
+            if (!StillHere()) return;
             _plan = result.Journal.Plan;
             if (_plan is { } plan)
                 PlanSummary = $"В журнале за {plan.When:dd.MM.yyyy HH:mm}: «Сбалансированная» → «{plan.Name}». " +

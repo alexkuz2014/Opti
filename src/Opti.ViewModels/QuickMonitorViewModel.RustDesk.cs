@@ -8,7 +8,7 @@ namespace Opti.ViewModels;
 
 public sealed partial class QuickMonitorViewModel
 {
-    private enum RustDeskStage { None, Offer, AwaitingChoice, WaitingWindow, Comparison, Dismissed }
+    private enum RustDeskStage { None, Offer, AwaitingChoice, WaitingWindow, AwaitingPersistence, Comparison, Dismissed }
     private sealed record RustDeskContext(IMonitoringService Service, TimeProvider Clock, TuneSession? Session,
         CancellationTokenSource Lifetime, object Owner, RustDeskCpuCooperativeReview Review);
     private readonly record struct RustDeskStamp(long Tick,long Frequency,DateTimeOffset Utc);
@@ -16,6 +16,7 @@ public sealed partial class QuickMonitorViewModel
     private RustDeskStage _rustDeskStage;
     private MonitoringResult? _rustDeskCandidate;
     private RustDeskStamp _rustDeskStamp,_rustDeskApprovedStamp;
+    private DateTimeOffset _rustDeskPersistenceEndUtc;
     private const string RustDeskSupport="https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/#custom-fps";
     private const string RustDeskReminder="Если управление или читаемость хуже, вручную верните запомненный исходный FPS этой сессии RustDesk.";
     [ObservableProperty] private string? _rustDeskCooperativeText;
@@ -23,6 +24,18 @@ public sealed partial class QuickMonitorViewModel
     public bool CanConfirmRustDeskRunning=>RustDeskContextCurrent() && _rustDeskStage==RustDeskStage.Offer && _rustDeskCandidate is not null &&
         RustDeskWithin(_rustDeskStamp,TimeSpan.FromMinutes(2),out var now)&&now.Utc>=_rustDeskCandidate.EndedUtc&&now.Utc-_rustDeskCandidate.EndedUtc<=TimeSpan.FromMinutes(2);
     public bool CanConfirmRustDeskChoice=>RustDeskContextCurrent() && _rustDeskStage==RustDeskStage.AwaitingChoice && RustDeskWithin(_rustDeskStamp,TimeSpan.FromMinutes(2),out _);
+    public bool CanConfirmRustDeskPersistence
+    {
+        get
+        {
+            var context=_rustDeskContext;
+            if(context is null || !RustDeskContextCurrent() || _rustDeskStage!=RustDeskStage.AwaitingPersistence ||
+                !RustDeskWithin(_rustDeskStamp,TimeSpan.FromMinutes(2),out _) || !ReferenceEquals(_rustDeskContext,context) ||
+                !RustDeskWithin(_rustDeskApprovedStamp,TimeSpan.FromMinutes(15),out var now))return false;
+            return ReferenceEquals(_rustDeskContext,context) && RustDeskContextCurrent() && _rustDeskStage==RustDeskStage.AwaitingPersistence &&
+                _rustDeskPersistenceEndUtc!=default && now.Utc>=_rustDeskPersistenceEndUtc && now.Utc-_rustDeskPersistenceEndUtc<=TimeSpan.FromMinutes(2);
+        }
+    }
     private bool RustDeskContextCurrent()=>_rustDeskContext is { } c && !_shutdown && !HasSteamCooperativeCard && !HasChromeCooperativeCard && StartupObservationEnabled &&
         ReferenceEquals(_startupLifetime,c.Lifetime) && !c.Lifetime.IsCancellationRequested && _startupHolds==0 && _active is null && !IsTrialActive &&
         main.CanBeginMonitoring() && ReferenceEquals(main.Session,c.Session) && ReferenceEquals(main.Services.SystemMonitoring,c.Service) && ReferenceEquals(main.Services.MonitoringClock,c.Clock);
@@ -48,19 +61,21 @@ public sealed partial class QuickMonitorViewModel
     {
         _rustDeskStage=stage;RustDeskCooperativeText=text;
         OnPropertyChanged(nameof(HasRustDeskCooperativeCard));OnPropertyChanged(nameof(CanConfirmRustDeskRunning));OnPropertyChanged(nameof(CanConfirmRustDeskChoice));
+        OnPropertyChanged(nameof(CanConfirmRustDeskPersistence));
         ConfirmRustDeskRunningCommand.NotifyCanExecuteChanged();ConfirmRustDeskChoiceCommand.NotifyCanExecuteChanged();
+        ConfirmRustDeskPersistenceCommand.NotifyCanExecuteChanged();DeclineRustDeskPersistenceCommand.NotifyCanExecuteChanged();
     }
     private void RetireRustDeskCooperative()
     {
         if(_rustDeskContext is null && _rustDeskStage==RustDeskStage.None)return;
-        _rustDeskContext?.Review.Retire();_rustDeskContext=null;_rustDeskCandidate=null;_rustDeskStamp=default;_rustDeskApprovedStamp=default;
+        _rustDeskContext?.Review.Retire();_rustDeskContext=null;_rustDeskCandidate=null;_rustDeskStamp=default;_rustDeskApprovedStamp=default;_rustDeskPersistenceEndUtc=default;
         PublishRustDeskState(RustDeskStage.None,null);
     }
     private void EndRustDeskCooperative(string text,bool justConfirmed=false)
     {
         if(!RustDeskContextCurrent()){RetireRustDeskCooperative();return;}
-        bool remind=justConfirmed||_rustDeskStage==RustDeskStage.WaitingWindow;
-        _rustDeskContext?.Review.Retire();_rustDeskCandidate=null;PublishRustDeskState(RustDeskStage.Comparison,remind?text+" "+RustDeskReminder:text);
+        bool remind=justConfirmed||_rustDeskStage is RustDeskStage.WaitingWindow or RustDeskStage.AwaitingPersistence;
+        _rustDeskContext?.Review.Retire();_rustDeskCandidate=null;_rustDeskPersistenceEndUtc=default;PublishRustDeskState(RustDeskStage.Comparison,remind?text+" "+RustDeskReminder:text);
     }
     private void RefreshRustDeskCooperativeContext()
     {
@@ -70,6 +85,13 @@ public sealed partial class QuickMonitorViewModel
         else if(_rustDeskStage==RustDeskStage.AwaitingChoice&&!CanConfirmRustDeskChoice)EndRustDeskCooperative("Подтверждение RustDesk истекло. Opti ничего не менял.");
         else if(_rustDeskStage==RustDeskStage.WaitingWindow&&(!RustDeskWithin(_rustDeskStamp,TimeSpan.FromMinutes(15),out _)||
             !RustDeskWithin(_rustDeskApprovedStamp,TimeSpan.FromMinutes(15),out _)))EndRustDeskCooperative("Сравнение RustDesk не подтверждено: срок наблюдения истёк.");
+        else if(_rustDeskStage==RustDeskStage.AwaitingPersistence)
+        {
+            var context=_rustDeskContext;
+            if(!CanConfirmRustDeskPersistence && ReferenceEquals(_rustDeskContext,context) && RustDeskContextCurrent() &&
+                _rustDeskStage==RustDeskStage.AwaitingPersistence)
+                EndRustDeskCooperative("Сравнение RustDesk не подтверждено: срок подтверждения условий истёк.");
+        }
     }
     // Existing accepted ordinary startup callback only, no extra measurement or timer.
     internal void AcceptRustDeskCooperativeWindow(IMonitoringService service,TuneSession? windowOwner,MonitoringResult result)
@@ -89,10 +111,14 @@ public sealed partial class QuickMonitorViewModel
             var compared=c.Review.ObserveNext(c.Owner,result);
             if(!ReferenceEquals(_rustDeskContext,c)||!RustDeskContextCurrent()||_rustDeskStage!=RustDeskStage.WaitingWindow)return;
             if(compared is null)return;
-            if(!compared.Comparable||compared.Before is not { } before||compared.After is not { } after)
+            if(!compared.AwaitingPersistence)
             {EndRustDeskCooperative("Сравнение RustDesk не подтверждено: сопоставимых системных показаний нет.");return;}
-            string N(double v)=>v.ToString("0.#",CultureInfo.GetCultureInfo("ru-RU"));
-            EndRustDeskCooperative($"CPU по ПК: среднее {N(before.MeanCpuPercent)} → {N(after.MeanCpuPercent)} %, опросы ≥85%: {before.HighCpuPolls}/{before.CoveredPolls} → {after.HighCpuPolls}/{after.CoveredPolls}. Сессия, лимит и качество RustDesk не измерялись. Это временное сравнение системы, а не доказанная причина или эффект, загрузка GPU либо прирост FPS игры.");return;
+            bool observedStamped=TryRustDeskStamp(c.Clock,out var observed);
+            if(!ReferenceEquals(_rustDeskContext,c)||!RustDeskContextCurrent()||_rustDeskStage!=RustDeskStage.WaitingWindow)return;
+            if(!observedStamped||observed.Utc<result.EndedUtc||observed.Utc-result.EndedUtc>TimeSpan.FromMinutes(2))
+            {EndRustDeskCooperative("Сравнение RustDesk не подтверждено: время проверки неизвестно.");return;}
+            _rustDeskStamp=observed;_rustDeskPersistenceEndUtc=result.EndedUtc;
+            PublishRustDeskState(RustDeskStage.AwaitingPersistence,$"{result.StartedUtc.ToLocalTime():HH:mm}–{result.EndedUtc.ToLocalTime():HH:mm} · Та же активная сессия сохраняла сниженный FPS в Custom весь период? Игра и нужные программы работали без изменения сценария? "+RustDeskReminder);return;
         }
         if(_rustDeskStage is not (RustDeskStage.None or RustDeskStage.Offer))return;
         var row=c.Review.Preview(c.Owner,result);
@@ -128,12 +154,28 @@ public sealed partial class QuickMonitorViewModel
         _rustDeskStamp=stamp;
         PublishRustDeskState(RustDeskStage.WaitingWindow,"По вашей отметке, вы вручную снизили FPS того же активного пира в режиме Custom, остальные настройки и нужные программы не менялись. Opti сравнит следующее подходящее фоновое окно без нового теста. "+RustDeskReminder);
     }
+    [RelayCommand(CanExecute=nameof(CanConfirmRustDeskPersistence))]
+    private void ConfirmRustDeskPersistence()=>ConfirmRustDeskPersistenceCore(true);
+    [RelayCommand(CanExecute=nameof(CanConfirmRustDeskPersistence))]
+    private void DeclineRustDeskPersistence()=>ConfirmRustDeskPersistenceCore(false);
+    private void ConfirmRustDeskPersistenceCore(bool confirmed)
+    {
+        var c=_rustDeskContext;
+        if(c is null||!CanConfirmRustDeskPersistence||!ReferenceEquals(_rustDeskContext,c)||!RustDeskContextCurrent()||_rustDeskStage!=RustDeskStage.AwaitingPersistence)
+        {if(ReferenceEquals(_rustDeskContext,c))RefreshRustDeskCooperativeContext();return;}
+        var comparison=c.Review.ConfirmPersistence(c.Owner,confirmed?RustDeskPersistenceObservation.SamePeerCustomCapAndProtectedWorkloadThroughoutWindow:RustDeskPersistenceObservation.Unknown);
+        if(!ReferenceEquals(_rustDeskContext,c)||!RustDeskContextCurrent()||_rustDeskStage!=RustDeskStage.AwaitingPersistence)return;
+        if(comparison is not {Comparable:true,Before:{ } before,After:{ } after})
+        {EndRustDeskCooperative("Сравнение RustDesk не подтверждено: условия всего окна не подтверждены.");return;}
+        string N(double v)=>v.ToString("0.#",CultureInfo.GetCultureInfo("ru-RU"));
+        EndRustDeskCooperative($"По вашей отметке, условия сохранялись. CPU по ПК: среднее {N(before.MeanCpuPercent)} → {N(after.MeanCpuPercent)} %, опросы ≥85%: {before.HighCpuPolls}/{before.CoveredPolls} → {after.HighCpuPolls}/{after.CoveredPolls}. Сессия, лимит и качество RustDesk не измерялись. Это временное сравнение системы, а не доказанная причина или эффект, загрузка GPU либо прирост FPS игры.");
+    }
     [RelayCommand]
     private void DismissRustDeskCooperative()
     {
         if(!HasRustDeskCooperativeCard){RefreshRustDeskCooperativeContext();return;}
-        var c=_rustDeskContext;bool remind=_rustDeskStage==RustDeskStage.WaitingWindow;
-        _rustDeskContext?.Review.Retire();_rustDeskCandidate=null;PublishRustDeskState(RustDeskStage.Dismissed,null);
+        var c=_rustDeskContext;bool remind=_rustDeskStage is RustDeskStage.WaitingWindow or RustDeskStage.AwaitingPersistence;
+        _rustDeskContext?.Review.Retire();_rustDeskCandidate=null;_rustDeskPersistenceEndUtc=default;PublishRustDeskState(RustDeskStage.Dismissed,null);
         if(remind&&ReferenceEquals(_rustDeskContext,c)&&RustDeskContextCurrent()&&_rustDeskStage==RustDeskStage.Dismissed)main.ShowMessage(RustDeskReminder);
     }
 }

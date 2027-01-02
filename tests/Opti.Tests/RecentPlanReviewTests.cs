@@ -129,6 +129,76 @@ public sealed class RecentPlanReviewTests : IDisposable
     }
 
     [Theory]
+    [InlineData("day")]
+    [InlineData("day-roundtrip")]
+    [InlineData("session-roundtrip")]
+    [InlineData("page-roundtrip")]
+    public async Task ReentrantResultPublicationCannotReviveAStalePowerPlan(string change)
+    {
+        var row = Apply();
+        _main.Home.OpenSoftwareCommand.Execute(null);
+        var vm = _main.Software.Recent;
+        var selectedDay = vm.SelectedDay;
+        var owner = _main.Session;
+        bool changed = false;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (changed || e.PropertyName != nameof(vm.HasResult) || !vm.HasResult) return;
+            changed = true;
+            switch (change)
+            {
+                case "day": vm.SelectedDay = vm.Days[1]; break;
+                case "day-roundtrip": vm.SelectedDay = vm.Days[1]; vm.SelectedDay = selectedDay; break;
+                case "session-roundtrip": _main.Session = new TuneSession(); _main.Session = owner; break;
+                case "page-roundtrip": _main.Navigate(_main.Home); _main.Home.OpenSoftwareCommand.Execute(null); break;
+            }
+        };
+        await vm.CheckCommand.ExecuteAsync(null);
+        Assert.True(changed);
+        Assert.False(vm.HasResult);
+        Assert.Null(vm.PlanSummary);
+        Assert.Null(vm.PlanReceipt);
+        Assert.False(vm.ReviewPlanCommand.CanExecute(null));
+        // Main refresh can legitimately read after navigation/session replacement.
+        // The rejected stale review itself must not perform another read.
+        int beforeReview = _power.Reads;
+        await vm.ReviewPlanCommand.ExecuteAsync(null);
+        Assert.Equal(0, _prompts);
+        Assert.Equal(beforeReview, _power.Reads);
+        NoChange(row);
+        // A new explicit read reestablishes the current day's review only.
+        vm.SelectedDay = vm.Days[0];
+        await vm.CheckCommand.ExecuteAsync(null);
+        Assert.True(vm.ReviewPlanCommand.CanExecute(null));
+        await vm.ReviewPlanCommand.ExecuteAsync(null);
+        Assert.Equal(1, _prompts);
+        Assert.Equal(Balanced, Assert.Single(_power.Writes));
+    }
+
+    [Theory]
+    [InlineData("session")]
+    [InlineData("session-roundtrip")]
+    public async Task SessionChangeDuringExplicitConsentRetiresExactReview(string change)
+    {
+        var row = Apply();
+        var vm = await Scan();
+        var owner = _main.Session;
+        _services.Confirm = (_, _) =>
+        {
+            _prompts++;
+            _main.Session = new TuneSession();
+            if (change == "session-roundtrip") _main.Session = owner;
+            return Task.FromResult(true);
+        };
+        await vm.ReviewPlanCommand.ExecuteAsync(null);
+        Assert.Equal(1, _prompts);
+        Assert.Null(vm.PlanReceipt);
+        Assert.Null(vm.PlanSummary);
+        Assert.False(vm.ReviewPlanCommand.CanExecute(null));
+        NoChange(row);
+    }
+
+    [Theory]
     [InlineData("missing")]
     [InlineData("open")]
     [InlineData("automatic")]

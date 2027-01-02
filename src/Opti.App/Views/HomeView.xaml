@@ -59,7 +59,7 @@
         <StackPanel Margin="32,24,32,20" MaxWidth="{StaticResource ContentMaxWidth}">
 
             <!-- История и продолжение не зависят от разрешения начать новую сессию. -->
-            <Border Style="{StaticResource Callout}" Margin="0,16,0,0" IsEnabled="{Binding IsIdle}"
+            <Border Style="{StaticResource Callout}" Margin="0,8,0,0" Padding="12,8" MaxWidth="680" IsEnabled="{Binding IsIdle}"
                     Background="{Binding Source=warn, Converter={StaticResource ToneToSoft}}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                     Visibility="{Binding HistoryIssue, Converter={StaticResource StrToVis}}">
@@ -79,7 +79,7 @@
             </Border>
 
             <!-- Заголовок и пояснение состояния читаются до команды. Цвет не заменяет вывод. -->
-            <Border Style="{StaticResource Card}" Margin="0,12,0,0" IsEnabled="{Binding IsIdle}"
+            <Border Style="{StaticResource Card}" Margin="0,8,0,0" Padding="12,8" MaxWidth="680" IsEnabled="{Binding IsIdle}"
                     Visibility="{Binding ShowSession, Converter={StaticResource BoolToVis}}">
                 <StackPanel>
                     <DockPanel>
@@ -111,21 +111,6 @@
                 </StackPanel>
             </Border>
 
-            <!-- Неизвестные состояния требуют проверки, а не повторной записи. -->
-            <Border Style="{StaticResource Callout}" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}" Background="{Binding DriftTone, Converter={StaticResource ToneToSoft}}"
-                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding DriftText, Converter={StaticResource StrToVis}}">
-                <StackPanel>
-                    <DockPanel>
-                        <TextBlock Text="{Binding DriftIcon}" Style="{StaticResource Icon}" Foreground="{Binding DriftTone, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
-                        <TextBlock Text="{Binding DriftText}" Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    </DockPanel>
-                    <Button Content="Восстановить настройки Opti" Style="{StaticResource LinkButton}" Command="{Binding RestoreDriftCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
-                            Visibility="{Binding HasDriftChanges, Converter={StaticResource BoolToVis}}" FocusVisualStyle="{StaticResource FocusRing}"
-                            AutomationProperties.HelpText="Повторно применить настройки Opti при подтверждённых отклонениях. Это не откат."
-                            ToolTip="Повторно применить настройки Opti. Для отката откройте историю."/>
-                </StackPanel>
-            </Border>
-
             <TextBlock Style="{StaticResource Strong}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
                        Visibility="{Binding AnalyzeCommand.IsRunning, Converter={StaticResource BoolToVis}}"
                        Text="Проверка без изменения настроек ПК. 3D-тест не запускается."/>
@@ -148,7 +133,7 @@
             </DockPanel>
             </Grid>
             <Border AutomationProperties.AutomationId="HomeLaunch" MaxWidth="680" HorizontalAlignment="Stretch"
-                    Margin="0,24,0,0" Padding="28,24" CornerRadius="12"
+                    Margin="0,12,0,0" Padding="28,24" CornerRadius="12"
                     Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     Visibility="{Binding PrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
@@ -179,6 +164,27 @@
                         </DataTemplate>
                     </ContentControl.ContentTemplate>
                 </ContentControl>
+            </Border>
+
+            <!-- Неизвестные состояния требуют проверки, а не повторной записи. -->
+            <Border Style="{StaticResource Callout}" Margin="0,12,0,0" Padding="12,8" MaxWidth="680" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HomeDriftWarning" IsEnabled="{Binding IsIdle}" Background="{Binding DriftTone, Converter={StaticResource ToneToSoft}}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Visibility="{Binding DriftText, Converter={StaticResource StrToVis}}">
+                <StackPanel>
+                    <DockPanel>
+                        <TextBlock Text="{Binding DriftIcon}" Style="{StaticResource Icon}" Foreground="{Binding DriftTone, Converter={StaticResource ToneToBrush}}" Margin="0,0,12,0"/>
+                        <TextBlock Text="{Binding DriftText}" Style="{StaticResource Body}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    </DockPanel>
+                    <WrapPanel Margin="28,4,0,0">
+                        <Button Content="Проверить историю" Style="{StaticResource LinkButton}" Command="{Binding OpenHistoryCommand}" MinHeight="32" Margin="0,0,16,0"
+                                FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.AutomationId="OpenDriftHistory"
+                                AutomationProperties.HelpText="Открыть сохранённые записи; настройки не меняются."/>
+                        <Button Content="Повторно применить настройки Opti" Style="{StaticResource LinkButton}" Command="{Binding RestoreDriftCommand}" MinHeight="32"
+                                Visibility="{Binding HasDriftChanges, Converter={StaticResource BoolToVis}}" FocusVisualStyle="{StaticResource FocusRing}"
+                                AutomationProperties.AutomationId="RestoreDrift"
+                                AutomationProperties.HelpText="Повторно применить настройки Opti при подтверждённых отклонениях. Это не откат."
+                                ToolTip="Повторно применить настройки Opti. Для отката откройте историю."/>
+                    </WrapPanel>
+                </StackPanel>
             </Border>
 
             <!-- Только фактически завершённый мониторинг. Не выдаём системные счётчики за FPS. -->

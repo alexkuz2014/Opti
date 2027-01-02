@@ -246,4 +246,134 @@ public sealed class CleanupPreviewLifetimeTests : IDisposable
         Assert.Null(page.ResultText);
         Assert.Empty(_services.Journal.GetAll());
     }
+
+    private sealed class ControlledEstimateBatch
+    {
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Starts, Active, Peak, Writes;
+        public async Task<CleanupEstimate> ReadAsync(int value)
+        {
+            Interlocked.Increment(ref Starts);
+            int active = Interlocked.Increment(ref Active);
+            int prior;
+            while (active > (prior = Volatile.Read(ref Peak)) && Interlocked.CompareExchange(ref Peak, active, prior) != prior) { }
+            Entered.TrySetResult();
+            try
+            {
+                await Release.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                return new CleanupEstimate(value * 1024, value);
+            }
+            finally { Interlocked.Decrement(ref Active); }
+        }
+        public ICleanupTarget Target(int value) => new ControlledTarget(this, value);
+        private sealed class ControlledTarget(ControlledEstimateBatch batch, int value) : ICleanupTarget
+        {
+            public string Id => $"owned-estimate-{value}";
+            public string Title => Id;
+            public string Description => "";
+            public bool DefaultSelected => true;
+            public string? Caution => null;
+            public string? ManualUri => null;
+            public Task<CleanupEstimate> EstimateAsync(CancellationToken ct = default) => batch.ReadAsync(value);
+            public Task<CleanupResult> CleanAsync(CancellationToken ct = default)
+            {
+                Interlocked.Increment(ref batch.Writes);
+                return Task.FromResult(new CleanupResult());
+            }
+        }
+    }
+
+    [Fact]
+    public async Task VisibleCleanupAdmitsOnlyOneOwnMetadataReadAtATimeWithSameCompletedPreviews()
+    {
+        var batch = new ControlledEstimateBatch();
+        for (int i = 1; i <= 4; i++) _services.Cleanup.Add(batch.Target(i));
+        try
+        {
+            OpenCleanup();
+            await batch.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, Volatile.Read(ref batch.Starts));
+            Assert.Equal(1, Volatile.Read(ref batch.Active));
+            Assert.True(_main.Cleanup.IsBusy);
+        }
+        finally { batch.Release.TrySetResult(); }
+        await WaitIdleAsync();
+        Assert.Equal(4, batch.Starts);
+        Assert.Equal(1, batch.Peak);
+        Assert.Equal(0, batch.Active);
+        Assert.Equal(0, batch.Writes);
+        Assert.All(_main.Cleanup.AutoItems.Select((row, i) => (row, i)), pair =>
+        {
+            Assert.True(pair.row.Measured);
+            Assert.Equal((pair.i + 1) * 1024L, pair.row.Bytes);
+            Assert.Equal(pair.i + 1, pair.row.Files);
+        });
+        Assert.Empty(_services.Journal.GetAll());
+        _output.WriteLine($"CLEANUP_BOUNDED_ESTIMATES peakOwnReads={batch.Peak}; completed={batch.Starts}; writes={batch.Writes}; nativeEffect=false");
+    }
+
+    [Fact]
+    public async Task LeaveReturnWhileFirstReadSettlesDoesNotAdmitRemainingCategoriesUntilExplicitReestimate()
+    {
+        var batch = new ControlledEstimateBatch();
+        for (int i = 1; i <= 4; i++) _services.Cleanup.Add(batch.Target(i));
+        try
+        {
+            OpenCleanup();
+            await batch.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            OpenHome();
+            OpenCleanup();
+            Assert.True(_main.Cleanup.IsBusy);
+            Assert.False(_main.Cleanup.CleanCommand.CanExecute(null));
+        }
+        finally { batch.Release.TrySetResult(); }
+        await WaitIdleAsync();
+        Assert.Equal(1, batch.Starts);
+        Assert.Equal(1, batch.Peak);
+        Assert.Equal(0, batch.Active);
+        Assert.All(_main.Cleanup.AutoItems, row =>
+        {
+            Assert.False(row.Measured);
+            Assert.Null(PreviewOf(row));
+            Assert.False(row.CanSelect);
+        });
+        Assert.True(_main.Cleanup.EstimateCommand.CanExecute(null));
+        await _main.Cleanup.EstimateCommand.ExecuteAsync(null);
+        Assert.Equal(5, batch.Starts);
+        Assert.All(_main.Cleanup.AutoItems, row => Assert.True(row.Measured));
+        Assert.Equal(0, batch.Writes);
+        Assert.Empty(_services.Journal.GetAll());
+        _output.WriteLine("CLEANUP_RETIRED_ESTIMATES firstReadSettled=1; queuedReadsNotStarted=3; explicitReestimate=4; writes=0; nativeEffect=false");
+    }
+
+    [Fact]
+    public async Task ReentrantLeaveDuringPresentationResetCannotStartEvenFirstProvider()
+    {
+        var batch = new ControlledEstimateBatch();
+        batch.Release.TrySetResult();
+        _services.Cleanup.Add(batch.Target(1));
+        _services.Cleanup.Add(batch.Target(2));
+        OpenCleanup();
+        await WaitIdleAsync();
+        Assert.Equal(2, batch.Starts);
+        var row = _main.Cleanup.AutoItems[0];
+        bool navigated = false;
+        row.PropertyChanged += (_, e) =>
+        {
+            if (!navigated && e.PropertyName == nameof(CleanupItem.SizeText))
+            {
+                navigated = true;
+                OpenHome();
+                OpenCleanup();
+            }
+        };
+        await _main.Cleanup.EstimateCommand.ExecuteAsync(null);
+        Assert.True(navigated);
+        Assert.Equal(2, batch.Starts);
+        Assert.False(_main.Cleanup.CleanCommand.CanExecute(null));
+        Assert.All(_main.Cleanup.AutoItems, item => Assert.False(item.Measured));
+        Assert.Equal(0, batch.Writes);
+    }
+
 }

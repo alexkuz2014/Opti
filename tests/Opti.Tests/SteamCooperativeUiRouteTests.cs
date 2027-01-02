@@ -440,6 +440,9 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
     [InlineData("different-power")]
     [InlineData("missing-poll")]
     [InlineData("wrong-choice")]
+    [InlineData("decline-persistence")]
+    [InlineData("expired-persistence")]
+    [InlineData("retire-persistence")]
     public async Task RustDeskCpuWorkflowRequiresExactCoveredWindowsAndManualSamePeerChoice(string scenario)
     {
         var clock=new Clock();var source=new WindowsMonitoringService();var owner=new object();
@@ -461,8 +464,22 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
         var after=await OwnedWindow(source,clock,0,cpu:45,missingCpuSlot:scenario=="missing-poll"?30:0,onAc:scenario!="different-power");
         Assert.Null(review.ObserveNext(owner,after with {}));
         var comparison=Assert.IsType<RustDeskCpuComparison>(review.ObserveNext(owner,after));
-        Assert.Equal(scenario=="positive",comparison.Comparable);
-        if(comparison.Comparable){Assert.Equal(45,comparison.After!.MeanCpuPercent);Assert.Equal(0,comparison.After.HighCpuPolls);Assert.Equal(59,comparison.After.CoveredPolls);}
+        Assert.False(comparison.Comparable);
+        Assert.Null(comparison.Before);Assert.Null(comparison.After);
+        if(scenario is "positive" or "decline-persistence" or "expired-persistence" or "retire-persistence")
+        {
+            Assert.True(comparison.AwaitingPersistence);Assert.Null(review.ObserveNext(owner,after));
+            Assert.Null(review.ConfirmPersistence(new object(),RustDeskPersistenceObservation.SamePeerCustomCapAndProtectedWorkloadThroughoutWindow));
+            if(scenario=="retire-persistence")
+            {review.Retire();Assert.Null(review.ConfirmPersistence(owner,RustDeskPersistenceObservation.SamePeerCustomCapAndProtectedWorkloadThroughoutWindow));return;}
+            if(scenario=="expired-persistence")clock.Advance(TimeSpan.FromMinutes(3));
+            comparison=Assert.IsType<RustDeskCpuComparison>(review.ConfirmPersistence(owner,scenario=="decline-persistence"?RustDeskPersistenceObservation.Unknown:RustDeskPersistenceObservation.SamePeerCustomCapAndProtectedWorkloadThroughoutWindow));
+            Assert.Equal(scenario=="positive",comparison.Comparable);
+            if(comparison.Comparable){Assert.Equal(45,comparison.After!.MeanCpuPercent);Assert.Equal(0,comparison.After.HighCpuPolls);Assert.Equal(59,comparison.After.CoveredPolls);}
+            else {Assert.Null(comparison.Before);Assert.Null(comparison.After);}
+            Assert.Null(review.ConfirmPersistence(owner,RustDeskPersistenceObservation.SamePeerCustomCapAndProtectedWorkloadThroughoutWindow));
+        }
+        else Assert.False(comparison.AwaitingPersistence);
         Assert.False(comparison.CanAttributeRustDeskCause);Assert.False(comparison.CanVerifyPeerOrFpsSetting);Assert.False(comparison.CanAttributeSettingEffect);
         Assert.False(comparison.CanClaimRemoteQualityMeasured);Assert.False(comparison.CanClaimGpuOrGameFpsBenefit);
         var detached=System.Text.Json.JsonSerializer.Serialize(comparison);
@@ -485,6 +502,11 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
     [InlineData("foreign-receipt")]
     [InlineData("steam-priority")]
     [InlineData("expired")]
+    [InlineData("decline-persistence")]
+    [InlineData("expired-persistence")]
+    [InlineData("owner-drift-persistence")]
+    [InlineData("dismiss-persistence")]
+    [InlineData("reentrant-persistence")]
     public async Task ActualRustDeskRouteKeepsConnectionAndUsesExistingWindowOnly(string scenario)
     {
         var(main,host,clock,blocked)=Make();
@@ -529,9 +551,36 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
             {
                 clock.Advance(TimeSpan.FromSeconds(1));var after=await OwnedWindow(source,clock,0,cpu:45,missingCpuSlot:0);
                 AcceptExactRustDeskWindow(q,source,main.Session,after);
-                Assert.Contains("95 → 45",q.RustDeskCooperativeText);Assert.Contains("59/59 → 0/59",q.RustDeskCooperativeText);
-                Assert.Contains("Сессия, лимит и качество RustDesk не измерялись",q.RustDeskCooperativeText);
-                Assert.Contains("не доказанная причина или эффект",q.RustDeskCooperativeText);Assert.Contains("исходный FPS",q.RustDeskCooperativeText);
+                Assert.True(q.CanConfirmRustDeskPersistence);Assert.DoesNotContain("95 → 45",q.RustDeskCooperativeText);
+                Assert.Contains("весь период",q.RustDeskCooperativeText);
+                if(scenario=="decline-persistence")q.DeclineRustDeskPersistenceCommand.Execute(null);
+                else if(scenario=="expired-persistence")
+                {clock.Advance(TimeSpan.FromMinutes(3));q.ConfirmRustDeskPersistenceCommand.Execute(null);AcceptExactRustDeskWindow(q,source,main.Session,after);}
+                else if(scenario=="owner-drift-persistence")
+                {var old=main.Session;main.Session=new TuneSession{Id="fixture-persistence-roundtrip",CreatedAt=clock.GetUtcNow()};main.Session=old;}
+                else if(scenario=="dismiss-persistence")q.DismissRustDeskCooperativeCommand.Execute(null);
+                else if(scenario=="reentrant-persistence")
+                {
+                    var original=main.Session;bool switched=false;
+                    clock.OnUtcRead(3,()=>{switched=true;main.Session=new TuneSession{Id="fixture-rustdesk-persistence-roundtrip",CreatedAt=clock.GetUtcNow()};main.Session=original;});
+                    q.ConfirmRustDeskPersistenceCommand.Execute(null);Assert.True(switched);
+                }
+                else q.ConfirmRustDeskPersistenceCommand.Execute(null);
+                Assert.False(q.CanConfirmRustDeskPersistence);q.ConfirmRustDeskPersistenceCommand.Execute(null);
+                if(scenario=="compare")
+                {
+                    Assert.Contains("95 → 45",q.RustDeskCooperativeText);Assert.Contains("59/59 → 0/59",q.RustDeskCooperativeText);
+                    Assert.Contains("По вашей отметке, условия сохранялись",q.RustDeskCooperativeText);
+                    Assert.Contains("Сессия, лимит и качество RustDesk не измерялись",q.RustDeskCooperativeText);
+                    Assert.Contains("не доказанная причина или эффект",q.RustDeskCooperativeText);Assert.Contains("исходный FPS",q.RustDeskCooperativeText);
+                }
+                else
+                {
+                    Assert.DoesNotContain("95 → 45",q.RustDeskCooperativeText??string.Empty);
+                    if(scenario is "decline-persistence" or "expired-persistence")Assert.Contains("исходный FPS",q.RustDeskCooperativeText);
+                    if(scenario=="dismiss-persistence")Assert.Contains("исходный FPS",main.Toast);
+                    if(scenario is "owner-drift-persistence" or "reentrant-persistence")Assert.False(q.HasRustDeskCooperativeCard);
+                }
             }
             Assert.Single(host.Opened);Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
             Assert.False(host.Restarted);Assert.Equal(1,blocked.Calls);
@@ -543,7 +592,9 @@ public sealed class SteamCooperativeUiRouteTests : IDisposable
     {
         var shell=XElement.Parse(Source("src/Opti.App/MainWindow.xaml"));var home=XElement.Parse(Source("src/Opti.App/Views/HomeView.xaml"));
         var card=Id(shell,"RustDeskCooperativeCard");Assert.Contains("HasRustDeskCooperativeCard",(string?)card.Attribute("Visibility"));
-        Assert.Equal(3,card.Descendants().Count(e=>e.Attribute("Command") is not null));
+        Assert.Equal(5,card.Descendants().Count(e=>e.Attribute("Command") is not null));
+        Assert.Contains("CanConfirmRustDeskPersistence",(string?)Id(card,"ConfirmRustDeskPersistence").Attribute("Visibility"));
+        Assert.Contains("CanConfirmRustDeskPersistence",(string?)Id(card,"DeclineRustDeskPersistence").Attribute("Visibility"));
         Assert.Contains("CanConfirmRustDeskRunning",(string?)Id(card,"ConfirmRustDeskRunning").Attribute("Visibility"));
         Assert.Contains("CanConfirmRustDeskChoice",(string?)Id(card,"ConfirmRustDeskChoice").Attribute("Visibility"));
         Assert.Contains("Не менял качество, кодек, звук",(string?)Id(card,"ConfirmRustDeskChoice").Attribute("AutomationProperties.HelpText"));
