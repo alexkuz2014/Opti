@@ -33,7 +33,23 @@ public sealed class HistoryHtmlScopeTests
         Assert.Contains("создаёт или заменяет локальный HTML-отчёт этой сессии", text);
         Assert.Contains("Перед передачей", text);
         Assert.Contains("пути, заметки и записи журнала", text);
-        Assert.Equal("Сохранить и открыть полный HTML", Report.Attribute("Content")?.Value);
+        Assert.Contains("Сессии Brain используют сокращённый HTML", text);
+        Assert.Equal("Сохранить и открыть HTML", Report.Attribute("Content")?.Value);
+    }
+
+    [Fact]
+    public void HistoryHeaderDistinguishesStoredChangesFromCurrentValueAndMeasuredBenefit()
+    {
+        var page = Rows.Ancestors().Last();
+        var caption = Assert.Single(page.Descendants(), e =>
+            ((string?)e.Attribute("Text"))?.StartsWith("Это сохранённые результаты.", StringComparison.Ordinal) == true);
+        var text = caption.Attribute("Text")!.Value;
+        Assert.Contains("Запись журнала не подтверждает текущее значение", text);
+        Assert.Contains("«Без сравнения» — эффект не подтверждён замерами", text);
+        Assert.Contains("При откате Opti пропускает настройки, которые позже изменили вы или Windows", text);
+        Assert.True(XNode.DocumentOrderComparer.Compare(caption, Rows) < 0);
+        Assert.DoesNotContain(caption.AncestorsAndSelf(), e => e.Attribute("Visibility") is not null ||
+            e.Name.LocalName == "Expander");
     }
 
     [Fact]

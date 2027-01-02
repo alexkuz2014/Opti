@@ -109,6 +109,10 @@ public sealed partial class GameViewModel : PageViewModel
     [ObservableProperty] private bool _isAvailable;
     [ObservableProperty] private bool _throttleBackground;
     [ObservableProperty] private string? _throttleStatus;
+    [ObservableProperty] private string? _ownPollingStatus;
+    // The existing opt-in alone decides whether our own dispatcher timer needs to run.
+    // This is independent of mandatory passive Brain monitoring and rollback status.
+    public bool BackgroundPollingRequested => !_closed && Main.Services.Settings.ThrottleBackground;
     [ObservableProperty] private string? _verifyReturnText;
     [ObservableProperty] private string? _prepResult;
     [ObservableProperty] private string? _appsSummary;
@@ -131,6 +135,7 @@ public sealed partial class GameViewModel : PageViewModel
         _loading = true;
         ThrottleBackground = Main.Services.Settings.ThrottleBackground;
         _loading = false;
+        OnPropertyChanged(nameof(BackgroundPollingRequested));
         LoadDrives();
         LoadStartup();
         Refresh();
@@ -265,6 +270,7 @@ public sealed partial class GameViewModel : PageViewModel
             return;
         }
         Main.Services.Settings.ThrottleBackground = value;
+        OnPropertyChanged(nameof(BackgroundPollingRequested));
         Save();
         if (value) Tick();
         else ReturnBackground();
@@ -297,6 +303,8 @@ public sealed partial class GameViewModel : PageViewModel
         {
             BackgroundFocusOutcome.RestoreUnconfirmed =>
                 "Не удалось подтвердить возврат EcoQoS. Проверьте режим эффективности в Диспетчере задач.",
+            BackgroundFocusOutcome.Restored when receipt?.End == BackgroundFocusEnd.LowCpuPressure =>
+                "ЦП ≤70 % три интервала подряд. Системный режим возвращён; эффект EcoQoS не доказан.",
             BackgroundFocusOutcome.Restored => "Windows подтвердила возврат системного режима.",
             BackgroundFocusOutcome.ExternalPolicyLeftAlone => "Внешняя настройка изменилась. Opti её не перезаписывал.",
             BackgroundFocusOutcome.OriginalObserved => "Системный режим уже действует. Кто его вернул, неизвестно.",
@@ -308,6 +316,12 @@ public sealed partial class GameViewModel : PageViewModel
             _ when !Main.Services.Settings.ThrottleBackground => null,
             _ when !status.Available => "Режим недоступен. Нужна поддержка EcoQoS в Windows 11.",
             _ when Main.Stutter.IsRunning => "Идёт проверка фризов. Новые изменения фона приостановлены.",
+            _ when status.Suppression == ThrottleSuppression.AlreadyTriedGameLifetime =>
+                "Для этого запуска игры режим уже проверялся. Повторных изменений нет.",
+            _ when status.Suppression == ThrottleSuppression.ExternalTargetPolicy =>
+                "Внешний выбор режима фонового приложения сохранён.",
+            _ when status.Suppression == ThrottleSuppression.HistoryFull =>
+                "Лимит временных заявок достигнут. Новых изменений нет.",
             _ when status.GameRunning => $"{status.GameName}: проверяем нагрузку. Оснований для изменения пока нет.",
             _ => "Нет подтверждённых показаний для игры на переднем плане. Настройки не менялись.",
         };
@@ -334,6 +348,7 @@ public sealed partial class GameViewModel : PageViewModel
     public void Shutdown()
     {
         _closed = true;
+        OnPropertyChanged(nameof(BackgroundPollingRequested));
         _throttler?.Shutdown();
     }
 

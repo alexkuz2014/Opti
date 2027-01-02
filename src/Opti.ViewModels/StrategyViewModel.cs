@@ -10,6 +10,7 @@ using Opti.Core.Profile;
 using Opti.Core.Registry;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
+using Opti.Workflow;
 using Opti.Workflow.Sessions;
 using Opti.Workflow.Adaptive;
 
@@ -120,18 +121,21 @@ public sealed partial class StrategyViewModel : PageViewModel
             // The one-button Brain review is a coherent, explicitly confirmed group.
             // Separate manual settings are reached from a new ordinary analysis, not
             // appended to this evidence-bound batch via optional checkboxes.
-            if (brainBatch && _reviewDefaults?.Contains(p.Fix.Id) != true) continue;
-            if (p.ApplySeparately) { AbFixes.Add(new FixItem(p)); continue; }
-            if (p.Fix.Id == FixIds.StartupDisable && StartupChoices.Count == 0) continue;
-            bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
-            var rules = registryGroup ? ReviewRegistryRules(profile, p.Fix.Id) : [];
-            if (registryGroup && rules.Count == 0)
+            var row = ProjectReviewRow(p, profile, brainBatch, _reviewDefaults, StartupChoices.Count > 0);
+            if (row.Kind == ReviewRowKind.Excluded) continue;
+            if (row.Kind == ReviewRowKind.SeparateAb) { AbFixes.Add(new FixItem(p)); continue; }
+            if (row.Kind == ReviewRowKind.RegistryUnverified)
             {
                 Excluded.Add($"{p.Fix.Title}: нет подтверждённых в снимке числовых значений. Повторите анализ, настройки не изменены.");
                 continue;
             }
-            bool automatic = !registryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
-            var item = new FixItem(p, rules) { IsSelected = automatic };
+            var rules = row.Rules;
+            bool automatic = !row.RegistryGroup && AutoFixPolicy.IsUnattended(p) && (_reviewDefaults is null || _reviewDefaults.Contains(p.Fix.Id));
+            var item = new FixItem(p, rules)
+            {
+                IsSelected = automatic,
+                BrainSingleGamePreference = brainBatch && p.Fix is GpuPreferenceDgpuFix,
+            };
             foreach (var choice in rules)
                 choice.PropertyChanged += (_, e) =>
                 {
@@ -159,6 +163,45 @@ public sealed partial class StrategyViewModel : PageViewModel
         foreach (var a in Plan.AdviceOnly) Advice.Add(new FindingItem(a));
         UpdateExtras();
     }
+
+    // Pure row projection shared with Analysis; does not load a Strategy VM, select
+    // actions, read current OS settings or authorize any change. Keep the same
+    // order of guards as the actual Strategy list, including separate A/B rows.
+    private enum ReviewRowKind { Excluded, SeparateAb, RegistryUnverified, Batch }
+    private sealed record ProjectedReviewRow(ReviewRowKind Kind, bool RegistryGroup, IReadOnlyList<RegistryRuleChoice> Rules);
+    private static ProjectedReviewRow ProjectReviewRow(PlannedFix p, SystemProfile profile, bool brainBatch,
+        IReadOnlySet<string>? reviewDefaults, bool selectableStartup)
+    {
+        if (brainBatch && reviewDefaults?.Contains(p.Fix.Id) != true)
+            return new(ReviewRowKind.Excluded, false, []);
+        if (p.ApplySeparately) return new(ReviewRowKind.SeparateAb, false, []);
+        if (p.Fix.Id == FixIds.StartupDisable && !selectableStartup)
+            return new(ReviewRowKind.Excluded, false, []);
+        bool registryGroup = p.Fix.Id is FixIds.RegistryPerfDefaults or FixIds.RegistrySecurityDefaults;
+        var rules = registryGroup ? ReviewRegistryRules(profile, p.Fix.Id) : [];
+        return new(registryGroup && rules.Count == 0 ? ReviewRowKind.RegistryUnverified : ReviewRowKind.Batch, registryGroup, rules);
+    }
+
+    internal static string[] ProjectReviewRowKeys(StrategyPlan plan, SystemProfile profile, bool brainBatch,
+        IReadOnlySet<string>? reviewDefaults)
+    {
+        bool selectableStartup = !brainBatch && plan.Fixes.Any(p => p.Fix.Id == FixIds.StartupDisable) &&
+            StartupDisableFix.SelectableStartupItems(profile.Background.StartupItems).Any();
+        var keys = new List<string>();
+        foreach (var p in plan.Fixes)
+        {
+            var row = ProjectReviewRow(p, profile, brainBatch, reviewDefaults, selectableStartup);
+            if (row.Kind == ReviewRowKind.SeparateAb) keys.Add("AB:" + p.Fix.Id);
+            else if (row.Kind == ReviewRowKind.Batch) keys.Add(ReviewRowKey(p.Fix.Id, row.Rules));
+        }
+        return keys.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string ReviewRowKey(string id, IReadOnlyList<RegistryRuleChoice> rules) =>
+        "Batch:" + id + ":" + string.Join("|", rules.Select(r => r.Id).Order(StringComparer.Ordinal));
+
+    internal string[] DisplayedReviewRowKeys() => Fixes.Select(f => ReviewRowKey(f.Id, f.RegistryChoices))
+        .Concat(AbFixes.Select(f => "AB:" + f.Id)).Order(StringComparer.Ordinal).ToArray();
 
     private static IReadOnlyList<RegistryRuleChoice> ReviewRegistryRules(SystemProfile profile, string fixId)
     {
@@ -235,7 +278,7 @@ public sealed partial class StrategyViewModel : PageViewModel
     }
 
     private sealed record ManualFix(IFix Fix, string Id, string Title, bool RequiresReboot, bool TouchesBcd,
-        ManualOptions? Options, ImmutableArray<string> RegistryReview, BrainBatchRow? BrainRow);
+        ManualOptions? Options, ImmutableArray<string> RegistryReview, BrainBatchRow? BrainRow, string? LocalGamePath);
     private sealed record ManualApproval(TuneSession Session, StrategyPlan Plan, string Input,
         (bool Automatic, bool Maximum, bool SkipMeasure) Mode, bool BitLockerConfirmed,
         ImmutableArray<string> Startup, ImmutableArray<ManualFix> Fixes)
@@ -248,7 +291,7 @@ public sealed partial class StrategyViewModel : PageViewModel
                 pair.First.Title == pair.Second.Title && pair.First.RequiresReboot == pair.Second.RequiresReboot &&
                 pair.First.TouchesBcd == pair.Second.TouchesBcd &&
                 pair.First.RegistryReview.SequenceEqual(pair.Second.RegistryReview) &&
-                pair.First.BrainRow == pair.Second.BrainRow &&
+                pair.First.BrainRow == pair.Second.BrainRow && pair.First.LocalGamePath == pair.Second.LocalGamePath &&
                 (pair.First.Options is { } before
                     ? pair.Second.Options is { } after && before.SameAs(after)
                     : pair.Second.Options is null));
@@ -262,6 +305,7 @@ public sealed partial class StrategyViewModel : PageViewModel
                     {
                         AdaptiveMechanism.DisplayRefresh => $"{f.Title}: {reviewed.ObservedHz} → {reviewed.ProposedHz} Гц. Более высокая частота может увеличить расход энергии; это не прирост FPS.",
                         AdaptiveMechanism.WindowsGameMode => f.Title + ": выключен → включён. Влияние зависит от игры и фоновой нагрузки.",
+                        AdaptiveMechanism.SingleGameGpuPreference => "Для одного файла игры «" + f.LocalGamePath + "»: только при отсутствии явной настройки — предпочтение GPU высокой производительности. Перезапустите игру вручную; выбор GPU и прирост FPS не гарантированы.",
                         _ => throw new InvalidOperationException("Неизвестная настройка пакета Brain."),
                     };
                 if (!f.RegistryReview.IsEmpty)
@@ -344,9 +388,20 @@ public sealed partial class StrategyViewModel : PageViewModel
                 values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToImmutableArray());
             var brainRow = brainBatch ? brainRows.Single(r => r.FixId == fix.Id) : null;
             if (brainRow is not null && (options is { Values.Length: > 0 } ||
-                fix.GetType() != (brainRow.Mechanism == AdaptiveMechanism.DisplayRefresh ? typeof(DisplayMaxHzFix) : typeof(GameModeOnFix))))
-                return null;
-            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow));
+                fix.GetType() != (brainRow.Mechanism switch
+                {
+                    AdaptiveMechanism.DisplayRefresh => typeof(DisplayMaxHzFix),
+                    AdaptiveMechanism.WindowsGameMode => typeof(GameModeOnFix),
+                    AdaptiveMechanism.SingleGameGpuPreference => typeof(GpuPreferenceDgpuFix),
+                    _ => null,
+                }))) return null;
+            string? localGamePath = null;
+            if (brainRow?.Mechanism == AdaptiveMechanism.SingleGameGpuPreference)
+            {
+                if (BrainGpuPreferenceTarget.ReviewPath(profile, s.Goal) is not { } exe) return null;
+                localGamePath = exe; // Explicit local consent dialog only; not a report field.
+            }
+            fixes.Add(new(fix, fix.Id, fix.Title, fix.RequiresReboot, fix.TouchesBcd, options, registryReview, brainRow, localGamePath));
         }
         return new(s, plan, input, (s.AutoMode, s.Maximum, s.SkipMeasure), needsBitLocker, startup, fixes.MoveToImmutable());
     }
@@ -364,6 +419,72 @@ public sealed partial class StrategyViewModel : PageViewModel
         return "План изменился. Проверьте выбор и подтвердите его заново.";
     }
 
+    /// <summary>Presentation only for a future, explicitly selected Game Mode inline consent.
+    /// No command accepts this token and native qualification is not released.</summary>
+    public sealed class GameModeInlineConsentPreview
+    {
+        internal GameModeInlineConsentPreview() { }
+        public string Title => "Включить игровой режим";
+        public string Transition => "Выключен → включён";
+        public string Scope => "Общая настройка Windows для игр. Влияние на FPS не измерено.";
+        public string Reversal => "Перед записью сохраняется прежнее значение; откат не перезаписывает обнаруженные внешние изменения.";
+        public bool InlineApplyAvailable => false;
+    }
+
+    // Explicit invocation only, never from a property binding or passive observer.
+    // This verifies the current one-row proposal, not future permission or a write.
+    // Mixed batches (even with a deselected GPU row) and ordinary plans stay on
+    // their existing confirmation route. There is deliberately no inline dispatcher.
+    public GameModeInlineConsentPreview? PrepareGameModeInlineConsent()
+    {
+        if (_session is not { BrainReviewOnly: true, MonitoringReviewOnly: true } owner ||
+            !ReferenceEquals(Main.Session, owner) || !ReferenceEquals(Main.CurrentPage, this) ||
+            Fixes.Count != 1 || Fixes[0].Fix is not GameModeOnFix) return null;
+        var row = Fixes[0];
+        int changed = 0;
+        void Retire() => Interlocked.Exchange(ref changed, 1);
+        System.ComponentModel.PropertyChangedEventHandler observeMain = (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session)) Retire();
+        };
+        System.ComponentModel.PropertyChangedEventHandler observeRow = (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(FixItem.IsSelected)) Retire();
+        };
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler observeRows = (_, _) => Retire();
+        Main.PropertyChanged += observeMain;
+        row.PropertyChanged += observeRow;
+        Fixes.CollectionChanged += observeRows;
+        try
+        {
+            bool Current() => Volatile.Read(ref changed) == 0 && ReferenceEquals(Main.Session, owner) &&
+                ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(_session, owner) &&
+                Main.Home.HistoryIssue is null && Main.History.RecoveryNotice is null &&
+                !Main.QuickMonitor.HasTrialRecoveryAttention && Main.CanBeginMonitoring() &&
+                Fixes.Count == 1 && ReferenceEquals(Fixes[0], row) && row.HasSelectedAction &&
+                Main.QuickMonitor.ReviewedDefaultFixIdsFor(owner) is { Count: 1 } ids && ids.Contains(FixIds.GameModeOn) && CanApply();
+            if (!Current() || CaptureManualApproval(owner) is not { } exact || exact.Fixes is not [var setting] ||
+                setting.Fix is not GameModeOnFix || setting.BrainRow?.Mechanism != AdaptiveMechanism.WindowsGameMode ||
+                setting.Options is { Values.Length: > 0 } || setting.RequiresReboot || setting.TouchesBcd) return null;
+            var selection = new[] { setting.Fix };
+            if (Main.Services.Workflow.CheckBrainSelectionBeforeConsent(owner, selection,
+                    Main.QuickMonitor.ReviewedDefaultFixIdsFor(owner), Main.Services.MonitoringClock.GetUtcNow()) != BrainSettingPreflight.Current ||
+                !Current() || !StillOwnsManualApproval(exact) || Volatile.Read(ref changed) != 0)
+                return null;
+            return new GameModeInlineConsentPreview();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or JsonException or NotSupportedException or OverflowException)
+        {
+            return null;
+        }
+        finally
+        {
+            Main.PropertyChanged -= observeMain;
+            row.PropertyChanged -= observeRow;
+            Fixes.CollectionChanged -= observeRows;
+        }
+    }
+
     private async Task<bool> ConfirmAsync(string title, string message)
     {
         _confirming = true;
@@ -372,11 +493,34 @@ public sealed partial class StrategyViewModel : PageViewModel
         finally { _confirming = false; UpdateExtras(); }
     }
 
+    private void ExplainBrainPreflightRejection(TuneSession session, int selectedCount, BrainSettingPreflight check)
+    {
+        var explanation = check switch
+        {
+            BrainSettingPreflight.GameModeUnavailable => "Игровой режим: выключенное исходное значение не подтверждено.",
+            BrainSettingPreflight.GpuPreferenceUnavailable => "Предпочтение видеокарты: отсутствие заданной настройки не подтверждено.",
+            BrainSettingPreflight.BothUnavailable => "Исходные значения обеих настроек не подтверждены.",
+            _ => "Проверка выбранных настроек больше не подтверждена."
+        };
+        bool anotherRow = selectedCount == 2 && check is
+            (BrainSettingPreflight.GameModeUnavailable or BrainSettingPreflight.GpuPreferenceUnavailable);
+        bool showFreshHome = !anotherRow && Main.QuickMonitor.InvalidateBrainPreflightReview(session);
+        if (showFreshHome && ReferenceEquals(Main.Session, session) && ReferenceEquals(Main.CurrentPage, this))
+            Main.Navigate(Main.Home);
+        Main.ShowMessage(explanation + " Ничего не изменено." + (anotherRow
+            ? " Снимите отметку с этой настройки и заново подтвердите оставшуюся."
+            : " Повторите анализ, если хотите проверить настройки снова."));
+    }
+
     [RelayCommand(CanExecute = nameof(CanApply))]
     private async Task ApplyAsync()
     {
         if (!CanApply()) return;
         var s = _session!;
+        int brainContextChanged = 0;
+        System.ComponentModel.PropertyChangedEventHandler? observeMain = null, observeFix = null;
+        FixItem[] observedRows = [];
+        bool BrainContextCurrent() => Volatile.Read(ref brainContextChanged) == 0;
         try
         {
             if (CaptureManualApproval(s) is not { } approval)
@@ -384,8 +528,42 @@ public sealed partial class StrategyViewModel : PageViewModel
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
+            if (s.BrainReviewOnly)
+            {
+                // A navigation or selection round trip deliberately retains the
+                // same StrategyPlan when inputs are unchanged. During this explicit
+                // review, observed departure/change invalidates the consent even if
+                // the same page or selected set returns before the reply.
+                observeMain = (_,change) =>
+                {
+                    if (string.IsNullOrEmpty(change.PropertyName) ||
+                        change.PropertyName is nameof(MainViewModel.CurrentPage) or nameof(MainViewModel.Session))
+                        Interlocked.Exchange(ref brainContextChanged,1);
+                };
+                observeFix = (_,change) =>
+                {
+                    if (string.IsNullOrEmpty(change.PropertyName) || change.PropertyName == nameof(FixItem.IsSelected))
+                        Interlocked.Exchange(ref brainContextChanged,1);
+                };
+                observedRows = Fixes.ToArray();
+                Main.PropertyChanged += observeMain;
+                foreach (var row in observedRows) row.PropertyChanged += observeFix;
+                var selection = approval.Fixes.Select(f => f.Fix).ToArray();
+                var check = Main.Services.Workflow.CheckBrainSelectionBeforeConsent(s, selection,
+                    Main.QuickMonitor.ReviewedDefaultFixIdsFor(s), Main.Services.MonitoringClock.GetUtcNow());
+                if (!BrainContextCurrent() || !CanApply() || !StillOwnsManualApproval(approval))
+                {
+                    Main.ShowMessage(ManualApprovalChangeNotice(s));
+                    return;
+                }
+                if (check != BrainSettingPreflight.Current)
+                {
+                    ExplainBrainPreflightRejection(s, selection.Length, check);
+                    return;
+                }
+            }
             if (!await ConfirmAsync("Применить выбранное?", approval.ConfirmationText())) return;
-            if (!CanApply() || !StillOwnsManualApproval(approval))
+            if (!BrainContextCurrent() || !CanApply() || !StillOwnsManualApproval(approval))
             {
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
@@ -394,7 +572,7 @@ public sealed partial class StrategyViewModel : PageViewModel
             IsApplying = true;
             UpdateExtras();
             // Даже синхронные обновления привязок от IsApplying не меняют уже одобренный набор.
-            if (!StillOwnsManualApproval(approval))
+            if (!BrainContextCurrent() || !StillOwnsManualApproval(approval))
             {
                 Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
@@ -403,7 +581,29 @@ public sealed partial class StrategyViewModel : PageViewModel
             var adaptiveApproval = Main.QuickMonitor.CaptureAdaptiveApproval(s, fixes);
             if (Main.QuickMonitor.IsBrainReviewOwner(s) && adaptiveApproval is null)
             {
+                // Capture has already refused this exact approved group. A bounded
+                // read-only recheck is solely to explain which row is now unavailable;
+                // it does not retry application, create approval, or shrink the group.
+                if (BrainContextCurrent() && StillOwnsManualApproval(approval))
+                {
+                    var check = Main.Services.Workflow.CheckBrainSelectionBeforeConsent(s, fixes,
+                        Main.QuickMonitor.ReviewedDefaultFixIdsFor(s), Main.Services.MonitoringClock.GetUtcNow());
+                    if (BrainContextCurrent() && StillOwnsManualApproval(approval))
+                    {
+                        ExplainBrainPreflightRejection(s, fixes.Length, check == BrainSettingPreflight.Current
+                            ? BrainSettingPreflight.ReviewUnavailable : check);
+                        return;
+                    }
+                }
                 Main.ShowMessage("Пакет Brain уже не подтверждён. Повторите анализ, настройки не изменены.");
+                return;
+            }
+            // The approval capture performs independent live backend reads.
+            // A reentrant change to the actual page/owner/selected rows during
+            // those reads cannot dispatch the earlier confirmation.
+            if (s.BrainReviewOnly && (!BrainContextCurrent() || !StillOwnsManualApproval(approval)))
+            {
+                Main.ShowMessage(ManualApprovalChangeNotice(s));
                 return;
             }
             approval.InstallOptions();
@@ -411,11 +611,23 @@ public sealed partial class StrategyViewModel : PageViewModel
 #if DEV
             var resumeCapture = Opti.Workflow.Dev.DevShareResumeTasks.Begin(s);
 #endif
-            var report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath, brainApproval: adaptiveApproval));
+            Opti.Fixes.Services.ApplyReport report;
+            try
+            {
+                report = await Task.Run(() => Main.Services.Workflow.Apply(s, fixes, Main.Services.ResumeExePath, brainApproval: adaptiveApproval));
+            }
+            catch (BrainDispatchRejectedException)
+            {
+                // Only this typed rejection proves the workflow stopped before any
+                // settings or journal writes. Do not retry or attribute a new owner.
+                if (BrainContextCurrent() && ReferenceEquals(Main.Session,s) && ReferenceEquals(Main.CurrentPage,this))
+                    ExplainBrainPreflightRejection(s, fixes.Length, BrainSettingPreflight.ReviewUnavailable);
+                return;
+            }
 #if DEV
             var resumeTasks = resumeCapture.Complete(ReferenceEquals(Main.Session, s) ? s : null);
 #endif
-            Main.QuickMonitor.CaptureReviewedApply(s, report);
+            Main.QuickMonitor.CaptureReviewedApply(s, report, adaptiveApproval);
             await Main.QuickMonitor.CompleteAdaptiveRecheckAsync(s, adaptiveApproval, report);
 #if DEV
             DevCompletion.Action(Main.Services, report,
@@ -424,12 +636,22 @@ public sealed partial class StrategyViewModel : PageViewModel
 #endif
             if (!ReferenceEquals(Main.Session, s) || Main.CurrentPage != this) return;
             var page = new ApplyViewModel(Main, report);
-            if (!page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))
+            if (!page.GuidedContinueOffered && !page.RebootRequired && (s.SkipMeasure || s.Before.Count == 0))
                 page.NextText = "Сравнение не выполнялось. Отчёт доступен в «Истории».";
             Main.Navigate(page);
         }
         catch (Exception ex) { Main.ShowMessage("Не удалось применить: " + ex.Message, error: true); }
-        finally { IsApplying = false; UpdateExtras(); }
+        finally
+        {
+            if (observeMain is not null) Main.PropertyChanged -= observeMain;
+            if (observeFix is not null)
+                foreach (var row in observedRows) row.PropertyChanged -= observeFix;
+            IsApplying = false;
+            UpdateExtras();
+            // The all/sole stale route can return Home while the apply hold is
+            // still unwinding. Re-evaluate the idle primary only after it ends.
+            if (ReferenceEquals(Main.CurrentPage, Main.Home)) Main.Home.RefreshPrimaryAction();
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanStartAb))]

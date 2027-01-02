@@ -6,16 +6,30 @@ using Opti.Workflow.Monitoring;
 namespace Opti.Workflow.Reports;
 
 /// <summary>One actionable user-choice card from validated evidence, never a diagnosis of a process or automatic fix.</summary>
-public sealed record PracticalResolutionCard(string Title,string Observed,string NextTest,string CheckResult,string Tradeoff);
+public sealed record PracticalResolutionCard(string Title,string Observed,string NextTest,string CheckResult,string Tradeoff)
+{
+    // Optional, explicit Home presentation only; never inferred from an arbitrary title or cut from the detailed text.
+    // Omitting it preserves the original card and report semantics. It is not approval/action authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CompactNextStep { get; init; }
+
+    // Optional bounded, typed observation for the brief Home row; never action authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? BriefObserved { get; init; }
+
+    // Presentation only; never inferred from title/color and never serialized as action authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Opti.Core.Findings.Severity? DisplaySeverity { get; init; }
+}
 
 /// <summary>Practical guidance for an active game + browser/remote/audio/recording workload. Fixed text,
 /// no detection of those applications and no action execution. Source is the existing validated read-only decision.</summary>
 public static class PracticalMonitoringResolution
 {
-    public static IReadOnlyList<PracticalResolutionCard> Project(MonitoringResult observation,ReliabilityResult? reliability=null,bool includeGenericResourceChoices=true)
+    public static IReadOnlyList<PracticalResolutionCard> Project(MonitoringResult observation,ReliabilityResult? reliability=null,bool includeGenericResourceChoices=true, BrainMonitoringReport? brain=null)
     {
         ArgumentNullException.ThrowIfNull(observation);
-        return FromDecision(EvaluateSnapshot(observation,reliability),includeGenericResourceChoices);
+        return FromDecision(EvaluateSnapshot(observation,reliability),includeGenericResourceChoices, brain?.PersistentPressureFor(observation,reliability));
     }
 
     // Report input may expose IReadOnlyList with bounded indexed access only; never enumerate untrusted
@@ -52,13 +66,13 @@ public static class PracticalMonitoringResolution
                 boundedReliability=reliability with { Sources=bounded.ToArray() };
             }
             var completed=observation with { Metrics=metrics,MemoryReadSlots=joint };
-            return DiagnosticDecisionEngine.Evaluate(new(completed,boundedReliability,null,completed.EndedUtc,DiagnosticDecisionScope.SystemMonitorAll));
+            return DiagnosticDecisionEngine.Evaluate(new(completed,boundedReliability,null,completed.EndedUtc,DiagnosticDecisionScope.SystemMonitorAll), observation);
         }
         catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or IndexOutOfRangeException or OverflowException)
         { return null; }
     }
 
-    internal static IReadOnlyList<PracticalResolutionCard> FromDecision(DiagnosticDecisionResult? decision,bool includeGenericResourceChoices=true)
+    internal static IReadOnlyList<PracticalResolutionCard> FromDecision(DiagnosticDecisionResult? decision,bool includeGenericResourceChoices=true, BrainPersistentPressure? persistentPressure=null)
     {
         if(decision is null)return [];
         // Missing coverage, import classifier and synthetic material cannot masquerade as an observed bottleneck.
@@ -93,8 +107,10 @@ public static class PracticalMonitoringResolution
                     "В Chrome проверьте «Настройки → Производительность → Экономия памяти». По своему выбору освободите только неиспользуемые вкладки; рабочие сайты добавьте в список всегда активных. Оставьте удалённую работу, музыку и запись включёнными.",
                     "Повторите тот же участок; смотрите минимум доступной памяти, commit и страницы ввода в память отдельно.",
                     "Вкладки могут перезагружаться. Если при всех необходимых приложениях запас стабильно исчерпан даже после экономии неактивных вкладок, нужна дополнительная физическая RAM или меньший объём работы. Opti не создаёт физическую память; объём апгрейда без замера не назначается."),
-                DiagnosticDecisionStep.CheckCpuAndBackground when Reason(DiagnosticDecisionReason.HighMeanCpu)=>new("Игра и запись: нагрузка CPU",
-                    "При достаточном покрытии замечена высокая средняя занятость CPU. Нужный процесс и причина рывка не определены.",
+                DiagnosticDecisionStep.CheckCpuAndBackground when Reason(DiagnosticDecisionReason.HighMeanCpu,DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups)=>new("Игра и запись: нагрузка CPU",
+                    Reason(DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups)
+                        ? "Высокие общесистемные показания CPU повторились в группах с подтверждённым снижением между ними, хотя среднее за окно ниже порога. Длительность нагрузки, нужный процесс и причина рывка не определены."
+                        : "При достаточном покрытии замечена высокая средняя занятость CPU. Нужный процесс и причина рывка не определены.",
                     "Не закрывайте браузер, удалённую работу или звук. Если используете OBS, откройте его статистику: при задержке кодирования и программном кодеке рассмотрите поддерживаемый аппаратный кодек; проверьте качество отдельной пробной записью. При задержке рендера оставьте захвату запас GPU через выбранный лимит кадров или качество графики.",
                     "Повторите ту же сцену с записью; сравните CPU и счётчики пропущенных кадров рендера и кодирования в OBS, отдельно от FPS игры.",
                     "Аппаратное кодирование зависит от оборудования, а качество при том же битрейте может измениться. Снижение лимита кадров/разрешения — выбор пользователя; Opti не меняет OBS и не понижает приоритет рабочих программ."),
@@ -104,8 +120,9 @@ public static class PracticalMonitoringResolution
                     "В той же сцене проверьте, на какой накопитель идёт запись, свободное место и операции чтения/записи. Если подтверждён накопитель записи, выберите достаточный свободный и более быстрый локальный накопитель только для следующей пробной записи.",
                     "Сравните IOPS, задержку операций и очередь при работающей записи; не отключайте удалённую сессию или музыку.",
                     "Перенос места записи и снижение качества — отдельный выбор. Существующие записи не перемещаются и не удаляются."),
-                DiagnosticDecisionStep.MeasureInterruptDurations when Reason(DiagnosticDecisionReason.HighMeanInterruptCpuShare)=>new("Прерывания и звук",
-                    "Покрытые счётчики показывают долю CPU на прерывания, но не длительность отдельного прерывания.",
+                DiagnosticDecisionStep.MeasureInterruptDurations when Reason(DiagnosticDecisionReason.HighMeanInterruptCpuShare, DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare)=>new("Прерывания и звук",
+                    "Покрытые счётчики показывают долю CPU на прерывания, но не длительность отдельного прерывания." +
+                    (Reason(DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare) ? " Повышенные показания повторились в группах, между которыми был подтверждённый более низкий опрос." : ""),
                     "Отметьте момент сбоя звука/ввода или удалённой сессии, проверьте официальные драйверы соответствующего устройства. Не отключайте звук, сеть и рабочие устройства ради теста.",
                     "Повторите сцену в тех же условиях; длительность DPC/ISR и конкретный источник требуют отдельного подтверждённого измерения.",
                     "Нет доказательства виновного драйвера; Opti не меняет драйверы по этому измерению."),
@@ -113,13 +130,38 @@ public static class PracticalMonitoringResolution
                     "В доступном журнале есть относящийся к отображению сигнал, не доказанная причина игры.",
                     "Сверьте время сбоев с OBS и игрой, проверьте версию графического драйвера по официальным источникам. Для пробы уменьшите только один параметр качества графики или частоты записи, если согласны.",
                     "Сравните повтор той же сцены и ошибки рендера OBS; не принимайте событие за измерение FPS.","Качество/частота записи остаются выбором пользователя; нет автоматической установки драйверов."),
+                DiagnosticDecisionStep.ReviewDnsClientEvents when evidence.FirstOrDefault(e=>Event(e)&&
+                    e.Reason==DiagnosticDecisionReason.DnsClientEventClue&&e.EventSource==ReliabilitySource.DnsClient&&e.EventId==1014&&
+                    e.RetainedRecordCount is >=2 and <=WindowsReliabilityEvidence.MaximumRecordsPerSource&&
+                    e.EventSourceCoverage is ReliabilityQueryState.CompleteRetained or ReliabilityQueryState.PartialLimit) is { } dns
+                    =>new("DNS: повторные записи Windows",
+                        $"В этом наблюдении найдено {dns.RetainedRecordCount} записей DNS Client 1014." +
+                        (dns.EventSourceCoverage==ReliabilityQueryState.PartialLimit?" Выборка неполная.":""),
+                        "Если в это время были сбои подключения, проверьте текущий адаптер и согласованные настройки DNS с администратором или провайдером.",
+                        "Это совпадение по времени, не доказательство сбоев конкретного сервера, игры или WAN. Пинг и потери не измерялись этим чтением.",
+                        "Это чтение не отправляет внешних запросов и не меняет DNS, VPN, прокси или маршруты.")
+                    {BriefObserved=$"DNS 1014: {dns.RetainedRecordCount} записей"},
                 _=>null,
             };
             if(card is not null)
             {
                 var details=evidence.Where(Covered).Select(Reading).Where(x=>x is not null).Distinct().Take(2).ToArray();
                 if(details.Length>0)card=card with { Observed=card.Observed+" Показания: "+string.Join("; ",details)+"." };
-                result.Add(card);
+                // Only already qualified typed steps get a short, conditional next step.
+                card=card with { CompactNextStep=step.Step switch
+                {
+                    DiagnosticDecisionStep.ReviewStabilityFirst=>"Проверьте журнал и оборудование до изменения настроек.",
+                    DiagnosticDecisionStep.CheckMemoryAndCommit=>"Если используете Chrome: экономия памяти только для неактивных вкладок.",
+                    DiagnosticDecisionStep.CheckCpuAndBackground=>"Если работает OBS: откройте статистику рендера и кодирования.",
+                    DiagnosticDecisionStep.CheckActiveStorageIo=>"При той же нагрузке проверьте накопитель записи и свободное место.",
+                    DiagnosticDecisionStep.MeasureInterruptDurations=>"Отметьте время сбоя; проверьте официальные драйверы устройства.",
+                    DiagnosticDecisionStep.ReviewDisplayReset=>"Сверьте время сбоя и проверьте официальный драйвер.",
+                    DiagnosticDecisionStep.ReviewDnsClientEvents=>"Сверьте время сбоя подключения и настройки DNS.",
+                    _=>null,
+                }};
+                if(step.Step==DiagnosticDecisionStep.CheckCpuAndBackground && Reason(DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups))
+                    card=card with { BriefObserved="CPU: повторные высокие показания" };
+                result.Add(!decision.StabilityStop && persistentPressure is not null ? persistentPressure.Enrich(step.Step,card) : card);
             }
         }
         return Array.AsReadOnly(result.ToArray());
@@ -127,6 +169,19 @@ public static class PracticalMonitoringResolution
 
     private static string? Reading(DiagnosticDecisionEvidence e)
     {
+        if (e.Reason == DiagnosticDecisionReason.RepeatedElevatedCpuReadGroups &&
+            e.CoverageKind == DiagnosticCoverageKind.MonitoringSlots && e.Metric == MonitoringMetric.CpuPercent &&
+            e.Expected is >= 12 and <= 720 && e.Covered is { } cpuCovered && cpuCovered <= e.Expected &&
+            cpuCovered * 100 >= e.Expected * 80 && e.PatternSlots is >= 3 && e.PatternSlots <= cpuCovered &&
+            e.WindowMaximum is double cpuPeak && double.IsFinite(cpuPeak) && cpuPeak is >= InterruptTimeEvidence.CpuReviewPercent and <= 100)
+            return $"CPU: ≥85% в {e.PatternSlots}/{cpuCovered} подтверждённых опросах, максимум {cpuPeak.ToString("0.##",CultureInfo.GetCultureInfo("ru-RU"))}%, охват {cpuCovered}/{e.Expected}";
+        if (e.Reason == DiagnosticDecisionReason.RepeatedElevatedInterruptCpuShare &&
+            e.CoverageKind == DiagnosticCoverageKind.MonitoringSlots &&
+            e.Metric is MonitoringMetric.DpcPercent or MonitoringMetric.InterruptPercent &&
+            e.Expected is >= 12 and <= 720 && e.Covered is { } coveredBurst && coveredBurst <= e.Expected &&
+            coveredBurst * 100 >= e.Expected * 80 && e.PatternSlots is >= 3 && e.PatternSlots <= coveredBurst &&
+            e.WindowMaximum is double peak && double.IsFinite(peak) && peak is >= 10 and <= 100)
+            return $"{InterruptTimeEvidence.Label(e.Metric.Value)}: ≥10% CPU в {e.PatternSlots}/{coveredBurst} подтверждённых опросах, максимум {peak.ToString("0.##",CultureInfo.GetCultureInfo("ru-RU"))}%, охват {coveredBurst}/{e.Expected}";
         if(e.CoverageKind!=DiagnosticCoverageKind.MonitoringSlots || e.Covered is not int covered || e.Expected is not int expected
             || covered<=0 || expected is <1 or >720 || covered>expected || e.WindowAverage is not double value
             || !double.IsFinite(value) || value<0 || value>1e12)return null;

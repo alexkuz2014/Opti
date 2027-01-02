@@ -40,7 +40,7 @@ public sealed class RollbackService
     {
         // Id уникален лишь внутри одного журнала. После замены файла другой сеанс
         // может получить те же номера. Сверяем весь выбор до первой записи.
-        var requested = records.Where(r => !r.RolledBack).ToArray();
+        var requested = records.Where(r => !r.RolledBack).Select(Freeze).ToArray();
         var ids = requested.Select(r => r.Id).ToHashSet();
         return Rollback(r => ids.Contains(r.Id), requested);
     }
@@ -50,6 +50,17 @@ public sealed class RollbackService
         a.Target == b.Target && a.Timestamp == b.Timestamp && a.ParentId == b.ParentId &&
         a.Before == b.Before && a.Previous == b.Previous && a.After == b.After;
 
+    // The exact reviewed route needs an independent snapshot: some journals return
+    // mutable ChangeRecord objects. Retirement in that journal must not rewrite our
+    // original expected state or silently transfer approval to a replacement row.
+    private static ChangeRecord Freeze(ChangeRecord r) => new()
+    {
+        Id = r.Id, SessionId = r.SessionId, FixId = r.FixId, Type = r.Type,
+        Target = r.Target, Timestamp = r.Timestamp, ParentId = r.ParentId,
+        Before = r.Before, Previous = r.Previous, After = r.After,
+        RolledBack = r.RolledBack, RolledBackAt = r.RolledBackAt,
+    };
+
     // Value == null: снимаем нижние слои, не меняя более позднее действующее значение.
     private sealed record Pending(long[] Ids, DateTimeOffset At, StateValue? Value);
 
@@ -57,7 +68,7 @@ public sealed class RollbackService
     {
         var report = new RollbackReport();
         Dictionary<long, ChangeRecord> journal;
-        try { journal = _journal.GetAll().ToDictionary(r => r.Id); }
+        try { journal = _journal.GetAll().ToDictionary(r => r.Id, r => requested is null ? r : Freeze(r)); }
         catch (Exception ex)
         {
             report.Errors.Add($"Не удалось прочитать журнал до отката: {ex.Message}");
@@ -77,8 +88,19 @@ public sealed class RollbackService
             .Where(s => s.Remove.Count != 0)
             .OrderByDescending(s => s.Remove[0].Id);
 
+        bool firstTarget = true;
         foreach (var (active, remove) in targets)
         {
+            // Exact approved records are a bounded user-reviewed sequence, not a
+            // standing permission to restore later targets from a stale snapshot.
+            // Re-read after the previous target (including journal retirement).
+            // Ordinary broad rollback retains its existing read/write policy.
+            if (requested is not null && !firstTarget && !StillOwnsReviewedSequence(journal, pending))
+            {
+                report.Errors.Add("Откат остановлен: журнал изменился или не подтвердил снятие предыдущих записей. Сверьте оставшиеся записи в истории.");
+                break;
+            }
+            firstTarget = false;
             var top = active.MaxBy(r => r.Id)!;
             try
             {
@@ -117,6 +139,32 @@ public sealed class RollbackService
         }
         if (pending.Count > 0) ConfirmRetirements(report, journal, pending);
         return report;
+    }
+
+    private bool StillOwnsReviewedSequence(IReadOnlyDictionary<long, ChangeRecord> original,
+        IReadOnlyList<Pending> pending)
+    {
+        // Best-effort inter-target bracket, not an atomic compare-and-swap with
+        // Windows or another writer. No new target receives authority from this
+        // read; only the exact frozen sequence with our confirmed marks continues.
+        try
+        {
+            var current = _journal.GetAll().ToDictionary(r => r.Id);
+            if (current.Count != original.Count) return false;
+            var retired = pending.SelectMany(p => p.Ids.Select(id => (id, p.At)))
+                .ToDictionary(p => p.id, p => p.At);
+            foreach (var (id, expected) in original)
+            {
+                if (!current.TryGetValue(id, out var saved) || !SameChange(expected, saved)) return false;
+                if (retired.TryGetValue(id, out var at))
+                {
+                    if (!saved.RolledBack || saved.RolledBackAt != at) return false;
+                }
+                else if (saved.RolledBack != expected.RolledBack || saved.RolledBackAt != expected.RolledBackAt) return false;
+            }
+            return true;
+        }
+        catch { return false; } // no new write or retry on unavailable custody
     }
 
     private void ConfirmRetirements(RollbackReport report, IReadOnlyDictionary<long, ChangeRecord> original,

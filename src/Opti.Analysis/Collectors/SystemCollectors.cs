@@ -216,7 +216,6 @@ public sealed class ThermalCollector : ICollector
 public sealed partial class PowerCollector : ICollector
 {
     public string Name => "Питание";
-    private const string SubProcessor = "54533251-82be-4824-96c1-47b60b740d00";
 
     public void Collect(SystemProfile p)
     {
@@ -225,21 +224,8 @@ public sealed partial class PowerCollector : ICollector
         p.Power.PowerModeOverlay = PowerNative.GetOverlayMode();
         p.Power.ModernStandby = PowerNative.GetCapabilities().ModernStandby;
 
-        var active = ProcessRunner.Instance.RunConsoleUtf8("powercfg /getactivescheme").StdOut;
-        var m = SchemeRegex().Match(active);
-        if (m.Success)
-        {
-            p.Power.ActiveSchemeGuid = m.Groups[1].Value.ToLowerInvariant();
-            p.Power.ActiveSchemeName = m.Groups[2].Success ? m.Groups[2].Value : null;
-        }
-        var list = ProcessRunner.Instance.RunConsoleUtf8("powercfg /list").StdOut;
-        p.Power.AvailableSchemeGuids = SchemeRegex().Matches(list).Select(x => x.Groups[1].Value.ToLowerInvariant()).Distinct().ToList();
-
-        if (p.Power.ActiveSchemeGuid is { } scheme)
-        {
-            p.Power.AcMaxProcessorState = QueryAc(scheme, SubProcessor, "bc5038f7-23e0-4960-96da-33abaf5935ec");
-            p.Power.AcCoreParkingMinCores = QueryAc(scheme, SubProcessor, "0cc5b647-c1df-4637-891a-dec35c318583");
-        }
+        var snapshot = ActiveProcessorPowerReader.ReadWithInventory();
+        ApplyActivePlan(p.Power, snapshot.Plan, snapshot.Inventory);
         ReadBatteryHealth(p, ProcessRunner.Instance.RunPowerShell);
         p.Power.PowerThrottlingDisabledGlobally = Reg.Int(@"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff") == 1;
     }
@@ -306,16 +292,21 @@ public sealed partial class PowerCollector : ICollector
         return pct > 0 ? Math.Min(100, pct) : null;
     }
 
-    private static int? QueryAc(string scheme, string sub, string setting)
+    /// <summary>Only a complete native inventory of this observed active scheme supplies its list/name.
+    /// Empty inventory means unavailable, not proof that no alternative scheme exists.</summary>
+    internal static void ApplyActivePlan(PowerInfo power, ActiveProcessorPowerPlan plan, PowerSchemeInventory? inventory)
     {
-        var r = ProcessRunner.Instance.RunConsoleUtf8($"powercfg /query {scheme} {sub} {setting}");
-        if (!r.Ok) return null;
-        var (acIdx, _) = ToolParsers.ParsePowercfgIndexes(r.StdOut);
-        return (int?)acIdx;
+        power.ActiveSchemeGuid = plan.Scheme is Guid g && g != Guid.Empty ? g.ToString() : null;
+        bool exact = plan.Scheme is Guid scheme && scheme != Guid.Empty && inventory is { } known &&
+            known.ActiveScheme == scheme && known.Schemes.Contains(scheme);
+        power.AvailableSchemeGuids = exact ? inventory!.Schemes.Select(id => id.ToString()).ToList() : [];
+        power.ActiveSchemeName = exact ? inventory!.ActiveName : null;
+        power.AcMaxProcessorState = power.ActiveSchemeGuid is not null ? plan.AcMaxProcessorState : null;
+        power.DcMaxProcessorState = power.ActiveSchemeGuid is not null ? plan.DcMaxProcessorState : null;
+        power.AcCoreParkingMinCores = power.ActiveSchemeGuid is not null ? plan.AcCoreParkingMinCores : null;
+        power.DcCoreParkingMinCores = power.ActiveSchemeGuid is not null ? plan.DcCoreParkingMinCores : null;
     }
 
-    [GeneratedRegex(@"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*(?:\(([^)]*)\))?")]
-    private static partial Regex SchemeRegex();
 }
 
 [SupportedOSPlatform("windows")]
@@ -386,11 +377,36 @@ public sealed class GraphicsSettingsCollector : ICollector
         (g.WindowedOptimizationsEnabled, g.VrrOptimizationsEnabled) =
             ParseWindowedFlags(Reg.Str(UserGpuPrefs, "DirectXUserGlobalSettings"));
 
-        g.GameModeEnabled = Reg.Int(@"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled") is { } gm ? gm != 0 : true; // по умолчанию включён
-        int? dvr = Reg.Int(@"HKCU\System\GameConfigStore", "GameDVR_Enabled");
-        int? appCapture = Reg.Int(@"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled");
-        int? historical = Reg.Int(@"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled");
-        g.GameDvrEnabled = dvr != 0 && appCapture != 0 && historical == 1;
+        g.GameModeEnabled = WindowsGameModePreferenceNative.Read().Enabled; // Наблюдаемое значение настройки, не фактический режим игры.
+        var capture = ReadCurrentGameDvrConfiguration();
+        g.CaptureLocalGameDvrSettings(capture?.GameDvr, capture?.AppCapture, capture?.HistoricalCapture);
+    }
+
+    public static GameDvrConfigurationObservation? ReadCurrentGameDvrConfiguration()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        static GameDvrConfigurationObservation Read() => new(GameDvrDword(@"System\GameConfigStore", "GameDVR_Enabled"),
+            GameDvrDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
+            GameDvrDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled"));
+        // A bounded duplicate observation rejects visible drift, not an atomic registry snapshot.
+        var first = Read();
+        return first.IsComplete && first == Read() ? first : null;
+    }
+
+    // Fixed read-only hint, not a supported global capture authority. Do not materialize wrong-kind data.
+    private static int? GameDvrDword(string path, string name)
+    {
+        try
+        {
+            using var root = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.CurrentUser,
+                Microsoft.Win32.RegistryView.Registry64);
+            using var key = root.OpenSubKey(path, writable: false);
+            if (key is null || key.GetValueKind(name) != Microsoft.Win32.RegistryValueKind.DWord) return null;
+            var value = key.GetValue(name, null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+            return key.GetValueKind(name) == Microsoft.Win32.RegistryValueKind.DWord && value is int v && v is 0 or 1 ? v : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return null; }
     }
 
     // Для каждого глобального флага нужна одна однозначная запись 0 или 1.

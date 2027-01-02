@@ -8,9 +8,9 @@ internal static class DevShareReliability
 {
     internal enum EvidenceSource { WindowsRetainedEventLogMetadata }
     internal enum Source { Hardware, Disk, StorageController, FileSystem, Display, KernelPower, UnexpectedShutdown,
-        AppCrash, AppHang, WindowsErrorReporting, ResourceExhaustion }
+        AppCrash, AppHang, WindowsErrorReporting, ResourceExhaustion, DnsClient }
     internal enum QueryState { CompleteRetained, PartialLimit, AccessDenied, Unavailable, Failed, Cancelled, BudgetExceeded }
-    private const int MaximumSources = 11;
+    private const int MaximumSources = WindowsReliabilityEvidence.MaximumSourceRows;
     private const int MaximumEventRowsPerSource = 5;
     internal sealed record EventRow(int EventId, int Count7d, int Count24h, int CountDuring, DateTimeOffset LatestUtc);
     internal sealed record SourceRow(Source Source, QueryState? State, int? ReportedEventRows,
@@ -51,6 +51,8 @@ internal static class DevShareReliability
         bool limit = events?.Count > MaximumEventRowsPerSource;
         if (events is null || limit)
             return new(source, null, limit ? null : events?.Count, null, null, limit);
+        if (source == Source.DnsClient && events.Count > 0 && state is QueryState.Unavailable or QueryState.AccessDenied)
+            return new(source, null, events.Count, events.Count, null, false);
         // An unavailable/cancelled query after wall-clock correction may have an honest empty receipt.
         // A claimed complete history or positive count without a time window is not usable evidence.
         if (start is null || through is null)
@@ -86,7 +88,7 @@ internal static class DevShareReliability
         ReliabilitySource.Display => Source.Display, ReliabilitySource.KernelPower => Source.KernelPower,
         ReliabilitySource.UnexpectedShutdown => Source.UnexpectedShutdown, ReliabilitySource.AppCrash => Source.AppCrash,
         ReliabilitySource.AppHang => Source.AppHang, ReliabilitySource.WindowsErrorReporting => Source.WindowsErrorReporting,
-        ReliabilitySource.ResourceExhaustion => Source.ResourceExhaustion, _ => null,
+        ReliabilitySource.ResourceExhaustion => Source.ResourceExhaustion, ReliabilitySource.DnsClient => Source.DnsClient, _ => null,
     };
     private static QueryState? KnownState(ReliabilityQueryState value) => value switch
     {

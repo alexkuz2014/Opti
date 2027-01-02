@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Management;
 using System.Runtime.Versioning;
+using Opti.Core.Software;
 
 namespace Opti.Analysis.Collectors;
 
@@ -12,9 +13,11 @@ namespace Opti.Analysis.Collectors;
 public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? RealTime,
     int? ActiveTypes, int? RecentTypes)
 {
-    private static int _running;
+    private static readonly OwnedReadDrainGate ReadGate = new();
     /// <summary>Actual native-worker lifetime, including a late WMI return after caller timeout.</summary>
-    public static bool CurrentReadInFlight => Volatile.Read(ref _running) != 0;
+    public static bool CurrentReadInFlight => !ReadGate.IsIdle;
+    /// <summary>Observe actual worker exit; no WMI read or authority to start a new one.</summary>
+    public static Task WaitForCurrentReadDrainAsync() => ReadGate.WaitUntilIdleAsync();
     private const int MaxThreats = 256, MaxDetections = 1024;
 
     [SupportedOSPlatform("windows")]
@@ -51,13 +54,19 @@ public sealed record DefenderEvidence(DateOnly Through, bool? Antivirus, bool? R
     internal static async Task<DefenderEvidence?> ReadBoundedAsync(
         Func<CancellationToken, DefenderEvidence?> read, CancellationToken token)
     {
-        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0) return null;
-        var pending = Task.Run(() =>
+        var lease = ReadGate.TryAcquire();
+        if (lease is null) return null;
+        Task<DefenderEvidence?> pending;
+        try
         {
-            try { return token.IsCancellationRequested ? null : read(token); }
-            catch { return null; } // Не записываем в журнал исключения провайдера.
-            finally { Interlocked.Exchange(ref _running, 0); }
-        });
+            pending = Task.Run(() =>
+            {
+                try { return token.IsCancellationRequested ? null : read(token); }
+                catch { return null; } // Не записываем в журнал исключения провайдера.
+                finally { lease.Release(); }
+            });
+        }
+        catch { lease.Release(); return null; }
         try { return await pending.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return null; }
     }

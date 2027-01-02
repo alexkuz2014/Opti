@@ -513,7 +513,15 @@ public class GamingAndNetworkTests
         Assert.Contains("жёсткий диск", f.ManualSteps[0]);
         Assert.Contains(f.ManualSteps, s => s.Contains("MSAA"));
         Assert.Contains(f.ManualSteps, s => s.Contains("144 Гц"));
-        Assert.Contains(f.ManualSteps, s => s.Contains("Discord"));
+        // The known helper name contributes one optional per-game check, not proof of an overlay or FPS impact.
+        var overlay = Assert.Single(f.ManualSteps, s => s.StartsWith("[проверка] Совпадения по именам фоновых процессов"));
+        Assert.Contains("оверлея: 1.", overlay);
+        Assert.Contains("не подтверждает", overlay);
+        Assert.Contains("загрузку DLL в игру", overlay);
+        Assert.Contains("влияние на FPS", overlay);
+        Assert.Contains("именно в этой игре", overlay);
+        Assert.Contains("Нужные функции записи, голосовой связи и мониторинга оставьте включёнными.", overlay);
+        Assert.DoesNotContain("Discord", overlay);
         // В объёме выделенной памяти не учтён текущий расход игры.
         Assert.Contains(f.ManualSteps, s => s.Contains("6144 МиБ выделенной видеопамяти") && s.Contains("не объём свободной"));
         // Порядок по убыванию эффекта

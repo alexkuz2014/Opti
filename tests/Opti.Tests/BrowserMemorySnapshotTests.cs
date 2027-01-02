@@ -279,7 +279,8 @@ public sealed class BrowserMemorySnapshotTests
             page.Load(new TuneSession { Profile = p, Findings = SystemAnalyzer.FromProfile(p).Findings }, []);
             Assert.Contains(page.ProfileLines, l => l.Contains("chrome.exe") && l.Contains("Частная ОЗУ"));
             Assert.Contains(page.ProfileLines, l => l.Contains("Крупнейшие анонимные записи"));
-            Assert.Contains(page.ProfileLines, l => l.StartsWith("Chrome: Shift+Esc", StringComparison.Ordinal));
+            Assert.Contains(page.ProfileLines, l => l.StartsWith("Chrome: Shift+Esc", StringComparison.Ordinal) &&
+                l.Contains("общий PID — одна группа", StringComparison.Ordinal) && l.Contains("не складывайте", StringComparison.Ordinal));
             Assert.DoesNotContain(page.Findings, f => f.Finding.Id == "RAM_PRESSURE");
             Assert.Empty(service.Journal.GetAll());
             Assert.Empty(service.Opened);

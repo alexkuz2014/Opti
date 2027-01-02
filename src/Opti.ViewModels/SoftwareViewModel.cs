@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Analysis.Collectors;
 using Opti.Core.Software;
+using Opti.Workflow.Reports;
 
 namespace Opti.ViewModels;
 
@@ -40,34 +41,113 @@ public sealed record RuntimeRow(string Text, string Tone)
 public sealed partial class SoftwareViewModel : PageViewModel
 {
     private readonly Func<RuntimeInventory?> _readRuntimes;
+    private readonly Func<string?> _chooseExecutable;
+    private long _reviewGeneration;
 
-    public SoftwareViewModel(MainViewModel main, Func<RuntimeInventory?>? readRuntimes = null, TimeProvider? clock = null) : base(main)
+    public SoftwareViewModel(MainViewModel main, Func<RuntimeInventory?>? readRuntimes = null, TimeProvider? clock = null,
+        Func<string?>? chooseExecutable = null) : base(main)
     {
         _readRuntimes = readRuntimes ?? main.Services.ReadVisualCppRuntimes;
+        _chooseExecutable = chooseExecutable ?? main.Services.ChooseGameExecutable;
         Recent = new(main, clock ?? TimeProvider.System);
     }
 
     public RecentActivityViewModel Recent { get; }
-    public override void OnShown() => Recent.Reset();
+    public override void OnShown()
+    {
+        ++_reviewGeneration;
+        GameRuntimeSummary = null;
+        Recent.Reset();
+    }
 
     public override string Title => "Программы";
     public IReadOnlyList<SoftwareCategory> Categories => SoftwareCatalog.All;
     public SoftwareEntry RuntimeGuide => Categories.SelectMany(c => c.Items).Single(e => e.Name == "Visual C++ Redistributable");
     public string GuideLabel => $"Открыть справку Microsoft · {new Uri(RuntimeGuide.Url).Host}";
 
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(CheckRuntimesCommand))]
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(CheckRuntimesCommand), nameof(CheckExecutableCommand))]
     private bool _isChecking;
     [ObservableProperty] private string _runtimeButton = "Проверить на ПК";
     [ObservableProperty] private string _runtimeSummary = "Пакеты v14 ещё не проверялись.";
     [ObservableProperty] private IReadOnlyList<RuntimeRow> _runtimeRows = [];
     [ObservableProperty] private string? _runtimeNote;
-    private bool CanCheck => !IsChecking;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(CheckRuntimesCommand), nameof(CheckExecutableCommand)),
+        NotifyPropertyChangedFor(nameof(ExecutableButton))]
+    private bool _isCheckingExecutable;
+    [ObservableProperty] private string? _gameRuntimeSummary;
+    public string ExecutableButton => IsCheckingExecutable ? "Проверяю файл…" : "Сверить файл игры";
+    private bool CanCheck => !IsChecking && !IsCheckingExecutable;
+
+    [RelayCommand(CanExecute = nameof(CanCheck))]
+    private async Task CheckExecutableAsync()
+    {
+        if (!CanCheck || !ReferenceEquals(Main.CurrentPage, this)) return;
+        var owner = Main.Session;
+        var generation = _reviewGeneration;
+        using var cancel = new CancellationTokenSource();
+        bool Current() => !cancel.IsCancellationRequested && _reviewGeneration == generation &&
+            ReferenceEquals(Main.CurrentPage, this) && ReferenceEquals(Main.Session, owner);
+        void ContextChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if ((args.PropertyName is nameof(Main.CurrentPage) or nameof(Main.Session)) && !Current()) cancel.Cancel();
+        }
+        Main.PropertyChanged += ContextChanged;
+        try
+        {
+            IsCheckingExecutable = true;
+            GameRuntimeSummary = null;
+            if (!Current()) return;
+            // Picker is UI-owned. A navigation/session roundtrip during the modal or worker
+            // retires this exact request; no file read or result publication in a different context.
+            string? path = _chooseExecutable();
+            if (!Current() || string.IsNullOrEmpty(path)) return;
+            var summary = await Task.Run(async () =>
+            {
+                var result = await GameExecutableRuntimeReview.ReadSelectedAsync(path, cancel.Token).ConfigureAwait(false);
+                cancel.Token.ThrowIfCancellationRequested();
+                RuntimeInventory? inventory = null;
+                if (result is { Status: ExecutableRuntimeReviewStatus.Complete, HasVisualCppV14DirectImport: true })
+                    try { inventory = _readRuntimes(); } catch (Exception) { }
+                return DescribeExecutable(result, inventory);
+            }, cancel.Token);
+            if (Current()) GameRuntimeSummary = summary;
+        }
+        catch (OperationCanceledException) when (!Current()) { }
+        catch (Exception) { if (Current()) GameRuntimeSummary = "Не удалось прочитать файл. Совместимость неизвестна."; }
+        finally
+        {
+            Main.PropertyChanged -= ContextChanged;
+            IsCheckingExecutable = false;
+        }
+    }
+
+    private static string DescribeExecutable(ExecutableRuntimeReview result, RuntimeInventory? inventory)
+    {
+        if (result.Status != ExecutableRuntimeReviewStatus.Complete || result.Machine is null ||
+            result.HasVisualCppV14DirectImport is not bool hasImport)
+            return result.Status == ExecutableRuntimeReviewStatus.Unsupported
+                ? "Формат файла не поддерживается (проверяются обычные x86/x64 EXE). Совместимость неизвестна."
+                : "Не удалось надёжно проверить файл. Совместимость неизвестна.";
+        string architecture = result.Machine == ExecutableMachine.X86 ? "x86" : "x64";
+        if (!hasImport)
+            return $"{architecture} · прямых импортов v14 из списка не найдено. Другие зависимости не проверены.";
+        var matching = inventory?.V14.Where(r => r.Architecture == architecture).Take(2).ToArray() ?? [];
+        var row = matching.Length == 1 ? RuntimeRow.From(matching[0]) : null;
+        string registration = row?.Status switch
+        {
+            RuntimeStatus.Installed => $"регистрация {architecture} подтверждена ({matching[0].Version})",
+            RuntimeStatus.Missing => $"регистрация {architecture} не найдена; сверьте справку Microsoft ниже",
+            _ => $"регистрация {architecture} неизвестна",
+        };
+        return $"{architecture} · прямой импорт v14, {registration}. Файлы DLL и совместимость не проверены.";
+    }
 
     [RelayCommand(CanExecute = nameof(CanCheck))]
     private async Task CheckRuntimesAsync()
     {
-        if (IsChecking) return;
+        if (!CanCheck) return;
         IsChecking = true;
+        GameRuntimeSummary = null; // a new registry check retires the earlier file/registration comparison
         RuntimeButton = "Проверяю…";
         RuntimeRows = [];
         RuntimeNote = null;

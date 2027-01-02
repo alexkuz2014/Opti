@@ -66,12 +66,12 @@ public sealed class ViewModelTests : IDisposable
             => DevMonitoringReceipts.Add((result, reliability, analysis, brain));
 #endif
         public FakeServices(string dir, string profile, Func<int, double> frameMs, IBackendRegistry? workflowBackends = null,
-            IResumeScheduler? scheduler = null)
+            IResumeScheduler? scheduler = null, IChangeJournal? journal = null)
         {
             Profile = TestProfiles.Load(profile);
             var reg = ProfileSeeder.CreateEmulation(Profile, out var map);
             Map = map;
-            Journal = new InMemoryChangeJournal();
+            Journal = journal ?? new InMemoryChangeJournal();
             Settings = new OptiSettings { MeasureRuns = 2, CheckForUpdates = false };
             Workflow = new TuneWorkflow(Settings, new SessionStore(Path.Combine(dir, "sessions")), workflowBackends ?? reg, Journal, scheduler: scheduler);
             Runner = new FakeRunner(frameMs);
@@ -104,12 +104,36 @@ public sealed class ViewModelTests : IDisposable
             if (FullReportOpenResult == LocalReportOpenResult.Requested) Opened.Add(path);
             return FullReportOpenResult;
         }
+        public Func<Opti.Native.ActiveAcProcessorMaximum?>? AcProcessorMaximumReader { get; set; }
+        public int AcProcessorMaximumReads { get; private set; }
+        public Opti.Native.ActiveAcProcessorMaximum? ReadCurrentAcProcessorMaximum()
+        { AcProcessorMaximumReads++; return AcProcessorMaximumReader?.Invoke(); }
         public LocalReportOpenResult BrainSettingsOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public LocalReportOpenResult RequestOpenBrainSettings(string uri)
         {
             if (uri is not ("ms-settings:display" or "ms-settings:powersleep")) return LocalReportOpenResult.NotAccepted;
             if (BrainSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add(uri);
             return BrainSettingsOpenResult;
+        }
+        public Func<Opti.Core.Profile.GameDvrConfigurationObservation?>? GameDvrConfigurationReader { get; set; }
+        public int GameDvrConfigurationReads { get; private set; }
+        public Opti.Core.Profile.GameDvrConfigurationObservation? ReadCurrentGameDvrConfiguration()
+        { GameDvrConfigurationReads++; return GameDvrConfigurationReader?.Invoke(); }
+        public LocalReportOpenResult GameDvrSettingsOpenResult { get; set; } = LocalReportOpenResult.Requested;
+        public int GameDvrSettingsRequests { get; private set; }
+        public LocalReportOpenResult RequestOpenGameDvrSettings()
+        {
+            GameDvrSettingsRequests++;
+            if (GameDvrSettingsOpenResult == LocalReportOpenResult.Requested) Opened.Add("ms-settings:gaming-gamedvr");
+            return GameDvrSettingsOpenResult;
+        }
+        public LocalReportOpenResult StuttometerAudioMixerResult { get; set; } = LocalReportOpenResult.Requested;
+        public int StuttometerAudioMixerRequests { get; private set; }
+        public LocalReportOpenResult RequestOpenStuttometerAudioMixer()
+        {
+            StuttometerAudioMixerRequests++;
+            if (StuttometerAudioMixerResult == LocalReportOpenResult.Requested) Opened.Add("ms-settings:apps-volume");
+            return StuttometerAudioMixerResult;
         }
         public LocalReportOpenResult MonitoringReportOpenResult { get; set; } = LocalReportOpenResult.Requested;
         public LocalReportOpenResult RequestOpenMonitoringReport(string path)

@@ -10,11 +10,13 @@ namespace Opti.Workflow.Monitoring;
 /// event's adapter, a bad driver, a newer package, or authority to install anything.</summary>
 public sealed record BrainDriverSupportReview
 {
-    internal BrainDriverSupportReview(int count, ReliabilityQueryState coverage, GpuVendor vendor,
+    internal BrainDriverSupportReview(int count, int? earlierCount, ReliabilityQueryState coverage, GpuVendor vendor,
         string? version, string url, string source)
-        => (RetainedRecords, Coverage, Vendor, InstalledVersion, OfficialUrl, SourceLabel) =
-            (count, coverage, vendor, version, url, source);
+        => (RetainedRecords, EarlierRetainedRecords, Coverage, Vendor, InstalledVersion, OfficialUrl, SourceLabel) =
+            (count, earlierCount, coverage, vendor, version, url, source);
+    // Existing count is the exact last window; earlier positive evidence is separate.
     public int RetainedRecords { get; }
+    public int? EarlierRetainedRecords { get; }
     public ReliabilityQueryState Coverage { get; }
     public GpuVendor Vendor { get; }
     public string? InstalledVersion { get; }
@@ -23,6 +25,7 @@ public sealed record BrainDriverSupportReview
     public bool CanAuthorizeAction => false;
     public bool CauseEstablished => false;
     public string Observation => $"System / Display 4101: сохранённых записей в последнем окне — {RetainedRecords}. " +
+        (EarlierRetainedRecords is int earlier ? $"До последнего окна в общем интервале — {earlier}. " : "") +
         (Coverage == ReliabilityQueryState.CompleteRetained ? "Прочитан доступный журнал." : "Чтение журнала неполное.") +
         " Это не доказанная причина рывка и не число уникальных сбоев.";
     public string Instruction => (InstalledVersion is null
@@ -46,11 +49,14 @@ public static partial class BrainDriverSupport
     private static partial Regex VersionPattern();
 
     internal static BrainDriverSupportReview? Evaluate(SystemProfile p, IReadOnlyList<ReliabilitySourceSummary> sources,
-        bool gpuInventoryOk, bool driverInventoryOk, bool deviceInventoryOk)
+        bool gpuInventoryOk, bool driverInventoryOk, bool deviceInventoryOk,
+        DiagnosticDecisionInput input, BrainObservationResult? brain, BrainReliabilitySummary? overall)
     {
         var display = sources.SingleOrDefault(r => r.Source == ReliabilitySource.Display);
-        if (display is null || display.Events.SingleOrDefault(e => e.EventId == 4101) is not { CountDuring: > 0 } clue) return null;
-        BrainDriverSupportReview Unknown() => new(clue.CountDuring, display.State, GpuVendor.Unknown, null, MicrosoftSupport, "Microsoft");
+        if (display is null || display.Events.SingleOrDefault(e => e.EventId == 4101) is not { } clue) return null;
+        int? earlier = EarlierDisplayCount(display, clue, input, brain, overall);
+        if (clue.CountDuring == 0 && earlier is null) return null;
+        BrainDriverSupportReview Unknown() => new(clue.CountDuring, earlier, display.State, GpuVendor.Unknown, null, MicrosoftSupport, "Microsoft");
         if (!gpuInventoryOk || !driverInventoryOk || !deviceInventoryOk || p.Device is not { IsVirtualMachine: false } ||
             p.Gpus is not { Count: 1 } || p.Gpus[0] is not { IsSoftware: false, UsingBasicDriver: false } gpu ||
             gpu.Vendor is not (GpuVendor.Nvidia or GpuVendor.Amd or GpuVendor.Intel) ||
@@ -81,7 +87,24 @@ public static partial class BrainDriverSupport
                 GpuVendor.Intel => new DriverLink("Intel", IntelSupport),
                 _ => null,
             };
-        return new(clue.CountDuring, display.State, vendor, version, link?.Url ?? MicrosoftSupport, link?.Title ?? "Microsoft");
+        return new(clue.CountDuring, earlier, display.State, vendor, version, link?.Url ?? MicrosoftSupport, link?.Title ?? "Microsoft");
+    }
+
+    // Earlier positives must come from the already accepted, exact paired read, not an
+    // otherwise identical report, a stale observation, or the final window's seven-day count.
+    // The projected rows are immutable, bounded differences from the same retained records.
+    private static int? EarlierDisplayCount(ReliabilitySourceSummary display, ReliabilityEventCount clue,
+        DiagnosticDecisionInput input, BrainObservationResult? brain, BrainReliabilitySummary? overall)
+    {
+        if (brain is null || overall is not { Coverage: BrainReliabilityCoverage.CompleteRetained or BrainReliabilityCoverage.Partial } ||
+            !ReferenceEquals(brain.LastWindow, input.Observation) || !overall.MatchesSource(brain, input.Reliability) ||
+            overall.LastWindowStartedUtc != input.Observation?.StartedUtc || overall.EndedUtc != input.Observation?.EndedUtc ||
+            overall.OverallStartedUtc is not { } start || clue.LatestUtc is not { } latest || latest < start) return null;
+        var matches = overall.Earlier?.Where(r => r.Source == ReliabilitySource.Display && r.EventId == 4101).Take(2).ToArray();
+        if (matches is not [var prior] || prior.State != display.State || prior.FinalWindowRecords != clue.CountDuring ||
+            prior.EarlierRecords <= 0 || prior.OverallRecords > clue.Count24h ||
+            prior.EarlierRecords != prior.OverallRecords - prior.FinalWindowRecords) return null;
+        return prior.EarlierRecords;
     }
 
     private static bool VendorMatches(GpuVendor vendor, DriverAdvisor.ChipVendor chip) => (vendor,chip) is

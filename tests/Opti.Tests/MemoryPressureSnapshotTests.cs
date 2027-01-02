@@ -230,4 +230,100 @@ public sealed class MemoryPressureSnapshotTests
         }
         finally { dir.Delete(recursive: true); }
     }
+
+    [Fact]
+    public void SameReadPreservesPeakAboveCurrentSoftLimitAndSeparatesCacheAndPools()
+    {
+        var p = new SystemProfile { CollectedAt = Stamp.AddSeconds(-1) };
+        int reads = 0;
+        Read(p, () =>
+        {
+            reads++;
+            return MemoryNative.DecodePages(4096, 4_194_304, 262_144, 7_340_032, 8_388_608,
+                9_437_184, 524_288, 393_216, 262_144);
+        }, () => throw new InvalidOperationException());
+        Assert.Equal(1, reads);
+        var snapshot = p.Memory.Pressure!;
+        Assert.Equal(36 * GiB, snapshot.CommitPeakBytes);
+        Assert.Equal(2 * GiB, snapshot.SystemCacheBytes);
+        Assert.Equal(1536 * MiB, snapshot.KernelPagedBytes);
+        Assert.Equal(GiB, snapshot.KernelNonpagedBytes);
+        Assert.Equal(87.5, snapshot.CommitUsedPercent);
+        Assert.Equal(6.25, snapshot.PhysicalAvailablePercent);
+        Assert.Equal(snapshot, OptiJson.Deserialize<SystemProfile>(OptiJson.Serialize(p)).Memory.Pressure);
+        var detail = MemoryPressureDisplay.ForProfile(p.Memory).Standby;
+        Assert.Contains("пик commit с перезагрузки 36 ГБ", detail);
+        Assert.Contains("системный кэш 2 ГБ", detail);
+        Assert.Contains("невыгружаемый пул 1 ГБ", detail);
+        Assert.Contains("освобождаемая память не измерялась", detail);
+        var finding = Assert.Single(Pressure(p));
+        Assert.Contains(finding.Evidence, line => line.Contains("Невыгружаемый пул ядра") && line.Contains("не подтверждает утечку"));
+        Assert.Contains(finding.ManualSteps, line => line.Contains("PoolMon"));
+        Assert.Empty(finding.FixIds);
+        p.CollectedAt = Stamp.AddHours(-1);
+        Assert.DoesNotContain(Assert.Single(Pressure(p)).ManualSteps, line => line.Contains("PoolMon"));
+    }
+
+    [Fact]
+    public void SupplementRejectsBadCrossFieldValuesWithoutConvertingUnknownToZero()
+    {
+        var raw = MemoryNative.DecodePages(4096, 1024, 512, 2048, 4096,
+            2000, ulong.MaxValue, 0, 2048)!.Value;
+        Assert.Null(raw.CommitPeakBytes);
+        Assert.Null(raw.SystemCacheBytes);
+        Assert.Equal(0, raw.KernelPagedBytes);
+        Assert.Null(raw.KernelNonpagedBytes);
+        var malformed = new MemoryPressureSnapshot(Stamp, 16 * GiB, 8 * GiB, 20 * GiB, 32 * GiB)
+        {
+            CommitPeakBytes = 19 * GiB, SystemCacheBytes = 17 * GiB,
+            KernelNonpagedBytes = 17 * GiB, KernelPagedBytes = -1,
+        };
+        Assert.Null(malformed.Supplement());
+        Assert.DoesNotContain("K32GetPerformanceInfo", MemoryPressureDisplay.ForSnapshot(malformed).Standby);
+        Assert.Equal(0, (malformed with { KernelPagedBytes = 0 }).Supplement()!.KernelPagedBytes);
+        var noPressure = new SystemProfile { CollectedAt = Stamp.AddSeconds(-1),
+            Memory = { Pressure = malformed with { KernelNonpagedBytes = GiB } } };
+        Assert.Empty(Pressure(noPressure));
+    }
+
+    [Fact]
+    public void DetailedAnalysisAndShareSafeInventoryUseSameQualifiedPointWithoutWrites()
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-memory-pools-");
+        try
+        {
+            var p = new SystemProfile { CollectedAt = Stamp.AddSeconds(-1),
+                Memory = { Pressure = new(Stamp, 16 * GiB, 2 * GiB, 12 * GiB, 24 * GiB)
+                    { CommitPeakBytes = 30 * GiB, SystemCacheBytes = 3 * GiB, KernelPagedBytes = 0, KernelNonpagedBytes = 2 * GiB } } };
+            var svc = new ViewModelTests.FakeServices(dir.FullName, "desktop-rtx", _ => 8);
+            var vm = new MainViewModel(svc).Analysis;
+            vm.Load(new TuneSession { Profile = p, Findings = SystemAnalyzer.FromProfile(p).Findings }, []);
+            Assert.Contains(vm.ProfileLines, line => line.Contains("пик commit с перезагрузки 30 ГБ") && line.Contains("невыгружаемый пул 2 ГБ"));
+            var analysis = new AnalysisResult { Profile = p, Findings = [],
+                Timings = [new CollectorTiming("Память", TimeSpan.FromSeconds(1), null)] };
+            var inventory = Opti.Workflow.Reports.TechnicalPassportInventory.Capture(analysis)!;
+            var html = new System.Text.StringBuilder();
+            Opti.Workflow.Reports.TechnicalPassportInventoryHtml.Append(html, inventory);
+            Assert.Contains("30720", html.ToString());
+            Assert.Contains("Невыгружаемый пул ядра", html.ToString());
+            Assert.Contains("<td>0</td>", html.ToString());
+            Assert.Contains("не доказательство утечки", html.ToString());
+            p.Memory.Pressure = p.Memory.Pressure with { KernelPagedBytes = 777 * GiB };
+            Assert.Equal(0, inventory.MemorySupplement!.KernelPagedBytes); // frozen copy
+            p.Memory.Pressure = p.Memory.Pressure with { KernelPagedBytes = 4096 };
+            var tiny = new System.Text.StringBuilder();
+            Opti.Workflow.Reports.TechnicalPassportInventoryHtml.Append(tiny,
+                Opti.Workflow.Reports.TechnicalPassportInventory.Capture(analysis));
+            Assert.Contains("<td>&lt; 0.01</td>", tiny.ToString());
+            p.CollectedAt = Stamp.AddHours(-1);
+            Assert.Null(Opti.Workflow.Reports.TechnicalPassportInventory.Capture(analysis)!.MemorySupplement);
+            p.CollectedAt = Stamp.AddSeconds(-1);
+            p.CollectorErrors.Add("Память: private error");
+            Assert.Null(Opti.Workflow.Reports.TechnicalPassportInventory.Capture(analysis)!.MemorySupplement);
+            Assert.Empty(svc.Journal.GetAll());
+            Assert.Empty(svc.Opened);
+            Assert.False(svc.Restarted);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
 }

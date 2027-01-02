@@ -22,6 +22,10 @@ public sealed record FlightRecorderWindowSummary(DateTimeOffset StartedUtc, Date
     int PlannedSlots, int AttemptedSlots, int SkippedSlots, FlightRecorderCoverage Coverage,
     IReadOnlyList<MonitoringMetricSummary> Metrics)
 {
+    // Fixed five-minute aggregate from the same accepted system polls, not an event trace.
+    // NotRecorded/Invalid/Partial never means that no pressure occurred.
+    public CongestionRadarResult? Congestion { get; init; }
+    internal IReadOnlyList<InterruptTimeSignal> InterruptTimeSignals { get; init; } = [];
     public bool CanAuthorizeAction => false;
     public bool HasTargetFrameEvidence => false;
 }
@@ -50,6 +54,12 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     private readonly List<Retained> _history = [];
     private object? _owner;
     private Ticket? _pending;
+    // One immutable system-wide projection, shared by repeated UI reads only while the
+    // exact history and recorder state remain unchanged. A scoped read is never cached.
+    private FlightRecorderSummary? _systemSnapshot;
+    // A resumed observation may keep history, but only a window accepted after
+    // resumption can become the recent context for Brain.
+    private FlightRecorderWindowSummary? _latestAcceptedSinceResume;
     public PassiveFlightRecorderState State { get; private set; }
 
     public sealed class Ticket
@@ -65,27 +75,28 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     {
         ArgumentNullException.ThrowIfNull(owner);
         if (State != PassiveFlightRecorderState.Closed) return false;
-        _owner = owner; _history.Clear(); _pending = null;
+        _owner = owner; _history.Clear(); _pending = null; _latestAcceptedSinceResume = null; _systemSnapshot = null;
         State = PassiveFlightRecorderState.Observing; return true;
     }
 
     public bool Pause(object owner)
     {
         if (!Owns(owner) || State != PassiveFlightRecorderState.Observing) return false;
-        _pending = null; State = PassiveFlightRecorderState.Paused; return true;
+        _pending = null; _latestAcceptedSinceResume = null; _systemSnapshot = null; State = PassiveFlightRecorderState.Paused; return true;
     }
 
     public bool Resume(object owner)
     {
         if (!Owns(owner) || State != PassiveFlightRecorderState.Paused) return false;
-        // Previous samples are historical, not reusable as a currently running observation.
-        _history.Clear(); State = PassiveFlightRecorderState.Observing; return true;
+        // Preserve the same owner's completed bounded history across a pause. It
+        // remains historical until a new full window has actually completed.
+        Prune(); _latestAcceptedSinceResume = null; _systemSnapshot = null; State = PassiveFlightRecorderState.Observing; return true;
     }
 
     public bool Close(object owner)
     {
         if (!Owns(owner)) return false;
-        _pending = null; _history.Clear(); _owner = null;
+        _pending = null; _history.Clear(); _owner = null; _latestAcceptedSinceResume = null; _systemSnapshot = null;
         State = PassiveFlightRecorderState.Closed; return true;
     }
 
@@ -125,11 +136,23 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
         int covered = core.Count(m => rows.Any(r => r.Metric == m && r.ValidSamples == result.ExpectedSamples));
         var coverage = covered == core.Length ? FlightRecorderCoverage.Complete : rows.Any(r => r.ValidSamples > 0)
             ? FlightRecorderCoverage.Partial : FlightRecorderCoverage.Unknown;
+        // Preserve the already-collected synchronized minute aggregates, not raw samples and
+        // not an additional provider call. The same 12-window / one-hour bound applies.
+        CongestionRadarResult congestion;
+        try { congestion = CongestionRadar.Evaluate(result, now); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IndexOutOfRangeException or OverflowException or NullReferenceException)
+        {
+            // An inconsistent optional aggregate must not erase the independently validated
+            // system metrics or become evidence of absent pressure.
+            congestion = new(CongestionCoverage.Invalid, null, null, null, []);
+        }
         var summary = new FlightRecorderWindowSummary(result.StartedUtc, result.EndedUtc, result.ExpectedSamples,
-            result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows));
+            result.AttemptedSamples, result.SkippedSamples, coverage, Array.AsReadOnly(rows)) { Congestion = congestion, InterruptTimeSignals = InterruptTimeEvidence.Assess(result, now) };
         Prune();
         _history.Add(new(summary, stamp, exactScope));
+        _latestAcceptedSinceResume = summary;
         if (_history.Count > MaximumWindows) _history.RemoveAt(0);
+        _systemSnapshot = null;
         return true;
     }
 
@@ -138,7 +161,19 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     public FlightRecorderSummary? Snapshot(object owner, FlightRecorderHeldGameScope? exactScope = null)
     {
         if (!Owns(owner) || exactScope is { IsHeld: false }) return null;
+        // Always revalidate both clocks before returning the projection: a cache hit
+        // cannot extend the retention bound or resurrect a pruned observation.
         Prune();
+        if (exactScope is null && _systemSnapshot is { } cached) return cached;
+        var snapshot = BuildSnapshot(exactScope);
+        if (exactScope is null) _systemSnapshot = snapshot;
+        return snapshot;
+    }
+
+    // Keep the capturing projection outside the cache-hit path; the compiler otherwise
+    // allocates its closure before the early return even when no projection is rebuilt.
+    private FlightRecorderSummary BuildSnapshot(FlightRecorderHeldGameScope? exactScope)
+    {
         var windows = _history.Where(w => exactScope is null || ReferenceEquals(w.Scope, exactScope))
             .Select(w => w.Summary).ToArray();
         TimeSpan gap = TimeSpan.Zero;
@@ -152,10 +187,11 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     /// context, not a new scan or current configuration/trial review. No target/FPS inference.</summary>
     public FlightRecorderWindowSummary? LatestForBrain(object owner, FlightRecorderHeldGameScope? exactScope = null)
     {
-        if (!Owns(owner) || State != PassiveFlightRecorderState.Observing || exactScope is { IsHeld: false }) return null;
+        if (!Owns(owner) || State != PassiveFlightRecorderState.Observing || _latestAcceptedSinceResume is null || exactScope is { IsHeld: false }) return null;
         Prune();
         // Never skip an unknown/latest foreign window to pretend an earlier window is current.
-        if (_history.LastOrDefault() is not { } latest || latest.Summary.Coverage == FlightRecorderCoverage.Unknown ||
+        if (_history.LastOrDefault() is not { } latest || !ReferenceEquals(latest.Summary, _latestAcceptedSinceResume) ||
+            latest.Summary.Coverage == FlightRecorderCoverage.Unknown ||
             exactScope is not null && !ReferenceEquals(latest.Scope, exactScope)) return null;
         var age = clock.GetElapsedTime(latest.ReceivedAt, clock.GetTimestamp());
         var utcAge = clock.GetUtcNow() - latest.Summary.EndedUtc;
@@ -167,8 +203,20 @@ public sealed class PassiveFlightRecorder(TimeProvider clock)
     private void Prune()
     {
         var stamp = clock.GetTimestamp(); var now = clock.GetUtcNow();
-        _history.RemoveAll(w => clock.GetElapsedTime(w.ReceivedAt, stamp) is var age &&
-            (age < TimeSpan.Zero || age > MaxHistoryAge || now - w.Summary.EndedUtc < TimeSpan.Zero ||
-                now - w.Summary.EndedUtc > MaxHistoryAge || (now - w.Summary.EndedUtc - age).Duration() > ClockTolerance));
+        // The small bounded list is visited without capturing per-read LINQ/delegate
+        // objects. Remove in reverse order, keeping the original history order.
+        for (int i = _history.Count - 1; i >= 0; i--)
+        {
+            var entry = _history[i];
+            var age = clock.GetElapsedTime(entry.ReceivedAt, stamp);
+            var utcAge = now - entry.Summary.EndedUtc;
+            if (age < TimeSpan.Zero || age > MaxHistoryAge || utcAge < TimeSpan.Zero ||
+                utcAge > MaxHistoryAge || (utcAge - age).Duration() > ClockTolerance)
+            {
+                if (ReferenceEquals(entry.Summary, _latestAcceptedSinceResume)) _latestAcceptedSinceResume = null;
+                _history.RemoveAt(i);
+                _systemSnapshot = null;
+            }
+        }
     }
 }

@@ -33,14 +33,15 @@ public sealed class ObsDisplayCaptureHybridDetector : DetectorBase
             Explanation = "Запись об источнике не означает, что он включён или используется в текущей сцене. По ней нельзя определить, какая видеокарта обрабатывает кадры OBS или игры и есть ли потери FPS.",
             Evidence = { $"Файлов коллекций OBS с записью monitor_capture: {count}." },
             ManualSteps = { "Если проверяете запись, посмотрите список «Источники» в нужной сцене OBS и значок видимости рядом с «Захватом экрана»." },
-            Links = { Sources.ObsLaptops },
+            Links = { Sources.ObsLaptops, "https://obsproject.com/kb/game-capture-source" },
         };
-        // Как и в ObsGameCaptureFix, нужна ровно одна запись до фильтрации.
-        if (!obs.Running && files.Count == 1)
+        // Только полный локальный снимок единственного ненастроенного источника.
+        if (ObsSceneReview.IsEligible(obs))
         {
             finding.FixIds.Add(FixIds.ObsGameCapture);
             finding.ManualSteps.Add("Если нужен захват рабочего стола, не выбирайте замену на «Захват игры».");
         }
+        else finding.ManualSteps.Add("Если нужен только захват игры, проверьте отдельный источник «Захват игры» в OBS; не удаляйте рабочий захват экрана.");
         yield return finding;
     }
 }
@@ -76,12 +77,51 @@ public sealed class ObsReplayBufferDetector : DetectorBase
         yield return new Finding
         {
             Id = Id,
-            Title = "Очень большой буфер повтора OBS",
+            Title = "В профиле OBS настроен крупный буфер повтора",
             Severity = Severity.Advice,
-            Explanation = "Буфер повтора хранится в оперативной памяти. Большой буфер отнимает память у игры. Обычно хватает 30–120 секунд.",
-            Evidence = { $"Буфер: {obs.ReplayBufferSeconds?.ToString() ?? "?"} с, до {obs.ReplayBufferMaxMb?.ToString() ?? "?"} МБ" },
-            ManualSteps = { "OBS → Настройки → Вывод → Буфер повтора: уменьшите время и лимит памяти." },
+            Explanation = "Это параметры сохранённого профиля, а не подтверждение активного буфера или замер ОЗУ. Если буфер активен, он может занимать память; фактический объём и влияние на игру неизвестны.",
+            Evidence = { $"Настройки профиля: время буфера {obs.ReplayBufferSeconds?.ToString() ?? "?"} с, заданный предел {obs.ReplayBufferMaxMb?.ToString() ?? "?"} МБ (не замер памяти)." },
+            ManualSteps =
+            {
+                "В OBS проверьте, активен ли буфер повтора. Если он активен, но клипы больше не нужны, или нужные клипы сохранены и сохранение завершено, при желании остановите только буфер повтора.",
+                "Пока буфер остановлен, новые повторы не накапливаются. Запись и трансляцию не останавливайте. Возобновите буфер, когда он снова нужен.",
+                "Если буфер нужен, перед следующим сеансом при желании проверьте настроенные время и лимит памяти; Opti их не меняет."
+            },
+            Links = { "https://obsproject.com/kb/OBS-Studio-Overview" },
         };
+    }
+}
+
+/// <summary>Saved OBS profile evidence only; not a diagnosis of a live encoding bottleneck.</summary>
+public sealed class ObsConfiguredRecordingEncoderDetector : DetectorBase
+{
+    public override string Id => "OBS_RECORDING_X264";
+
+    protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
+    {
+        if (p.Obs is not { Installed: true, ConfiguredX264Recording: { } selection } || !Enum.IsDefined(selection))
+            yield break;
+        bool shared = selection is ObsX264RecordingSelection.SimpleSharedWithStreaming or ObsX264RecordingSelection.AdvancedSharedWithStreaming;
+        string evidence = shared ? "В сохранённом профиле запись использует настроенный кодировщик трансляции x264."
+            : "В сохранённом профиле для записи явно выбран программный кодировщик x264.";
+        var finding = new Finding
+        {
+            Id = Id,
+            Title = "В OBS для записи настроен x264 (процессор)",
+            Severity = Severity.Advice,
+            Explanation = "Программное кодирование x264 может занимать ресурсы процессора. Это сохранённый параметр, не замер активной записи, нагрузки CPU или причины рывка. Наличие подходящего аппаратного кодировщика не подтверждено.",
+            Evidence = { evidence },
+            ManualSteps =
+            {
+                "Если при игре вы записываете видео и замечаете пропуски кодирования, откройте «Вид → Статистика» в OBS и отличите пропуски кодирования от задержки рендера.",
+                shared
+                    ? "Запись использует настроенный кодировщик трансляции. Не меняйте общие настройки во время записи или эфира. Перед отдельной пробной записью, когда все выходы независимо остановлены, проверьте отдельный аппаратный кодировщик записи в «Настройки → Вывод»."
+                    : "Перед отдельной пробной записью, когда все выходы независимо остановлены, проверьте аппаратный кодировщик в «Настройки → Вывод → Запись», только если OBS предлагает совместимый вариант.",
+                "Если OBS предлагает совместимый аппаратный кодировщик, сравните одну короткую пробную запись: загрузку CPU, пропуски кодирования и рендера, качество изображения и звук. Если качество или стабильность хуже, верните прежний кодировщик. Opti ничего не меняет."
+            },
+            Links = { "https://obsproject.com/kb/hardware-encoding", "https://obsproject.com/kb/encoding-performance-troubleshooting" },
+        };
+        yield return finding;
     }
 }
 
@@ -91,31 +131,31 @@ public sealed class OverlayHeavyDetector : DetectorBase
 
     protected override IEnumerable<Finding> Run(SystemProfile p, DetectionContext ctx)
     {
-        var o = p.Background.RunningOverlays;
-        if (o.Count < 2) yield break;
-        yield return new Finding
+        var helpers = OverlayHelperEvidence.MatchKnownLabels(p.Background.RunningOverlays);
+        if (helpers.Length < 2) yield break;
+        var finding = new Finding
         {
             Id = Id,
-            Title = "Одновременно работает несколько оверлеев",
+            Title = "Найдены фоновые приложения с функциями оверлея",
             Severity = Severity.Advice,
-            Explanation = "Каждый оверлей встраивается в вывод кадров игры. Несколько сразу увеличивают задержку и могут сбивать режим Independent Flip. " +
-                          "Оставьте один (тот, которым пользуетесь). Программа не меняет настройки чужих программ — ниже инструкции.",
-            Evidence = o.Select(x => $"Запущен: {x}").ToList(),
-            ManualSteps = o.Select(OverlayHint).Where(h => h is not null).Cast<string>().ToList(),
+            Explanation = "Совпадения по именам процессов не подтверждают включение оверлеев, загрузку DLL в игру, подлинность издателя или влияние на FPS. " +
+                          "Если возникают рывки, сначала проверьте настройки оверлея для конкретной игры; нужные функции записи, чата и мониторинга оставьте включёнными.",
+            Evidence = helpers.Select(x => $"Совпадение имени процесса с известным приложением: {x}").ToList(),
         };
+        if (helpers.Contains("Steam (оверлей)"))
+        {
+            finding.ManualSteps.Add("Если оверлей Steam не нужен именно в этой игре, проверьте его отдельную настройку в свойствах игры; не выключайте Steam или загрузки.");
+            finding.Links.Add("https://help.steampowered.com/en/faqs/view/3978-072C-18DF-FBF9");
+        }
+        if (helpers.Contains("Discord (оверлей, если включён)"))
+        {
+            finding.ManualSteps.Add("Если оверлей Discord не нужен именно в этой игре, проверьте настройку игры в Discord; голосовую связь оставьте включённой.");
+            finding.Links.Add("https://support.discord.com/hc/en-us/articles/217659737-Game-Overlay-101");
+        }
+        if (finding.ManualSteps.Count > 0)
+            finding.ManualSteps.Add("После выбранного вами изменения сравните те же рывки в игре; без измерения нельзя утверждать, что стало лучше.");
+        yield return finding;
     }
-
-    private static string? OverlayHint(string name) => name.ToLowerInvariant() switch
-    {
-        var n when n.Contains("discord") => "Discord: Настройки → Игровой оверлей → выключить.",
-        var n when n.Contains("steam") => "Steam: Настройки → В игре → снять «Включить оверлей Steam в игре».",
-        var n when n.Contains("nvidia") => "NVIDIA App: Настройки → Оверлей в игре → выключить (если не нужны запись/фильтры).",
-        var n when n.Contains("overwolf") => "Overwolf: Настройки → Оверлей и горячие клавиши → отключите для нужных игр.",
-        var n when n.Contains("rtss") || n.Contains("rivatuner") => "RTSS: если нужен только лимит FPS — используйте лимитер драйвера или игры.",
-        var n when n.Contains("radeon") || n.Contains("amd") => "AMD Software: Настройки → Общие → «Оверлей в игре» → выключить.",
-        var n when n.Contains("xbox") || n.Contains("gamebar") => "Xbox Game Bar: Параметры → Игры → Xbox Game Bar → выключить.",
-        _ => null,
-    };
 }
 
 public sealed class WifiGamingDetector : DetectorBase
@@ -186,7 +226,7 @@ public sealed class BufferbloatDetector : DetectorBase
             Title = "Во время скачивания пинг заметно вырос",
             Severity = Severity.Important,
             Explanation = "Задержка до контрольного адреса выросла во время загрузки. Одна из возможных причин — очередь пакетов (bufferbloat). " +
-                          "Тест показывает пинг только до указанного адреса и не определяет, где возникла задержка.",
+                          "Тест показывает пинг только до указанного адреса и не определяет, где возникла задержка. Путь скачивания и пинг игры не подтверждены.",
             Evidence = { $"Пинг до {q.Target}: в простое {q.IdlePingMs:0} мс, во время скачивания {loaded:0} мс (+{loaded - q.IdlePingMs:0} мс)" },
             ManualSteps =
             {

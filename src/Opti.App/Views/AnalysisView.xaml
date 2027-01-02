@@ -1,6 +1,7 @@
 <UserControl x:Class="Opti.App.Views.AnalysisView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:v="clr-namespace:Opti.App.Views">
     <UserControl.Resources>
         <!-- В Tag — число находок в этой группе, а не число настроек к применению. -->
         <Style x:Key="FindingFilter" TargetType="ToggleButton" BasedOn="{StaticResource StatTile}">
@@ -27,306 +28,371 @@
             </Setter>
         </Style>
     </UserControl.Resources>
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Результаты анализа">
-            <StackPanel Margin="{StaticResource PageMargin}" MaxWidth="{StaticResource ContentMaxWidth}">
-                <TextBlock Text="Результаты анализа" Style="{StaticResource WorkspacePageTitle}"/>
-                <!-- В отчёте остаётся цель этой сессии, даже если для нового запуска выбрана другая. -->
-                <Expander Margin="0,8,0,0" IsExpanded="False" KeyboardNavigation.TabNavigation="Continue"
-                          AutomationProperties.Name="Снимок ПК и цель отчёта" AutomationProperties.ItemStatus="{Binding DeviceText}"
-                          AutomationProperties.HelpText="Показания на момент анализа. «Повторить анализ» использует цель с главной.">
-                    <Expander.Header>
-                        <StackPanel>
-                            <TextBlock Text="Снимок ПК и цель отчёта" Style="{StaticResource WorkspaceCardTitle}" Margin="0,0,0,4"/>
-                            <TextBlock Text="{Binding DeviceText}" Style="{StaticResource Body}" TextWrapping="Wrap"/>
-                            <TextBlock Text="«Повторить анализ» использует цель с главной." Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
-                        </StackPanel>
-                    </Expander.Header>
-                    <StackPanel>
-                        <TextBlock Text="Компьютер" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
-                        <TextBlock Text="Здесь «сейчас» означает «на момент анализа»." Style="{StaticResource Body}" Margin="0,2,0,6"/>
-                        <ItemsControl ItemsSource="{Binding ProfileLines}" KeyboardNavigation.TabNavigation="Continue">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Результаты анализа">
+        <StackPanel Margin="32,64,32,32" MaxWidth="680" HorizontalAlignment="Stretch">
+            <!-- A single calm result surface; one main action, no secondary cards or decorative grades. -->
+            <Border AutomationProperties.AutomationId="AnalysisHero" Padding="30,32"
+                    CornerRadius="{StaticResource RadiusCard}" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <StackPanel>
+                    <!-- Only an exact current action selects this neutral analysis/document cue. -->
+                    <TextBlock AutomationProperties.AutomationId="AnalysisStateGlyph" HorizontalAlignment="Center" FontSize="36"
+                               Margin="0,0,0,14" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Focusable="False">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding AnalysisPrimaryAction.IsReview, FallbackValue={x:Null}}" Value="True">
+                                        <Setter Property="Text" Value="&#xE721;"/>
+                                        <Setter Property="AutomationProperties.Name" Value="Анализ"/>
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding AnalysisPrimaryAction.IsReview, FallbackValue={x:Null}}" Value="False">
+                                        <Setter Property="Text" Value="&#xE8A5;"/>
+                                        <Setter Property="AutomationProperties.Name" Value="Отчёт"/>
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock AutomationProperties.AutomationId="AnalysisHeading" TextAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource WorkspacePageTitle}">
+                                <Setter Property="Text" Value="Результаты анализа"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding AnalysisPrimaryAction.IsReview, FallbackValue={x:Null}}" Value="True">
+                                        <Setter Property="Text" Value="Анализ завершён"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding AnalysisPrimaryAction.IsReview, FallbackValue={x:Null}}" Value="False">
+                                        <Setter Property="Text" Value="Нет доступных исправлений"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <!-- A short accepted summary only. When the evidence cannot establish it, the full original
+                         warning/status remains directly visible, not behind a disclosure. -->
+                    <TextBlock Margin="0,14,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                               AutomationProperties.AutomationId="AnalysisCurrentSummary">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                <Setter Property="Text" Value="{Binding SimpleAnalysisSummary}"/>
+                                <Setter Property="TextAlignment" Value="Center"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SimpleAnalysisSummary, FallbackValue={x:Null}}" Value="{x:Null}">
+                                        <Setter Property="Text" Value="{Binding Summary}"/>
+                                            <Setter Property="TextAlignment" Value="Left"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Errors.Count, Converter={StaticResource CountToVis}}" Value="Visible">
+                                        <Setter Property="Foreground" Value="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="{Binding PlanNotice}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"
+                               TextWrapping="Wrap" Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}" Margin="0,12,0,0" Visibility="{Binding PlanNotice, Converter={StaticResource StrToVis}}"/>
+                    <Button Style="{StaticResource AccentButton}" Content="{Binding AnalysisPrimaryAction.Title}"
+                            Command="{Binding ExecuteAnalysisPrimaryCommand}" CommandParameter="{Binding AnalysisPrimaryAction}"
+                            Margin="0,22,0,0" MinHeight="46" MinWidth="220" HorizontalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
+                            AutomationProperties.AutomationId="AnalysisPrimaryAction" AutomationProperties.Name="{Binding AnalysisPrimaryAction.Title}"
+                            AutomationProperties.HelpText="{Binding AnalysisPrimaryAction.Hint}" ToolTip="{Binding AnalysisPrimaryAction.Hint}"
+                            Visibility="{Binding AnalysisPrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                    <TextBlock Text="{Binding AnalysisPrimaryAction.Hint}" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                               TextWrapping="Wrap" TextAlignment="Center" Visibility="{Binding AnalysisPrimaryAction.Title, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}"/>
+                    <Button Style="{StaticResource LinkButton}" Content="{Binding RevealShareCopyText}" Command="{Binding RevealShareCopyCommand}"
+                            Margin="0,10,0,0" HorizontalAlignment="Center" FocusVisualStyle="{StaticResource FocusRing}"
+                            Visibility="{Binding RevealShareCopyText, Converter={StaticResource StrToVis}}"/>
+                </StackPanel>
+            </Border>
+            <!-- A measured fact, only if the current owner/stamp qualifies it. No fabricated or empty row. -->
+            <Border AutomationProperties.AutomationId="AnalysisFactRow" BorderThickness="0,0,0,1"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" MinHeight="42" Padding="0,8" Margin="0,12,0,0"
+                    Visibility="{Binding SimpleAnalysisFact, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                <TextBlock Text="{Binding SimpleAnalysisFact}" Style="{StaticResource Body}" TextWrapping="Wrap" VerticalAlignment="Center"
+                           Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+            </Border>
+            <!-- One initial disclosure, every detailed report/read action remains reachable without a new plan. -->
+            <Expander Header="Подробнее" IsExpanded="False" Margin="0,18,0,0"
+                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.AutomationId="AnalysisDetails"
+                      AutomationProperties.HelpText="Подробности проверки, находки, измерения, повторный анализ и отчёты.">
+                <StackPanel>
+                    <TextBlock Text="Снимок на момент анализа. «В автоплане» не значит «применено»."
+                               Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                    <StackPanel Margin="0,12,0,0" AutomationProperties.AutomationId="AnalysisFullSummary"
+                                Visibility="{Binding SimpleAnalysisSummary, Converter={StaticResource StrToVis}, FallbackValue=Collapsed}">
+                        <TextBlock Text="Подробности проверки" Style="{StaticResource WorkspaceCardTitle}"/>
+                        <TextBlock Text="{Binding Summary}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,12,0,0" Visibility="{Binding Errors.Count, Converter={StaticResource CountToVis}}"
+                                AutomationProperties.Name="Что не удалось проверить">
+                        <TextBlock Text="{Binding Errors.Count, StringFormat='Что не удалось проверить ({0})'}" Style="{StaticResource Strong}"/>
+                        <ItemsControl ItemsSource="{Binding Errors}" Margin="0,2,0,0">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,4" TextWrapping="Wrap"
-                                               Visibility="{Binding Converter={StaticResource StrToVis}}"
-                                               Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
-                                               AutomationProperties.ItemStatus="На момент анализа"/>
+                                    <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,3"/>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </StackPanel>
-                </Expander>
+                    <StackPanel Margin="0,16,0,0" AutomationProperties.AutomationId="AnalysisReportTools"
+                                KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="Отчёты и экспорт">
+                        <TextBlock Text="Отчёты и экспорт" Style="{StaticResource WorkspaceCardTitle}"/>
+                        <Button Style="{StaticResource LinkButton}" Content="Повторить анализ" Command="{Binding ReanalyzeCommand}" VerticalAlignment="Center"
+                                FocusVisualStyle="{StaticResource FocusRing}" Margin="0,0,16,0" HorizontalAlignment="Left"
+                                AutomationProperties.HelpText="Собрать новый снимок ПК. Сетевые проверки зависят от настроек."
+                                ToolTip="Запустить анализ заново — например, после установки драйверов или обновлений"/>
+                        <StackPanel>
+                            <TextBlock Text="Проверьте HTML перед отправкой." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <WrapPanel AutomationProperties.Name="Экспорт отчёта">
+                                <Button Style="{StaticResource LinkButton}" Content="Копировать сводку" Command="{Binding CopyCardCommand}"
+                                        Margin="0,6,16,6" VerticalAlignment="Center" AutomationProperties.HelpText="Короткая сводка в буфер обмена."
+                                        ToolTip="Короткая сводка о ПК без текстов находок. Проверьте модели и замеры перед отправкой."/>
+                                <Button Style="{StaticResource LinkButton}" Content="Открыть подробный HTML" Command="{Binding ExportReportCommand}"
+                                        Margin="0,6,8,6" VerticalAlignment="Center" AutomationProperties.Name="Сохранить и открыть отчёт в HTML"
+                                        AutomationProperties.HelpText="В HTML больше данных о ПК. Проверьте файл перед отправкой."
+                                        ToolTip="Сохранить и открыть отчёт в HTML"/>
+                                <Button Style="{StaticResource LinkButton}" Content="Сохранить сокращённый HTML" Command="{Binding ExportShareHtmlCommand}"
+                                        Margin="0,6,8,6" VerticalAlignment="Center"
+                                        AutomationProperties.HelpText="Сохранить локально без идентификатора сессии, путей и ссылок. Модели устройств и замеры остаются."
+                                        ToolTip="Ничего не отправляет. Проверьте оставшиеся данные перед передачей."/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Margin="0,16,0,0" KeyboardNavigation.TabNavigation="Continue"
+                                AutomationProperties.AutomationId="AnalysisOptionalReviewRoutes"
+                                Visibility="{Binding ShowOptionalAnalysisRoutes, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                        <TextBlock Text="Дополнительно: замер и автоплан" Style="{StaticResource WorkspaceCardTitle}"/>
+                        <StackPanel>
+                            <TextBlock Text="Ручной замер необязателен. Без замера «до» не будет сравнения." Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                            <Button Style="{StaticResource LinkButton}" Content="С замером (необязательно)" Command="{Binding MeasureBeforeCommand}"
+                                    HorizontalAlignment="Left" Margin="0,4,0,8" AutomationProperties.Name="Выбрать вручную с замером"
+                                    FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.HelpText="Сначала исходный замер, затем выбор исправлений."
+                                    ToolTip="Замер «до», затем список исправлений с галочками"/>
+                            <TextBlock Text="{Binding AutoFixText}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+                            <Button Style="{StaticResource LinkButton}" Content="Дополнительный автоплан" Margin="0,4,0,2" MinHeight="38"
+                                    Command="{Binding AutoFixCommand}" HorizontalAlignment="Left" FocusVisualStyle="{StaticResource FocusRing}"
+                                    AutomationProperties.AutomationId="ReviewAutoPlan"
+                                    AutomationProperties.HelpText="Проверить выбор настроек и теста. Изменения начнутся только после отдельного запуска."/>
+                            <TextBlock Text="Сначала проверка плана. Запуск отдельно." Style="{StaticResource Secondary}"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <!-- У одной находки возможны оба вида действий. Не складываем эти счётчики с уровнями важности. -->
+                    <Grid Margin="0,18,-8,0" AutomationProperties.Name="Фильтры отчёта">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Важность" Style="{StaticResource Strong}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                        <UniformGrid Grid.Column="1" Columns="3" AutomationProperties.Name="По важности">
+                            <ToggleButton Style="{StaticResource FindingFilter}" Content="Критично" Tag="{Binding CriticalCount}"
+                                          Foreground="{Binding Source=bad, Converter={StaticResource ToneToBrush}}" IsChecked="{Binding FilterCritical}"
+                                          AutomationProperties.Name="{Binding CriticalCount, StringFormat='Критично: {0}'}" ToolTip="Показать только критичные находки"/>
+                            <ToggleButton Style="{StaticResource FindingFilter}" Content="Важно" Tag="{Binding ImportantCount}"
+                                          Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}" IsChecked="{Binding FilterImportant}"
+                                          AutomationProperties.Name="{Binding ImportantCount, StringFormat='Важно: {0}'}" ToolTip="Показать только важные находки"/>
+                            <ToggleButton Style="{StaticResource FindingFilter}" Content="Советы" Tag="{Binding AdviceCount}" IsChecked="{Binding FilterAdvice}"
+                                          AutomationProperties.Name="{Binding AdviceCount, StringFormat='Советы: {0}'}" ToolTip="Показать только советы"/>
+                        </UniformGrid>
+                        <TextBlock Grid.Row="1" Text="Действие" Style="{StaticResource Strong}" Margin="0,8,12,0" VerticalAlignment="Center"/>
+                        <UniformGrid Grid.Row="1" Grid.Column="1" Columns="2" Margin="0,8,0,0" AutomationProperties.Name="По действию">
+                            <ToggleButton Style="{StaticResource FindingFilter}" Content="В автоплане" Tag="{Binding FixableCount}" IsChecked="{Binding FilterFixable}"
+                                          Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                          AutomationProperties.Name="{Binding FixableCount, StringFormat='В автоплане: {0}'}"
+                                          ToolTip="Находки с настройкой, предложенной в плане Opti"/>
+                            <ToggleButton Style="{StaticResource FindingFilter}" Content="Ручные шаги" Tag="{Binding ManualCount}" IsChecked="{Binding FilterManual}"
+                                          AutomationProperties.Name="{Binding ManualCount, StringFormat='Ручные шаги: {0}'}"
+                                          ToolTip="Показать ручные шаги, выбор настроек и отдельные A/B-тесты"/>
+                        </UniformGrid>
+                    </Grid>
 
-                <TextBlock Text="{Binding Summary}" Style="{StaticResource Body}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
-                <TextBlock Text="Снимок на момент анализа. «В автоплане» не значит «применено»."
-                           Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
-
-                <!-- Сначала ограничения анализа, затем счётчики. Нули не подтверждают исправность ПК. -->
-                <Expander Margin="0,12,0,0" Visibility="{Binding Errors.Count, Converter={StaticResource CountToVis}}"
-                          AutomationProperties.Name="Что не удалось проверить" AutomationProperties.HelpText="Откройте список недоступных проверок и причин.">
-                    <Expander.Header>
-                        <DockPanel>
-                            <TextBlock Text="&#xE7BA;" Style="{StaticResource Icon}" Margin="0,0,10,0"
-                                       Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
-                            <TextBlock Text="{Binding Errors.Count, StringFormat='Что не удалось проверить ({0})'}" Style="{StaticResource Strong}"/>
-                        </DockPanel>
-                    </Expander.Header>
-                    <ItemsControl ItemsSource="{Binding Errors}" Margin="0,2,0,0">
+                    <DockPanel Margin="0,18,0,10">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Показать всё" Command="{Binding ClearFilterCommand}" VerticalAlignment="Center"
+                                Visibility="{Binding IsFiltered, Converter={StaticResource BoolToVis}}"/>
+                        <TextBlock Text="{Binding Findings.Count, StringFormat='Показано находок: {0}'}" Style="{StaticResource SectionTitle}" Margin="0"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                    </DockPanel>
+                    <!-- Пустое состояние -->
+                    <StackPanel Visibility="{Binding Findings.Count, Converter={StaticResource CountToVis}, ConverterParameter=invert}">
+                        <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Body}" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding Findings}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,3"/>
+                                <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Finding.Title}"
+                                          AutomationProperties.ItemStatus="{Binding SeverityText}" AutomationProperties.HelpText="{Binding FixHint}">
+                                    <Expander.Header>
+                                        <DockPanel>
+                                            <Ellipse Style="{StaticResource Dot}" Fill="{Binding Detail.Color, Converter={StaticResource ToneToBrush}}"/>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Finding.Title}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                                                <WrapPanel Margin="0,4,0,0">
+                                                    <Border Style="{StaticResource Tag}" Margin="0,0,10,0" Background="{Binding Detail.Color, Converter={StaticResource ToneToSoft}}">
+                                                        <TextBlock Text="{Binding SeverityText}" Style="{StaticResource TagText}" Foreground="{Binding Detail.Color, Converter={StaticResource ToneToBrush}}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding FixHint}" Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
+                                                    <Border Style="{StaticResource Tag}" Margin="8,1,0,1" Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                                            Visibility="{Binding ExcludedCount, Converter={StaticResource CountToVis}}">
+                                                        <TextBlock Text="{Binding ExcludedCount, StringFormat='Настроек вне плана: {0}'}"
+                                                                   Style="{StaticResource TagText}" TextWrapping="Wrap"/>
+                                                    </Border>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Expander.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Finding.Explanation}" Style="{StaticResource Body}"/>
+                                        <Border Style="{StaticResource Card}" Padding="12,8" Margin="0,10,0,0"
+                                                Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                                Visibility="{Binding Finding.Evidence.Count, Converter={StaticResource CountToVis}}">
+                                            <StackPanel>
+                                                <TextBlock Text="На чём основан вывод" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level4"/>
+                                                <ItemsControl ItemsSource="{Binding Finding.Evidence}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <TextBlock Text="{Binding}" Style="{StaticResource Mono}" TextWrapping="Wrap" FontSize="13"
+                                                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" LineHeight="19" Margin="0,4,0,0"/>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock Text="Отдельных показаний для этой находки нет." Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                                                   Visibility="{Binding Finding.Evidence.Count, Converter={StaticResource CountToVis}, ConverterParameter=invert}"/>
+
+                                        <TextBlock Text="Возможные изменения" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level4" Margin="0,14,0,6"
+                                                   Visibility="{Binding Fixes.Count, Converter={StaticResource CountToVis}}"/>
+                                        <ItemsControl ItemsSource="{Binding Fixes}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Style="{StaticResource Callout}" Margin="0,0,0,6"
+                                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Heading}" Style="{StaticResource Strong}"/>
+                                                            <TextBlock Text="{Binding Info.What}" Style="{StaticResource Body}" Margin="0,2,0,0"/>
+                                                            <TextBlock Text="{Binding EvidenceHint}" Style="{StaticResource Secondary}" Margin="0,4,0,8"/>
+                                                            <WrapPanel>
+                                                                <Border Style="{StaticResource Tag}" Margin="0,0,8,0" Background="{Binding Info.RiskColor, Converter={StaticResource ToneToSoft}}">
+                                                                    <TextBlock Text="{Binding Info.Risk}" Style="{StaticResource TagText}" Foreground="{Binding Info.RiskColor, Converter={StaticResource ToneToBrush}}"/>
+                                                                </Border>
+                                                                <TextBlock Text="{Binding Info.Reboot}" Style="{StaticResource Caption}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                                                <TextBlock Text="откат из журнала" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                                                            </WrapPanel>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Text="Почему эти настройки не вошли в план" Style="{StaticResource Strong}" Margin="0,12,0,2"
+                                                   AutomationProperties.HeadingLevel="Level4" Visibility="{Binding ExcludedCount, Converter={StaticResource CountToVis}}"/>
+                                        <ItemsControl ItemsSource="{Binding Excluded}" AutomationProperties.Name="Настройки вне плана"
+                                                      KeyboardNavigation.TabNavigation="Continue">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,6,0,2"
+                                                               Visibility="{Binding Converter={StaticResource StrToVis}}" Focusable="True"
+                                                               KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Text="Что можно сделать вручную" Style="{StaticResource Strong}" Margin="0,12,0,2" AutomationProperties.HeadingLevel="Level4"
+                                                   Visibility="{Binding Finding.ManualSteps.Count, Converter={StaticResource CountToVis}}"/>
+                                        <ItemsControl ItemsSource="{Binding Finding.ManualSteps}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="10" Margin="0,0,8,0" VerticalAlignment="Top" Padding="0,4,0,0"/>
+                                                        <TextBlock Text="{Binding}" Style="{StaticResource Body}"/>
+                                                    </DockPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <ItemsControl ItemsSource="{Binding Detail.LinkItems}" Margin="0,8,0,0">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Style="{StaticResource LinkButton}" Content="{Binding Text}" CommandParameter="{Binding Url}" Margin="0,2"
+                                                            HorizontalAlignment="Left" AutomationProperties.HelpText="Открыть ссылку из отчёта."
+                                                            Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Expander>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                </Expander>
-
-                <Expander Margin="0,10,0,0" AutomationProperties.Name="Проверка сети" AutomationProperties.HelpText="{Binding NetworkSummary}">
-                    <Expander.Header>
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" Text="Сеть" Style="{StaticResource Strong}" Margin="0,0,14,0"/>
-                            <TextBlock Text="{Binding NetworkSummary}" Style="{StaticResource Secondary}"/>
-                        </DockPanel>
-                    </Expander.Header>
-                    <StackPanel>
-                        <TextBlock Text="{Binding NetworkConnection}" Style="{StaticResource Body}"/>
-                        <Grid Margin="0,12,0,2">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="1.3*"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Участок" Style="{StaticResource Caption}"/>
-                            <TextBlock Grid.Column="1" Text="Средний пинг" Style="{StaticResource Caption}" TextAlignment="Right"/>
-                            <TextBlock Grid.Column="2" Text="Джиттер" Style="{StaticResource Caption}" TextAlignment="Right"/>
-                            <TextBlock Grid.Column="3" Text="Потери" Style="{StaticResource Caption}" TextAlignment="Right"/>
-                        </Grid>
-                        <ItemsControl ItemsSource="{Binding NetworkRows}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Grid Margin="0,6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.3*"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Body}"/>
-                                            <TextBlock Text="{Binding Address}" Style="{StaticResource Mono}" Visibility="{Binding Address, Converter={StaticResource StrToVis}}"/>
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="1" Text="{Binding Ping}" Style="{StaticResource Strong}" TextAlignment="Right" Margin="6,0,0,0"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding Jitter}" Style="{StaticResource Body}" TextAlignment="Right" Margin="6,0,0,0"/>
-                                        <TextBlock Grid.Column="3" Text="{Binding Loss}" Style="{StaticResource Body}" TextAlignment="Right" Margin="6,0,0,0"/>
-                                    </Grid>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <TextBlock Text="{Binding NetworkComparison}" Style="{StaticResource Caption}" Margin="0,4,0,0" Visibility="{Binding NetworkComparison, Converter={StaticResource StrToVis}}"/>
-                        <TextBlock Text="{Binding NetworkHint}" Style="{StaticResource Body}" Margin="0,10,0,0"/>
-                        <TextBlock Text="{Binding NetworkServices}" Style="{StaticResource Body}" Margin="0,6,0,0" Visibility="{Binding NetworkServices, Converter={StaticResource StrToVis}}"/>
-                        <TextBlock Text="Контрольные запросы и доступность сервисов не измеряют пинг в игре." Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+                    <StackPanel Margin="0,20,0,0" KeyboardNavigation.TabNavigation="Continue"
+                                AutomationProperties.Name="Снимок ПК и цель отчёта" AutomationProperties.ItemStatus="{Binding DeviceText}"
+                                AutomationProperties.HelpText="Показания на момент анализа. «Повторить анализ» использует цель с главной.">
+                        <TextBlock Text="Снимок ПК и цель отчёта" Style="{StaticResource WorkspaceCardTitle}"/>
+                        <TextBlock Text="{Binding DeviceText}" Style="{StaticResource Body}" TextWrapping="Wrap"/>
+                        <StackPanel>
+                            <TextBlock Text="«Повторить анализ» использует цель с главной." Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                            <TextBlock Text="Компьютер" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
+                            <TextBlock Text="Здесь «сейчас» означает «на момент анализа»." Style="{StaticResource Body}" Margin="0,2,0,6"/>
+                            <ItemsControl ItemsSource="{Binding ProfileLines}" KeyboardNavigation.TabNavigation="Continue">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,4" TextWrapping="Wrap"
+                                                   Visibility="{Binding Converter={StaticResource StrToVis}}"
+                                                   Focusable="True" KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                                   AutomationProperties.ItemStatus="На момент анализа"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                     </StackPanel>
-                </Expander>
-
-                <!-- У одной находки возможны оба вида действий. Не складываем эти счётчики с уровнями важности. -->
-                <Grid Margin="0,18,-8,0" AutomationProperties.Name="Фильтры отчёта">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <TextBlock Text="Важность" Style="{StaticResource Strong}" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                    <UniformGrid Grid.Column="1" Columns="3" AutomationProperties.Name="По важности">
-                        <ToggleButton Style="{StaticResource FindingFilter}" Content="Критично" Tag="{Binding CriticalCount}"
-                                      Foreground="{Binding Source=bad, Converter={StaticResource ToneToBrush}}" IsChecked="{Binding FilterCritical}"
-                                      AutomationProperties.Name="{Binding CriticalCount, StringFormat='Критично: {0}'}" ToolTip="Показать только критичные находки"/>
-                        <ToggleButton Style="{StaticResource FindingFilter}" Content="Важно" Tag="{Binding ImportantCount}"
-                                      Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}" IsChecked="{Binding FilterImportant}"
-                                      AutomationProperties.Name="{Binding ImportantCount, StringFormat='Важно: {0}'}" ToolTip="Показать только важные находки"/>
-                        <ToggleButton Style="{StaticResource FindingFilter}" Content="Советы" Tag="{Binding AdviceCount}" IsChecked="{Binding FilterAdvice}"
-                                      AutomationProperties.Name="{Binding AdviceCount, StringFormat='Советы: {0}'}" ToolTip="Показать только советы"/>
-                    </UniformGrid>
-                    <TextBlock Grid.Row="1" Text="Действие" Style="{StaticResource Strong}" Margin="0,8,12,0" VerticalAlignment="Center"/>
-                    <UniformGrid Grid.Row="1" Grid.Column="1" Columns="2" Margin="0,8,0,0" AutomationProperties.Name="По действию">
-                        <ToggleButton Style="{StaticResource FindingFilter}" Content="В автоплане" Tag="{Binding FixableCount}" IsChecked="{Binding FilterFixable}"
-                                      Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
-                                      AutomationProperties.Name="{Binding FixableCount, StringFormat='В автоплане: {0}'}"
-                                      ToolTip="Находки с настройкой, предложенной в плане Opti"/>
-                        <ToggleButton Style="{StaticResource FindingFilter}" Content="Ручные шаги" Tag="{Binding ManualCount}" IsChecked="{Binding FilterManual}"
-                                      AutomationProperties.Name="{Binding ManualCount, StringFormat='Ручные шаги: {0}'}"
-                                      ToolTip="Показать ручные шаги, выбор настроек и отдельные A/B-тесты"/>
-                    </UniformGrid>
-                </Grid>
-
-                <DockPanel Margin="0,18,0,10">
-                    <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Показать всё" Command="{Binding ClearFilterCommand}" VerticalAlignment="Center"
-                            Visibility="{Binding IsFiltered, Converter={StaticResource BoolToVis}}"/>
-                    <TextBlock Text="{Binding Findings.Count, StringFormat='Показано находок: {0}'}" Style="{StaticResource SectionTitle}" Margin="0"
-                               AutomationProperties.LiveSetting="Polite"/>
-                </DockPanel>
-                <!-- Пустое состояние -->
-                <Border Style="{StaticResource Card}" Padding="24" Visibility="{Binding Findings.Count, Converter={StaticResource CountToVis}, ConverterParameter=invert}">
-                    <TextBlock Text="{Binding EmptyText}" Style="{StaticResource Body}" AutomationProperties.LiveSetting="Polite"/>
-                </Border>
-                <ItemsControl ItemsSource="{Binding Findings}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Expander Margin="0,0,0,6" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Finding.Title}"
-                                      AutomationProperties.ItemStatus="{Binding SeverityText}" AutomationProperties.HelpText="{Binding FixHint}">
-                                <Expander.Header>
-                                    <DockPanel>
-                                        <Ellipse Style="{StaticResource Dot}" Fill="{Binding Detail.Color, Converter={StaticResource ToneToBrush}}"/>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding Finding.Title}" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level3"/>
-                                            <WrapPanel Margin="0,4,0,0">
-                                                <Border Style="{StaticResource Tag}" Margin="0,0,10,0" Background="{Binding Detail.Color, Converter={StaticResource ToneToSoft}}">
-                                                    <TextBlock Text="{Binding SeverityText}" Style="{StaticResource TagText}" Foreground="{Binding Detail.Color, Converter={StaticResource ToneToBrush}}"/>
-                                                </Border>
-                                                <TextBlock Text="{Binding FixHint}" Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
-                                                <Border Style="{StaticResource Tag}" Margin="8,1,0,1" Background="{DynamicResource SubtleFillColorSecondaryBrush}"
-                                                        Visibility="{Binding ExcludedCount, Converter={StaticResource CountToVis}}">
-                                                    <TextBlock Text="{Binding ExcludedCount, StringFormat='Настроек вне плана: {0}'}"
-                                                               Style="{StaticResource TagText}" TextWrapping="Wrap"/>
-                                                </Border>
-                                            </WrapPanel>
-                                        </StackPanel>
-                                    </DockPanel>
-                                </Expander.Header>
-                                <StackPanel>
-                                    <TextBlock Text="{Binding Finding.Explanation}" Style="{StaticResource Body}"/>
-                                    <Border Style="{StaticResource Card}" Padding="12,8" Margin="0,10,0,0"
-                                            Background="{DynamicResource SubtleFillColorSecondaryBrush}"
-                                            Visibility="{Binding Finding.Evidence.Count, Converter={StaticResource CountToVis}}">
-                                        <StackPanel>
-                                            <TextBlock Text="На чём основан вывод" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level4"/>
-                                            <ItemsControl ItemsSource="{Binding Finding.Evidence}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <TextBlock Text="{Binding}" Style="{StaticResource Mono}" TextWrapping="Wrap" FontSize="13"
-                                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" LineHeight="19" Margin="0,4,0,0"/>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </StackPanel>
-                                    </Border>
-                                    <TextBlock Text="Отдельных показаний для этой находки нет." Style="{StaticResource Secondary}" Margin="0,6,0,0"
-                                               Visibility="{Binding Finding.Evidence.Count, Converter={StaticResource CountToVis}, ConverterParameter=invert}"/>
-
-                                    <TextBlock Text="Возможные изменения" Style="{StaticResource Strong}" AutomationProperties.HeadingLevel="Level4" Margin="0,14,0,6"
-                                               Visibility="{Binding Fixes.Count, Converter={StaticResource CountToVis}}"/>
-                                    <ItemsControl ItemsSource="{Binding Fixes}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Border Style="{StaticResource Callout}" Margin="0,0,0,6"
-                                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
-                                                    <StackPanel>
-                                                        <TextBlock Text="{Binding Heading}" Style="{StaticResource Strong}"/>
-                                                        <TextBlock Text="{Binding Info.What}" Style="{StaticResource Body}" Margin="0,2,0,0"/>
-                                                        <TextBlock Text="{Binding EvidenceHint}" Style="{StaticResource Secondary}" Margin="0,4,0,8"/>
-                                                        <WrapPanel>
-                                                            <Border Style="{StaticResource Tag}" Margin="0,0,8,0" Background="{Binding Info.RiskColor, Converter={StaticResource ToneToSoft}}">
-                                                                <TextBlock Text="{Binding Info.Risk}" Style="{StaticResource TagText}" Foreground="{Binding Info.RiskColor, Converter={StaticResource ToneToBrush}}"/>
-                                                            </Border>
-                                                            <TextBlock Text="{Binding Info.Reboot}" Style="{StaticResource Caption}" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                                                            <TextBlock Text="откат из журнала" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                                                        </WrapPanel>
-                                                    </StackPanel>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock Text="Почему эти настройки не вошли в план" Style="{StaticResource Strong}" Margin="0,12,0,2"
-                                               AutomationProperties.HeadingLevel="Level4" Visibility="{Binding ExcludedCount, Converter={StaticResource CountToVis}}"/>
-                                    <ItemsControl ItemsSource="{Binding Excluded}" AutomationProperties.Name="Настройки вне плана"
-                                                  KeyboardNavigation.TabNavigation="Continue">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,6,0,2"
-                                                           Visibility="{Binding Converter={StaticResource StrToVis}}" Focusable="True"
-                                                           KeyboardNavigation.IsTabStop="True" FocusVisualStyle="{StaticResource FocusRing}"/>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock Text="Что можно сделать вручную" Style="{StaticResource Strong}" Margin="0,12,0,2" AutomationProperties.HeadingLevel="Level4"
-                                               Visibility="{Binding Finding.ManualSteps.Count, Converter={StaticResource CountToVis}}"/>
-                                    <ItemsControl ItemsSource="{Binding Finding.ManualSteps}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <DockPanel Margin="0,2">
-                                                    <TextBlock Text="&#xE76C;" Style="{StaticResource Icon}" FontSize="10" Margin="0,0,8,0" VerticalAlignment="Top" Padding="0,4,0,0"/>
-                                                    <TextBlock Text="{Binding}" Style="{StaticResource Body}"/>
-                                                </DockPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <ItemsControl ItemsSource="{Binding Detail.LinkItems}" Margin="0,8,0,0">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Style="{StaticResource LinkButton}" Content="{Binding Text}" CommandParameter="{Binding Url}" Margin="0,2"
-                                                        HorizontalAlignment="Left" AutomationProperties.HelpText="Открыть ссылку из отчёта."
-                                                        Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-                            </Expander>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
-        </ScrollViewer>
-
-        <!-- Сначала Tab проходит отчёт. Панель остаётся на виду и не перекрывает последние строки.
-             При незавершённой сессии её статус и действия с отчётом доступны без перехода к новому плану. -->
-        <Border Grid.Row="1" Style="{StaticResource ActionBar}">
-            <StackPanel MaxWidth="{StaticResource ContentMaxWidth}">
-                <TextBlock Text="{Binding PlanNotice}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"
-                           TextWrapping="Wrap" Margin="0,0,0,8" Visibility="{Binding PlanNotice, Converter={StaticResource StrToVis}}"/>
-                <WrapPanel AutomationProperties.Name="Действия с отчётом">
-                    <Button Content="Повторить анализ" Command="{Binding ReanalyzeCommand}" VerticalAlignment="Center"
-                            FocusVisualStyle="{StaticResource FocusRing}" Margin="0,2,16,2"
-                            AutomationProperties.HelpText="Собрать новый снимок ПК. Сетевые проверки зависят от настроек."
-                            ToolTip="Запустить анализ заново — например, после установки драйверов или обновлений"/>
-                    <Button Style="{StaticResource LinkButton}" Content="Копировать сводку" Command="{Binding CopyCardCommand}"
-                            Margin="0,6,16,6" VerticalAlignment="Center" AutomationProperties.HelpText="Короткая сводка в буфер обмена."
-                            ToolTip="Короткая сводка о ПК без текстов находок. Проверьте модели и замеры перед отправкой."/>
-                    <Button Style="{StaticResource LinkButton}" Content="Открыть подробный HTML" Command="{Binding ExportReportCommand}"
-                            Margin="0,6,8,6" VerticalAlignment="Center" AutomationProperties.Name="Сохранить и открыть отчёт в HTML"
-                            AutomationProperties.HelpText="В HTML больше данных о ПК. Проверьте файл перед отправкой."
-                            ToolTip="Сохранить и открыть отчёт в HTML"/>
-                    <Button Style="{StaticResource LinkButton}" Content="Сохранить сокращённый HTML" Command="{Binding ExportShareHtmlCommand}"
-                            Margin="0,6,8,6" VerticalAlignment="Center"
-                            AutomationProperties.HelpText="Сохранить локально без идентификатора сессии, путей и ссылок. Модели устройств и замеры остаются."
-                            ToolTip="Ничего не отправляет. Проверьте оставшиеся данные перед передачей."/>
-                    <Button Style="{StaticResource LinkButton}" Content="{Binding RevealShareCopyText}" Command="{Binding RevealShareCopyCommand}"
-                            Margin="0,6,8,6" VerticalAlignment="Center"
-                            Visibility="{Binding RevealShareCopyText, Converter={StaticResource StrToVis}}"/>
-                    <TextBlock Text="Проверьте HTML перед отправкой." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                </WrapPanel>
-                <WrapPanel Margin="0,6,0,0" Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="Дополнительно — ручной выбор:" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <Button Style="{StaticResource LinkButton}" Content="С замером (необязательно)" Command="{Binding MeasureBeforeCommand}"
-                            Margin="0,4,16,4" VerticalAlignment="Center" AutomationProperties.Name="Выбрать вручную с замером"
-                            AutomationProperties.HelpText="Сначала исходный замер, затем выбор исправлений."
-                            ToolTip="Замер «до», затем список исправлений с галочками"/>
-                    <Button Style="{StaticResource LinkButton}" Content="Без замера" Command="{Binding SkipToStrategyCommand}"
-                            Margin="0,4,12,4" VerticalAlignment="Center" AutomationProperties.Name="Выбрать вручную без замера"
-                            AutomationProperties.HelpText="Сразу к выбору. Без исходного замера нельзя оценить разницу."
-                            ToolTip="Сразу к списку исправлений. Без исходного замера нельзя оценить разницу."/>
-                    <TextBlock Text="Ручной замер необязателен. Без замера «до» не будет сравнения." Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                </WrapPanel>
-                <DockPanel Margin="0,6,0,0" Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVis}}">
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding AutoFixText}" Style="{StaticResource Strong}" AutomationProperties.LiveSetting="Polite"/>
-                    <WrapPanel Margin="0,4,0,0">
-                        <Button Style="{StaticResource AccentButton}" Content="Дополнительный автоплан" Margin="0,0,14,0" MinHeight="38"
-                                Command="{Binding AutoFixCommand}" VerticalAlignment="Center" AutomationProperties.AutomationId="ReviewAutoPlan"
-                                AutomationProperties.HelpText="Проверить выбор настроек и теста. Изменения начнутся только после отдельного запуска."/>
-                        <TextBlock Text="Сначала проверка плана. Запуск отдельно." Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
-                    </WrapPanel>
-                </DockPanel>
-            </StackPanel>
-        </Border>
-    </Grid>
+                    <StackPanel Margin="0,20,0,0" KeyboardNavigation.TabNavigation="Continue"
+                                AutomationProperties.AutomationId="AnalysisResourceFacts" AutomationProperties.Name="CPU и память"
+                                Visibility="{Binding Main.Resources.ShowColdResourceFacts, Converter={StaticResource InvBoolToVis}, FallbackValue=Collapsed}">
+                        <TextBlock Text="CPU и память" Style="{StaticResource WorkspaceCardTitle}"/>
+                        <v:ResourceFactsView DataContext="{Binding Main.Resources}"/>
+                    </StackPanel>
+                    <StackPanel Margin="0,20,0,0" AutomationProperties.Name="Проверка сети" AutomationProperties.HelpText="{Binding NetworkSummary}">
+                        <TextBlock Text="Сеть" Style="{StaticResource WorkspaceCardTitle}"/>
+                        <TextBlock Text="{Binding NetworkSummary}" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+                        <StackPanel>
+                            <TextBlock Text="{Binding NetworkConnection}" Style="{StaticResource Body}"/>
+                            <Grid Margin="0,12,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.3*"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Участок" Style="{StaticResource Caption}"/>
+                                <TextBlock Grid.Column="1" Text="Средний пинг" Style="{StaticResource Caption}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="2" Text="Джиттер" Style="{StaticResource Caption}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="3" Text="Потери" Style="{StaticResource Caption}" TextAlignment="Right"/>
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding NetworkRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.3*"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" Style="{StaticResource Body}"/>
+                                                <TextBlock Text="{Binding Address}" Style="{StaticResource Mono}" Visibility="{Binding Address, Converter={StaticResource StrToVis}}"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding Ping}" Style="{StaticResource Strong}" TextAlignment="Right" Margin="6,0,0,0"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding Jitter}" Style="{StaticResource Body}" TextAlignment="Right" Margin="6,0,0,0"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding Loss}" Style="{StaticResource Body}" TextAlignment="Right" Margin="6,0,0,0"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="{Binding NetworkComparison}" Style="{StaticResource Caption}" Margin="0,4,0,0" Visibility="{Binding NetworkComparison, Converter={StaticResource StrToVis}}"/>
+                            <TextBlock Text="{Binding NetworkHint}" Style="{StaticResource Body}" Margin="0,10,0,0"/>
+                            <TextBlock Text="{Binding NetworkServices}" Style="{StaticResource Body}" Margin="0,6,0,0" Visibility="{Binding NetworkServices, Converter={StaticResource StrToVis}}"/>
+                            <TextBlock Text="Контрольные запросы и доступность сервисов не измеряют пинг в игре." Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
 </UserControl>

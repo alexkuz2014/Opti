@@ -14,11 +14,15 @@ public static class OrdinaryAnalysis
     public static IReadOnlyList<ICollector> CreateMonitoringCollectors()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return [new DeviceCollector(), new OsCollector(), new CpuCollector(), new GpuDisplayCollector(),
+        return BuildMonitoringCollectors(new WindowsConnectivityCollector());
+    }
+
+    // Construction only; enables a portable route test with an injected local reader.
+    internal static IReadOnlyList<ICollector> BuildMonitoringCollectors(WindowsConnectivityCollector connectivity) =>
+        [new DeviceCollector(), new OsCollector(), new CpuCollector(), new GpuDisplayCollector(),
             new MemoryCollector(), new DiskCollector(), new PowerCollector(), new ThermalCollector(),
             new TimersAndSecurityCollector(), new GraphicsSettingsCollector(), BackgroundCollector.CreateMonitoringOnly(),
-            new ExtrasCollector(), new DriversCollector(), new ResizableBarCollector(), new DiskActivityCollector()];
-    }
+            connectivity, new ExtrasCollector(), new DriversCollector(), new ResizableBarCollector(), new DiskActivityCollector()];
 
     internal static IReadOnlyList<ICollector> CreateCollectors(OptiSettings settings,
         Func<string?, string?, IReadOnlyList<ICollector>> buildPlan) =>

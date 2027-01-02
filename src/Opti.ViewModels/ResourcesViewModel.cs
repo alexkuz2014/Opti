@@ -1,32 +1,69 @@
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Opti.Core.Profile;
+using Opti.Workflow.Sessions;
 
 namespace Opti.ViewModels;
 
 /// <summary>Показывает последний снимок ПК. Открытие страницы не запускает сбор и не меняет параметры.</summary>
 public sealed partial class ResourcesViewModel(MainViewModel main) : PageViewModel(main)
 {
-    public override string Title => "Ресурсы";
-    [ObservableProperty] private string _snapshotSummary = "Нет снимка. Запустите проверку на главной.";
-    [ObservableProperty] private string _cpuSummary = "Распределение ядер не проверялось.";
-    [ObservableProperty] private string _cpuObservation = "Топология CPU Sets не запрашивалась.";
-    [ObservableProperty] private string _memorySummary = "Доступная физическая память не измерена.";
-    [ObservableProperty] private string _memoryObservation = "Показания из сохранённого снимка.";
+    public override string Title => "Временные настройки приложений";
+    public bool ShowColdResourceFacts => Main.Session?.Profile is null;
+    private long _factsRevision;
+    // One immutable projection; no generated setters with reentrant pre/post-change callbacks.
+    private sealed record Facts(string Snapshot, string Cpu, string CpuStatus, string Memory, string MemoryStatus);
+    private Facts _facts = new("Нет снимка. Запустите проверку на главной.",
+        "Распределение ядер не проверялось.", "Топология CPU Sets не запрашивалась.",
+        "Доступная физическая память не измерена.", "Показания из сохранённого снимка.");
+    public string SnapshotSummary => _facts.Snapshot;
+    public string CpuSummary => _facts.Cpu;
+    public string CpuObservation => _facts.CpuStatus;
+    public string MemorySummary => _facts.Memory;
+    public string MemoryObservation => _facts.MemoryStatus;
     public string BackgroundSummary => "Раздел «Игра» показывает существующие настройки фона. Ограничение не замораживает приложения.";
 
-    public override void OnShown()
+    public override void OnShown() => ResetSnapshotFacts();
+
+    // Called on owner replacement and when either read-only host opens. No service access.
+    internal void OnSessionContextChanged() => ResetSnapshotFacts();
+
+    internal void ResetSnapshotFacts()
     {
-        var profile = Main.Session?.Profile;
-        SnapshotSummary = profile is { CollectedAt: var when } && when != default
-            ? $"Снимок ПК от {when.ToLocalTime():dd.MM.yyyy HH:mm}. Это не текущие показания."
-            : "Нет снимка с датой. Запустите проверку на главной.";
-        CpuSummary = DescribeCpu(profile?.Cpu);
-        CpuObservation = "Топология CPU Sets не запрашивалась.";
-        MemorySummary = DescribeMemory(profile?.Memory);
-        MemoryObservation = profile?.Memory.Pressure is { CapturedAt: var captured } && captured != default
-            ? "Данные сохранённого замера ОЗУ, не текущие показания."
-            : "Текущий замер ОЗУ не запрашивался.";
+        long revision = ++_factsRevision;
+        var owner = Main.Session;
+        var profile = owner?.Profile;
+        var facts = new Facts(profile is { CollectedAt: var when } && when != default
+                ? $"Снимок ПК от {when.ToLocalTime():dd.MM.yyyy HH:mm}. Это не текущие показания."
+                : "Нет снимка с датой. Запустите проверку на главной.",
+            DescribeCpu(profile?.Cpu), "Топология CPU Sets не запрашивалась.",
+            DescribeMemory(profile?.Memory),
+            profile?.Memory.Pressure is { CapturedAt: var captured } && captured != default
+                ? "Данные сохранённого замера ОЗУ, не текущие показания."
+                : "Текущий замер ОЗУ не запрашивался.");
+        PublishFacts(facts, owner, profile, revision);
+    }
+
+    private static readonly string[] FactProperties = [nameof(SnapshotSummary), nameof(CpuSummary),
+        nameof(CpuObservation), nameof(MemorySummary), nameof(MemoryObservation), nameof(ShowColdResourceFacts)];
+
+    private void PublishFacts(Facts facts, TuneSession? owner, SystemProfile? profile,
+        long revision, PageViewModel? readPage = null)
+    {
+        bool IsCurrent() => readPage is null
+            ? FactsContextIsCurrent(owner, profile, revision)
+            : ReadIsCurrent(readPage, owner, profile, revision);
+
+        if (!IsCurrent()) return;
+        // Publish the entire value before exposing ANY callbacks. A nested reset/read
+        // owns the new projection and old calls cannot make subsequent assignments.
+        _facts = facts;
+        foreach (var name in FactProperties)
+        {
+            if (!IsCurrent()) return;
+            OnPropertyChanged(name);
+        }
+        // The last notification can itself replace the profile in the same owner.
+        _ = IsCurrent();
     }
 
     private static string DescribeCpu(CpuInfo? cpu)
@@ -44,43 +81,80 @@ public sealed partial class ResourcesViewModel(MainViewModel main) : PageViewMod
     private static string DescribeDisplay(MemoryPressureDisplay display) =>
         $"{display.Physical}\nВыделено (commit): {display.Commit}.";
 
+    // A saved-profile read belongs to Analysis; the same controls remain reachable
+    // via Tweaks before a first profile exists. Actions still require this exact page.
+    private bool CanReadFacts(PageViewModel page, SystemProfile? profile) => profile is null
+        ? ReferenceEquals(page, this)
+        : ReferenceEquals(page, Main.Analysis);
+
+    private bool FactsContextIsCurrent(TuneSession? owner, SystemProfile? profile, long revision)
+    {
+        if (revision != _factsRevision) return false;
+        if (!ReferenceEquals(Main.Session, owner) || !ReferenceEquals(Main.Session?.Profile, profile))
+        {
+            // Profile can be replaced inside the same session without a Main.Session change.
+            ResetSnapshotFacts();
+            return false;
+        }
+        return true;
+    }
+
+    private bool ReadIsCurrent(PageViewModel page, TuneSession? owner, SystemProfile? profile, long revision) =>
+        FactsContextIsCurrent(owner, profile, revision) && ReferenceEquals(Main.CurrentPage, page) && CanReadFacts(page, profile);
+
     [RelayCommand]
     private void RefreshCpuTopology()
     {
-        if (!ReferenceEquals(Main.CurrentPage, this)) return;
+        var page = Main.CurrentPage;
+        var owner = Main.Session;
+        var profile = owner?.Profile;
+        if (!CanReadFacts(page, profile)) return;
+        long revision = ++_factsRevision;
         Opti.Native.CpuSetTopology? observed;
         try { observed = Main.Services.ReadCpuSetTopology(); }
         catch { observed = null; }
+        if (!ReadIsCurrent(page, owner, profile, revision)) return;
         if (observed is null || observed.Groups.IsDefaultOrEmpty)
         {
-            CpuSummary = DescribeCpu(Main.Session?.Profile?.Cpu);
-            CpuObservation = "Топология CPU Sets недоступна. Ниже — только данные последнего сохранённого снимка.";
+            PublishFacts(_facts with { Cpu = DescribeCpu(profile?.Cpu),
+                CpuStatus = "Топология CPU Sets недоступна. Ниже — только данные последнего сохранённого снимка." },
+                owner, profile, revision, page);
             return;
         }
 
-        CpuObservation = "Показания на момент запроса. Настройки процессов не менялись.";
-        CpuSummary = $"{observed.Cores} ядер / {observed.LogicalProcessors} логических процессоров. Групп: {observed.Groups.Length}.\n"
+        var summary = $"{observed.Cores} ядер / {observed.LogicalProcessors} логических процессоров. Групп: {observed.Groups.Length}.\n"
             + string.Join("\n", observed.Groups.Select(g =>
                 $"Группа {g.Group}: {g.Cores} ядер / {g.LogicalProcessors} логических процессоров. Классы Windows: "
-                + string.Join("; ", g.Classes.Select(c => $"{c.EfficiencyClass}: {c.LogicalProcessors} лог. процессоров")) + "."));
+                + string.Join("; ", g.Classes.Select(c => $"{c.EfficiencyClass}: {c.LogicalProcessors} лог. процессоров")) + "."
+                + $" Групп общего кэша: {g.CacheDomains.Length}"
+                + (g.CacheDomains.Length > 1 ? " (лог. процессоров: "
+                    + string.Join("/", g.CacheDomains.Select(cache => cache.LogicalProcessors)) + ")" : "") + "."));
+        PublishFacts(_facts with { Cpu = summary, CpuStatus = "Показания на момент запроса. Настройки процессов не менялись." },
+            owner, profile, revision, page);
     }
 
     [RelayCommand]
     private void RefreshMemory()
     {
-        if (!ReferenceEquals(Main.CurrentPage, this)) return;
+        var page = Main.CurrentPage;
+        var owner = Main.Session;
+        var profile = owner?.Profile;
+        if (!CanReadFacts(page, profile)) return;
+        long revision = ++_factsRevision;
         MemoryPressureSnapshot? observed;
         try { observed = Main.Services.ReadCurrentMemoryPressure(); }
         catch { observed = null; }
+        if (!ReadIsCurrent(page, owner, profile, revision)) return;
         if (observed is not { CapturedAt: var at } ||
             at == default || observed.PhysicalAvailablePercent is null && observed.CommitUsedPercent is null)
         {
-            MemoryObservation = "Свежий замер ОЗУ недоступен. Ниже — только данные последнего сохранённого снимка.";
-            MemorySummary = DescribeMemory(Main.Session?.Profile?.Memory);
+            PublishFacts(_facts with { Memory = DescribeMemory(profile?.Memory),
+                MemoryStatus = "Свежий замер ОЗУ недоступен. Ниже — только данные последнего сохранённого снимка." },
+                owner, profile, revision, page);
             return;
         }
-        MemorySummary = DescribeDisplay(MemoryPressureDisplay.ForSnapshot(observed));
-        MemoryObservation = "Показания на момент запроса. Память не очищалась.";
+        PublishFacts(_facts with { Memory = DescribeDisplay(MemoryPressureDisplay.ForSnapshot(observed)),
+            MemoryStatus = "Показания на момент запроса. Память не очищалась." }, owner, profile, revision, page);
     }
 
     [RelayCommand]

@@ -1,3 +1,6 @@
+using Opti.Native;
+using Opti.Analysis.Collectors;
+using System.Text.Json;
 using System.Text;
 using System.Text.Json.Nodes;
 using Opti.Core.Fixes;
@@ -22,6 +25,7 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
     private readonly SystemProfile _profile = TestProfiles.Load("laptop-optimus");
     private readonly ObsGameCaptureFix _fix;
     private bool _running;
+    private Func<bool>? _probeOverride;
     private readonly FileBackend _files;
     private readonly BackendRegistry _backends;
     private readonly InMemoryChangeJournal _journal = new();
@@ -31,11 +35,12 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
 
     public ObsSceneSafetyTests()
     {
-        _fix = new ObsGameCaptureFix(() => _running);
+        _fix = new ObsGameCaptureFix(() => _probeOverride?.Invoke() ?? _running);
         _scene = Path.Combine(_root.CreateSubdirectory(Path.Combine("basic", "scenes")).FullName, "Test.json");
         File.WriteAllText(_scene, DefaultScene);
         _profile.Obs!.ConfigDir = _root.FullName;
-        _profile.Obs.SceneFilesWithDisplayCapture = [_scene];
+        ObsConfig.ReadSavedSceneCollections(_profile.Obs);
+        Assert.True(ObsSceneReview.IsEligible(_profile.Obs));
         _files = new FileBackend(Path.Combine(_root.FullName, "snapshots"));
         _backends = new BackendRegistry([this]);
     }
@@ -139,6 +144,30 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
         Assert.Equal(DefaultScene, File.ReadAllText(_scene));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Obs32OrUnavailableProbeBlocksTheActualSceneWrite(bool afterRead, bool unavailable)
+    {
+        bool observed = !afterRead;
+        _probeOverride = () => ObsKnownProcessGuard.Probe(name =>
+        {
+            if (name != "obs32" || !observed) return [];
+            if (unavailable) throw new InvalidOperationException("Synthetic probe failure");
+            return [new FakeObservedProcess()];
+        }) != ObsKnownProcessGuard.Presence.NoKnownNameObserved;
+        _afterFirstRead = () => observed = true;
+        var before = File.ReadAllBytes(_scene);
+        Refused();
+        Assert.Equal(before, File.ReadAllBytes(_scene));
+        if (!afterRead) Assert.Equal(0, _reads);
+        else Assert.Equal(1, _reads);
+    }
+
+    private sealed class FakeObservedProcess : IDisposable { public void Dispose() { } }
+
     [Fact]
     public void CollectionNoLongerPresent_IsNotReportedAsAlreadyApplied()
     {
@@ -163,11 +192,13 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
     [Fact]
     public void OneDefaultSource_ExplicitOptInByteExactUndoAndPreservedMetadata()
     {
+        File.WriteAllText(_scene, DefaultScene, new UTF8Encoding(true));
+        ObsConfig.ReadSavedSceneCollections(_profile.Obs!); // fresh local review includes the exact BOM
         var plan = new StrategyEngine(FixCatalog.All()).Build(_profile, TestProfiles.Findings(_profile), UserGoal.Streaming);
         var request = Assert.Single(plan.Fixes, p => p.Fix.Id == _fix.Id);
-        Assert.True(AutoFixPolicy.IsCandidate(request));
+        Assert.False(request.Selected);
+        Assert.False(AutoFixPolicy.IsCandidate(request));
         Assert.False(AutoFixPolicy.IsUnattended(request));
-        File.WriteAllText(_scene, DefaultScene, new UTF8Encoding(true));
         var before = File.ReadAllBytes(_scene);
         var report = Apply();
         Assert.Equal(FixOutcome.Applied, Assert.Single(report.Results).Outcome);
@@ -185,6 +216,126 @@ public sealed class ObsSceneSafetyTests : IDisposable, IStateBackend
         Assert.Empty(rollback.Errors);
         Assert.Single(rollback.Restored);
         Assert.Equal(before, File.ReadAllBytes(_scene));
+        Assert.False(_fix.IsApplicable(_profile)); // undo does not resurrect the consumed local review
+        ObsConfig.ReadSavedSceneCollections(_profile.Obs!);
+        Assert.True(_fix.IsApplicable(_profile));
+    }
+
+    [Fact]
+    public void DifferentSoleDefaultSourceAtSamePathAfterReview_IsNotWrittenOrJournaled()
+    {
+        var revised = Scene();
+        revised["sources"]![0]!["name"] = "Другая запись";
+        File.WriteAllText(_scene, revised.ToJsonString());
+        var latest = File.ReadAllBytes(_scene);
+        Refused();
+        Assert.Equal(0, _reads); // stale even before backup creation
+        Assert.Equal(latest, File.ReadAllBytes(_scene));
+        File.WriteAllText(_scene, DefaultScene); // observed mismatch does not revive approval
+        Assert.False(_fix.IsApplicable(_profile));
+        ObsConfig.ReadSavedSceneCollections(_profile.Obs!);
+        Assert.True(_fix.IsApplicable(_profile));
+    }
+
+    [Theory]
+    [InlineData("malformed")]
+    [InlineData("duplicate")]
+    [InlineData("oversized")]
+    [InlineData("second-default")]
+    public void IncompleteOrAmbiguousCollectionInventoryCannotGrantAnAction(string kind)
+    {
+        var other = Path.Combine(Path.GetDirectoryName(_scene)!, "Other.json");
+        File.WriteAllText(other, kind switch
+        {
+            "malformed" => "{",
+            "duplicate" => "{\"sources\":[],\"sources\":[]}",
+            "oversized" => new string(' ', ObsSceneReview.MaximumSceneBytes + 1),
+            _ => DefaultScene,
+        });
+        ObsConfig.ReadSavedSceneCollections(_profile.Obs!);
+        Assert.True(_profile.Obs!.UsesDisplayCapture); // the known saved source remains available as advice
+        Assert.False(_fix.IsApplicable(_profile));
+        Refused();
+        Assert.Equal(0, _reads);
+    }
+
+    [Fact]
+    public async Task OneLocalTokenCanBeConsumedByOnlyOneConcurrentDispatch()
+    {
+        var obs = _profile.Obs!;
+        var receipt = Assert.IsType<ObsSceneReview.ReviewToken>(ObsSceneReview.Current(obs));
+        var bytes = File.ReadAllBytes(_scene);
+        Assert.True(ObsSceneReview.Matches(obs, receipt, _scene, bytes));
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> Dispatch() { await start.Task; return ObsSceneReview.TryConsume(obs, receipt, _scene, bytes); }
+        var one = Task.Run(Dispatch);
+        var two = Task.Run(Dispatch);
+        start.SetResult();
+        Assert.Single((await Task.WhenAll(one, two)).Where(x => x));
+        Assert.False(ObsSceneReview.IsEligible(obs));
+        ObsConfig.ReadSavedSceneCollections(obs);
+        var fresh = Assert.IsType<ObsSceneReview.ReviewToken>(ObsSceneReview.Current(obs));
+        Assert.NotSame(receipt, fresh);
+        Assert.False(ObsSceneReview.TryConsume(obs, receipt, _scene, bytes)); // cannot consume reissued identical receipt
+        Assert.Same(fresh, ObsSceneReview.Current(obs));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExistingSidecarIsNotOverwrittenOrDeleted(bool link)
+    {
+        if (link && OperatingSystem.IsWindows()) return; // portable link fixture, no privilege escalation
+        string sidecar = _scene + ".opti.tmp";
+        string existing = link ? Path.Combine(_root.FullName, "Existing.txt") : sidecar;
+        File.WriteAllText(existing, "owned fixture, not Opti temporary data");
+        if (link) File.CreateSymbolicLink(sidecar, existing);
+        Refused();
+        Assert.Equal(DefaultScene, File.ReadAllText(_scene));
+        Assert.Equal("owned fixture, not Opti temporary data", File.ReadAllText(existing));
+        if (link) Assert.NotNull(new FileInfo(sidecar).LinkTarget);
+    }
+
+    [Fact]
+    public void AggregateSceneReadBudgetCannotGrantAnAction()
+    {
+        // Each file is individually valid and bounded; together they exceed the
+        // same aggregate budget applied by the real local scene collector.
+        string padding = new(' ', ObsSceneReview.MaximumSceneBytes - 20);
+        for (int i = 0; i < ObsSceneReview.MaximumTotalSceneBytes / ObsSceneReview.MaximumSceneBytes + 1; i++)
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(_scene)!, $"Padding{i}.json"), "{\"sources\":[]}" + padding);
+        ObsConfig.ReadSavedSceneCollections(_profile.Obs!);
+        Assert.False(_fix.IsApplicable(_profile));
+        Refused();
+        Assert.Equal(0, _reads);
+    }
+
+    [Fact]
+    public void RedirectAfterReviewCannotAuthorizeWriteEvenWithSameBytes()
+    {
+        // Windows symlink creation may be privileged; this is a portable owned
+        // fixture for the shared ordinary-path veto, not a native Windows claim.
+        if (OperatingSystem.IsWindows()) return;
+        var redirected = Path.Combine(_root.FullName, "Other.json");
+        File.WriteAllBytes(redirected, File.ReadAllBytes(_scene));
+        File.Delete(_scene);
+        File.CreateSymbolicLink(_scene, redirected);
+        Refused();
+        Assert.Equal(0, _reads);
+        Assert.Equal(DefaultScene, File.ReadAllText(redirected));
+    }
+
+    [Fact]
+    public void ImportedProfileCannotReuseLocalReceipt()
+    {
+        var profile = JsonSerializer.Deserialize<SystemProfile>(JsonSerializer.Serialize(_profile))!;
+        Assert.True(profile.Obs!.UsesDisplayCapture);
+        Assert.False(_fix.IsApplicable(profile));
+        var result = Assert.Single(new ApplyService(_backends, _journal, null).Apply(profile, [_fix], UserGoal.Streaming).Results);
+        Assert.Equal(FixOutcome.Failed, result.Outcome);
+        Assert.Empty(_journal.GetAll());
+        Assert.Equal(0, _reads);
+        Assert.Equal(0, _writes);
     }
 
     [Fact]

@@ -96,6 +96,71 @@ public sealed class BrainGpuResourceReportTests
     private static GpuAdapterMemoryObservation Complete(GpuAdapterMemoryRow[]? rows=null,GpuAdapterMemoryCoverage? coverage=null,DateTimeOffset? captured=null)=>
         new(GpuResourceAvailability.Available,GpuResourceReason.None,captured??Captured,coverage??new(2,2,0,0,2,2,2),rows??Rows());
     private static BrainGpuResourceReport Project(GpuAdapterMemoryObservation? raw)=>BrainGpuResourceReport.Capture(raw,Window(),Requested,Completed);
+    [Theory]
+    [InlineData("valid")][InlineData("non-utc")][InlineData("late")][InlineData("bad-time")][InlineData("over-capacity")]
+    [InlineData("multi")][InlineData("integrated")][InlineData("missing-capacity")][InlineData("incomplete")]
+    public void OnlyQualifiedSameSingleAdapterPairProjectsWithTwoSeparateFacts(string scenario)
+    {
+        var pair = new GpuDedicatedMemoryPair(Requested.AddMilliseconds(200),Requested.AddMilliseconds(500),300,9*GiB,7*GiB);
+        var row = new GpuAdapterMemoryRow(1,1,GpuResourceVendor.Nvidia,scenario=="integrated",Value(9*GiB,8*GiB),Value(2*GiB,GiB))
+        {
+            Capacity = scenario=="missing-capacity" ? null : new(8*GiB,0,16*GiB),
+            DedicatedPair = scenario switch
+            {
+                "late" => pair with { SecondUtc=Completed.AddSeconds(1) },
+                "non-utc" => pair with { FirstUtc=pair.FirstUtc.ToOffset(TimeSpan.FromHours(1)) },
+                "bad-time" => pair with { ElapsedMilliseconds=1000 },
+                "over-capacity" => pair with { SecondResidentBytes=9*GiB },
+                _ => pair,
+            }
+        };
+        var rows = scenario=="multi"?new[]{row,Rows()[1]}:new[]{row};
+        var coverage = scenario=="multi"?new GpuAdapterMemoryCoverage(2,2,0,0,2,2,2):
+            new GpuAdapterMemoryCoverage(1,1,0,scenario=="incomplete"?1:0,1,1,1);
+        var report=Project(Complete(rows,coverage));
+        if(scenario!="valid") { Assert.Equal(BrainGpuResourceReport.Quality.Rejected,report.State);return; }
+        Assert.Equal(BrainGpuResourceReport.Quality.CompleteCompatibleList,report.State);
+        Assert.Equal(pair,report.Adapters![0].DedicatedPair);Assert.NotSame(pair,report.Adapters[0].DedicatedPair);
+        var detail = string.Join(" ",report.DetailLines());
+        Assert.Contains("резидентно 8 ГиБ",detail);Assert.Contains("резидентно 7 ГиБ",detail);
+        Assert.Contains("не длительная нагрузка или освобождённая память",detail);
+        Assert.False(report.HasTargetAssociation||report.HasNativeFrameEvidence);
+        Assert.Null(report.GpuUtilizationPercent);
+        Assert.DoesNotContain("ступень качества текстур",report.CompactCard().NextTest); // second point below 90%
+        var high=Project(Complete([row with{DedicatedPair=pair with{SecondResidentBytes=8*GiB}}],coverage));
+        Assert.Contains("Если это адаптер игры",high.CompactCard().NextTest);
+        Assert.Contains("Не прерывайте запись или удалённую работу",high.CompactCard().NextTest);
+    }
+
+    [Theory]
+    [InlineData("valid")][InlineData("no-pair")][InlineData("early")][InlineData("late")][InlineData("non-utc")]
+    [InlineData("zero")][InlineData("range")]
+    public void OptionalClockIsIndependentBoundedFactAndNeverChangesMemoryCoverage(string scenario)
+    {
+        var pair=new GpuDedicatedMemoryPair(Requested.AddMilliseconds(200),Requested.AddMilliseconds(500),300,7*GiB,6*GiB);
+        var clockAt=scenario switch { "early"=>pair.FirstUtc, "late"=>Captured.AddMilliseconds(1),
+            "non-utc"=>pair.SecondUtc.ToOffset(TimeSpan.FromHours(1)), _=>pair.SecondUtc.AddMilliseconds(20) };
+        var clock=new GpuMemoryClockReading(clockAt,scenario switch { "zero"=>0,"range"=>GpuMemoryClockReading.MaximumPlausibleHz+1,_=>2_000_000_000L });
+        var row=new GpuAdapterMemoryRow(1,1,GpuResourceVendor.Nvidia,false,Value(7*GiB,6*GiB),Value(GiB,0))
+            { Capacity=new(8*GiB,0,16*GiB), DedicatedPair=scenario=="no-pair"?null:pair,MemoryClock=clock };
+        var report=Project(Complete([row],new(1,1,0,0,1,1,1)));
+        Assert.Equal(BrainGpuResourceReport.Quality.CompleteCompatibleList,report.State);
+        var copy=Assert.Single(report.Adapters!);
+        Assert.Equal(6*GiB,copy.Dedicated.ResidentBytes);
+        Assert.False(report.HasTargetAssociation || report.HasNativeFrameEvidence);
+        Assert.Null(report.GpuUtilizationPercent);
+        var details=string.Join(" ",report.DetailLines());
+        if (scenario=="valid")
+        {
+            Assert.Equal(clock,copy.MemoryClock); Assert.NotSame(clock,copy.MemoryClock);
+            Assert.Contains("частота памяти адаптера 2000000000 Гц",details);
+            Assert.Contains("не частота ядра",details);
+            Assert.Contains("не частота ядра",report.CompactCard().Observed);
+            Assert.DoesNotContain("частота",report.CompactCard().BriefObserved!);
+        }
+        else { Assert.Null(copy.MemoryClock); Assert.DoesNotContain("частота памяти адаптера",details); }
+    }
+
     [Fact]
     public void SeparateHybridRowsAndActualZeroNeverSummedOrAttributed()
     {
@@ -115,6 +180,69 @@ public sealed class BrainGpuResourceReportTests
         Assert.DoesNotContain("PRIVATE-",json); Assert.DoesNotContain("Lifetime",json,StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ProcessId",json,StringComparison.OrdinalIgnoreCase); Assert.DoesNotContain("renderAdapter",json,StringComparison.OrdinalIgnoreCase);
     }
+    [Fact]
+    public void SameAdapterCapacityIsSeparateFromUsageAndNoFreeOrReclaimableMemoryClaim()
+    {
+        var rows=Rows();
+        rows[0]=rows[0] with { Capacity=new(128L<<20,128L<<20,8*GiB) };
+        rows[1]=rows[1] with { Capacity=new(8*GiB,0,16*GiB) };
+        var projected=Project(Complete(rows));
+        Assert.Null(projected.Adapters![0].NominalDedicatedDifferenceBytes);
+        Assert.Equal(5*GiB,projected.Adapters[1].NominalDedicatedDifferenceBytes);
+        Assert.NotSame(rows[1].Capacity,projected.Adapters[1].Capacity);
+        Assert.Contains("не свободная или доступная для выделения память",string.Join(" ",projected.DetailLines()));
+        Assert.Contains("Заявленная ёмкость адаптера 8 ГиБ",projected.CompactCard().Observed);
+        foreach(var c in new[]{new GpuMemoryCapacityReading(2*GiB,0,16*GiB), new(8*GiB,null,16*GiB),new(8*GiB,GiB,16*GiB)})
+        {
+            rows[1]=rows[1] with { Capacity=c };
+            Assert.Null(Project(Complete(rows)).Adapters![1].NominalDedicatedDifferenceBytes);
+        }
+        rows[1]=rows[1] with { Capacity=new(-1,0,16*GiB) };
+        Assert.Equal(BrainGpuResourceReport.Quality.Rejected,Project(Complete(rows)).State);
+        var linked=Rows();
+        linked[0]=linked[1] with { LogicalOrdinal=1, PhysicalOrdinal=1, Capacity=new(8*GiB,0,16*GiB) };
+        linked[1]=linked[1] with { LogicalOrdinal=1, PhysicalOrdinal=2 };
+        Assert.Equal(BrainGpuResourceReport.Quality.Rejected,Project(Complete(linked,new(1,1,0,0,2,2,2))).State);
+    }
+
+    [Fact]
+    public void CompactHomeFactUsesOnlyTheQualifiedSinglePhysicalRowAndNeverCallsCapacityFree()
+    {
+        var row = new GpuAdapterMemoryRow(1,1,GpuResourceVendor.Nvidia,false,Value(7*GiB,6*GiB),Value(2*GiB,GiB))
+            { Capacity = new(8*GiB,0,16*GiB) };
+        var report = Project(Complete([row],new(1,1,0,0,1,1,1)));
+        var card = report.CompactCard();
+        Assert.Equal("Выделенная: 6 ГиБ из 8 ГиБ резидентно",card.BriefObserved);
+        Assert.Equal("Сверьте память игры в Диспетчере задач.",card.CompactNextStep);
+        Assert.Contains("Opti не подтверждает совпадение адаптера между снимками",card.CheckResult);
+        Assert.Contains("не бюджет или VRAM игры",card.Tradeoff);
+        Assert.Contains("Номинальная разница ёмкость − резидентно: 2 ГиБ",string.Join(" ",report.DetailLines()));
+        Assert.DoesNotContain("свобод",card.BriefObserved!);
+        Assert.DoesNotContain("BriefObserved",JsonSerializer.Serialize(card));
+        Assert.DoesNotContain("CompactNextStep",JsonSerializer.Serialize(card));
+        Assert.Null(Project(Complete()).CompactCard().BriefObserved); // hybrid/multiple: no selected GPU inferred
+    }
+
+    [Fact]
+    public void CompactFactPreservesZeroAndNeverDividesByUnknownIntegratedOrIncompatibleCapacity()
+    {
+        var row = new GpuAdapterMemoryRow(1,1,GpuResourceVendor.Nvidia,false,Value(7*GiB,0),Value(2*GiB,GiB))
+            { Capacity = new(8*GiB,0,16*GiB) };
+        PracticalResolutionCard Card(GpuAdapterMemoryRow a) => Project(Complete([a],new(1,1,0,0,1,1,1))).CompactCard();
+        Assert.Equal("Выделенная: 0 Б из 8 ГиБ резидентно",Card(row).BriefObserved);
+        foreach(var c in new GpuMemoryCapacityReading?[]{null,new(0,0,8*GiB),new(8*GiB,null,8*GiB),new(8*GiB,GiB,8*GiB)})
+            Assert.Equal("Выделенная: 0 Б резидентно",Card(row with { Capacity=c }).BriefObserved);
+        Assert.Equal("Выделенная: 0 Б резидентно",Card(row with { LogicalIntegrated=true }).BriefObserved);
+        Assert.Equal("Выделенная: 9 ГиБ резидентно",Card(row with { Dedicated=Value(10*GiB,9*GiB) }).BriefObserved);
+        var sharedOnly = Project(new(GpuResourceAvailability.Partial,GpuResourceReason.SegmentQueriesUnavailable,Captured,
+            new(1,1,0,0,1,0,1),[row with { Dedicated=Missing() }]));
+        Assert.Equal("Общая: 1 ГиБ резидентно",sharedOnly.CompactCard().BriefObserved);
+        var unresolved = Project(new(GpuResourceAvailability.Partial,GpuResourceReason.IncompleteAdapterEnumeration,Captured,
+            new(2,2,0,1,1,1,1),[row]));
+        Assert.Null(unresolved.CompactCard().BriefObserved); // another adapter is unresolved, do not imply one GPU
+        Assert.Null(Project(GpuAdapterMemoryObservation.Unavailable(GpuResourceReason.ApiUnavailable)).CompactCard().BriefObserved);
+    }
+
     [Fact]
     public void PartialCoverageAndMissingSegmentNeverBecomeZero()
     {

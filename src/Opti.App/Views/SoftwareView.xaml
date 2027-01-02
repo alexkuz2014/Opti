@@ -53,6 +53,12 @@
                     </ItemsControl>
                     <TextBlock Text="{Binding RuntimeNote}" Style="{StaticResource SoftwareEvidence}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"
                                Visibility="{Binding RuntimeNote, Converter={StaticResource StrToVis}}"/>
+                    <Button Style="{StaticResource LinkButton}" Content="{Binding ExecutableButton}"
+                            Command="{Binding CheckExecutableCommand}" HorizontalAlignment="Left" Margin="0,12,0,0"
+                            AutomationProperties.AutomationId="ReviewGameExecutable" AutomationProperties.Name="Сверить файл игры"
+                            AutomationProperties.HelpText="Только чтение выбранного EXE. Не запускает игру или DLL и не устанавливает пакеты."/>
+                    <TextBlock Text="{Binding GameRuntimeSummary}" Style="{StaticResource SoftwareEvidence}" Margin="0,4,0,0"
+                               AutomationProperties.LiveSetting="Polite" Visibility="{Binding GameRuntimeSummary, Converter={StaticResource StrToVis}}"/>
                 </StackPanel>
             </Border>
 

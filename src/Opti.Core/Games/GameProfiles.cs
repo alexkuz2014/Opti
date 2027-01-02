@@ -69,8 +69,13 @@ public static class GameProfiles
         if (MatchGta5(p).Any(g => g.InstallDir is { Length: >= 2 } dir && hddLetters.Contains(dir[..2])))
             tips.Insert(0, new(TipImpact.Big, "Игра установлена на жёсткий диск. GTA V постоянно подгружает карту с диска: на HDD это долгие загрузки, непрогрузы и фризы. Перенос на SSD даёт больше любых настроек."));
 
-        if (p.Background.RunningOverlays.Count > 0)
-            tips.Add(new(TipImpact.Small, "Оверлеи запущены: " + string.Join(", ", p.Background.RunningOverlays) + ". Выключите те, что не нужны во время игры."));
+        // A process-name observation does not establish a loaded module or measured impact.
+        int helperCount = OverlayHelperEvidence.MatchKnownLabels(p.Background.RunningOverlays).Length;
+        if (helperCount > 0)
+            tips.Add(new(TipImpact.Check, $"Совпадения по именам фоновых процессов с приложениями, у которых есть функции оверлея: {helperCount}. " +
+                "Это не подтверждает их подлинность, включение оверлея, загрузку DLL в игру или влияние на FPS. " +
+                "Если есть рывки и оверлей не нужен именно в этой игре, проверьте его настройку для игры. " +
+                "Нужные функции записи, голосовой связи и мониторинга оставьте включёнными."));
 
         if (p.Hybrid.IsHybrid && p.DiscreteGpu is { UsingBasicDriver: false })
             tips.Add(new(TipImpact.Medium, "Проверьте, какая видеокарта обрабатывает 3D у процесса GTA V, а не только у лаунчера Majestic. Если выбор вас устраивает, оставьте его. Подключение монитора само по себе не определяет, где обрабатывается игра."));

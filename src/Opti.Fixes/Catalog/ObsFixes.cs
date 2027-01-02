@@ -1,6 +1,5 @@
-using System.Diagnostics;
-using System.Text.Json;
-using System.Text.Json.Nodes;
+using Opti.Native;
+using System.Text;
 using Opti.Core.Fixes;
 using Opti.Core.Profile;
 using Opti.Fixes.Backends;
@@ -14,77 +13,54 @@ public sealed class ObsGameCaptureFix : FixBase
     public ObsGameCaptureFix() : this(ObsRunning) { }
     internal ObsGameCaptureFix(Func<bool> running) => _running = running;
 
-    private static bool ObsRunning()
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        var processes = Process.GetProcessesByName("obs64");
-        foreach (var process in processes) process.Dispose();
-        return processes.Length != 0;
-    }
+    private static bool ObsRunning() => ObsKnownProcessGuard.BlocksSceneEdit();
 
     public override string Id => FixIds.ObsGameCapture;
     public override string Title => "OBS: заменить один «Захват экрана» на «Захват игры»";
     public override string Explanation => "Заменяет один источник без собственных настроек. Вместо рабочего стола будет захватываться любое полноэкранное приложение. " +
-                                          "Если нужен рабочий стол, не выбирайте этот пункт. Закройте OBS перед анализом.";
+                                          "Если нужен рабочий стол, не выбирайте этот пункт. Перед изменением самостоятельно закройте все экземпляры OBS. Проверка известных имён процессов не гарантирует, что запись или трансляция остановлены.";
     public override RiskLevel Risk => RiskLevel.Moderate;
+    public override bool NeedsUserChoice => true;
     public override FixCategory Category => FixCategory.Obs;
 
-    public override bool IsApplicable(SystemProfile p) => p.Hybrid.IsHybrid &&
-        p.Obs is { Installed: true, Running: false, UsesDisplayCapture: true, SceneFilesWithDisplayCapture: [var file] }
-        && !string.IsNullOrWhiteSpace(file) && file.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+    public override bool IsApplicable(SystemProfile p) => p.Hybrid.IsHybrid && p.Obs is { } obs && ObsSceneReview.IsEligible(obs);
 
     // Сборщик обнаруживает «Захват экрана», но не подтверждает наличие «Захвата игры».
     public override bool IsAlreadyApplied(SystemProfile p) => false;
 
     protected override void Execute(ChangeContext ctx)
     {
-        if (!IsApplicable(ctx.Profile))
-            throw new ChangeAbortedException("Нужна одна коллекция с захватом экрана. Закройте OBS и повторите анализ.");
-        var obs = ctx.Profile.Obs!;
+        if (!ctx.Profile.Hybrid.IsHybrid || ctx.Profile.Obs is not { } obs || ObsSceneReview.Current(obs) is not { } review)
+            throw new ChangeAbortedException("Нужна одна локально проверенная коллекция с захватом экрана. Закройте OBS и повторите анализ.");
         var file = obs.SceneFilesWithDisplayCapture[0];
-        if (string.IsNullOrWhiteSpace(obs.ConfigDir) || !Path.IsPathFullyQualified(obs.ConfigDir) ||
-            !Path.IsPathFullyQualified(file) || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(file)),
-                Path.GetFullPath(Path.Combine(obs.ConfigDir, "basic", "scenes")),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-            throw new ChangeAbortedException("Папка коллекции OBS не подтверждена. Повторите анализ.");
-        if (_running()) throw new ChangeAbortedException("Закройте OBS и повторите анализ.");
-
+        if (_running()) throw new ChangeAbortedException("Обнаружен известный процесс OBS или проверка процессов недоступна. Настройки не изменены.");
+        if (!ObsSceneReview.Matches(obs, review, file, ObsSceneReview.ReadBoundedFile(file)))
+            throw new ChangeAbortedException("Коллекция OBS изменилась или недоступна. Повторите анализ.");
         var before = ctx.Read(ChangeType.File, file);
-        if (before is not { Exists: true, Kind: "BackupPath" or "Text", Value.Length: > 0 })
-            throw new ChangeAbortedException("Коллекция OBS недоступна. Повторите анализ.");
-        var (updated, count) = ReplaceDisplayCapture(FileBackend.ReadText(before));
+        byte[]? snapshot = before is { Exists: true, Kind: "BackupPath", Value: { } backup }
+            ? ObsSceneReview.ReadBoundedFile(backup)
+            : before is { Exists: true, Kind: "Text", Value: { Length: > 0 and <= ObsSceneReview.MaximumSceneBytes } text }
+                ? Encoding.UTF8.GetBytes(text) : null;
+        if (!ObsSceneReview.Matches(obs, review, file, snapshot) || ObsSceneReview.Decode(snapshot) is not { } reviewed)
+            throw new ChangeAbortedException("Снимок коллекции OBS не совпадает с проверенным. Настройки не изменены.");
+        var (updated, count) = ReplaceDisplayCapture(reviewed);
         if (count != 1)
             throw new ChangeAbortedException("Нет единственного ненастроенного источника. Выберите источник вручную в OBS.");
-        if (_running()) throw new ChangeAbortedException("OBS запущен. Изменение отменено.");
+        if (_running()) throw new ChangeAbortedException("Обнаружен известный процесс OBS или проверка процессов недоступна. Изменение отменено.");
+        var finalBytes = ObsSceneReview.ReadBoundedFile(file);
+        if (!ObsSceneReview.Matches(obs, review, file, finalBytes))
+            throw new ChangeAbortedException("Коллекция OBS изменилась после проверки. Настройки не изменены.");
+        if (!ObsSceneReview.NoExistingWriteSidecar(file))
+            throw new ChangeAbortedException("Не удалось подтвердить свободный временный путь коллекции OBS. Настройки не изменены.");
+        // Consume this exact token under one lock. Another invocation or a newly
+        // issued review cannot authorize this stale dispatch, even with identical bytes.
+        if (!ObsSceneReview.TryConsume(obs, review, file, finalBytes))
+            throw new ChangeAbortedException("Проверка коллекции OBS больше не действует. Повторите анализ.");
+        // Existing FileBackend compares the exact original bytes before writing and journals a byte-exact backup.
         ctx.SetIfCurrent(ChangeType.File, file, before, new StateValue(true, "Text", updated));
     }
 
-    public static (string Json, int Replaced) ReplaceDisplayCapture(string json)
-    {
-        var root = JsonNode.Parse(json) ?? throw new InvalidDataException("Пустой файл сцен OBS");
-        if (root["sources"] is not JsonArray sources) return (json, 0);
-        JsonObject? screen = null;
-        foreach (var node in sources)
-        {
-            if (node is not JsonObject source || source["id"]?.GetValue<string>() is not { } id) return (json, 0);
-            if (id != "monitor_capture") continue;
-            if (screen is not null || string.IsNullOrWhiteSpace(source["name"]?.GetValue<string>()) ||
-                (source.TryGetPropertyValue("versioned_id", out var version) && version?.GetValue<string>() != id) ||
-                (source.TryGetPropertyValue("enabled", out var enabled) && enabled?.GetValue<bool>() != true) ||
-                (source.TryGetPropertyValue("locked", out var locked) && locked?.GetValue<bool>() != false) ||
-                (source.TryGetPropertyValue("settings", out var settings) && settings is not JsonObject { Count: 0 }) ||
-                (source.TryGetPropertyValue("private_settings", out var extra) && extra is not JsonObject { Count: 0 }))
-                return (json, 0);
-            screen = source;
-        }
-        if (screen is null) return (json, 0);
-        screen["id"] = "game_capture";
-        screen["versioned_id"] = "game_capture";
-        screen["settings"] = new JsonObject { ["capture_mode"] = "any_fullscreen" };
-        // OBS хранит сцены в UTF-8 без \u-экранирования — сохраняем так же, чтобы имена остались читаемыми.
-        var opts = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-        return (root.ToJsonString(opts), 1);
-    }
+    public static (string Json, int Replaced) ReplaceDisplayCapture(string json) => ObsSceneReview.ReplaceDisplayCapture(json);
 }
 
 /// <summary>Убирает флаг совместимости RUNASADMIN у obs64.exe (HKCU и HKLM).</summary>

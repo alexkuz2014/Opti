@@ -192,7 +192,7 @@ public sealed class TweaksReviewTests : IDisposable
     {
         var page = Page();
         page.Search = T("FAST_MENUS").Title;
-        Assert.Contains("(1)", page.RecommendedLabel);
+        Assert.Equal("Посмотреть рекомендации (1)…", page.RecommendedLabel);
         await page.EnableRecommendedCommand.ExecuteAsync(null);
         var question = Assert.Single(_services.Questions);
         Assert.Contains(T("FAST_MENUS").Title, question);
@@ -209,6 +209,39 @@ public sealed class TweaksReviewTests : IDisposable
         Assert.Contains("Проводник вручную", page.PendingText);
         Assert.Contains("выхода", page.PendingText);
         Assert.Contains("перезагрузки", page.PendingText);
+    }
+
+    [Fact]
+    public async Task Recommended_PreviewLabelAndFilteredCount_MakeNoChangesBeforeConsentOrOnDecline()
+    {
+        var page = Page();
+        page.Search = "not-a-real-tweak-query";
+        Assert.Equal("Посмотреть рекомендации (0)…", page.RecommendedLabel);
+        Assert.False(page.EnableRecommendedCommand.CanExecute(null));
+        page.Search = T("FAST_MENUS").Title;
+        Assert.Equal("Посмотреть рекомендации (1)…", page.RecommendedLabel);
+        Assert.True(page.EnableRecommendedCommand.CanExecute(null));
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _services.Decision = () => decision.Task;
+        var review = page.EnableRecommendedCommand.ExecuteAsync(null);
+        try
+        {
+            Assert.False(review.IsCompleted);
+            Assert.True(page.IsBusy);
+            var question = Assert.Single(_services.Questions);
+            Assert.Contains(T("FAST_MENUS").Title, question);
+            Assert.DoesNotContain(T("NO_AD_ID").Title, question);
+            Assert.Empty(Registry.Writes);
+            Assert.Empty(_services.Journal.GetAll());
+            Assert.Null(page.PendingText);
+        }
+        finally { decision.TrySetResult(false); await review; }
+        Assert.False(page.IsBusy);
+        Assert.Equal("Посмотреть рекомендации (1)…", page.RecommendedLabel);
+        Assert.True(page.EnableRecommendedCommand.CanExecute(null));
+        Assert.Empty(Registry.Writes);
+        Assert.Empty(_services.Journal.GetAll());
+        Assert.Null(page.PendingText);
     }
 
     [Fact]

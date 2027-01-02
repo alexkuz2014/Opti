@@ -2,9 +2,12 @@ using Opti.Native;
 
 namespace Opti.Workflow.Game;
 
+public enum ThrottleSuppression { None, AlreadyTriedGameLifetime, ExternalTargetPolicy, HistoryFull }
+
 public sealed record ThrottleStatus(string? GameName, GameCpuEvidence? Evidence = null,
     BackgroundFocusReceipt? Receipt = null, bool Available = true)
 {
+    public ThrottleSuppression Suppression { get; init; }
     public bool GameRunning => GameName is not null;
     public int Throttled => Receipt?.Outcome == BackgroundFocusOutcome.Active ? 1 : 0;
 }
@@ -17,11 +20,24 @@ public sealed class BackgroundThrottler
 {
     private readonly IProcessControl _procs;
     private readonly GameCpuMonitor _cpu = new();
+    private readonly GameCpuReliefMonitor _relief = new();
     private BackgroundFocus? _focus;
     private GamePressure? _attempt;
     private BackgroundFocusReceipt? _receipt;
     private bool _closed;
     private HashSet<string> _games = new(StringComparer.OrdinalIgnoreCase);
+
+    // Per Opti lifetime only. Window handles and display names are not process-lifetime keys.
+    // Never evict or time-out these entries: a still-running game could otherwise reacquire
+    // a lease after an intervening game, and an external policy override could be overwritten.
+    internal const int MaximumConsumedGameLifetimes = 64;
+    private readonly HashSet<ProcessLifetime> _consumedGames = [];
+    private readonly HashSet<ProcessLifetime> _externallyChangedTargets = [];
+    private readonly record struct ProcessLifetime(int Pid, long Born, uint Session)
+    {
+        internal static ProcessLifetime Of(ForegroundGame game) => new(game.ProcessId, game.CreatedFileTime, game.SessionId);
+        internal static ProcessLifetime Of(BackgroundFocusProcess target) => new(target.ProcessId, target.CreatedFileTime, target.SessionId);
+    }
 
     public BackgroundThrottler(IProcessControl procs) => _procs = procs;
 
@@ -50,6 +66,19 @@ public sealed class BackgroundThrottler
 
     private ThrottleStatus Status(string? game) => new(game, _attempt?.Evidence, _receipt);
 
+    private void AcceptReceipt(BackgroundFocusReceipt receipt)
+    {
+        _receipt = receipt;
+        // Exact held choice readback only: a name, changed PID, unknown state or
+        // a new arbitrary process is never treated as proof of external policy.
+        if (receipt.Outcome == BackgroundFocusOutcome.ExternalPolicyLeftAlone &&
+            _attempt is { } attempt && receipt.Choice?.Identity == attempt.Target)
+            _externallyChangedTargets.Add(ProcessLifetime.Of(attempt.Target));
+    }
+
+    private ThrottleStatus Suppress(string game, ThrottleSuppression reason, GameCpuEvidence? evidence = null) =>
+        new(game, evidence) { Suppression = reason };
+
     public ThrottleStatus Tick(bool allowStart = true)
     {
         if (_closed) return Status(null);
@@ -58,7 +87,8 @@ public sealed class BackgroundThrottler
 
         if (_receipt?.Outcome == BackgroundFocusOutcome.RestoreUnconfirmed)
         {
-            _receipt = _focus.Poll(); // наблюдение не повторяет запись
+            _relief.Reset();
+            AcceptReceipt(_focus.Poll()); // наблюдение не повторяет запись
             return Status(null);
         }
         if (_receipt is { Outcome: BackgroundFocusOutcome.ApplyUnconfirmed, CanStop: false })
@@ -67,30 +97,53 @@ public sealed class BackgroundThrottler
         if (!allowStart && _receipt?.CanStop != true)
         {
             _cpu.Reset();
+            _relief.Reset();
             return Status(null);
         }
         var sample = GameCpuMonitor.Sample(_procs, _games.Contains, includeTargets: _receipt?.CanStop != true);
-        if (_receipt?.CanStop == true)
+        if (_receipt is { CanStop: true } activeReceipt)
         {
-            if (_attempt is null || sample?.Game != _attempt.Game ||
+            if (_attempt is null || sample is null || sample.Game != _attempt.Game ||
                 GameCpuMonitor.IsSelectedGame(_attempt.Target.App, _games.Contains)) return Restore();
-            _receipt = _focus.Poll();
+            // No extra process measurement. Only the already active confirmed lease can
+            // use consecutive valid post-apply intervals to shorten its own lifetime.
+            bool releaseForLowPressure = false;
+            if (allowStart && activeReceipt.Outcome == BackgroundFocusOutcome.Active)
+                releaseForLowPressure = _relief.Observe(sample);
+            else _relief.Reset();
+            AcceptReceipt(_focus.Poll(releaseForLowPressure));
+            if (_receipt.Outcome != BackgroundFocusOutcome.Active) _relief.Reset();
             return Status(sample.Game.Name);
         }
+        _relief.Reset();
         if (sample is null)
         {
             _cpu.Reset();
             return Status(null);
         }
-        // Смена окна у того же экземпляра игры не продлевает заявку.
-        if (_attempt is { } last && last.Game.ProcessId == sample.Game.ProcessId &&
-            last.Game.CreatedFileTime == sample.Game.CreatedFileTime &&
-            _receipt?.Outcome is not (BackgroundFocusOutcome.NotStarted or BackgroundFocusOutcome.LeaseInUse))
-            return Status(sample.Game.Name);
+        var gameLifetime = ProcessLifetime.Of(sample.Game);
+        // Returning to A after playing B cannot renew A. Keep the receipt on
+        // the same lifetime; never attribute B's receipt to A.
+        if (_consumedGames.Contains(gameLifetime))
+        {
+            _cpu.Reset();
+            if (_attempt is { } last && ProcessLifetime.Of(last.Game) == gameLifetime)
+                return Status(sample.Game.Name);
+            _attempt = null;
+            _receipt = null;
+            return Suppress(sample.Game.Name, ThrottleSuppression.AlreadyTriedGameLifetime);
+        }
         _attempt = null;
         _receipt = null;
+        if (_consumedGames.Count >= MaximumConsumedGameLifetimes)
+        {
+            _cpu.Reset();
+            return Suppress(sample.Game.Name, ThrottleSuppression.HistoryFull);
+        }
         if (_cpu.Observe(sample, _games.Contains) is not { } pressure) return Status(sample.Game.Name);
         _cpu.Reset();
+        if (_externallyChangedTargets.Contains(ProcessLifetime.Of(pressure.Target)))
+            return Suppress(sample.Game.Name, ThrottleSuppression.ExternalTargetPolicy, pressure.Evidence);
 
         // Обзор не берёт прав записи. Сверяем тип пакета, PID, время рождения, сессию и окно.
         var review = _focus.Review();
@@ -105,14 +158,29 @@ public sealed class BackgroundThrottler
         bool StillPlaying() => GameCpuMonitor.Sample(_procs, _games.Contains, includeTargets: false) is { } current &&
             current.Game == pressure.Game && current.At >= sample.At && current.At - sample.At < TimeSpan.FromSeconds(1);
         _attempt = pressure;
-        _receipt = _focus.Start(choice, StillPlaying);
+        bool mutationMayHaveStarted = false;
+        try { AcceptReceipt(_focus.Start(choice, StillPlaying, out mutationMayHaveStarted)); }
+        catch
+        {
+            // Even if target or lease disposal interrupted the return, do not
+            // allow B to start while A's possible write is unresolved.
+            if (mutationMayHaveStarted) AcceptReceipt(_focus.InterruptedStart(choice));
+            throw;
+        }
+        finally
+        {
+            // Capture the real narrow write boundary, not a review receipt or
+            // mere candidate. The fixed cap is checked before any acquisition.
+            if (mutationMayHaveStarted) _consumedGames.Add(gameLifetime);
+        }
         return Status(sample.Game.Name);
     }
 
     public ThrottleStatus Restore()
     {
         _cpu.Reset();
-        if (!_closed && _receipt?.CanStop == true) _receipt = _focus!.Stop();
+        _relief.Reset();
+        if (!_closed && _receipt?.CanStop == true) AcceptReceipt(_focus!.Stop());
         return Status(null);
     }
 
@@ -121,6 +189,7 @@ public sealed class BackgroundThrottler
         if (_closed) return;
         _closed = true;
         _cpu.Reset();
-        if (_focus is not null) _receipt = _focus.Shutdown();
+        _relief.Reset();
+        if (_focus is not null) AcceptReceipt(_focus.Shutdown());
     }
 }

@@ -12,7 +12,9 @@ public static class WindowsHardwareBehaviorSnapshot
     internal const int MaximumCpuRows=8, MaximumDiskRows=16;
     private const string StorageNamespace=@"root\Microsoft\Windows\Storage";
     internal sealed record CpuInput(string? LocalId,long? Current,long? Maximum);
-    internal sealed record DiskReliabilityInput(string? LocalId,long? Temperature,long? TemperatureLimit,long? Wear);
+    internal sealed record DiskReliabilityInput(string? LocalId,long? Temperature,long? TemperatureLimit,long? Wear,
+        ulong? ReadErrorsUncorrected=null,ulong? WriteErrorsUncorrected=null,
+        ulong? ReadLatencyMax=null,ulong? WriteLatencyMax=null,ulong? FlushLatencyMax=null);
     internal sealed record DiskInput(string? LocalId,long? Media,long? Bus,long? Health,ushort[]? Operational,
         HardwareSnapshotCoverage RelationCoverage,IReadOnlyList<DiskReliabilityInput>? Related);
 
@@ -63,6 +65,14 @@ public static class WindowsHardwareBehaviorSnapshot
         return(Cover(valid,projected.Length*2),Array.AsReadOnly(projected));
     }
 
+    // The documented CIM fields are UInt64. Preserve real zero and values above Int64;
+    // reject an ambiguous max sentinel or any provider type not verified as UInt64.
+    internal static ulong? NormalizeUncorrectedErrorCounter(object? value)=>value is ulong n&&n!=ulong.MaxValue?n:null;
+
+    // MSFT_StorageReliabilityCounter defines these three fields as UInt64 milliseconds;
+    // reject unsupported provider shapes and implausible durations, retain reported zero.
+    internal static ulong? NormalizeLatencyMaximum(object? value)=>value is ulong n&&n<=HardwareDiskLatencyMaxima.MaximumAcceptedMilliseconds?n:null;
+
     internal static (HardwareSnapshotCoverage State,IReadOnlyList<HardwareDiskBehavior>? Data) ProjectDisk(IReadOnlyList<DiskInput> rows)
     {
         if(rows.Count>MaximumDiskRows)return(HardwareSnapshotCoverage.LimitReached,null);
@@ -77,20 +87,30 @@ public static class WindowsHardwareBehaviorSnapshot
             IReadOnlyList<HardwareDiskOperation>? operational=r.Operational is {Length:>0 and <=16} values?
                 Array.AsReadOnly(values.Select(v=>v switch {2=>HardwareDiskOperation.Ok,3=>HardwareDiskOperation.Degraded,5=>HardwareDiskOperation.PredictiveFailure,
                     6=>HardwareDiskOperation.Error,7=>HardwareDiskOperation.NonRecoverableError,12=>HardwareDiskOperation.NoContact,
-                    13=>HardwareDiskOperation.LostCommunication,_=>HardwareDiskOperation.Unknown}).ToArray()):null;
+                    13=>HardwareDiskOperation.LostCommunication,0xD004=>HardwareDiskOperation.FailedMedia,_=>HardwareDiskOperation.Unknown}).ToArray()):null;
             var coverage=r.RelationCoverage is HardwareSnapshotCoverage.Available?HardwareSnapshotCoverage.Failed:r.RelationCoverage;
             int? temp=null,limit=null,wear=null;
+            ulong? reads=null,writes=null,readMax=null,writeMax=null,flushMax=null; var errorCoverage=coverage; var latencyCoverage=coverage;
             // Exactly one result from the documented physical-disk association, with matching same local DeviceId.
             if(r.RelationCoverage==HardwareSnapshotCoverage.Available&&r.Related is [{ } related]&&ValidId(related.LocalId)&&
                 string.Equals(r.LocalId,related.LocalId,StringComparison.OrdinalIgnoreCase))
             {
                 temp=Number(related.Temperature,1,119);limit=Number(related.TemperatureLimit,1,119);wear=Number(related.Wear,0,byte.MaxValue);
                 coverage=Cover((temp.HasValue?1:0)+(limit.HasValue?1:0)+(wear.HasValue?1:0),3);
+                reads=NormalizeUncorrectedErrorCounter(related.ReadErrorsUncorrected);
+                writes=NormalizeUncorrectedErrorCounter(related.WriteErrorsUncorrected);
+                errorCoverage=Cover((reads.HasValue?1:0)+(writes.HasValue?1:0),2);
+                readMax=NormalizeLatencyMaximum(related.ReadLatencyMax);
+                writeMax=NormalizeLatencyMaximum(related.WriteLatencyMax);
+                flushMax=NormalizeLatencyMaximum(related.FlushLatencyMax);
+                latencyCoverage=Cover((readMax.HasValue?1:0)+(writeMax.HasValue?1:0)+(flushMax.HasValue?1:0),3);
             }
-            result.Add(new(result.Count+1,media,bus,health,operational,coverage,temp,limit,wear));
+            result.Add(new(result.Count+1,media,bus,health,operational,coverage,temp,limit,wear,new(errorCoverage,reads,writes),new(latencyCoverage,readMax,writeMax,flushMax)));
         }
         int validRows=result.Count(r=>r.MediaType!=DiskMediaType.Unknown||r.Bus!=HardwareDiskBus.Unknown||r.Health is not null||
-            r.OperationalStatus?.Any(x=>x!=HardwareDiskOperation.Unknown)==true||r.ReliabilityCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial);
+            r.OperationalStatus?.Any(x=>x!=HardwareDiskOperation.Unknown)==true||r.ReliabilityCoverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial||
+            r.UncorrectedErrors?.Coverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial||
+            r.LatencyMaxima?.Coverage is HardwareSnapshotCoverage.Available or HardwareSnapshotCoverage.Partial);
         bool full=result.All(r=>r.MediaType!=DiskMediaType.Unknown&&r.Bus!=HardwareDiskBus.Unknown&&r.Health is not null&&
             r.OperationalStatus is {Count:>0}&&r.OperationalStatus.All(x=>x!=HardwareDiskOperation.Unknown)&&r.ReliabilityCoverage==HardwareSnapshotCoverage.Available);
         return(validRows==0?HardwareSnapshotCoverage.Unavailable:full?HardwareSnapshotCoverage.Available:HardwareSnapshotCoverage.Partial,result.AsReadOnly());
@@ -149,6 +169,25 @@ public static class WindowsHardwareBehaviorSnapshot
         return ProjectDisk(rows);
     }
     [SupportedOSPlatform("windows")]
+    private static ulong? ReadUncorrectedErrorProperty(ManagementObject counter,string property)
+    {
+        try{return NormalizeUncorrectedErrorCounter(counter[property]);}
+        catch(ManagementException){return null;}
+        catch(ArgumentException){return null;}
+        catch(System.Runtime.InteropServices.COMException){return null;}
+    }
+    [SupportedOSPlatform("windows")]
+    private static ulong? ReadLatencyProperty(ManagementObject counter,string property)
+    {
+        try{return NormalizeLatencyMaximum(counter[property]);}
+        catch(ManagementException){return null;}
+        catch(ArgumentException){return null;}
+        catch(InvalidOperationException){return null;}
+        catch(NotSupportedException){return null;}
+        catch(UnauthorizedAccessException){return null;}
+        catch(System.Runtime.InteropServices.COMException){return null;}
+    }
+    [SupportedOSPlatform("windows")]
     private static (HardwareSnapshotCoverage State,IReadOnlyList<DiskReliabilityInput>? Data) ReadRelation(ManagementObject disk,CancellationToken token)
     {
         try
@@ -162,7 +201,9 @@ public static class WindowsHardwareBehaviorSnapshot
                 {
                     token.ThrowIfCancellationRequested();
                     if(rows.Count==1)return(HardwareSnapshotCoverage.Failed,null); // ambiguous relation
-                    rows.Add(new(counter.Str("DeviceId"),counter.Long("Temperature"),counter.Long("TemperatureMax"),counter.Long("Wear")));
+                    rows.Add(new(counter.Str("DeviceId"),counter.Long("Temperature"),counter.Long("TemperatureMax"),counter.Long("Wear"),
+                        ReadUncorrectedErrorProperty(counter,"ReadErrorsUncorrected"),ReadUncorrectedErrorProperty(counter,"WriteErrorsUncorrected"),
+                        ReadLatencyProperty(counter,"ReadLatencyMax"),ReadLatencyProperty(counter,"WriteLatencyMax"),ReadLatencyProperty(counter,"FlushLatencyMax")));
                 }
             }
             return(rows.Count==1?HardwareSnapshotCoverage.Available:HardwareSnapshotCoverage.Unavailable,rows.AsReadOnly());

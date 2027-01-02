@@ -39,6 +39,53 @@ public static class FlightRecorderSummaryPresentation
         }
         string measured = facts.Count > 0 ? " Пики последнего окна: " + string.Join(" · ", facts) + "." : "";
         return $"История фона: {history.Windows.Count} окн. · {history.AttemptedSlots}/{history.PlannedSlots} опросов, пропущено {history.SkippedSlots}{gap}. " +
-            $"Последнее {last.EndedUtc.ToLocalTime():HH:mm}, {TimeAge()} на момент открытия ({(fresh ? "свежее" : "историческое")}, {quality})." + measured + " Без кадров игры.";
+            $"Последнее {last.EndedUtc.ToLocalTime():HH:mm}, {TimeAge()} на момент открытия ({(fresh ? "свежее" : "историческое")}, {quality})." + measured +
+            SummarizeHistoricalPressure(history, last) + SummarizeHistoricalInterruptTime(history) + " Без кадров игры.";
+    }
+
+    private static string SummarizeHistoricalInterruptTime(FlightRecorderSummary history)
+    {
+        // Latest qualified historical cue; never turn an earlier observation into
+        // a current one when a later window is calm, partial or lacks exact reads.
+        var window = history.Windows.LastOrDefault(w => w.InterruptTimeSignals.Count > 0);
+        if (window is null) return "";
+        var signal = window.InterruptTimeSignals.OrderByDescending(s => s.ElevatedSamples).ThenBy(s => s.Metric).First();
+        return $"\nПовторная нагрузка {InterruptTimeEvidence.Label(signal.Metric)} (история всего ПК, {window.EndedUtc.ToLocalTime():HH:mm}): " +
+            $"≥10% CPU в {signal.ElevatedSamples}/{signal.CoveredSamples} подтверждённых опросах, " +
+            $"охват {signal.CoveredSamples}/{signal.PlannedSamples}. Отметьте время сбоя звука/ввода; это не длительность прерывания или виновный драйвер.";
+    }
+
+    private static string SummarizeHistoricalPressure(FlightRecorderSummary history, FlightRecorderWindowSummary last)
+    {
+        // Choose the latest qualified *historical* window; a later calm, partial or missing
+        // observation must neither hide a prior recorded event nor make it current again.
+        var eventWindow = history.Windows.LastOrDefault(w => w.Congestion is { Coverage: CongestionCoverage.Covered, Signals.Count: > 0 });
+        string latestCoverage = last.Congestion?.Coverage switch
+        {
+            CongestionCoverage.Covered when last.Congestion.Signals.Count == 0 => " В последних покрытых минутах новые признаки по этим порогам не подтверждены.",
+            CongestionCoverage.Partial => " В последнем окне недостаточно совместных опросов.",
+            CongestionCoverage.Invalid => " Сводка совместных опросов последнего окна не подтверждена.",
+            CongestionCoverage.NotRecorded or null => " Совместные опросы последнего окна не записаны.",
+            _ => "",
+        };
+        if (eventWindow?.Congestion is not { } congestion) return latestCoverage;
+        // Prefer the most specific supported joint observation when several were recorded
+        // together. The labels describe the system polls, never a game or a culprit.
+        var signal = congestion.Signals.MaxBy(s => (s.LastMinuteIndex, s.Kind))!;
+        string label = signal.Kind switch
+        {
+            CongestionSignalKind.RepeatedReadMemoryPressure => "высокая занятость ОЗУ или выделенной памяти, чтение страниц и задержка активного чтения с диска",
+            CongestionSignalKind.RepeatedCpuMemoryPressure => "высокая нагрузка ЦП и высокая занятость ОЗУ или выделенной памяти",
+            CongestionSignalKind.RepeatedMemoryPressure => "повторилась высокая занятость ОЗУ или выделенной памяти",
+            CongestionSignalKind.RisingCommit => "рост занятости выделенной памяти",
+            _ => "рост занятости ОЗУ",
+        };
+        string observed = signal.FirstPatternSlots is int firstSlots && signal.LastPatternSlots is int lastSlots
+            ? $"; подходящие опросы {firstSlots} и {lastSlots}"
+            : signal.FirstAverage is double first && signal.LastAverage is double lastAverage
+                ? $"; средние {first:0.#}% → {lastAverage:0.#}%" : "";
+        return $"\nПоследний признак нагрузки в фоне (история всего ПК): {eventWindow.StartedUtc.ToLocalTime():HH:mm}–{eventWindow.EndedUtc.ToLocalTime():HH:mm}, " +
+            $"мин. {signal.FirstMinuteIndex + 1}–{signal.LastMinuteIndex + 1}: {label}; совместное покрытие {signal.FirstCoveredSlots}/12 и {signal.LastCoveredSlots}/12" +
+            observed + ". Причина рывков не доказана." + latestCoverage;
     }
 }

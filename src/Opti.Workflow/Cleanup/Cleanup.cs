@@ -198,6 +198,19 @@ public sealed class FolderCleanupTarget : ICleanupTarget
         lock (_gate) return estimate is not null && ReferenceEquals(estimate, _issuedPreview);
     }
 
+    // Освобождение собственного снимка по точной ссылке. Вызывается после завершения
+    // операции владельца; не затрагивает файлы и не аннулирует новую чужую оценку.
+    public bool DiscardPreview(CleanupEstimate? estimate)
+    {
+        lock (_gate)
+        {
+            if (estimate is null || !ReferenceEquals(estimate, _issuedPreview)) return false;
+            _issuedPreview = null;
+            _preview = null;
+            return true;
+        }
+    }
+
     // Вызов через общий интерфейс не передаёт подтверждённый список. Никогда не
     // строим список на лету и не считаем последнее сканирование разрешением.
     public Task<CleanupResult> CleanAsync(CancellationToken ct = default) =>

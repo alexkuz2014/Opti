@@ -65,12 +65,12 @@ public sealed partial class MainViewModel : ObservableObject
             new() { Title = "Фризы", Icon = "\uE916", Page = () => Stutter },
             new() { Title = "Очистка", Icon = "\uEA99", Page = () => Cleanup },
             new() { Title = "Программы", Icon = "\uE71D", Page = () => Software },
-            new() { Title = "Ресурсы", Icon = "\uE9D9", Page = () => Resources },
             new() { Title = "История", Icon = "\uE81C", Page = () => History, IsFooter = true },
             new() { Title = "Настройки", Icon = "\uE713", Page = () => SettingsPage, IsFooter = true },
         };
         _currentPage = Home;
         Nav[0].IsActive = true;
+        QuickMonitor.PropertyChanged += (_, e) => QuickMonitor.OnGlobalMonitorStateChanged(e.PropertyName);
     }
 
     public IAppServices Services { get; }
@@ -112,6 +112,9 @@ public sealed partial class MainViewModel : ObservableObject
         if (ReferenceEquals(oldValue, Resources) && !ReferenceEquals(newValue, Resources))
             Resources.ClearFocusReview();
         QuickMonitor?.OnClosedLoopTrialContextChanged();
+        Tweaks?.OpenResourceControlsCommand.NotifyCanExecuteChanged();
+        Resources?.BackToTweaksCommand.NotifyCanExecuteChanged();
+        QuickMonitor?.RefreshGlobalMonitorPresentation();
     }
 
     partial void OnSessionChanged(TuneSession? value)
@@ -123,9 +126,11 @@ public sealed partial class MainViewModel : ObservableObject
         Nav[3].IsEnabled = false;
         Nav[4].IsEnabled = value?.Profile is not null;
         UpdateActiveNavigation(CurrentPage);
+        Resources.OnSessionContextChanged();
         Home.Refresh();
         QuickMonitor.OnClosedLoopTrialOwnerChanged();
         QuickMonitor.RefreshPlanState();
+        QuickMonitor.RefreshGlobalMonitorPresentation();
     }
 
     public void Navigate(PageViewModel page)
@@ -140,15 +145,21 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateActiveNavigation(page);
     }
 
+    // The internal resource controls retain their original page identity for
+    // operation/ownership guards. Navigation presentation alone follows Tweaks.
+    public PageViewModel NavigationOwnerFor(PageViewModel page) =>
+        ReferenceEquals(page, Resources) ? Tweaks : page;
+
     private void UpdateActiveNavigation(PageViewModel page)
     {
+        var owner = NavigationOwnerFor(page);
         foreach (var n in Nav)
         {
             PageViewModel? target = null;
             try { target = n.Page(); } catch { /* страница ещё не создана */ }
             // The unavailable Result route resolves to Home for historical callers. A
             // placeholder must not simultaneously highlight a second navigation item.
-            n.IsActive = n.IsEnabled && ReferenceEquals(target, page);
+            n.IsActive = n.IsEnabled && ReferenceEquals(target, owner);
         }
     }
 
@@ -168,13 +179,34 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
         // Только боковая панель. Внутренние переходы шага через Navigate остаются доступны.
-        if (Home.IsAnalyzing || IsOperationBusy || CurrentPage is MeasureViewModel { FinishCommand.IsRunning: true })
-        {
-            RecordUiIssue(DevUiIssueCode.NavigationBusy, NavigationRoute(item));
-            ShowMessage("Дождитесь окончания текущего шага или остановите его перед переходом.");
-            return;
-        }
+        if (!AllowInteractiveNavigation(NavigationRoute(item))) return;
         Navigate(item.Page());
+    }
+
+    private bool AllowInteractiveNavigation(DevUiRoute target)
+    {
+        if (!Home.IsAnalyzing && !IsOperationBusy &&
+            CurrentPage is not MeasureViewModel { FinishCommand.IsRunning: true }) return true;
+        RecordUiIssue(DevUiIssueCode.NavigationBusy, target);
+        ShowMessage("Дождитесь окончания текущего шага или остановите его перед переходом.");
+        return false;
+    }
+
+    // Only the explicit tool child commands may use this user-facing route.
+    // Recheck the real current page and busy state at execution, not just the
+    // visual navigation owner. Leaving a review clears it in OnCurrentPageChanged.
+    internal void OpenResourceControls()
+    {
+        if (!ReferenceEquals(CurrentPage, Tweaks) || Tweaks.IsBusy ||
+            !AllowInteractiveNavigation(DevUiRoute.Resources)) return;
+        Navigate(Resources);
+    }
+
+    internal void BackFromResourceControls()
+    {
+        if (!ReferenceEquals(CurrentPage, Resources) ||
+            !AllowInteractiveNavigation(DevUiRoute.Tweaks)) return;
+        Navigate(Tweaks);
     }
 
     public void ShowMessage(string text, bool error = false, DevUiIssueCode issue = DevUiIssueCode.UiError)

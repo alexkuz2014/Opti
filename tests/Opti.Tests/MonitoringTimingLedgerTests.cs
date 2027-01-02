@@ -145,6 +145,69 @@ public sealed class MonitoringTimingLedgerTests
     }
 
     [Fact]
+    public void LazySlotsSealExactlyAndProjectImmutableIndependentCompletedValues()
+    {
+        var domain = new MonitoringReadDomain(new Clock());
+        var builder = new MonitoringTimingLedger.Builder(domain, 0, 60);
+        var sample = Sample();
+        builder.Attempt(0, 0, S(1), new(0, S(1)), MonitoringSlotState.Completed, sample);
+        sample[MonitoringMetric.CpuPercent] = MetricReading.Valid(30);
+        builder.Attempt(1, S(5), S(6), new(S(5), S(6)), MonitoringSlotState.Completed, sample);
+        builder.Skip(2, 4);
+        builder.Attempt(4, S(20), S(21), null, MonitoringSlotState.Failed, sample);
+        builder.Attempt(5, S(25), S(26), null, MonitoringSlotState.Failed, sample);
+        builder.Attempt(6, S(30), S(31), null, MonitoringSlotState.Unknown, sample);
+        var ledger = Assert.IsType<MonitoringTimingLedger>(builder.Seal(S(31), 5, 2, true));
+        Assert.Equal(60, ledger.Slots.Count);
+        for (int i = 0; i < ledger.Slots.Count; i++)
+        {
+            Assert.Equal(i, ledger.Slots[i].Slot);
+            Assert.Equal(S(i * 5), ledger.Slots[i].ScheduledTick);
+        }
+        Assert.Equal(20d, ledger.Slots[0].Metrics.Single(m => m.Metric == MonitoringMetric.CpuPercent).Value);
+        Assert.Equal(30d, ledger.Slots[1].Metrics.Single(m => m.Metric == MonitoringMetric.CpuPercent).Value);
+        Assert.NotSame(ledger.Slots[0].Metrics, ledger.Slots[1].Metrics);
+        Assert.Same(ledger.Slots[4].Metrics, ledger.Slots[5].Metrics);
+        Assert.NotSame(ledger.Slots[4].Metrics, ledger.Slots[6].Metrics);
+        foreach (var slot in ledger.Slots.Skip(4).Take(3))
+        {
+            Assert.Equal(Enum.GetValues<MonitoringMetric>(), slot.Metrics.Select(m => m.Metric));
+            Assert.All(slot.Metrics, m =>
+            {
+                Assert.Null(m.Value);
+                Assert.Equal(m.Metric == MonitoringMetric.GpuUtilizationPercent ? MonitoringAvailability.Unavailable :
+                    slot.State == MonitoringSlotState.Failed ? MonitoringAvailability.Failed : MonitoringAvailability.Unknown, m.Availability);
+            });
+            var readOnly = Assert.IsAssignableFrom<IList<MonitoringTimedMetric>>(slot.Metrics);
+            Assert.True(readOnly.IsReadOnly);
+            Assert.Throws<NotSupportedException>(() => readOnly[0] = default);
+        }
+        Assert.All(ledger.Slots.Skip(7), slot =>
+        {
+            Assert.Equal(MonitoringSlotState.NotScheduled, slot.State);
+            Assert.Empty(slot.Metrics);
+            Assert.Null(slot.ActualRead);
+        });
+        // Seal now owns the private array; no method can mutate it afterwards.
+        builder.Skip(7, 60);
+        builder.Attempt(7, S(35), S(36), null, MonitoringSlotState.Completed, sample);
+        Assert.Null(builder.Seal(S(300), 6, 54, false));
+        Assert.Equal(MonitoringSlotState.NotScheduled, ledger.Slots[7].State);
+    }
+
+    [Fact]
+    public void UnattemptedTailOnCompleteSealAndCheckedOverflowRemainExact()
+    {
+        var domain = new MonitoringReadDomain(new Clock());
+        var builder = new MonitoringTimingLedger.Builder(domain, 0, 60);
+        builder.Attempt(0, 0, S(1), null, MonitoringSlotState.Completed, Sample());
+        var ledger = Assert.IsType<MonitoringTimingLedger>(builder.Seal(S(300), 1, 59, false));
+        Assert.All(ledger.Slots.Skip(1), slot => Assert.Equal(MonitoringSlotState.Skipped, slot.State));
+        var overflow = new MonitoringTimingLedger.Builder(domain, long.MaxValue - S(5), 60);
+        Assert.Null(overflow.Seal(long.MaxValue, 0, 60, false));
+    }
+
+    [Fact]
     public void PureBuilderRejectsOverlapsDisorderWrongCountAndNoClockOwnerSubstitution()
     {
         var domain = new MonitoringReadDomain(new Clock());

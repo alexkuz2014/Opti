@@ -21,6 +21,9 @@ internal sealed class GameCpuFixture : IProcessControl, IBackgroundFocusTarget
     public bool FailProbe { get; set; }
     public bool FailRead { get; set; }
     public bool IgnoreApply { get; set; }
+    public bool RefuseApply { get; set; }
+    public bool ThrowOnNextDispose { get; set; }
+    public bool ThrowOnReadAfterApply { get; set; }
     public bool IgnoreRestore { get; set; }
     public bool RefuseRestore { get; set; }
     public int Samples { get; private set; }
@@ -54,12 +57,21 @@ internal sealed class GameCpuFixture : IProcessControl, IBackgroundFocusTarget
             includeTargets ? [new(Identity, time * 2)] : []));
     }
 
-    public BackgroundFocusRead Read() => FailRead ? default : new(Mode, Background);
+    public BackgroundFocusRead Read()
+    {
+        if (ThrowOnReadAfterApply && Writes.Count > 0)
+        {
+            ThrowOnReadAfterApply = false;
+            throw new Exception("Synthetic unexpected read failure after setter");
+        }
+        return FailRead ? default : new(Mode, Background);
+    }
 
     public BackgroundFocusWrite EnableFromSystemManaged()
     {
         Assert.Equal(BackgroundEfficiency.SystemManaged, Mode);
         Assert.True(Background);
+        if (RefuseApply) return BackgroundFocusWrite.Refused;
         Writes.Add(BackgroundEfficiency.EcoQoS);
         if (!IgnoreApply) Mode = BackgroundEfficiency.EcoQoS;
         return BackgroundFocusWrite.Accepted;
@@ -74,7 +86,13 @@ internal sealed class GameCpuFixture : IProcessControl, IBackgroundFocusTarget
         return BackgroundFocusWrite.Accepted;
     }
 
-    public void Dispose() => Disposals++;
+    public void Dispose()
+    {
+        Disposals++;
+        if (!ThrowOnNextDispose) return;
+        ThrowOnNextDispose = false;
+        throw new Exception("Synthetic disposal failure");
+    }
 
     public BackgroundThrottler Start()
     {

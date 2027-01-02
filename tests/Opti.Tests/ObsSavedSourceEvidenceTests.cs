@@ -54,17 +54,10 @@ public sealed class ObsSavedSourceEvidenceTests
         Assert.DoesNotContain(p.DiscreteGpu.Name, f.Explanation);
         Assert.DoesNotContain(p.IntegratedGpu!.Name, f.Explanation);
         var fix = new ObsGameCaptureFix(() => throw new InvalidOperationException("No process checks"));
-        Assert.Equal(!running, fix.IsApplicable(p));
-        Assert.Equal(fix.IsApplicable(p), f.FixIds.Contains(FixIds.ObsGameCapture));
+        Assert.False(fix.IsApplicable(p)); // imported saved path does not attest reviewed bytes
+        Assert.Empty(f.FixIds);
         var plan = new StrategyEngine([fix]).Build(p, [f], UserGoal.Streaming);
-        if (running) Assert.Empty(plan.Fixes);
-        else
-        {
-            var choice = Assert.Single(plan.Fixes);
-            Assert.Equal(FixIds.ObsGameCapture, choice.Fix.Id);
-            Assert.False(AutoFixPolicy.IsUnattended(choice));
-            Assert.Contains(f.ManualSteps, s => s.Contains("рабочего стола"));
-        }
+        Assert.Empty(plan.Fixes);
     }
 
     [Fact]

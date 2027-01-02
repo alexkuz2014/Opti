@@ -368,6 +368,44 @@ public sealed class BrainObservationTests
                 .Select(s => new ReliabilitySourceSummary(s, ReliabilityQueryState.CompleteRetained, [])).ToArray()));
     }
 
+    private sealed class DnsMetadataEvents(int during) : IReliabilityEvidenceService
+    {
+        public int Calls;
+        public Task<ReliabilityResult> ReadAsync(DateTimeOffset start,DateTimeOffset end,CancellationToken token=default)
+        {
+            Calls++;
+            return Task.FromResult(new ReliabilityResult(end,start,end,Enum.GetValues<ReliabilitySource>().Select(s=>
+                new ReliabilitySourceSummary(s,ReliabilityQueryState.CompleteRetained,
+                    s==ReliabilitySource.DnsClient?[new(1014,Math.Max(1,during),Math.Max(1,during),during,during>0?end:start.AddMinutes(-1))]:[])).ToArray()));
+        }
+    }
+
+    [Theory]
+    [InlineData(0,false)]
+    [InlineData(1,false)]
+    [InlineData(2,true)]
+    public async Task ActualConsentedBrainShowsRepeatedDnsMetadataWithoutNetworkOrSettingsMutation(int during,bool expected)
+    {
+        var folder=Directory.CreateTempSubdirectory("opti-dns-metadata-fixture-").FullName;
+        var clock=new Clock(DateTimeOffset.UtcNow);
+        var monitor=new LegacyService(clock);
+        var source=new DnsMetadataEvents(during);
+        var host=WorkloadHost(folder,clock,monitor,null!);
+        host.ReliabilityEvidence=source;
+        int consent=0;host.Confirm=(_,_)=>{consent++;return Task.FromResult(true);};
+        var main=new MainViewModel(host);
+        try
+        {
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(1,consent);Assert.Equal(1,source.Calls);Assert.Equal(1,monitor.Calls);
+            Assert.Equal(expected,main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="DNS: повторные записи Windows"));
+            if(expected)Assert.Contains(main.QuickMonitor.HomeBriefCards,c=>c.Title=="DNS: повторные записи Windows");
+            Assert.Contains("DNS Client",main.QuickMonitor.DetailText);
+            Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
+        }
+        finally {main.QuickMonitor.Shutdown();Directory.Delete(folder,true);}
+    }
+
     private sealed class PairedEvents(ReliabilitySource source, bool invalid = false) : IBrainReliabilityEvidenceService
     {
         public int LastOnlyCalls, PairedCalls;
@@ -417,11 +455,21 @@ public sealed class BrainObservationTests
                 CurrentHz = 60, MaxHzAtCurrentResolution = 120, VrrSupported = true }];
             TestProfiles.CaptureSyntheticCurrentDisplays(host.Profile);
             host.Profile.CollectorErrors.Clear();
+            if (scenario == "display")
+            {
+                host.Profile.Device.Manufacturer = "Synthetic desktop";
+                host.Profile.Device.IsVirtualMachine = false;
+                const string hardware = @"PCI\VEN_10DE&DEV_2206&SUBSYS_123410DE&REV_A1";
+                host.Profile.Gpus = [new() { Name = "NVIDIA synthetic", Vendor = Opti.Core.Profile.GpuVendor.Nvidia,
+                    Luid = "0000000000000001", DriverVersion = "31.0.15.1234", PnpDeviceId = hardware + @"\PRIVATE-INSTANCE" }];
+                host.Profile.Drivers = [new() { DeviceName = "NVIDIA synthetic", Manufacturer = "NVIDIA",
+                    Category = Opti.Core.Profile.DriverCategory.Display, HardwareId = hardware, Version = "31.0.15.1234", Provider = "NVIDIA" }];
+            }
             host.MonitoringAnalysisFixture = _ =>
             {
                 host.Profile.CollectedAt = clock.GetUtcNow();
                 var a = SystemAnalyzer.FromProfile(host.Profile);
-                a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows" }
+                a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows", "Драйверы и реестр", "Устройство" }
                     .Select(n => new CollectorTiming(n, TimeSpan.FromMilliseconds(20), null)));
                 return Task.FromResult<AnalysisResult?>(a);
             };
@@ -457,6 +505,16 @@ public sealed class BrainObservationTests
                 Assert.Equal(scenario == "hardware", whole.HasEarlierStabilityCue);
                 if (scenario == "hardware") Assert.Contains("Сначала проверьте стабильность", main.QuickMonitor.DetailText);
             }
+            Assert.Equal(scenario == "display", main.QuickMonitor.HasBrainDriverSupport);
+            Assert.Empty(host.Opened); // No automatic navigation; the exact paired read already ended.
+            if (scenario == "display")
+            {
+                Assert.Contains("До последнего окна в общем интервале — 1", main.QuickMonitor.DetailText);
+                Assert.Contains("в последнем окне — 0", main.QuickMonitor.DetailText);
+                Assert.Contains("Проверить графический драйвер", main.QuickMonitor.BrainResolutionCards.Select(c => c.Title));
+            }
+            else main.QuickMonitor.OpenBrainDriverSupportCommand.Execute(null); // blocked non-display or invalid pair
+            Assert.Empty(host.Opened);
             Assert.Empty(host.Journal.GetAll());
             await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
             var reportPath = Assert.Single(host.Opened);
@@ -475,12 +533,26 @@ public sealed class BrainObservationTests
                 Assert.Contains("до последнего окна 1, в последнем 0, во всём интервале 1", html);
                 Assert.Contains("не отдельные сбои и не доказательство причины", html);
             }
+            if (scenario == "display")
+            {
+                Assert.True(main.QuickMonitor.OpenBrainDriverSupportCommand.CanExecute(null));
+                main.QuickMonitor.OpenBrainDriverSupportCommand.Execute(null);
+                Assert.Equal(Opti.Core.Findings.Sources.NvidiaDrivers, host.Opened.Last());
+                Assert.Equal(1, evidence.PairedCalls); // no extra reliability query from the click
+                Assert.Equal(1, host.MonitoringAnalyses);
+                Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+                clock.Advance(TimeSpan.FromMinutes(3));
+                Assert.False(main.QuickMonitor.HasBrainDriverSupport);
+                main.QuickMonitor.OpenBrainDriverSupportCommand.Execute(null);
+                Assert.Equal(2, host.Opened.Count); // expired advice cannot open again
+            }
             // No old Brain receipt can attach to the next ordinary monitoring run.
             host.ReliabilityEvidence = new CompleteEvents();
             host.SystemMonitoring = new LegacyService(clock);
             await main.QuickMonitor.StartQuickCommand.ExecuteAsync(null);
             await main.QuickMonitor.OpenHtmlCommand.ExecuteAsync(null);
-            Assert.Equal(2, host.Opened.Count);
+            Assert.Equal(scenario == "display" ? 3 : 2, host.Opened.Count);
+            Assert.False(main.QuickMonitor.HasBrainDriverSupport);
             var next = File.ReadAllText(host.Opened.Last());
             Assert.DoesNotContain("Opti Brain: весь сеанс наблюдения", next);
             main.QuickMonitor.Shutdown();
@@ -562,7 +634,7 @@ public sealed class BrainObservationTests
                 Assert.Equal(0, row.GetProperty("finalWindowRecords").GetInt32());
                 Assert.Equal(1, row.GetProperty("overallRecords").GetInt32());
                 Assert.Equal(17, row.GetProperty("eventId").GetInt32());
-                Assert.Equal(scenario == "complete" ? 11 : 10, overall.GetProperty("completeSources").GetInt32());
+                Assert.Equal(scenario == "complete" ? WindowsReliabilityEvidence.MaximumSourceRows : WindowsReliabilityEvidence.MaximumSourceRows - 1, overall.GetProperty("completeSources").GetInt32());
                 Assert.Contains("до последнего окна 1, в последнем 0, во всём интервале 1", html);
                 Assert.Contains("Сначала проверьте стабильность", html);
             }
@@ -1066,6 +1138,218 @@ public sealed class BrainObservationTests
         }
         finally { Directory.Delete(dir, true); }
     }
+    [Theory]
+    [InlineData("expiry")]
+    [InlineData("monitor-source")]
+    [InlineData("reliability-source")]
+    public async Task BrainPageFilePressureEnrichesExistingMemoryChoiceOnlyWhileOwnerFresh(string loss)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-brain-pagefile-context-").FullName;
+        try
+        {
+            var clock = new Clock(DateTimeOffset.UtcNow);
+            var service = new LegacyService(clock, sample: _ => Sample(93, 92, 40, 0));
+            var host = new ViewModelTests.FakeServices(dir, "desktop-rtx", _ => 16)
+            { SystemMonitoring = service, ReliabilityEvidence = new CompleteEvents(), MonitoringClock = clock };
+            host.Profile.Os.Build = 22621; host.Profile.Os.PendingReboot = false;
+            host.Profile.Device.IsLaptop = false; host.Profile.Device.FormFactorUnverified = false;
+            host.Profile.Power.OnAcPower = true; host.Profile.Power.PowerModeOverlay = "Balanced";
+            host.Profile.Power.ActiveSchemeGuid = Opti.Analysis.Detectors.PowerSchemes.Balanced;
+            host.Profile.Power.AcMaxProcessorState = 100; // Isolate pagefile-only advice, not the desktop fixture CPU cap.
+            host.Profile.Graphics.GameDvrEnabled = false;
+            host.Profile.Gpus.Clear(); host.Profile.Hybrid = new();
+            host.Profile.Thermals = new(); host.Profile.CollectorErrors.Clear();
+            host.MonitoringAnalysisFixture = _ =>
+            {
+                var t = clock.GetUtcNow(); host.Profile.CollectedAt = t;
+                host.Profile.Memory.Pressure = new(t, 16L<<30, 2L<<30, 30L<<30, 32L<<30);
+                host.Profile.Memory.PageFile = new(t, t, false,
+                    new Opti.Core.Profile.PageFileRuntimeSnapshot(1, 8192, 7000, 8000, 1),
+                    new Opti.Core.Profile.PageFileSettingsSnapshot(1, 4096, 8192, 0));
+                host.Profile.Background.ObservedWorkload = new(t, Opti.Core.Profile.WorkloadObservationCoverage.Complete,
+                    Opti.Core.Profile.ObservedWorkloadClass.Chrome);
+                var a = SystemAnalyzer.FromProfile(host.Profile);
+                a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows", "Питание", "Температуры", "Устройство", "Память", "Игры", "Драйверы и настройки ввода" }
+                    .Select(name => new CollectorTiming(name, TimeSpan.FromMilliseconds(20), null)));
+                return Task.FromResult<AnalysisResult?>(a);
+            };
+            var main = new MainViewModel(host);
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            var cards = main.QuickMonitor.BrainResolutionCards;
+            var card = Assert.Single(cards, c=>c.Observed.Contains("временном файле подкачки", StringComparison.Ordinal));
+            Assert.Contains("Память", card.Title);
+            Assert.Contains("Виртуальная память", card.NextTest);
+            Assert.Contains("Сохраните намеренно заданные размеры", card.NextTest);
+            Assert.InRange(cards.Count, 1, 4);
+            Assert.DoesNotContain(cards, c=>c.Title.Contains("подкачк", StringComparison.OrdinalIgnoreCase));
+            Assert.Empty(host.Opened);
+            var titles = cards.Select(c=>c.Title).ToArray();
+            Assert.False(main.QuickMonitor.HasBrainHardwareSettings || main.QuickMonitor.HasBrainDriverSupport || main.QuickMonitor.HasGameDvrSettings);
+            // No direct re-read before notification: the existing advice timer must actually
+            // refresh the bound WPF collections even when no hardware/driver/GameDVR link exists.
+            var notification = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var briefNotification = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            main.QuickMonitor.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(main.QuickMonitor.BrainResolutionCards)) notification.TrySetResult();
+                if (e.PropertyName == nameof(main.QuickMonitor.HomeBriefCards)) briefNotification.TrySetResult();
+            };
+            var originalReliability = host.ReliabilityEvidence;
+            if (loss == "expiry") clock.Advance(TimeSpan.FromMinutes(3));
+            else if (loss == "monitor-source") host.SystemMonitoring = new LegacyService(clock);
+            else host.ReliabilityEvidence = new CompleteEvents();
+            await Task.WhenAll(notification.Task, briefNotification.Task).WaitAsync(TimeSpan.FromSeconds(12));
+            var expired = main.QuickMonitor.BrainResolutionCards;
+            Assert.Equal(titles, expired.Select(c=>c.Title));
+            Assert.DoesNotContain(expired, c=>c.Observed.Contains("временном файле подкачки", StringComparison.Ordinal));
+            host.SystemMonitoring = service;
+            host.ReliabilityEvidence = originalReliability;
+            Assert.DoesNotContain(main.QuickMonitor.BrainResolutionCards, c=>c.Observed.Contains("временном файле подкачки", StringComparison.Ordinal));
+            Assert.All(host.Map.Values, backend=>Assert.Empty(backend.Writes));
+            Assert.Empty(host.Journal.GetAll());
+            main.QuickMonitor.Shutdown();
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("unchanged")]
+    [InlineData("plan-drift")]
+    [InlineData("readback-unavailable")]
+    [InlineData("expired")]
+    [InlineData("source-drift")]
+    [InlineData("page-roundtrip")]
+    [InlineData("baseline-drift")]
+    [InlineData("baseline-unavailable")]
+    [InlineData("launch-failed")]
+    [InlineData("reentrant-read")]
+    public async Task BrainExistingPowerLinkReadsOneExplicitCurrentCapWithoutSettingsWrites(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-brain-power-readback-").FullName;
+        try
+        {
+            var clock = new Clock(DateTimeOffset.UtcNow);
+            var service = new LegacyService(clock, sample: _ =>
+            {
+                var sample = Sample(88, 85, 93);
+                sample.PowerSource = PowerSourceReading.Ac;
+                return sample;
+            });
+            var host = new ViewModelTests.FakeServices(dir, "desktop-rtx", _ => 16)
+            { SystemMonitoring = service, ReliabilityEvidence = new CompleteEvents(), MonitoringClock = clock };
+            var scheme = Guid.Parse(Opti.Analysis.Detectors.PowerSchemes.Balanced);
+            var other = Guid.Parse(Opti.Analysis.Detectors.PowerSchemes.PowerSaver);
+            host.Profile.Os.Build = 22621;
+            host.Profile.Os.PendingReboot = false;
+            host.Profile.Device.IsLaptop = false;
+            host.Profile.Device.FormFactorUnverified = false;
+            host.Profile.Power.OnAcPower = true;
+            host.Profile.Power.PowerModeOverlay = "Balanced";
+            host.Profile.Power.ActiveSchemeGuid = scheme.ToString();
+            host.Profile.Power.AcMaxProcessorState = 70;
+            host.Profile.Graphics.GameModeEnabled = true;
+            host.Profile.Graphics.GameDvrEnabled = false;
+            host.Profile.Gpus.Clear(); host.Profile.Hybrid = new();
+            host.Profile.Thermals = new();
+            host.Profile.CollectorErrors.Clear();
+            host.MonitoringAnalysisFixture = _ =>
+            {
+                host.Profile.CollectedAt = clock.GetUtcNow();
+                var a = SystemAnalyzer.FromProfile(host.Profile);
+                a.Timings.AddRange(new[] { "Windows", "Видеокарты и экраны", "Графические настройки Windows",
+                    "Питание", "Температуры", "Устройство", "Память", "Игры" }
+                    .Select(n => new CollectorTiming(n, TimeSpan.FromMilliseconds(20), null)));
+                return Task.FromResult<AnalysisResult?>(a);
+            };
+            var main = new MainViewModel(host);
+            host.AcProcessorMaximumReader = () =>
+            {
+                if (host.AcProcessorMaximumReads == 1)
+                    return scenario == "baseline-unavailable" ? null :
+                        new ActiveAcProcessorMaximum(scheme, scenario == "baseline-drift" ? 80 : 70);
+                if (scenario == "reentrant-read")
+                {
+                    var current = main.CurrentPage;
+                    main.Navigate(main.History); main.Navigate(current);
+                }
+                return scenario == "readback-unavailable" ? null :
+                    new ActiveAcProcessorMaximum(scenario == "plan-drift" ? other : scheme,
+                        scenario == "unchanged" ? 70 : 100);
+            };
+            if (scenario == "launch-failed") host.BrainSettingsOpenResult = LocalReportOpenResult.Failed;
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            var monitor = main.QuickMonitor;
+            Assert.True(monitor.HasBrainHardwareSettings);
+            Assert.Equal("Открыть настройки Windows", monitor.BrainHardwareSettingsLinkText);
+            Assert.Equal(0, host.AcProcessorMaximumReads);
+            Assert.Empty(host.Opened);
+            monitor.OpenBrainHardwareSettingsCommand.Execute(null);
+            Assert.Equal(1, host.AcProcessorMaximumReads);
+            if (scenario == "baseline-drift")
+            {
+                Assert.Empty(host.Opened);
+                Assert.False(monitor.HasBrainHardwareSettings);
+                Assert.Contains("уже изменились", main.Toast);
+            }
+            else if (scenario == "baseline-unavailable")
+            {
+                Assert.Equal(new[] { "ms-settings:powersleep" }, host.Opened);
+                Assert.Equal("Открыть настройки Windows", monitor.BrainHardwareSettingsLinkText);
+            }
+            else if (scenario == "launch-failed")
+            {
+                Assert.Empty(host.Opened);
+                Assert.False(monitor.HasBrainHardwareSettings);
+                Assert.Contains("Не удалось открыть", main.Toast);
+            }
+            else
+            {
+                Assert.Equal(new[] { "ms-settings:powersleep" }, host.Opened);
+                Assert.Equal("Проверить лимит CPU", monitor.BrainHardwareSettingsLinkText);
+                Assert.True(monitor.HasBrainHardwareSettings);
+                if (scenario == "expired") clock.Advance(TimeSpan.FromMinutes(3));
+                else if (scenario == "source-drift")
+                {
+                    host.SystemMonitoring = new LegacyService(clock);
+                    Assert.False(monitor.HasBrainHardwareSettings); // observe loss
+                    host.SystemMonitoring = service;
+                }
+                else if (scenario == "page-roundtrip")
+                {
+                    var current = main.CurrentPage;
+                    main.Navigate(main.History); main.Navigate(current);
+                }
+                if (scenario is "expired" or "source-drift" or "page-roundtrip")
+                {
+                    Assert.False(monitor.HasBrainHardwareSettings);
+                    monitor.OpenBrainHardwareSettingsCommand.Execute(null);
+                    Assert.Equal(1, host.AcProcessorMaximumReads);
+                }
+                else
+                {
+                    var beforeToast = main.Toast;
+                    monitor.OpenBrainHardwareSettingsCommand.Execute(null);
+                    Assert.Equal(2, host.AcProcessorMaximumReads);
+                    Assert.False(monitor.HasBrainHardwareSettings);
+                    if (scenario == "changed") Assert.Contains("70% → 100%", main.Toast);
+                    else if (scenario == "unchanged") Assert.Contains("остался 70%", main.Toast);
+                    else if (scenario == "reentrant-read") Assert.Equal(beforeToast, main.Toast);
+                    else Assert.Contains("Не удалось подтвердить", main.Toast);
+                    if (scenario == "changed") Assert.Contains("FPS не измерены", main.Toast);
+                    monitor.OpenBrainHardwareSettingsCommand.Execute(null);
+                    Assert.Equal(2, host.AcProcessorMaximumReads);
+                }
+                Assert.Single(host.Opened);
+            }
+            Assert.Equal(70, host.Profile.Power.AcMaxProcessorState);
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
+            monitor.Shutdown();
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task BrainActualRouteUsesLocalAppContextAndOnlyExplicitFreshHardwareNavigation()
     {
@@ -1123,6 +1407,130 @@ public sealed class BrainObservationTests
             Assert.All(host.Map.Values, backend => Assert.Empty(backend.Writes));
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("decline")]
+    [InlineData("stale")]
+    [InlineData("owner-change")]
+    [InlineData("navigation-roundtrip")]
+    [InlineData("imported")]
+    [InlineData("failure")]
+    [InlineData("low-pressure")]
+    [InlineData("write-pressure")]
+    [InlineData("unknown-baseline")]
+    [InlineData("changed-baseline")]
+    [InlineData("unchanged")]
+    [InlineData("broader-change")]
+    [InlineData("unknown-readback")]
+    [InlineData("readback-roundtrip")]
+    [InlineData("preflight-roundtrip")]
+    [InlineData("waiting-roundtrip")]
+    public async Task GameDvrManualSettingsRequiresCurrentLocalOwnerAndExplicitClipChoice(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("opti-game-dvr-manual-").FullName;
+        try
+        {
+            var clock = new Clock(DateTimeOffset.UtcNow);
+            var service = new LegacyService(clock, sample: _ =>
+            {
+                var sample = Sample(93,92,scenario is "low-pressure" or "write-pressure" ? 45 : 91,24,21,28);
+                if (scenario=="write-pressure")
+                {
+                    sample[MonitoringMetric.DiskWriteOperationsPerSecond]=MetricReading.Valid(50);
+                    sample[MonitoringMetric.DiskAverageWriteLatencyMilliseconds]=MetricReading.Valid(28);
+                }
+                return sample;
+            });
+            var host = new ViewModelTests.FakeServices(dir,"desktop-rtx",_=>16)
+            { SystemMonitoring=service, ReliabilityEvidence=new CompleteEvents(), MonitoringClock=clock };
+            host.Profile.Os.Build=22621;
+            host.Profile.Os.PendingReboot=false;
+            host.Profile.Device.IsLaptop=false;
+            host.Profile.Device.FormFactorUnverified=false;
+            host.Profile.Power.OnAcPower=true;
+            host.Profile.Power.PowerModeOverlay="BetterBattery";
+            host.Profile.Power.ActiveSchemeGuid=Opti.Analysis.Detectors.PowerSchemes.Balanced;
+            host.Profile.Thermals=new();
+            host.Profile.CollectorErrors.Clear();
+            host.MonitoringAnalysisFixture = _ =>
+            {
+                host.Profile.CollectedAt=clock.GetUtcNow();
+                if (scenario=="imported") host.Profile.Graphics.GameDvrEnabled=true;
+                else host.Profile.Graphics.CaptureLocalGameDvrSettings(1,1,1);
+                var result=SystemAnalyzer.FromProfile(host.Profile);
+                result.Timings.AddRange(new[]{"Windows","Видеокарты и экраны","Графические настройки Windows","Питание","Температуры","Устройство","Память","Игры"}
+                    .Select(name=>new CollectorTiming(name,TimeSpan.FromMilliseconds(20),null)));
+                return Task.FromResult<AnalysisResult?>(result);
+            };
+            var main=new MainViewModel(host);
+            host.GameDvrConfigurationReader=() =>
+            {
+                if (host.GameDvrConfigurationReads==1)
+                {
+                    if (scenario=="preflight-roundtrip") { main.Navigate(main.SettingsPage); main.Navigate(main.Home); }
+                    if (scenario=="unknown-baseline") return null;
+                    if (scenario=="changed-baseline") return new(1,1,0);
+                    return new(1,1,1);
+                }
+                if (scenario=="readback-roundtrip") { main.Navigate(main.SettingsPage); main.Navigate(main.Home); }
+                return scenario switch
+                {
+                    "unknown-readback" => null,
+                    "unchanged" => new(1,1,1),
+                    "broader-change" => new(0,0,0),
+                    _ => new(1,1,0)
+                };
+            };
+            Assert.False(main.QuickMonitor.HasGameDvrSettings);
+            await main.QuickMonitor.StartBrainCommand.ExecuteAsync(null);
+            Assert.Empty(host.Opened); Assert.Equal(0,host.GameDvrSettingsRequests);
+            Assert.Equal(scenario is not ("imported" or "low-pressure"),main.QuickMonitor.HasGameDvrSettings);
+            Assert.DoesNotContain(main.QuickMonitor.ReviewedDefaultFixIds ?? new HashSet<string>(),id=>id==FixIds.GameDvrOff);
+            int consentCalls=0;
+            host.Confirm = (_, copy) =>
+            {
+                consentCalls++;
+                Assert.Contains("клипы",copy); Assert.Contains("OBS",copy); Assert.Contains("сохранена",copy);
+                if (scenario=="stale") clock.Advance(TimeSpan.FromMinutes(3));
+                if (scenario=="owner-change") main.Session=null;
+                if (scenario=="navigation-roundtrip") { main.Navigate(main.SettingsPage); main.Navigate(main.Home); }
+                return Task.FromResult(scenario!="decline");
+            };
+            if (scenario=="failure") host.GameDvrSettingsOpenResult=LocalReportOpenResult.Failed;
+            await main.QuickMonitor.OpenGameDvrSettingsCommand.ExecuteAsync(null);
+            Assert.Equal(scenario is "imported" or "low-pressure" ? 0 : 1,consentCalls);
+            bool opens=scenario is "accept" or "failure" or "write-pressure" or "unchanged" or "broader-change" or "unknown-readback" or "readback-roundtrip" or "waiting-roundtrip";
+            Assert.Equal(opens ? 1 : 0,host.GameDvrSettingsRequests);
+            bool waiting=opens && scenario!="failure";
+            if (waiting) Assert.Equal(new[]{"ms-settings:gaming-gamedvr"},host.Opened);
+            else Assert.Empty(host.Opened);
+            if (opens || scenario is "unknown-baseline" or "changed-baseline" or "preflight-roundtrip")
+            {
+                Assert.Equal(waiting,main.QuickMonitor.OpenGameDvrSettingsCommand.CanExecute(null));
+                if (waiting) Assert.Equal("Проверить настройку записи",main.QuickMonitor.GameDvrSettingsLinkText);
+                if (scenario=="waiting-roundtrip") { main.Navigate(main.SettingsPage); main.Navigate(main.Home); }
+                await main.QuickMonitor.OpenGameDvrSettingsCommand.ExecuteAsync(null);
+                Assert.False(main.QuickMonitor.OpenGameDvrSettingsCommand.CanExecute(null));
+                Assert.Equal(opens ? 1 : 0,host.GameDvrSettingsRequests);
+                Assert.Equal(waiting && scenario!="waiting-roundtrip" ? 2 : 1,host.GameDvrConfigurationReads);
+                Assert.Equal(1,consentCalls);
+                if (scenario is "accept" or "write-pressure") Assert.Contains("1 → 0",main.Toast);
+                else Assert.DoesNotContain("1 → 0",main.Toast ?? "");
+                if (scenario=="unchanged") Assert.Contains("осталась включена",main.Toast);
+                if (scenario=="broader-change") Assert.Contains("другие значения",main.Toast);
+                if (scenario=="unknown-readback") Assert.Contains("Не удалось подтвердить",main.Toast);
+                await main.QuickMonitor.OpenGameDvrSettingsCommand.ExecuteAsync(null);
+                Assert.Equal(waiting && scenario!="waiting-roundtrip" ? 2 : 1,host.GameDvrConfigurationReads);
+            }
+            else Assert.Equal(0,host.GameDvrConfigurationReads);
+            main.QuickMonitor.Shutdown();
+            Assert.Empty(host.Journal.GetAll());
+            Assert.All(host.Map.Values,backend=>Assert.Empty(backend.Writes));
+            Assert.True(host.Profile.Graphics.GameDvrEnabled); // user setting was not toggled by Opti
+        }
+        finally { Directory.Delete(dir,true); }
     }
 
     private static SecurityEvidenceReceipt SecurityAt(DateTimeOffset through, int active = 2)
@@ -1256,7 +1664,7 @@ public sealed class BrainObservationTests
         }
     }
 
-    private sealed class ControlledHardware(Clock clock) : IHardwareBehaviorSnapshotService
+    private sealed class ControlledHardware(Clock clock,bool critical=false,bool latency=false) : IHardwareBehaviorSnapshotService
     {
         public int Calls;
         public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1271,8 +1679,10 @@ public sealed class BrainObservationTests
             return new(begin,clock.GetUtcNow(),
                 Opti.Core.Profile.HardwareSnapshotCoverage.Available,[new(1,3200,4500)],
                 Opti.Core.Profile.HardwareSnapshotCoverage.Partial,[new(1,Opti.Core.Profile.DiskMediaType.Ssd,
-                    Opti.Core.Profile.HardwareDiskBus.Nvme,Opti.Core.Profile.HardwareDiskHealth.Warning,[Opti.Core.Profile.HardwareDiskOperation.Ok],
-                    Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,null,null)],
+                    Opti.Core.Profile.HardwareDiskBus.Nvme,
+                    critical||latency?Opti.Core.Profile.HardwareDiskHealth.Healthy:Opti.Core.Profile.HardwareDiskHealth.Warning,
+                    [critical?Opti.Core.Profile.HardwareDiskOperation.FailedMedia:Opti.Core.Profile.HardwareDiskOperation.Ok],
+                    Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,null,null,LatencyMaxima:latency?new(Opti.Core.Profile.HardwareSnapshotCoverage.Partial,10001,null,0):null)],
                 Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null,
                 Opti.Core.Profile.HardwareSnapshotCoverage.Unavailable,null);
         }
@@ -1308,6 +1718,10 @@ public sealed class BrainObservationTests
 
     [Theory]
     [InlineData("accepted")]
+    [InlineData("accepted-critical")]
+    [InlineData("accepted-critical-loaded")]
+    [InlineData("accepted-latency")]
+    [InlineData("owner-latency")]
     [InlineData("stop")]
     [InlineData("owner")]
     [InlineData("source")]
@@ -1316,8 +1730,13 @@ public sealed class BrainObservationTests
     {
         var dir=Directory.CreateTempSubdirectory("opti-hardware-route-").FullName;
         var clock=new Clock(DateTimeOffset.UtcNow);
-        var monitor=new LegacyService(clock);
-        var hardware=new ControlledHardware(clock);
+        bool loaded=scenario=="accepted-critical-loaded";
+        bool critical=scenario is "accepted-critical" or "accepted-critical-loaded";
+        var monitor=new LegacyService(clock,sample:loaded ? _=>Sample(94,93,89,24,21,28) : null);
+        bool latency=scenario is "accepted-latency" or "owner-latency";
+        bool accepted=scenario=="accepted"||critical||scenario=="accepted-latency";
+        string expectedTitle=latency?"Проверить задержки накопителя":"Проверить накопитель";
+        var hardware=new ControlledHardware(clock,critical:critical,latency:latency);
         var host=HardwareIdleHost(dir,clock,monitor);host.HardwareBehaviorSnapshot=hardware;
         int confirmations=0;
         host.Confirm=(_,copy)=>{confirmations++;Assert.Contains("аппаратные датчики",copy);Assert.Equal(0,hardware.Calls);return Task.FromResult(true);};
@@ -1330,18 +1749,41 @@ public sealed class BrainObservationTests
             Assert.Equal(1,main.QuickMonitor.BrainObservation?.CompletedWindows);
             Assert.Equal(0,host.MonitoringAnalyses);
             if(scenario=="stop")main.QuickMonitor.StopCommand.Execute(null);
-            if(scenario=="owner")main.Session=new TuneSession();
+            if(scenario is "owner" or "owner-latency")main.Session=new TuneSession();
             if(scenario=="source")host.HardwareBehaviorSnapshot=new ControlledHardware(clock);
             if(scenario=="monitor-source")host.SystemMonitoring=new LegacyService(clock);
             hardware.Release.TrySetResult();
             await work.WaitAsync(TimeSpan.FromSeconds(4));
             if(scenario=="stop")Assert.True(token.IsCancellationRequested);
-            Assert.Equal(scenario=="accepted",main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title=="Проверить накопитель"));
-            Assert.Equal(scenario=="accepted",(main.QuickMonitor.DetailText??"").Contains("Отдельный аппаратный снимок после системного окна",StringComparison.Ordinal));
+            Assert.Equal(accepted,main.QuickMonitor.BrainResolutionCards.Any(c=>c.Title==expectedTitle));
+            if(accepted)
+            {
+                var card=Assert.Single(main.QuickMonitor.BrainResolutionCards,c=>c.Title==expectedTitle);
+                Assert.Equal(critical?Opti.Core.Findings.Severity.Critical:Opti.Core.Findings.Severity.Important,card.DisplaySeverity);
+                Assert.Contains(card,main.QuickMonitor.HomeBriefCards);
+                Assert.InRange(main.QuickMonitor.BrainResolutionCards.Count,1,4);
+                if(loaded)
+                {
+                    Assert.Equal(4,main.QuickMonitor.BrainResolutionCards.Count);
+                    Assert.Equal(card,main.QuickMonitor.HomeBriefCards[0]);
+                }
+                if(latency)
+                {
+                    Assert.Contains("Максимум: 10001 мс",card.BriefObserved);
+                    Assert.Contains("резервную копию",card.CompactNextStep);
+                    Assert.Contains("не доказывает текущие задержки игры",card.CheckResult);
+                }
+                else
+                {
+                    Assert.Contains("Windows:",card.BriefObserved);
+                    Assert.Contains("резервная копия",card.CompactNextStep);
+                }
+            }
+            Assert.Equal(accepted,(main.QuickMonitor.DetailText??"").Contains("Отдельный аппаратный снимок после системного окна",StringComparison.Ordinal));
 #if DEV
             var dev=Assert.Single(host.DevMonitoringReceipts);
-            Assert.Equal(scenario=="accepted",dev.Brain?.HardwareBehavior is not null);
-            if(scenario=="accepted")Assert.False(dev.Brain!.HardwareBehavior!.CanAuthorizeAction);
+            Assert.Equal(accepted,dev.Brain?.HardwareBehavior is not null);
+            if(accepted)Assert.False(dev.Brain!.HardwareBehavior!.CanAuthorizeAction);
 #endif
             Assert.Empty(host.Journal.GetAll());Assert.All(host.Map.Values,b=>Assert.Empty(b.Writes));
         }

@@ -3,7 +3,7 @@ using Opti.Core.Fixes;
 namespace Opti.Fixes.Backends;
 
 /// <summary>Бэкенд в памяти — для тестов и для эмуляции на сохранённых профилях.</summary>
-public sealed class InMemoryBackend : IStateBackend
+public sealed class InMemoryBackend : IStateBackend, IScopedDisplayRefreshBackend
 {
     private readonly Dictionary<string, StateValue> _values = new(StringComparer.OrdinalIgnoreCase);
     public InMemoryBackend(ChangeType type) => Type = type;
@@ -11,6 +11,8 @@ public sealed class InMemoryBackend : IStateBackend
     public ChangeType Type { get; }
     public Func<string, bool>? FailWriteWhen { get; set; }
     public List<(string Target, StateValue Value)> Writes { get; } = new();
+
+    public IStateBackend BindDisplayRefresh(DisplayRefreshScope scope) => Type == ChangeType.Display ? this : throw new NotSupportedException();
 
     public StateValue Read(string target) => _values.TryGetValue(target, out var v) ? v : StateValue.Missing;
 
@@ -47,12 +49,18 @@ public sealed class DryRunBackendRegistry : IBackendRegistry
         return o;
     }
 
-    private sealed class OverlayBackend : IStateBackend
+    private sealed class OverlayBackend : IStateBackend, IScopedDisplayRefreshBackend
     {
         private readonly IStateBackend _inner;
-        private readonly Dictionary<string, StateValue> _overlay = new(StringComparer.OrdinalIgnoreCase);
-        public OverlayBackend(IStateBackend inner) => _inner = inner;
+        private readonly Dictionary<string, StateValue> _overlay;
+        public OverlayBackend(IStateBackend inner, Dictionary<string, StateValue>? overlay = null)
+        {
+            _inner = inner;
+            _overlay = overlay ?? new(StringComparer.OrdinalIgnoreCase);
+        }
         public ChangeType Type => _inner.Type;
+        public IStateBackend BindDisplayRefresh(DisplayRefreshScope scope) => _inner is IScopedDisplayRefreshBackend scoped
+            ? new OverlayBackend(scoped.BindDisplayRefresh(scope), _overlay) : throw new NotSupportedException();
         public StateValue Read(string target) => _overlay.TryGetValue(target, out var v) ? v : _inner.Read(target);
         public void Write(string target, StateValue value) => _overlay[target] = value;
     }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Opti.Core.Profile;
+using Opti.Core.Findings;
 using Opti.Workflow.Monitoring;
 
 namespace Opti.Workflow.Reports;
@@ -94,10 +95,30 @@ public sealed class BrainHardwareBehaviorResolution
                 }
                 int valid=(r.TemperatureC.HasValue?1:0)+(r.ReportedTemperatureLimitC.HasValue?1:0)+(r.WearPercent.HasValue?1:0);
                 if(valid>0&&r.ReliabilityCoverage!=Cover(valid,3)||valid==0&&HasData(r.ReliabilityCoverage))return false;
-                output.Add(r with {OperationalStatus=ops});
+                HardwareDiskUncorrectedErrors? errors=null;
+                if(r.UncorrectedErrors is { } e)
+                {
+                    if(!Enum.IsDefined(e.Coverage)||e.Reads==ulong.MaxValue||e.Writes==ulong.MaxValue)return false;
+                    int errorCount=(e.Reads.HasValue?1:0)+(e.Writes.HasValue?1:0);
+                    if(errorCount>0&&e.Coverage!=Cover(errorCount,2)||errorCount==0&&HasData(e.Coverage))return false;
+                    errors=e with {};
+                }
+                HardwareDiskLatencyMaxima? maxima=null;
+                if(r.LatencyMaxima is { } l)
+                {
+                    if(!Enum.IsDefined(l.Coverage)||l.ReadMs>HardwareDiskLatencyMaxima.MaximumAcceptedMilliseconds||
+                        l.WriteMs>HardwareDiskLatencyMaxima.MaximumAcceptedMilliseconds||
+                        l.FlushMs>HardwareDiskLatencyMaxima.MaximumAcceptedMilliseconds)return false;
+                    int latencyCount=(l.ReadMs.HasValue?1:0)+(l.WriteMs.HasValue?1:0)+(l.FlushMs.HasValue?1:0);
+                    if(latencyCount>0&&l.Coverage!=Cover(latencyCount,3)||latencyCount==0&&HasData(l.Coverage))return false;
+                    maxima=l with {};
+                }
+                output.Add(r with {OperationalStatus=ops,UncorrectedErrors=errors,LatencyMaxima=maxima});
             }
             int validRows=output.Count(r=>r.MediaType!=DiskMediaType.Unknown||r.Bus!=HardwareDiskBus.Unknown||r.Health is not null||
-                r.OperationalStatus?.Any(x=>x!=HardwareDiskOperation.Unknown)==true||HasData(r.ReliabilityCoverage));
+                r.OperationalStatus?.Any(x=>x!=HardwareDiskOperation.Unknown)==true||HasData(r.ReliabilityCoverage)||
+                r.UncorrectedErrors is { } errors&&HasData(errors.Coverage)||
+                r.LatencyMaxima is { } maxima&&HasData(maxima.Coverage));
             bool full=output.All(r=>r.MediaType!=DiskMediaType.Unknown&&r.Bus!=HardwareDiskBus.Unknown&&r.Health is not null&&
                 r.OperationalStatus is {Count:>0}&&r.OperationalStatus.All(x=>x!=HardwareDiskOperation.Unknown)&&r.ReliabilityCoverage==HardwareSnapshotCoverage.Available);
             var expected=validRows==0?HardwareSnapshotCoverage.Unavailable:full?HardwareSnapshotCoverage.Available:HardwareSnapshotCoverage.Partial;
@@ -132,31 +153,78 @@ public sealed class BrainHardwareBehaviorResolution
         return true;
     }
 
-    /// <summary>Only a positive, exact source-reported storage cue. Quiet, missing and ambiguous hardware produce no card.</summary>
+    /// <summary>One highest-priority, exact provider-reported storage cue. Never interprets
+    /// cumulative errors as new errors or wear as an imminent failure prediction.</summary>
     public PracticalResolutionCard? CompactCard()
     {
         if(Snapshot?.Disks is not { } disks)return null;
-        var health=disks.FirstOrDefault(d=>d.Health==HardwareDiskHealth.Unhealthy)??disks.FirstOrDefault(d=>d.Health==HardwareDiskHealth.Warning);
-        if(health is { } d)
-            return new("Проверить накопитель",$"Накопитель №{d.Ordinal}: Windows сообщает {Health(d.Health)}.",
-                "Сохраните важные файлы и проверьте накопитель официальной утилитой производителя.",
-                "Это состояние устройства на момент отдельного снимка, не причина рывков игры и не подтверждение поломки.","Opti не менял настройки накопителя.");
-        var wear=disks.FirstOrDefault(d=>HasData(d.ReliabilityCoverage)&&d.WearPercent>=100);
+        // A provider-reported current critical condition on any drive outranks amber observations.
+        // Ties preserve snapshot order; no stable identity or cross-snapshot comparison is implied.
+        string? Critical(HardwareDiskBehavior d) => d.Health==HardwareDiskHealth.Unhealthy ? "Windows: нештатное состояние"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.FailedMedia)==true ? "Windows: отказ носителя"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.NonRecoverableError)==true ? "Windows: неустранимая ошибка"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.PredictiveFailure)==true ? "Windows: прогноз отказа"
+            : null;
+        string? Warning(HardwareDiskBehavior d) => d.Health==HardwareDiskHealth.Warning ? "Windows: предупреждение"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.Error)==true ? "Windows: ошибка"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.LostCommunication)==true ? "Windows: связь потеряна"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.NoContact)==true ? "Windows: нет связи"
+            : d.OperationalStatus?.Contains(HardwareDiskOperation.Degraded)==true ? "Windows: снижение функций"
+            : null;
+        PracticalResolutionCard HealthCard(HardwareDiskBehavior d,string fact,Severity severity) =>
+            new("Проверить накопитель",$"Накопитель №{d.Ordinal}: {fact}.",
+                "Сначала сохраните важные файлы на другом физическом накопителе или в облаке. Проверьте устройство официальной утилитой производителя.",
+                "Это состояние, сообщённое Windows на момент отдельного снимка, а не установленная причина рывков, точный диагноз или дата отказа.",
+                "Opti не менял настройки накопителя. До резервной копии не запускайте нагрузочные проверки.")
+            {DisplaySeverity=severity,BriefObserved=fact,CompactNextStep="Сначала резервная копия на другом диске или в облаке."};
+        foreach(var d in disks)
+            if(Critical(d) is { } fact)return HealthCard(d,fact,Severity.Critical);
+        foreach(var d in disks)
+            if(Warning(d) is { } fact)return HealthCard(d,fact,Severity.Important);
+        var errors=disks.FirstOrDefault(d=>d.UncorrectedErrors is { } reportedErrors&&HasData(reportedErrors.Coverage)&&(reportedErrors.Reads is >0||reportedErrors.Writes is >0));
+        if(errors is {UncorrectedErrors:{ } e})
+            return new("Проверить ошибки накопителя",$"Накопитель №{errors.Ordinal}: накопленные неисправленные ошибки чтения {Counter(e.Reads)}, записи {Counter(e.Writes)}.",
+                "Сначала сохраните важные файлы на другом физическом накопителе или в облаке. Сверьте счётчики официальной утилитой производителя.",
+                "Счётчики накопленные, а не новые ошибки за игровой сеанс. Устройство между снимками не сопоставлено; причина рывков и отказ не установлены.",
+                "Opti не изменял накопитель и не запускал нагрузочные проверки.")
+            {DisplaySeverity=Severity.Important,BriefObserved="Накопленные ошибки",CompactNextStep="Проверьте резервную копию и утилиту производителя."};
+        // NVMe transport permits wear evidence even if MediaType is unknown, but not a contradictory HDD.
+        // WMI Wear is the provider's consumed-endurance estimate; it is not raw NVMe SMART or physical free space.
+        var wear=disks.FirstOrDefault(d=>HasData(d.ReliabilityCoverage)&&d.WearPercent>=90&&
+            d.MediaType!=DiskMediaType.Hdd&&d.Bus!=HardwareDiskBus.Virtual&&(d.MediaType==DiskMediaType.Ssd||d.Bus==HardwareDiskBus.Nvme));
         if(wear is { } w)
             return new("Проверить износ накопителя",$"Накопитель №{w.Ordinal}: поставщик сообщает износ {w.WearPercent}% (100% — расчётный предел).",
-                "Сохраните важные файлы, сверяясь с официальной утилитой производителя.","Это оценка износа, а не процент свободного места или предсказание даты отказа.","Оптимизация и очистка не выполнялись.");
+                "Проверьте резервную копию важных файлов и сверяйтесь с официальной утилитой производителя.",
+                "Это оценка израсходованного ресурса, а не процент свободного места, подтверждение неисправности или предсказание даты отказа.",
+                "Оптимизация и очистка не выполнялись.")
+            {DisplaySeverity=Severity.Important,BriefObserved=$"Износ: {w.WearPercent}%",CompactNextStep="Проверьте резервную копию и ресурс в утилите производителя."};
         var hot=disks.FirstOrDefault(d=>HasData(d.ReliabilityCoverage)&&d.TemperatureC is int t&&d.ReportedTemperatureLimitC is int limit&&t>=limit);
         if(hot is { } h)
             return new("Проверить охлаждение накопителя",$"Накопитель №{h.Ordinal}: {h.TemperatureC} °C, сообщённая граница нормальной работы {h.ReportedTemperatureLimitC} °C.",
-                "Проверьте охлаждение и повторите измерение в сопоставимых условиях.","Это отдельный снимок, не исторический максимум или доказанный троттлинг.","Настройки и охлаждение Opti не менял.");
+                "Проверьте охлаждение и повторите измерение в сопоставимых условиях.",
+                "Это отдельный снимок, не исторический максимум или доказанный троттлинг.","Настройки и охлаждение Opti не менял.")
+            {DisplaySeverity=Severity.Important,BriefObserved=$"{h.TemperatureC} °C",CompactNextStep="Проверьте охлаждение."};
+        // Microsoft documents >10 seconds as a potential disk/HBA problem. This is a resettable
+        // provider maximum without an occurrence timestamp; do not override existing health cues.
+        var slow=disks.FirstOrDefault(d=>d.LatencyMaxima is { } l&&HasData(l.Coverage)&&
+            (l.ReadMs>HardwareDiskLatencyMaxima.AdvisoryThresholdMilliseconds||l.WriteMs>HardwareDiskLatencyMaxima.AdvisoryThresholdMilliseconds||
+             l.FlushMs>HardwareDiskLatencyMaxima.AdvisoryThresholdMilliseconds));
+        if(slow is {LatencyMaxima:{ } m})
+            return new("Проверить задержки накопителя",$"Накопитель №{slow.Ordinal}: сообщённые максимумы задержек чтение {Latency(m.ReadMs)}, запись {Latency(m.WriteMs)}, сброс {Latency(m.FlushMs)}.",
+                "Проверьте резервную копию и накопитель/контроллер официальными средствами производителя. Если проблема повторяется, проверьте кабель и системные события.",
+                "Windows сообщает накопленный, сбрасываемый максимум без времени события. Значение выше 10 секунд может указывать на проблему устройства или контроллера, но не доказывает текущие задержки игры, повторяемость или отказ.",
+                "Opti не сбрасывал счётчики, не менял настройки, не запускал нагрузочные проверки.")
+            {DisplaySeverity=Severity.Important,BriefObserved="Максимум: "+Latency(Math.Max(Math.Max(m.ReadMs??0,m.WriteMs??0),m.FlushMs??0)),CompactNextStep="Проверьте резервную копию, накопитель и контроллер."};
         return null;
     }
+    private static string Latency(ulong? n)=>n is ulong v?v.ToString("0",Ru)+" мс":"нет данных";
     private static string Health(HardwareDiskHealth? value)=>value switch {HardwareDiskHealth.Healthy=>"нормальное состояние",HardwareDiskHealth.Warning=>"предупреждение",HardwareDiskHealth.Unhealthy=>"нештатное состояние",_=>"нет данных"};
     private static string Status(HardwareSnapshotCoverage value)=>value switch {HardwareSnapshotCoverage.Available=>"прочитано",HardwareSnapshotCoverage.Partial=>"частично",HardwareSnapshotCoverage.Failed=>"ошибка чтения",HardwareSnapshotCoverage.LimitReached=>"ограничение объёма",HardwareSnapshotCoverage.BudgetElapsed=>"время чтения истекло",HardwareSnapshotCoverage.Busy=>"источник занят",_=>"данных нет"};
-    private static string Operation(HardwareDiskOperation s)=>s switch {HardwareDiskOperation.Ok=>"OK",HardwareDiskOperation.Degraded=>"снижение функциональности",HardwareDiskOperation.PredictiveFailure=>"прогноз отказа",HardwareDiskOperation.Error=>"ошибка",HardwareDiskOperation.NonRecoverableError=>"неустранимая ошибка",HardwareDiskOperation.NoContact=>"нет связи",HardwareDiskOperation.LostCommunication=>"связь потеряна",_=>"неизвестно"};
+    private static string Operation(HardwareDiskOperation s)=>s switch {HardwareDiskOperation.Ok=>"OK",HardwareDiskOperation.Degraded=>"снижение функциональности",HardwareDiskOperation.PredictiveFailure=>"прогноз отказа",HardwareDiskOperation.Error=>"ошибка",HardwareDiskOperation.NonRecoverableError=>"неустранимая ошибка",HardwareDiskOperation.NoContact=>"нет связи",HardwareDiskOperation.LostCommunication=>"связь потеряна",HardwareDiskOperation.FailedMedia=>"отказ носителя",_=>"неизвестно"};
     private static string Value(int? v,string unit)=>v is int n?$"{n} {unit}":"нет данных";
+    private static string Counter(ulong? n)=>n is ulong v?v.ToString("0",Ru):"нет данных";
     private static string Bytes(long? b)=>b is long n?$"{(n/(double)(1L<<30)).ToString("0.##",Ru)} ГиБ":"нет данных";
-    public IEnumerable<string> DetailLines()
+    public IEnumerable<string> DetailLines(bool includeLatencyMaxima=true)
     {
         if(Snapshot is not { } s){yield return "Отдельный аппаратный снимок не подтверждён; показания неизвестны.";yield break;}
         yield return $"Отдельный аппаратный снимок после системного окна: {s.StartedUtc:dd.MM.yyyy HH:mm:ss}–{s.EndedUtc:HH:mm:ss} UTC. Источники читались последовательно, не в один момент игры.";
@@ -167,6 +235,10 @@ public sealed class BrainHardwareBehaviorResolution
         {
             yield return $"Накопитель №{d.Ordinal}: тип {d.MediaType}, шина {d.Bus}, состояние Windows: {Health(d.Health)}; рабочие состояния: {(d.OperationalStatus is { } ops?string.Join(", ",ops.Select(Operation)):"нет данных")}.";
             yield return $"Накопитель №{d.Ordinal}, счётчики надёжности: {Status(d.ReliabilityCoverage)}; температура {Value(d.TemperatureC,"°C")}; сообщённая граница нормальной работы {Value(d.ReportedTemperatureLimitC,"°C")}; износ {Value(d.WearPercent,"%")} (не свободное место).";
+            if(d.UncorrectedErrors is { } errors)
+                yield return $"Накопитель №{d.Ordinal}, накопленные неисправленные ошибки (сообщены устройством): {Status(errors.Coverage)}; чтение {Counter(errors.Reads)}, запись {Counter(errors.Writes)}. Между снимками устройство не сопоставлено; это не новые ошибки, не причина задержек и не прогноз отказа.";
+            if(includeLatencyMaxima&&d.LatencyMaxima is { } l)
+                yield return $"Накопитель №{d.Ordinal}, максимумы задержек, сообщённые устройством: {Status(l.Coverage)}; чтение {Latency(l.ReadMs)}, запись {Latency(l.WriteMs)}, сброс {Latency(l.FlushMs)}. Сбрасываемая история, без времени события; не задержки текущего окна.";
         }
         yield return $"ОЗУ и commit: {Status(s.MemoryCoverage)}. Commit — обязательства по памяти, не занятая физическая ОЗУ.";
         if(s.Memory is { } m)yield return $"Физическая ОЗУ: доступно {Bytes(m.PhysicalAvailableBytes)}, всего {Bytes(m.PhysicalTotalBytes)}; commit: {Bytes(m.CommitTotalBytes)} из лимита {Bytes(m.CommitLimitBytes)}. Это отдельный снимок, не доказанная причина фризов.";

@@ -37,6 +37,32 @@
                 <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0"
                            Text="Счётчик «включено» учитывает только доступные настройки. Если значение не удалось прочитать, это не значит, что настройка выключена."/>
 
+                <Button Content="Временные настройки приложений" Command="{Binding OpenResourceControlsCommand}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                        Style="{StaticResource LinkButton}" MinHeight="40" FocusVisualStyle="{StaticResource FocusRing}"
+                        AutomationProperties.AutomationId="OpenResourceControls" AutomationProperties.Name="Временные настройки приложений"
+                        AutomationProperties.ItemStatus="{Binding ElementName=ResourceRecoveryHint, Path=Text}"
+                        AutomationProperties.HelpText="Открыть CPU Sets, рабочий набор и временный EcoQoS. Сам переход ничего не меняет; для действий потребуется подтверждение."/>
+                <!-- Existing lease/recovery state only. The same explicit child route owns examination and return. -->
+                <TextBlock x:Name="ResourceRecoveryHint" TextWrapping="Wrap" Margin="0,0,0,4"
+                           AutomationProperties.AutomationId="ResourceRecoveryHint" AutomationProperties.LiveSetting="Polite">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Setter Property="Text" Value=""/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Main.Resources.CanStopFocus}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Setter Property="Text" Value="Доступна проверка или возврат временной настройки."/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Main.Resources.CanRestorePlacement}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Setter Property="Text" Value="Доступна проверка или возврат временной настройки."/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
                 <Grid Margin="0,16,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>

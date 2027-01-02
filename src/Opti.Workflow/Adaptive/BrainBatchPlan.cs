@@ -11,7 +11,7 @@ public enum BrainBatchReason
     CurrentIndependentConfiguration, IntentPreserved, ReviewExpiredOrChanged, DuplicateOrConflict,
     UnsupportedOrUnguided, SeparateRiskOrRestart, NeedsChoice, CompatibilityUnverified,
 }
-public enum BrainBatchTarget { CurrentDisplayRefresh, WindowsGameMode }
+public enum BrainBatchTarget { CurrentDisplayRefresh, WindowsGameMode, SingleGameGpuPreference }
 
 /// <summary>Fixed review metadata only. No target path, process identifier, executor or effect claim.</summary>
 public sealed record BrainBatchRow(AdaptiveMechanism Mechanism, string FixId,
@@ -39,12 +39,14 @@ public sealed class BrainBatchPlan
 
     // Explicit, closed footprints. A future catalog type must gain its own reviewed evidence,
     // target/category/dependency and protected-app analysis here before earning a batch row.
-    // Current two actions do not launch, terminate, suspend, trim or reassign processes.
+    // Current admitted settings do not launch, terminate, suspend, trim or reassign processes.
     private sealed record Footprint(Type Type, string Id, BrainBatchTarget Target, FixCategory Category, int Rank);
     private static Footprint? Describe(AdaptiveMechanism m) => m switch
     {
         AdaptiveMechanism.WindowsGameMode => new(typeof(GameModeOnFix), FixIds.GameModeOn,
             BrainBatchTarget.WindowsGameMode, FixCategory.GameSettings, 1),
+        AdaptiveMechanism.SingleGameGpuPreference => new(typeof(GpuPreferenceDgpuFix), FixIds.GpuPrefDgpu,
+            BrainBatchTarget.SingleGameGpuPreference, FixCategory.GpuAssignment, 2),
         AdaptiveMechanism.DisplayRefresh => new(typeof(DisplayMaxHzFix), FixIds.DisplayMaxHz,
             BrainBatchTarget.CurrentDisplayRefresh, FixCategory.Display, 0),
         _ => null,
@@ -113,7 +115,8 @@ public sealed class BrainBatchPlan
             if (!AutoFixPolicy.IsUnattended(selected) || matchesCurrent is not [var now] ||
                 original.FixId != footprint.Id || now.FixId != footprint.Id ||
                 original.Kind != now.Kind || original.Scope != now.Scope || original.Reason != now.Reason ||
-                original.Evidence != now.Evidence || original.ObservedHz != now.ObservedHz || original.ProposedHz != now.ProposedHz)
+                original.Evidence != now.Evidence || original.ObservedHz != now.ObservedHz || original.ProposedHz != now.ProposedHz ||
+                !string.Equals(original.ExactTarget, now.ExactTarget, StringComparison.Ordinal))
             { rows.Add(Row(BrainBatchDisposition.Excluded, BrainBatchReason.ReviewExpiredOrChanged)); continue; }
             if (!seenTargets.Add(footprint.Target) || !seenCategories.Add(footprint.Category))
             { rows.Add(Row(BrainBatchDisposition.Excluded, BrainBatchReason.DuplicateOrConflict)); continue; }

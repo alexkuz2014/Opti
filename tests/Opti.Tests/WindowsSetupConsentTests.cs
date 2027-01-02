@@ -104,7 +104,9 @@ public sealed class WindowsSetupConsentTests : IDisposable
     {
         var (main, svc, page) = await Open();
         var session = main.Session!;
-        Assert.Contains(svc.Workflow.BuildPlan(session).Fixes, f => f.Fix.Id == FixIds.GameDvrOff);
+        var plan = svc.Workflow.BuildPlan(session);
+        Assert.DoesNotContain(plan.Fixes, f => f.Fix.Id == FixIds.GameDvrOff);
+        Assert.Contains(plan.AdviceOnly, f => f.Id == "GAME_DVR_ON" && f.FixIds.Count == 0);
         var review = Review(page);
         Assert.Equal(new[] { FixIds.GameModeOn, FixIds.WindowedOptimizations }.Order(), review.Fixes.Select(f => f.Id).Order());
         Assert.All(review.Fixes, f =>

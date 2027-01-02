@@ -123,6 +123,8 @@
                                         </Style>
                                     </TextBlock.Style>
                                 </TextBlock>
+                                <TextBlock Text="{Binding OwnPollingStatus}" Style="{StaticResource Secondary}"
+                                           Visibility="{Binding OwnPollingStatus, Converter={StaticResource StrToVis}}"/>
                                 <TextBlock Text="Сейчас изменить настройку нельзя." Style="{StaticResource Secondary}"
                                            Visibility="{Binding IsEnabled, ElementName=BackgroundPolicy, Converter={StaticResource InvBoolToVis}}"/>
                             </StackPanel>

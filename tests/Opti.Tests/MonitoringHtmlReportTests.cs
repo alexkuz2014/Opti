@@ -30,9 +30,22 @@ public sealed class MonitoringHtmlReportTests
     private static string MetricRow(string html, string label)
     {
         html = Plain(html);
-        int pos = html.IndexOf("<tr><th scope=\"row\">" + label, StringComparison.Ordinal);
-        Assert.True(pos >= 0, "fixed row missing");
-        return html[pos..(html.IndexOf("</tr>", pos, StringComparison.Ordinal) + 5)];
+        // The passport summary precedes the original detailed table and intentionally repeats
+        // some metric labels with different columns. Scope legacy assertions to their table.
+        const string caption = "<caption>18 системных показателей</caption>";
+        int start = html.IndexOf(caption, StringComparison.Ordinal);
+        Assert.True(start >= 0, "detailed metric table missing");
+        Assert.Equal(-1, html.IndexOf(caption, start + caption.Length, StringComparison.Ordinal));
+        int end = html.IndexOf("</table>", start, StringComparison.Ordinal);
+        Assert.True(end > start, "detailed metric table not closed");
+        string table = html[start..end];
+        string prefix = "<tr><th scope=\"row\">" + label;
+        int pos = table.IndexOf(prefix, StringComparison.Ordinal);
+        Assert.True(pos >= 0, "fixed detailed row missing");
+        Assert.Equal(-1, table.IndexOf(prefix, pos + prefix.Length, StringComparison.Ordinal));
+        int rowEnd = table.IndexOf("</tr>", pos, StringComparison.Ordinal);
+        Assert.True(rowEnd > pos, "fixed detailed row not closed");
+        return table[pos..(rowEnd + 5)];
     }
 
     [Fact]
@@ -146,6 +159,23 @@ public sealed class MonitoringHtmlReportTests
         foreach (var value in new[] { "777777", "<td>77</td>", "<td>66</td>", "<td>55</td>", "<td>44</td>", "<td>130</td>", "<td>80</td>" })
             Assert.DoesNotContain(value, text);
         Assert.Contains("Нет корректной выборки", text);
+    }
+
+    [Fact]
+    public void DnsClientMetadataUsesExactBoundedRowsAndNoPrivatePayload()
+    {
+        var row=new ReliabilitySourceSummary(ReliabilitySource.DnsClient,ReliabilityQueryState.PartialLimit,[new(1014,4,3,2,End)]);
+        var html=Plain(MonitoringHtmlReport.Build(Complete(),Events(row)));
+        // Existing HTML table formats all integral values in ru-RU (grouped event code included).
+        // The fixed source label and typed DEV code preserve the exact 1014 identifier.
+        string formattedId=1014.ToString("N0",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+        string exactRow=$"DNS Client (код 1014)</th><td>{formattedId}</td><td>4</td><td>3</td><td>2</td>";
+        Assert.Contains(exactRow,html);
+        Assert.DoesNotContain("Microsoft-Windows-DNS-Client",html);
+        Assert.DoesNotContain("domainName",html,StringComparison.OrdinalIgnoreCase);
+        var denied=Plain(MonitoringHtmlReport.Build(Complete(),Events(row with {State=ReliabilityQueryState.AccessDenied})));
+        Assert.DoesNotContain(exactRow,denied);
+        Assert.Contains("DNS Client (код 1014)</th>",denied);
     }
 
     [Fact]

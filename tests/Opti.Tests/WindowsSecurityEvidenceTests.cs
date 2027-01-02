@@ -3,6 +3,7 @@ using Opti.Workflow.Monitoring;
 
 namespace Opti.Tests;
 
+[Collection("Owned security reader lifetime")]
 public sealed class WindowsSecurityEvidenceTests
 {
     private static readonly DateTimeOffset Through = new(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
@@ -128,6 +129,7 @@ public sealed class WindowsSecurityEvidenceTests
         {
             allowExit.Set();
             await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await new WindowsSecurityEvidence().WaitForQuietDrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 

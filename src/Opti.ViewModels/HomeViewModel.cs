@@ -34,8 +34,11 @@ public sealed partial class HomeViewModel : PageViewModel
     [ObservableProperty, NotifyCanExecuteChangedFor(nameof(AnalyzeCommand), nameof(OptimizeCommand), nameof(MaximumCommand), nameof(RestoreDriftCommand))]
     private bool _canStartNewSession = true;
     public bool IsIdle => !IsAnalyzing && Main.QuickMonitor?.IsTrialActive != true;
-    partial void OnCanStartNewSessionChanged(bool value) => Main.QuickMonitor?.RefreshClosedLoopTrialPresentation();
-    partial void OnHistoryIssueChanged(string? value) => Main.QuickMonitor?.RefreshClosedLoopTrialPresentation();
+    partial void OnCanStartNewSessionChanged(bool value)
+    { Main.QuickMonitor?.RefreshClosedLoopTrialPresentation(); RefreshPrimaryAction(); }
+    partial void OnHistoryIssueChanged(string? value)
+    { Main.QuickMonitor?.RefreshClosedLoopTrialPresentation(); RefreshPrimaryAction(); }
+    partial void OnIsAnalyzingChanged(bool value) => RefreshPrimaryAction();
     [ObservableProperty] private string? _progressText;
     /// <summary>Номер текущего шага анализа и их общее число; если число неизвестно — полоса «бегущая».</summary>
     [ObservableProperty] private double _progressValue;
@@ -48,7 +51,9 @@ public sealed partial class HomeViewModel : PageViewModel
     [ObservableProperty, NotifyPropertyChangedFor(nameof(DriftIcon))] private string _driftTone = Palette.Warn;
     public string DriftIcon => DriftTone == Palette.Neutral ? "\uE946" : "\uE7BA";
     private IReadOnlyList<Opti.Fixes.Services.DriftItem> _drift = Array.Empty<Opti.Fixes.Services.DriftItem>();
+    private bool _driftReviewIncomplete;
     public bool HasDriftChanges => _drift.Count != 0;
+    internal bool HasUnresolvedDriftReview => HasDriftChanges || _driftReviewIncomplete;
     /// <summary>«Анализ этой сессии: 1 критичная, 2 важные, 3 совета» — реальные находки вместо абстрактной оценки; null, если анализа ещё не было.</summary>
     [ObservableProperty] private string? _lastAnalysisText;
     [ObservableProperty] private string? _lastAnalysisHint;
@@ -361,6 +366,7 @@ public sealed partial class HomeViewModel : PageViewModel
         }
         catch { ActiveChangesText = null; }
         CheckDrift();
+        RefreshPrimaryAction();
     }
 
     /// <summary>Сверяет журнал с текущим состоянием. Не определяет, кто или что изменило настройку.</summary>
@@ -370,6 +376,7 @@ public sealed partial class HomeViewModel : PageViewModel
         {
             var svc = new Opti.Fixes.Services.DriftService(Main.Services.Workflow.BackendsForRollback, Main.Services.Journal);
             _drift = svc.Check();
+            _driftReviewIncomplete = svc.UnreadableCount > 0;
             var notes = new List<string>();
             if (_drift.Count > 0)
                 notes.Add($"Подтверждённых отклонений: {_drift.Count}. {string.Join(", ", _drift.Select(d => Short(d.Record)).Distinct().Take(3))}.");
@@ -407,11 +414,13 @@ public sealed partial class HomeViewModel : PageViewModel
         catch
         {
             _drift = Array.Empty<Opti.Fixes.Services.DriftItem>();
+            _driftReviewIncomplete = true;
             DriftTone = Palette.Warn;
             DriftText = "Не удалось прочитать журнал для проверки настроек.";
         }
         OnPropertyChanged(nameof(HasDriftChanges));
         RestoreDriftCommand.NotifyCanExecuteChanged();
+        RefreshPrimaryAction();
     }
 
     private string Short(Opti.Core.Fixes.ChangeRecord r)
@@ -451,6 +460,7 @@ public sealed partial class HomeViewModel : PageViewModel
         OptimizeCommand.NotifyCanExecuteChanged();
         MaximumCommand.NotifyCanExecuteChanged();
         RestoreDriftCommand.NotifyCanExecuteChanged();
+        RefreshPrimaryAction();
     }
     private bool CanOptimize() => CanAnalyze() && HistoryIssue is null;
 

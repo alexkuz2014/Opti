@@ -2,6 +2,7 @@ using System.Diagnostics.Eventing.Reader;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Opti.Analysis.Collectors;
+using Opti.Core.Software;
 
 namespace Opti.Workflow.Monitoring;
 
@@ -39,13 +40,18 @@ public sealed class WindowsSecurityEvidence : IQuietSecurityEvidenceService
     // A one-hour query slack tolerates query scheduling delay. Managed code enforces the exact 24h window.
     internal const string Query = "*[System[Provider[@Name='Microsoft-Windows-Windows Defender'] and (EventID=1116 or EventID=1117 or EventID=1118 or EventID=1119) and TimeCreated[timediff(@SystemTime) <= 90000000]]]";
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
-    private static int _busy;
-    public bool IsQuietReadIdle => Volatile.Read(ref _busy) == 0 && !DefenderEvidence.CurrentReadInFlight;
+    private static readonly OwnedReadDrainGate LocalReadGate = new();
+    public bool IsQuietReadIdle => LocalReadGate.IsIdle && !DefenderEvidence.CurrentReadInFlight;
     public async Task WaitForQuietDrainAsync()
     {
-        // Only a deferred worker cleanup observes this; no periodic collection, no retry.
-        // If a Windows provider is hung, keep the own-work lease until the actual return.
-        while (!IsQuietReadIdle) await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+        // Only exact release signals wake deferred cleanup, even if a provider hangs.
+        // Both independently owned readers must drain; a newly acquired read is rechecked.
+        // No periodic collection/timer, no retry and no authority to acquire either reader.
+        while (!IsQuietReadIdle)
+        {
+            await LocalReadGate.WaitUntilIdleAsync().ConfigureAwait(false);
+            await DefenderEvidence.WaitForCurrentReadDrainAsync().ConfigureAwait(false);
+        }
     }
     internal readonly record struct EventObservation(int Id, DateTimeOffset? At, bool ExpectedProvider);
     internal sealed record LocalEvidence(SecurityCenterEvidence Center, DefenderEventEvidence Events);
@@ -77,14 +83,26 @@ public sealed class WindowsSecurityEvidence : IQuietSecurityEvidenceService
         CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested) return NoLocal(SecurityEvidenceCoverage.Cancelled);
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return NoLocal(SecurityEvidenceCoverage.BudgetExceeded);
-        var workerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task<LocalEvidence> worker = Task.Run(() =>
+        var lease = LocalReadGate.TryAcquire();
+        if (lease is null) return NoLocal(SecurityEvidenceCoverage.BudgetExceeded);
+        CancellationTokenSource? workerCts = null;
+        Task<LocalEvidence> worker;
+        try
         {
-            if (workerCts.IsCancellationRequested) return NoLocal(SecurityEvidenceCoverage.Cancelled);
-            try { return read(workerCts.Token); }
-            catch { return NoLocal(SecurityEvidenceCoverage.Failed); }
-        });
+            workerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            worker = Task.Run(() =>
+            {
+                if (workerCts.IsCancellationRequested) return NoLocal(SecurityEvidenceCoverage.Cancelled);
+                try { return read(workerCts.Token); }
+                catch { return NoLocal(SecurityEvidenceCoverage.Failed); }
+            });
+        }
+        catch
+        {
+            workerCts?.Dispose();
+            lease.Release();
+            return NoLocal(SecurityEvidenceCoverage.Failed);
+        }
         try { return await worker.WaitAsync(Budget, cancellationToken).ConfigureAwait(false); }
         catch (TimeoutException) { workerCts.Cancel(); return NoLocal(SecurityEvidenceCoverage.BudgetExceeded); }
         catch (OperationCanceledException) { workerCts.Cancel(); return NoLocal(SecurityEvidenceCoverage.Cancelled); }
@@ -94,7 +112,7 @@ public sealed class WindowsSecurityEvidence : IQuietSecurityEvidenceService
             {
                 _ = task.Exception;
                 workerCts.Dispose();
-                Interlocked.Exchange(ref _busy, 0);
+                lease.Release();
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }

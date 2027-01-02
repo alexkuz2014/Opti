@@ -1,4 +1,6 @@
 using Opti.Core.Fixes;
+using Opti.Core.Profile;
+using Opti.Analysis.Collectors;
 using Opti.Core.Strategy;
 using Opti.Fixes.Catalog;
 using Opti.Workflow.Adaptive;
@@ -8,6 +10,112 @@ namespace Opti.Tests;
 
 public sealed class BrainBatchPlanTests
 {
+    private static DiagnosticDecisionInput SingleGameInput(bool brain = true)
+    {
+        var input = AdaptiveCandidatePolicyTests.ConfigInput(mutate: p =>
+        {
+            var known = TestProfiles.Load("laptop-optimus");
+            p.Gpus = known.Gpus; p.Hybrid = known.Hybrid; p.Displays = known.Displays;
+            p.Device = known.Device; p.Power = known.Power;
+            p.Games = [new GameInfo { Name = "SYNTHETIC-PRIVATE-GAME", Launcher = GameLauncher.Steam,
+                InstallDir = @"D:\Games\Example", Executables = [@"D:\Games\Example\game.exe"] }];
+        });
+        input.Configuration!.ActualAnalysis.Timings.Add(new("Игры", TimeSpan.FromSeconds(1), null));
+        return input with { Configuration = input.Configuration with { BrainReviewOnly = brain } };
+    }
+
+    [Fact]
+    public void SeparateCompatibleGpuAndGameModeRowsAreExplicitOnlyAndPathIsNotExported()
+    {
+        var input = SingleGameInput();
+        var evaluation = AdaptiveCandidatePolicy.Evaluate(input);
+        var candidate = Assert.Single(evaluation.ConfigurationCandidates, c => c.FixId == FixIds.GpuPrefDgpu);
+        Assert.Equal(DiagnosticEvidenceStrength.ObservedStaticSnapshot, candidate.Evidence.Strength);
+        var batch = BrainBatchPlan.Prepare(evaluation, input);
+        Assert.Equal(new[] { FixIds.GameModeOn, FixIds.GpuPrefDgpu }, batch.ReviewFixIds);
+        Assert.False(batch.CanApplyAutomatically);
+        Assert.False(batch.EffectMeasured);
+        Assert.DoesNotContain("SYNTHETIC-PRIVATE-GAME", System.Text.Json.JsonSerializer.Serialize(evaluation));
+        Assert.DoesNotContain("game.exe", System.Text.Json.JsonSerializer.Serialize(batch));
+        Assert.DoesNotContain(FixIds.GpuPrefDgpu, BrainBatchPlan.Prepare(evaluation, input, [FixIds.GpuPrefDgpu]).ReviewFixIds);
+        Assert.DoesNotContain(AdaptiveCandidatePolicy.Evaluate(SingleGameInput(brain: false)).ConfigurationCandidates, c => c.FixId == FixIds.GpuPrefDgpu);
+    }
+
+    [Theory]
+    [InlineData("changed-target")]
+    [InlineData("existing-auto")]
+    [InlineData("existing-power")]
+    [InlineData("existing-fps")]
+    [InlineData("battery")]
+    [InlineData("unknown-launcher")]
+    [InlineData("protected-app")]
+    [InlineData("multiple-files")]
+    [InlineData("multiple-games")]
+    public void ExactReviewedGpuTargetAndExistingIntentCannotBeExpanded(string change)
+    {
+        var input = SingleGameInput();
+        var evaluation = AdaptiveCandidatePolicy.Evaluate(input);
+        Assert.Contains(evaluation.ConfigurationCandidates, c => c.FixId == FixIds.GpuPrefDgpu);
+        var p = input.CurrentProfile!;
+        var game = p.Games.Single();
+        switch (change)
+        {
+            case "changed-target": game.Executables = [@"D:\Games\Example\other.exe"]; break;
+            case "existing-auto": game.ExeGpuPreferences[game.Executables.Single()] = 0; break;
+            case "existing-power": game.ExeGpuPreferences[game.Executables.Single()] = 1; break;
+            case "existing-fps": game.ExeGpuPreferences[game.Executables.Single()] = 2; break;
+            case "battery": p.Power.OnAcPower = false; break;
+            case "unknown-launcher": game.Launcher = GameLauncher.Unknown; break;
+            case "protected-app": game.Executables = [@"D:\Games\Example\chrome.exe"]; break;
+            case "multiple-files": game.Executables.Add(@"D:\Games\Example\other.exe"); break;
+            case "multiple-games": p.Games.Add(new GameInfo { Name = "other", Launcher = GameLauncher.Steam,
+                InstallDir = @"D:\Games\Other", Executables = [@"D:\Games\Other\other.exe"] }); break;
+        }
+        var batch = BrainBatchPlan.Prepare(evaluation, input);
+        Assert.DoesNotContain(FixIds.GpuPrefDgpu, batch.ReviewFixIds);
+    }
+
+    [Theory]
+    [InlineData("complete", true)]
+    [InlineData("unassigned", false)]
+    [InlineData("partial", false)]
+    [InlineData("alias-root", false)]
+    [InlineData("duplicate-file", false)]
+    public void OneEligibleGameAmongOthersRequiresEveryOtherChoiceAndUnambiguousScope(string caseName, bool offered)
+    {
+        var input = SingleGameInput();
+        var p = input.CurrentProfile!;
+        const string otherExe = @"D:\Games\Other\other.exe", second = @"D:\Games\Other\second.exe";
+        var other = new GameInfo { Name = "Other synthetic", Launcher = GameLauncher.Epic,
+            InstallDir = @"D:\Games\Other", Executables = [otherExe, second],
+            ExeGpuPreferences = new() { [otherExe] = 1, [second] = 0 } };
+        if (caseName == "unassigned") other.ExeGpuPreferences.Clear();
+        if (caseName == "partial") other.ExeGpuPreferences.Remove(second);
+        if (caseName == "alias-root")
+        {
+            other.InstallDir = @"D:\Games\Example";
+            other.Executables = [@"D:\Games\Example\other.exe"];
+            other.ExeGpuPreferences = new() { [other.Executables[0]] = 1 };
+        }
+        if (caseName == "duplicate-file")
+        {
+            other.Executables.Add(otherExe.ToUpperInvariant());
+        }
+        p.Games.Add(other);
+        var evaluation = AdaptiveCandidatePolicy.Evaluate(input);
+        var batch = BrainBatchPlan.Prepare(evaluation, input);
+        Assert.Equal(offered, batch.ReviewFixIds.Contains(FixIds.GpuPrefDgpu));
+        Assert.False(batch.CanApplyAutomatically);
+        Assert.False(batch.EffectMeasured);
+        Assert.DoesNotContain("other.exe", System.Text.Json.JsonSerializer.Serialize(batch));
+        if (offered)
+        {
+            Assert.Equal(p.Games[0].Executables[0], BrainGpuPreferenceTarget.ReviewPath(p, input.Configuration!.ExistingPlan.Goal));
+            Assert.Equal(1, other.ExeGpuPreferences[otherExe]);
+            Assert.Equal(0, other.ExeGpuPreferences[second]);
+        }
+    }
+
     [Fact]
     public void OnlyLiveSupportedGameModeEntersBrainBatchWhileDisplayIsSeparateReview()
     {

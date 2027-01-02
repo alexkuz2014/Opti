@@ -6,9 +6,38 @@ namespace Opti.Fixes.Backends;
 
 /// <summary>Частота экрана. Target: «\\.\DISPLAY1|refresh», значение — Гц.</summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsDisplayBackend : IStateBackend
+public sealed class WindowsDisplayBackend : IStateBackend, IScopedDisplayRefreshBackend
 {
     public ChangeType Type => ChangeType.Display;
+
+    public IStateBackend BindDisplayRefresh(DisplayRefreshScope scope)
+    {
+        var (device, prop) = Targets.Split2(scope.Target);
+        if (prop != "refresh" || scope.ActivePathToken is not { Length: 64 } token ||
+            !token.All(Uri.IsHexDigit) || scope.Width is < 1 or > 65536 || scope.Height is < 1 or > 65536 ||
+            scope.BitsPerPixel is < 1 or > 128 || scope.BeforeHz is < 2 or > 2000 ||
+            scope.ProposedHz is < 2 or > 2000 || scope.ProposedHz - scope.BeforeHz < 2)
+            throw new ChangeAbortedException("Текущий физический путь экрана не подтверждён; используйте параметры Windows.");
+        return new ScopedDisplayBackend(scope, device, token);
+    }
+
+    private sealed class ScopedDisplayBackend(DisplayRefreshScope scope, string device, string token) : IStateBackend
+    {
+        public ChangeType Type => ChangeType.Display;
+        public StateValue Read(string target)
+        {
+            if (target != scope.Target) throw new InvalidOperationException("Экран не совпадает с проверенным.");
+            return StateValue.Str(DisplayNative.ReadScopedMode(device, token, scope.Width, scope.Height, scope.BitsPerPixel)
+                .Hz.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        public void Write(string target, StateValue value)
+        {
+            if (target != scope.Target || value != StateValue.Str(scope.ProposedHz.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                throw new InvalidOperationException("Изменение не совпадает с проверенным режимом.");
+            DisplayNative.SetScopedRefreshRate(device, token, scope.Width, scope.Height, scope.BitsPerPixel, scope.BeforeHz, scope.ProposedHz);
+        }
+    }
 
     public StateValue Read(string target)
     {

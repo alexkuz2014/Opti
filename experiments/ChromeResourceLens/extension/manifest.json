@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Opti Resource Lens (local prototype)","version":"0.1.0","description":"Read-only local browser resource context.","action":{"default_popup":"popup.html"}}

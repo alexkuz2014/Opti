@@ -38,7 +38,8 @@ public sealed class HomeActiveChecksDisclosureTests
         Assert.Equal("Данные и сеть", (string?)Card.Attribute("AutomationProperties.Name"));
         Assert.Equal("Wrap", (string?)Status.Attribute("TextWrapping"));
         Assert.Equal("Polite", (string?)Status.Attribute("AutomationProperties.LiveSetting"));
-        Assert.DoesNotContain(Status.Ancestors(), e => e.Name.LocalName == "Expander");
+        var optional = Find("AutomationProperties.AutomationId", "HomeOptionalParameters");
+        Assert.Same(optional, Status.Ancestors().First(e => e.Name.LocalName == "Expander"));
         Assert.Contains(hero, Status.Ancestors());
         Before(Find("Text", "{Binding GoalText}"), Card);
         var warning = Assert.Single(hero.Descendants(), e => ((string?)e.Attribute("Text"))?.StartsWith("В один клик") == true);

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
@@ -41,7 +41,8 @@ public static class WorkloadResourceNative
 }
 
 // Shares the already reviewed Toolhelp, read-only handle, EX/EX2 sentinel and ABI implementation.
-// No additional process inspection rights or new registry, module, title, path or command line reads.
+// No additional process inspection rights or registry, module, title or command-line reads.
+// The existing held-image API supplies a transient bounded Win32 path; only a fixed leaf class leaves this read.
 public static partial class ProcessMemoryNative
 {
     [SupportedOSPlatform("windows")]
@@ -126,12 +127,13 @@ public static partial class ProcessMemoryNative
 
         public WorkloadResourceClass? ReadClass()
         {
-            // Recheck the bounded basename while the same held process handle is proven live before and
-            // after this separate lookup. Never store the arbitrary name or query MainModule/title/path.
-            using var process = Process.GetProcessById(pid);
-            var name = process.ProcessName;
-            return name is { Length: > 0 and <= 16 }
-                ? WorkloadResourceCollector.ClassifyBasename(name + ".exe") : null;
+            // Query on the SAME original read handle, not a second PID lookup. The existing
+            // capture brackets still recheck lifetime before and after each classification.
+            // Flags=0 requests a Win32 path. Only its bounded exact leaf class leaves this method.
+            var image = new StringBuilder(MaximumHeldImageNameChars);
+            uint length = (uint)image.Capacity;
+            return QueryFullProcessImageNameForMemoryW(handle, 0, image, ref length)
+                ? ClassifyHeldWorkloadImagePath(image, length) : null;
         }
 
         public WorkloadCounters ReadCounters()
@@ -145,6 +147,39 @@ public static partial class ProcessMemoryNative
             return new(cpu, io, ReadCountersOnHandle(handle, allowEx2));
         }
         public void Dispose() => handle.Dispose();
+    }
+
+    // Existing QueryFullProcessImageNameW ABI: PROCESS_QUERY_LIMITED_INFORMATION suffices;
+    // on success length excludes the NUL. See Microsoft winbase.h documentation.
+    // No managed full-path or arbitrary leaf string is materialized; the API buffer is local.
+    internal static WorkloadResourceClass? ClassifyHeldWorkloadImagePath(StringBuilder? path, uint reportedLength)
+    {
+        if (path is null || reportedLength < 4 || reportedLength >= MaximumHeldImageNameChars || reportedLength != path.Length)
+            return null;
+        int length = path.Length;
+        bool drive = char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+        bool unc = path[0] == '\\' && path[1] == '\\';
+        if (!drive && !unc) return null;
+        // UNC must contain nonempty server/share components before the final leaf.
+        int lastSeparator = -1, uncServerEnd = -1, uncShareEnd = -1;
+        for (int i = 0; i < length; i++)
+        {
+            char c = path[i];
+            if (char.IsControl(c) || c == '/') return null;
+            if (c != '\\') continue;
+            lastSeparator = i;
+            if (unc && i >= 2)
+            {
+                if (uncServerEnd < 0) uncServerEnd = i;
+                else if (uncShareEnd < 0) uncShareEnd = i;
+            }
+        }
+        if (unc && (uncServerEnd <= 2 || uncShareEnd <= uncServerEnd + 1)) return null;
+        int leafLength = length - lastSeparator - 1;
+        if (lastSeparator < 0 || leafLength is <= 0 or > 32) return null;
+        Span<char> leaf = stackalloc char[32];
+        path.CopyTo(lastSeparator + 1, leaf[..leafLength], leafLength);
+        return WorkloadResourceCollector.ClassifyBasename(leaf[..leafLength]);
     }
 
     // https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-io_counters

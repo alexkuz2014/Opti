@@ -33,7 +33,7 @@ public sealed class DevShareIdleHardwareTests
         s[MonitoringMetric.NetworkSentBytesPerSecond]=MetricReading.Valid(200);
         return s;
     }
-    private static async Task<(MonitoringResult Final,BrainMonitoringReport Report,DateTimeOffset Accepted)> Report(int count=1)
+    private static async Task<(MonitoringResult Final,BrainMonitoringReport Report,DateTimeOffset Accepted)> Report(int count=1,bool withUncorrectedCounters=false)
     {
         var clock=new Clock();var windows=new List<MonitoringResult>();
         for(int i=0;i<count;i++)
@@ -49,7 +49,7 @@ public sealed class DevShareIdleHardwareTests
         var hardware=new HardwareBehaviorSnapshot(final.EndedUtc.AddSeconds(1),final.EndedUtc.AddSeconds(2),
             HardwareSnapshotCoverage.Available,[new(1,4200,4000)],HardwareSnapshotCoverage.Available,
             [new(1,DiskMediaType.Ssd,HardwareDiskBus.Nvme,HardwareDiskHealth.Healthy,[HardwareDiskOperation.Ok],
-                HardwareSnapshotCoverage.Available,40,70,0)],
+                HardwareSnapshotCoverage.Available,40,70,0,withUncorrectedCounters?new(HardwareSnapshotCoverage.Available,ulong.MaxValue-1,0):null)],
             HardwareSnapshotCoverage.Available,new(32*GiB,0,20*GiB,40*GiB),HardwareSnapshotCoverage.Available,new(true,true,0),
             HardwareSnapshotCoverage.Available,47);
         var receipt=BrainHardwareBehaviorResolution.Capture(hardware,final,final.EndedUtc,accepted);
@@ -129,6 +129,20 @@ public sealed class DevShareIdleHardwareTests
         string emitted=section.GetRawText();
         foreach(var forbidden in new[]{"inputTick","lastInput","sessionId","processId","localSafeBasename","model","serial","path","driverName","pid","signer","raw"})
             Assert.DoesNotContain(forbidden,emitted,StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task NewCumulativeCountersRemainOutsideUnchangedDevShareSchema()
+    {
+        var p=await Report(withUncorrectedCounters:true);
+        var counter=Assert.Single(p.Report.HardwareBehavior!.Snapshot!.Disks!).UncorrectedErrors!;
+        Assert.Equal(ulong.MaxValue-1,counter.Reads);Assert.Equal(0UL,counter.Writes);
+        using var dto=JsonDocument.Parse(Build(p.Final,p.Report,p.Accepted).ToJson());
+        var disk=dto.RootElement.GetProperty("brainObservation").GetProperty("idleHardwareEvidence")
+            .GetProperty("hardwareBehavior").GetProperty("disks")[0];
+        Assert.Equal(40,disk.GetProperty("temperatureC").GetInt32());
+        Assert.False(disk.TryGetProperty("uncorrectedErrors",out _));
+        Assert.DoesNotContain("18446744073709551614",dto.RootElement.GetRawText());
     }
 
     [Fact]

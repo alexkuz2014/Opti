@@ -47,6 +47,63 @@ public sealed class HardwareBehaviorSnapshotTests
         Assert.Equal(HardwareSnapshotCoverage.Failed,ProjectDisk([Disk("A",null),Disk("a",null)]).State);
         Assert.Equal(HardwareSnapshotCoverage.LimitReached,ProjectDisk(Enumerable.Range(0,17).Select(i=>Disk(i.ToString(),null)).ToArray()).State);
     }
+    [Theory]
+    [InlineData(5,HardwareDiskOperation.PredictiveFailure)]
+    [InlineData(7,HardwareDiskOperation.NonRecoverableError)]
+    [InlineData(0xD004,HardwareDiskOperation.FailedMedia)]
+    [InlineData(0xD007,HardwareDiskOperation.Unknown)]
+    public void ExactProviderOperationalStatusCodesRemainTyped(int code,HardwareDiskOperation expected)
+    {
+        var r=ProjectDisk([Disk("private-A",[new("private-A",48,70,0)]) with {Operational=[(ushort)code]}]);
+        Assert.Equal(expected,Assert.Single(Assert.Single(r.Data!).OperationalStatus!));
+        Assert.DoesNotContain("private-A",JsonSerializer.Serialize(r.Data));
+    }
+    [Fact]
+    public void UncorrectedCounterUsesUInt64WithoutSignedTruncationOrSentinel()
+    {
+        Assert.Equal(0UL,NormalizeUncorrectedErrorCounter(0UL));
+        Assert.Equal((ulong)long.MaxValue+1,NormalizeUncorrectedErrorCounter((ulong)long.MaxValue+1));
+        Assert.Null(NormalizeUncorrectedErrorCounter(ulong.MaxValue));Assert.Null(NormalizeUncorrectedErrorCounter(-1L));
+        Assert.Null(NormalizeUncorrectedErrorCounter("0"));Assert.Null(NormalizeUncorrectedErrorCounter(null));
+        var r=ProjectDisk([Disk("private-A",[new("private-A",48,70,0,0,(ulong)long.MaxValue+1)]),
+            Disk("private-B",[new("private-B",48,70,0,null,0)]),Disk("private-C",[new("private-C",48,70,0,ulong.MaxValue,null)])]);
+        Assert.Equal(HardwareSnapshotCoverage.Available,r.State); // existing inventory coverage is independent
+        var a=r.Data![0].UncorrectedErrors!;var b=r.Data[1].UncorrectedErrors!;var c=r.Data[2].UncorrectedErrors!;
+        Assert.Equal(HardwareSnapshotCoverage.Available,a.Coverage);Assert.Equal(0UL,a.Reads);Assert.Equal((ulong)long.MaxValue+1,a.Writes);
+        Assert.Equal(HardwareSnapshotCoverage.Partial,b.Coverage);Assert.Null(b.Reads);Assert.Equal(0UL,b.Writes);
+        Assert.Equal(HardwareSnapshotCoverage.Unavailable,c.Coverage);Assert.Null(c.Reads);Assert.Null(c.Writes);
+        Assert.DoesNotContain("private-",JsonSerializer.Serialize(r.Data));
+    }
+    [Fact]
+    public void UncorrectedErrorsRequireExactAssociationAndCountersAloneArePartialInventory()
+    {
+        var r=ProjectDisk([Disk("private-A",[new("private-B",48,70,0,9,10)]),
+            Disk("private-B",[new("private-B",48,70,0,9,10),new("private-B",48,70,0,11,12)])]);
+        Assert.All(r.Data!,x=>{Assert.Equal(HardwareSnapshotCoverage.Failed,x.UncorrectedErrors!.Coverage);Assert.Null(x.UncorrectedErrors.Reads);Assert.Null(x.UncorrectedErrors.Writes);});
+        var only=ProjectDisk([new("private-A",null,null,null,null,HardwareSnapshotCoverage.Available,[new("private-A",null,null,null,1,null)])]);
+        Assert.Equal(HardwareSnapshotCoverage.Partial,only.State);Assert.Equal(HardwareSnapshotCoverage.Partial,Assert.Single(only.Data!).UncorrectedErrors!.Coverage);
+    }
+    [Fact]
+    public void LatencyMaximaUseStrictUInt64MillisecondsAndExactRelation()
+    {
+        Assert.Equal(0UL,NormalizeLatencyMaximum(0UL));
+        Assert.Equal(10001UL,NormalizeLatencyMaximum(10001UL));
+        Assert.Null(NormalizeLatencyMaximum("10001"));
+        Assert.Null(NormalizeLatencyMaximum(10001L));
+        Assert.Null(NormalizeLatencyMaximum(ulong.MaxValue));
+        Assert.Null(NormalizeLatencyMaximum(HardwareDiskLatencyMaxima.MaximumAcceptedMilliseconds+1));
+        var r=ProjectDisk([Disk("private-A",[new("private-A",48,70,0,ReadLatencyMax:10001,FlushLatencyMax:0)]),
+            Disk("private-B",[new("private-A",48,70,0,ReadLatencyMax:10001)]),
+            Disk("private-C",[new("private-C",48,70,0,ReadLatencyMax:ulong.MaxValue)])]);
+        Assert.Equal(HardwareSnapshotCoverage.Partial,r.State); // existing inventory still reflects missing relation
+        var a=r.Data![0].LatencyMaxima!;var b=r.Data[1].LatencyMaxima!;var c=r.Data[2].LatencyMaxima!;
+        Assert.Equal(HardwareSnapshotCoverage.Partial,a.Coverage);Assert.Equal(10001UL,a.ReadMs);Assert.Null(a.WriteMs);Assert.Equal(0UL,a.FlushMs);
+        Assert.Equal(HardwareSnapshotCoverage.Failed,b.Coverage);Assert.Null(b.ReadMs);
+        Assert.Equal(HardwareSnapshotCoverage.Unavailable,c.Coverage);Assert.Null(c.ReadMs);
+        var only=ProjectDisk([new("private-A",null,null,null,null,HardwareSnapshotCoverage.Available,[new("private-A",null,null,null,ReadLatencyMax:10001)])]);
+        Assert.Equal(HardwareSnapshotCoverage.Partial,only.State);
+        Assert.DoesNotContain("private-",JsonSerializer.Serialize(r.Data));
+    }
     [Fact]
     public void MemoryAndPowerPreserveTrueZeroAndMissingReadingsSeparately()
     {

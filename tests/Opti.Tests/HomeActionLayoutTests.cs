@@ -34,7 +34,27 @@ public sealed class HomeActionLayoutTests
         Assert.True(XNode.DocumentOrderComparer.Compare(check, start) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(check, choices) < 0);
         Assert.True(XNode.DocumentOrderComparer.Compare(choices, start) < 0);
-        Assert.DoesNotContain(check.Ancestors(), e => e.Name.LocalName == "Expander");
+        var optional = Assert.Single(View.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "HomeOptionalParameters");
+        Assert.Same(optional, check.Ancestors().First(e => e.Name.LocalName == "Expander"));
+        Assert.Contains(optional, goal.Ancestors());
+        Assert.Contains(optional, choices.Ancestors());
+        Assert.Contains(optional, start.Ancestors());
+        var primary = Assert.Single(View.Descendants(), e =>
+            (string?)e.Attribute("Style") == "{StaticResource HomePrimaryButton}");
+        Assert.Equal("HomePrimaryAction", (string?)primary.Attribute("AutomationProperties.AutomationId"));
+        Assert.Equal("{Binding Title}", (string?)primary.Attribute("Content"));
+        Assert.Equal("{Binding DataContext.ExecutePrimaryCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}",
+            (string?)primary.Attribute("Command"));
+        Assert.Equal("{Binding}", (string?)primary.Attribute("CommandParameter"));
+        Assert.Equal("{Binding Title}", (string?)primary.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding Hint}", (string?)primary.Attribute("AutomationProperties.HelpText"));
+        Assert.NotNull(primary.Attribute("FocusVisualStyle"));
+        Assert.Contains(primary.Ancestors(), e => (string?)e.Attribute("Content") == "{Binding PrimaryAction}");
+        Assert.DoesNotContain(View.Descendants(), e =>
+            (string?)e.Attribute("Command") == "{Binding Main.QuickMonitor.StartBrainCommand}");
+        Assert.DoesNotContain(optional, primary.Ancestors());
+        Assert.True(XNode.DocumentOrderComparer.Compare(primary, optional) < 0);
         Assert.DoesNotContain(new[] { check, start }.SelectMany(e => e.AncestorsAndSelf()),
             e => e.Attribute("TabIndex") is not null || e.Attribute("KeyboardNavigation.TabIndex") is not null);
         Assert.Equal("{Binding GoalText}", start.Attribute("AutomationProperties.ItemStatus")?.Value);

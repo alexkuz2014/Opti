@@ -58,6 +58,93 @@ public sealed class BrainHardwareReviewTests
                 [new(4101,2,2,1,End.AddSeconds(-1))]):r).ToArray()}};
     }
 
+    [Theory]
+    [InlineData("temporary", true)]
+    [InlineData("high-usage", true)]
+    [InlineData("quiet-pagefile", false)]
+    [InlineData("no-runtime", false)]
+    [InlineData("stale", false)]
+    [InlineData("future", false)]
+    [InlineData("post-commit-quiet", false)]
+    [InlineData("missing-timing", false)]
+    [InlineData("fake-decision", false)]
+    [InlineData("earlier-evidence", false)]
+    [InlineData("stability", false)]
+    [InlineData("no-brain", false)]
+    [InlineData("multi-missing", false)]
+    [InlineData("multi-exact", true)]
+    [InlineData("multi-partial", true)]
+    [InlineData("multi-mismatch", false)]
+    [InlineData("multi-earlier", false)]
+    public void PageFileReviewRequiresCurrentCoveredCommitAndQualifiedLateSnapshot(string scenario, bool expected)
+    {
+        var input = Input(); var p = input.CurrentProfile!;
+        input.Configuration!.ActualAnalysis.Timings.Add(new("Драйверы и настройки ввода", TimeSpan.FromSeconds(1), null));
+        var runtime = new PageFileRuntimeSnapshot(1, 8192, scenario == "high-usage" ? 7800 : 1024, 8000,
+            scenario == "temporary" ? 1 : 0);
+        p.Memory.PageFile = new(End.AddSeconds(8), End.AddSeconds(9), false, runtime,
+            new PageFileSettingsSnapshot(1, 4096, 8192, 0));
+        var decision = DiagnosticDecisionEngine.Evaluate(input);
+        switch (scenario)
+        {
+            case "no-runtime": p.Memory.PageFile = p.Memory.PageFile with { Runtime = null }; break;
+            case "stale": p.Memory.PageFile = p.Memory.PageFile with { StartedUtc = End.AddMinutes(-3), EndedUtc = End.AddMinutes(-3) }; break;
+            case "future": p.Memory.PageFile = p.Memory.PageFile with { EndedUtc = Now.AddSeconds(1) }; break;
+            case "post-commit-quiet": p.Memory.Pressure = new(End.AddSeconds(6), 16L<<30, 2L<<30, 12L<<30, 32L<<30); break;
+            case "missing-timing": input.Configuration.ActualAnalysis.Timings.RemoveAll(t=>t.Name=="Драйверы и настройки ввода"); break;
+            case "fake-decision": decision = decision with { NextSteps = decision.NextSteps.Where(s=>s.Step!=DiagnosticDecisionStep.CheckMemoryAndCommit).ToArray() }; break;
+            case "earlier-evidence": decision = decision with { NextSteps = decision.NextSteps.Select(s=>s with { Evidence=s.Evidence.Select(e=> e.Reason==DiagnosticDecisionReason.NearCommitLimit ? e with { FromUtc=e.FromUtc!.Value.AddMinutes(-10), ToUtc=e.ToUtc!.Value.AddMinutes(-10) } : e).ToArray() }).ToArray() }; break;
+            case "stability": decision = decision with { StabilityStop = true }; break;
+        }
+        // Negative timing/decision cases must have a qualifying runtime otherwise, not trivially quiet.
+        if (scenario is not ("temporary" or "high-usage" or "quiet-pagefile" or "no-runtime"))
+            p.Memory.PageFile = p.Memory.PageFile! with { Runtime = runtime with { CurrentMb = 7800 } };
+        var last = input.Observation!;
+        BrainObservationResult? brain = new(BrainObservationReason.QualifiedSystemEvidence, 1, TimeSpan.FromMinutes(5),
+            last, [], false, last.StartedUtc, last.EndedUtc);
+        BrainReliabilitySummary? overall = null;
+        if (scenario == "no-brain") brain = null;
+        if (scenario.StartsWith("multi-", StringComparison.Ordinal))
+        {
+            var start = last.StartedUtc.AddMinutes(-5);
+            brain = new(BrainObservationReason.TrendNotRepeated, 2, TimeSpan.FromMinutes(10), last, [], true, start, End);
+            if (scenario != "multi-missing")
+            {
+                var final = input.Reliability!;
+                if (scenario == "multi-partial") final = final with { Sources=final.Sources.Select(r=>r.Source==ReliabilitySource.Display ? r with {State=ReliabilityQueryState.PartialLimit} : r).ToArray() };
+                if (scenario == "multi-earlier") final = final with { Sources=final.Sources.Select(r=>r.Source==ReliabilitySource.Hardware ? r with { Events=[new(17,1,1,0,last.StartedUtc.AddSeconds(-1))] } : r).ToArray() };
+                var full = final with { MonitoringStartedUtc=start };
+                if (scenario == "multi-earlier") full = full with { Sources=full.Sources.Select(r=>r.Source==ReliabilitySource.Hardware ? r with { Events=[new(17,1,1,1,last.StartedUtc.AddSeconds(-1))] } : r).ToArray() };
+                overall = BrainReliabilitySummary.Project(brain, new(final,full), Now);
+                input = input with { Reliability = scenario == "multi-mismatch" ? final with { } : final };
+                decision = DiagnosticDecisionEngine.Evaluate(input);
+            }
+        }
+        var result = BrainHardwareReview.Evaluate(input, decision, brain, overall);
+        Assert.Equal(expected, result.PageFilePressure is not null);
+        if (expected)
+        {
+            var review = result.PageFilePressure!;
+            Assert.False(review.CanAuthorizeAction || result.CanAuthorizeAction);
+            Assert.True(review.MatchesWindow(input.Observation!));
+            Assert.False(review.MatchesWindow(input.Observation! with { }));
+            Assert.True(review.IsFreshAt(Now));
+            Assert.False(review.IsFreshAt(p.Memory.PageFile!.EndedUtc.AddMinutes(2).AddSeconds(1)));
+            Assert.Contains("После окна", review.Observation);
+            Assert.Contains("отдельные снимки", review.Observation);
+            Assert.Contains("Opti", review.Instruction);
+            Assert.DoesNotContain("PRIVATE-", JsonSerializer.Serialize(review));
+            var existing = new Opti.Workflow.Reports.PracticalResolutionCard("existing", "original observation", "original choice", "compare", "boundary")
+                { CompactNextStep="short", BriefObserved="brief" };
+            var enriched = review.Enrich(existing);
+            Assert.Equal(existing.Title, enriched.Title);
+            Assert.Equal(existing.CompactNextStep, enriched.CompactNextStep);
+            Assert.Equal(existing.BriefObserved, enriched.BriefObserved);
+            Assert.Contains(existing.NextTest, enriched.NextTest);
+            Assert.Contains(review.Observation, enriched.Observed);
+        }
+    }
+
     [Fact]
     public void DisplayCueMatchesOnlySingleFullHardwareIdentityAndInstalledVersion()
     {
@@ -68,6 +155,53 @@ public sealed class BrainHardwareReviewTests
         Assert.Contains("не привязка",driver.Instruction);
         var json=JsonSerializer.Serialize(driver);Assert.DoesNotContain("PRIVATE-",json);Assert.DoesNotContain("VEN_",json);
         Assert.Null(Review(Input()).DriverSupport);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public void EarlierDisplayCueRequiresExactPairedScopeAndRemainsSeparateFromLastWindow(int finalCount, bool partial)
+    {
+        var input = DisplayCue();
+        var last = input.Observation!;
+        var start = last.StartedUtc.AddMinutes(-5);
+        var latest = finalCount > 0 ? last.EndedUtc.AddSeconds(-1) : last.StartedUtc.AddSeconds(-1);
+        var state = partial ? ReliabilityQueryState.PartialLimit : ReliabilityQueryState.CompleteRetained;
+        var count = finalCount + 1;
+        ReliabilityResult Scope(DateTimeOffset from, int during) => new(End, from, End,
+            input.Reliability!.Sources.Select(r => r.Source == ReliabilitySource.Display
+                ? new ReliabilitySourceSummary(r.Source, state, [new(4101, count, count, during, latest)]) : r).ToArray());
+        var final = Scope(last.StartedUtc, finalCount);
+        var pair = new BrainReliabilityResult(final, Scope(start, count));
+        input = input with { Reliability = final };
+        var observation = new BrainObservationResult(BrainObservationReason.TrendNotRepeated, 2,
+            TimeSpan.FromMinutes(10), last, [], true, start, End);
+        var overall = BrainReliabilitySummary.Project(observation, pair, Now);
+        Assert.Equal(partial ? BrainReliabilityCoverage.Partial : BrainReliabilityCoverage.CompleteRetained, overall.Coverage);
+        var decision = DiagnosticDecisionEngine.Evaluate(input);
+        var driver = Assert.IsType<BrainDriverSupportReview>(BrainHardwareReview.Evaluate(input, decision, observation, overall).DriverSupport);
+        Assert.Equal(finalCount, driver.RetainedRecords);
+        Assert.Equal(1, driver.EarlierRetainedRecords);
+        Assert.Contains("До последнего окна в общем интервале — 1", driver.Observation);
+        Assert.Equal(partial, driver.Observation.Contains("неполное"));
+        Assert.Equal(Opti.Core.Findings.Sources.NvidiaDrivers, driver.OfficialUrl);
+        Assert.False(driver.CauseEstablished || driver.CanAuthorizeAction);
+        Assert.Equal(finalCount > 0, decision.NextSteps.SelectMany(s => s.Evidence)
+            .Any(e => e.Reason == DiagnosticDecisionReason.DisplayResetClue));
+        // Same-value different source receipt does not authorize an earlier route.
+        var copy = input with { Reliability = final with { } };
+        var mismatched = BrainHardwareReview.Evaluate(copy, DiagnosticDecisionEngine.Evaluate(copy), observation, overall).DriverSupport;
+        Assert.Equal(finalCount > 0, mismatched is not null);
+        Assert.Null(mismatched?.EarlierRetainedRecords);
+        var staleObservation = new BrainObservationResult(BrainObservationReason.TrendNotRepeated, 2,
+            TimeSpan.FromMinutes(10), last, [], true, start, End);
+        var stale = BrainHardwareReview.Evaluate(input, decision, staleObservation, overall).DriverSupport;
+        Assert.Equal(finalCount > 0, stale is not null);
+        Assert.Null(stale?.EarlierRetainedRecords);
+        // Existing final-only pathway unchanged; no invented earlier count from older events.
+        Assert.Null(Review(input).DriverSupport?.EarlierRetainedRecords);
+        Assert.Equal(finalCount > 0, Review(input).DriverSupport is not null);
     }
 
     [Theory]

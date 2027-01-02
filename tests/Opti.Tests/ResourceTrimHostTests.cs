@@ -14,7 +14,7 @@ public sealed class ResourceTrimHostTests : IDisposable
     {
         var (main, services, control) = Setup();
         var page = main.Resources;
-        main.Navigate(page);
+        ResourceNavigationTests.Open(main);
         Assert.Equal(0, control.Reviews);
         Assert.Equal(0, control.Writes);
         page.ReviewTrimCommand.Execute(null);
@@ -39,7 +39,7 @@ public sealed class ResourceTrimHostTests : IDisposable
     {
         var (main, services, control) = Setup();
         var page = main.Resources;
-        main.Navigate(page);
+        ResourceNavigationTests.Open(main);
         page.ReviewTrimCommand.Execute(null);
         page.SelectedTrimChoice = Assert.Single(page.TrimChoices);
         services.Confirm = (_, _) => Task.FromResult(false);
@@ -50,7 +50,7 @@ public sealed class ResourceTrimHostTests : IDisposable
         page.SelectedTrimChoice = Assert.Single(page.TrimChoices);
         services.Confirm = (_, _) =>
         {
-            main.Navigate(main.Home);
+            page.BackToTweaksCommand.Execute(null);
             return Task.FromResult(true);
         };
         await page.TrimWorkingSetCommand.ExecuteAsync(null);

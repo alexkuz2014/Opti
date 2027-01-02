@@ -41,6 +41,9 @@ public sealed class SqliteReadbackEvidenceTests
         Assert.Equal(2, reopened.GetAll().Count);
         Assert.All(reopened.GetAll(), row =>
             Assert.Equal<ChangeReadbackEvidence?>(ChangeReadbackEvidence.Unknown, reopened.GetReadbackEvidence(row)));
+        var historical = reopened.GetAllWithHistoricalReadback();
+        Assert.Equal(reopened.GetAll().Select(r=>r.Id),historical.Select(r=>r.Record.Id));
+        Assert.All(historical,row=>Assert.Equal(HistoricalReadbackMark.Unknown,row.Readback));
         Assert.Equal(Original, Find(reopened, newId).Previous);
     }
 

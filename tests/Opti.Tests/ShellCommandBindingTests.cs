@@ -163,6 +163,25 @@ public sealed class ShellCommandBindingTests(ITestOutputHelper output)
             files.Add(name + ".xaml");
             Check(page, model);
         }
+        // A shared read-only control is not a PageHost template. Its two real
+        // hosts must supply the same compiled ResourcesViewModel context.
+        XNamespace views = "clr-namespace:Opti.App.Views";
+        var sharedFile = "ResourceFactsView.xaml";
+        var shared = XElement.Load(Path.Combine(app, "Views", sharedFile), LoadOptions.SetLineInfo);
+        Assert.Equal("Opti.App.Views.ResourceFactsView", (string?)shared.Attribute(X + "Class"));
+        Check(shared, typeof(ResourcesViewModel));
+        Assert.Equal(new[] { nameof(ResourcesViewModel.RefreshCpuTopologyCommand), nameof(ResourcesViewModel.RefreshMemoryCommand) }.Order(),
+            shared.DescendantsAndSelf().Where(IsAction).Select(e => Resolve(e, typeof(ResourcesViewModel))!).Order());
+        var hosts = files.SelectMany(file => XElement.Load(Path.Combine(app, "Views", file))
+            .Descendants(views + "ResourceFactsView").Select(node => (file, node))).ToArray();
+        Assert.Equal(2, hosts.Length);
+        var analysisFacts = Assert.Single(hosts, item => item.file == "AnalysisView.xaml").node;
+        var resourceFacts = Assert.Single(hosts, item => item.file == "ResourcesView.xaml").node;
+        Assert.Equal("{Binding Main.Resources}", (string?)analysisFacts.Attribute("DataContext"));
+        Assert.Equal(typeof(ResourcesViewModel), ResolvePath(typeof(AnalysisViewModel), "Main.Resources"));
+        Assert.All(analysisFacts.Ancestors(), node => Assert.Null(node.Attribute("DataContext")));
+        Assert.All(resourceFacts.AncestorsAndSelf(), node => Assert.Null(node.Attribute("DataContext")));
+        files.Add(sharedFile);
         Assert.Equal(Directory.EnumerateFiles(Path.Combine(app, "Views"), "*View.xaml").Select(Path.GetFileName).Order(),
             files.Order());
         output.WriteLine($"Shell + {files.Count} pages: {actions.Count} bindings, {actions.Count(a => a.Nested)} in templates, " +

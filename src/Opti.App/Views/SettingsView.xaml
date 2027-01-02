@@ -42,42 +42,50 @@
                 <TextBlock Text="Замеры" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
                 <TextBlock Style="{StaticResource Secondary}" Margin="0,0,0,12"
                            Text="Отдельная команда «Оптимизировать ПК» может применить подходящие настройки без дополнительного подтверждения после успешного исходного 3D-замера. Если есть что изменить, тест — 2 × 20 с до изменений и столько же после, независимо от настроек ручных замеров."/>
-                <TextBlock Style="{StaticResource Strong}" Text="Полный тест и ручные замеры" Margin="0,0,0,8"/>
-                <Border Style="{StaticResource Row}">
-                    <DockPanel>
-                        <ComboBox DockPanel.Dock="Right" Width="90" ItemsSource="{Binding RunCounts}" SelectedItem="{Binding MeasureRuns}"
-                                  AutomationProperties.Name="Число прогонов на каждом этапе" VerticalAlignment="Center"/>
-                        <StackPanel>
-                            <TextBlock Text="Прогонов на каждом этапе" Style="{StaticResource Strong}"/>
-                            <TextBlock Text="Для сравнения нужно не менее двух надёжных прогонов до и после." Style="{StaticResource Caption}"/>
-                            <TextBlock Text="Один прогон даст цифры, но не подтвердит эффект." Style="{StaticResource Caption}"
-                                       Visibility="{Binding SingleRun, Converter={StaticResource BoolToVis}}" AutomationProperties.LiveSetting="Polite"
-                                       Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
-                <Border Style="{StaticResource Row}">
-                    <DockPanel>
-                        <TextBox DockPanel.Dock="Right" Width="90" Text="{Binding SyntheticDurationText, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"
-                                 AutomationProperties.Name="3D-тест, секунд на прогон" AutomationProperties.HelpText="От 10 до 300 секунд"/>
-                        <StackPanel><TextBlock Text="Встроенный 3D-тест, секунд на прогон" Style="{StaticResource Strong}"/><TextBlock Text="10–300 с записи и ещё 5 с прогрева" Style="{StaticResource Caption}"/></StackPanel>
-                    </DockPanel>
-                </Border>
-                <Border Style="{StaticResource Row}">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <StackPanel Width="90" Margin="8,0,8,0">
-                                <TextBlock Text="Запись, с" Style="{StaticResource Caption}"/>
-                                <TextBox Text="{Binding MeasureDurationText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Запись в игре, секунд" AutomationProperties.HelpText="От 10 до 600 секунд"/>
-                            </StackPanel>
-                            <StackPanel Width="90">
-                                <TextBlock Text="Прогрев, с" Style="{StaticResource Caption}"/>
-                                <TextBox Text="{Binding MeasureWarmupText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Прогрев в игре, секунд" AutomationProperties.HelpText="От 0 до 120 секунд"/>
-                            </StackPanel>
-                        </StackPanel>
-                        <StackPanel VerticalAlignment="Center"><TextBlock Text="Ручной замер в игре" Style="{StaticResource Strong}"/><TextBlock Text="10–600 с записи, 0–120 с прогрева. Прогрев не входит в результат." Style="{StaticResource Caption}"/></StackPanel>
-                    </DockPanel>
-                </Border>
+                <!-- Manual sample tuning is optional and not required for the ordinary Brain flow.
+                     Keep the automatic-command scope above and both live draft notices below. -->
+                <Expander Header="Ручные замеры (необязательно)" IsExpanded="False" Margin="0,0,0,4"
+                          KeyboardNavigation.TabNavigation="Continue" AutomationProperties.AutomationId="SettingsManualMeasurements"
+                          AutomationProperties.Name="Ручные замеры, необязательно"
+                          AutomationProperties.HelpText="Открыть настройки числа и длительности ручных замеров. Они не обязательны для запуска Opti Brain.">
+                    <StackPanel Margin="0,4,0,0">
+                        <Border Style="{StaticResource Row}">
+                            <DockPanel>
+                                <ComboBox DockPanel.Dock="Right" Width="90" ItemsSource="{Binding RunCounts}" SelectedItem="{Binding MeasureRuns}"
+                                          AutomationProperties.Name="Число прогонов на каждом этапе" VerticalAlignment="Center"/>
+                                <StackPanel>
+                                    <TextBlock Text="Прогонов на каждом этапе" Style="{StaticResource Strong}"/>
+                                    <TextBlock Text="Для сравнения нужно не менее двух надёжных прогонов до и после." Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <Border Style="{StaticResource Row}">
+                            <DockPanel>
+                                <TextBox DockPanel.Dock="Right" Width="90" Text="{Binding SyntheticDurationText, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"
+                                         AutomationProperties.Name="3D-тест, секунд на прогон" AutomationProperties.HelpText="От 10 до 300 секунд"/>
+                                <StackPanel><TextBlock Text="Встроенный 3D-тест, секунд на прогон" Style="{StaticResource Strong}"/><TextBlock Text="10–300 с записи и ещё 5 с прогрева" Style="{StaticResource Caption}"/></StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <Border Style="{StaticResource Row}">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <StackPanel Width="90" Margin="8,0,8,0">
+                                        <TextBlock Text="Запись, с" Style="{StaticResource Caption}"/>
+                                        <TextBox Text="{Binding MeasureDurationText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Запись в игре, секунд" AutomationProperties.HelpText="От 10 до 600 секунд"/>
+                                    </StackPanel>
+                                    <StackPanel Width="90">
+                                        <TextBlock Text="Прогрев, с" Style="{StaticResource Caption}"/>
+                                        <TextBox Text="{Binding MeasureWarmupText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Прогрев в игре, секунд" AutomationProperties.HelpText="От 0 до 120 секунд"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center"><TextBlock Text="Ручной замер в игре" Style="{StaticResource Strong}"/><TextBlock Text="10–600 с записи, 0–120 с прогрева. Прогрев не входит в результат." Style="{StaticResource Caption}"/></StackPanel>
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
+                </Expander>
+                <TextBlock Text="Один прогон даст цифры, но не подтвердит эффект." Style="{StaticResource Caption}"
+                           Margin="0,6,0,0" TextWrapping="Wrap" Visibility="{Binding SingleRun, Converter={StaticResource BoolToVis}}"
+                           AutomationProperties.LiveSetting="Polite" Foreground="{Binding Source=warn, Converter={StaticResource ToneToBrush}}"/>
                 <TextBlock Text="{Binding MeasurementTime}" Style="{StaticResource Caption}" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
 
                 <TextBlock Text="Поведение" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>

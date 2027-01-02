@@ -16,8 +16,8 @@ public sealed partial class MainViewModel
     {
         0 => DevUiRoute.Home, 1 => DevUiRoute.Analysis, 2 => DevUiRoute.Strategy, 3 => DevUiRoute.Compare,
         4 => DevUiRoute.Drivers, 5 => DevUiRoute.Tweaks, 6 => DevUiRoute.Game, 7 => DevUiRoute.Stutter,
-        8 => DevUiRoute.Cleanup, 9 => DevUiRoute.Software, 10 => DevUiRoute.Resources,
-        11 => DevUiRoute.History, 12 => DevUiRoute.Settings, _ => DevUiRoute.Unknown,
+        8 => DevUiRoute.Cleanup, 9 => DevUiRoute.Software,
+        10 => DevUiRoute.History, 11 => DevUiRoute.Settings, _ => DevUiRoute.Unknown,
     };
 
 #if DEV
