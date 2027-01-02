@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - name: Bind exact source and actual hosted scratch filesystem
         id: identity
@@ -64,7 +64,10 @@ jobs:
           $product=$env:OPTI_EXPECTED_PRODUCT_PARENT;$fixture=$env:OPTI_EXPECTED_FIXTURE_PARENT
           if ($product -cnotmatch '\A[0-9a-f]{40}\z' -or $fixture -cnotmatch '\A[0-9a-f]{40}\z' -or
               $head -cne $env:GITHUB_SHA -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or
-              (GitValue @('show','-s','--format=%P','HEAD')) -cne 'c03e0d24fba807fad4c006caf81ac39575f628bc' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne '15485832dfbc07bb3f624be8a9a7c9777d3a3ee1' -or
+              (GitValue @('show','-s','--format=%P','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1')) -cne 'c03e0d24fba807fad4c006caf81ac39575f628bc' -or
+              (GitValue @('rev-parse','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1^{tree}')) -cne 'ee30d499825a4a9096b3b3201cca78af2a9d449f' -or
+              (GitValue @('rev-parse','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1:.github/workflows/stable-241-candidate-verification.yml')) -cne 'b0e45d1aae6ff1cd37b4c295d04b94b8a0b6a93f' -or
               (GitValue @('show','-s','--format=%P','c03e0d24fba807fad4c006caf81ac39575f628bc')) -cne $fixture -or
               (GitValue @('rev-parse','c03e0d24fba807fad4c006caf81ac39575f628bc^{tree}')) -cne '37ae00b3622aba68d8543aded0a815be59bc47b6' -or
               (GitValue @('rev-parse','c03e0d24fba807fad4c006caf81ac39575f628bc:.github/workflows/stable-241-candidate-verification.yml')) -cne '9e400e753257ad1e4e9b55ce631e72a8fcb95af1' -or
@@ -94,7 +97,8 @@ jobs:
           $newLeaves=@(git ls-tree -r HEAD -- .github);if ($LASTEXITCODE -ne 0 -or $newLeaves.Count -ne 19) {throw 'Unexpected workflow count.'}
           foreach($leaf in $oldLeaves){if($newLeaves -cnotcontains $leaf){throw 'Historical workflow leaf changed.'}}
           if ((GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$fixture,'c03e0d24fba807fad4c006caf81ac39575f628bc')) -cne "A`t.github/workflows/stable-241-candidate-verification.yml" -or
-              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','c03e0d24fba807fad4c006caf81ac39575f628bc',$head)) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','c03e0d24fba807fad4c006caf81ac39575f628bc','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1')) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1',$head)) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
               (GitValue @('status','--porcelain','--untracked-files=all')) -cne '') {throw 'Wrong or dirty final workflow-only checkout.'}
           # All native opt-ins must be absent/off at admission; one fixed gate is later enabled only in its exact native subprocess.
           if (@(Get-ChildItem Env: | Where-Object {$_.Name -like 'OPTI_*' -and $_.Value -eq '1'}).Count -ne 0){throw 'Unexpected ambient Opti opt-in.'}
@@ -1060,7 +1064,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - name: Bind exact source and actual hosted scratch filesystem
         id: identity
@@ -1083,7 +1087,10 @@ jobs:
           $product=$env:OPTI_EXPECTED_PRODUCT_PARENT;$fixture=$env:OPTI_EXPECTED_FIXTURE_PARENT
           if ($product -cnotmatch '\A[0-9a-f]{40}\z' -or $fixture -cnotmatch '\A[0-9a-f]{40}\z' -or
               $head -cne $env:GITHUB_SHA -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or
-              (GitValue @('show','-s','--format=%P','HEAD')) -cne 'c03e0d24fba807fad4c006caf81ac39575f628bc' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne '15485832dfbc07bb3f624be8a9a7c9777d3a3ee1' -or
+              (GitValue @('show','-s','--format=%P','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1')) -cne 'c03e0d24fba807fad4c006caf81ac39575f628bc' -or
+              (GitValue @('rev-parse','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1^{tree}')) -cne 'ee30d499825a4a9096b3b3201cca78af2a9d449f' -or
+              (GitValue @('rev-parse','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1:.github/workflows/stable-241-candidate-verification.yml')) -cne 'b0e45d1aae6ff1cd37b4c295d04b94b8a0b6a93f' -or
               (GitValue @('show','-s','--format=%P','c03e0d24fba807fad4c006caf81ac39575f628bc')) -cne $fixture -or
               (GitValue @('rev-parse','c03e0d24fba807fad4c006caf81ac39575f628bc^{tree}')) -cne '37ae00b3622aba68d8543aded0a815be59bc47b6' -or
               (GitValue @('rev-parse','c03e0d24fba807fad4c006caf81ac39575f628bc:.github/workflows/stable-241-candidate-verification.yml')) -cne '9e400e753257ad1e4e9b55ce631e72a8fcb95af1' -or
@@ -1113,7 +1120,8 @@ jobs:
           $newLeaves=@(git ls-tree -r HEAD -- .github);if ($LASTEXITCODE -ne 0 -or $newLeaves.Count -ne 19) {throw 'Unexpected workflow count.'}
           foreach($leaf in $oldLeaves){if($newLeaves -cnotcontains $leaf){throw 'Historical workflow leaf changed.'}}
           if ((GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$fixture,'c03e0d24fba807fad4c006caf81ac39575f628bc')) -cne "A`t.github/workflows/stable-241-candidate-verification.yml" -or
-              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','c03e0d24fba807fad4c006caf81ac39575f628bc',$head)) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','c03e0d24fba807fad4c006caf81ac39575f628bc','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1')) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1',$head)) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
               (GitValue @('status','--porcelain','--untracked-files=all')) -cne '') {throw 'Wrong or dirty final workflow-only checkout.'}
           # All native opt-ins must be absent/off at admission; one fixed gate is later enabled only in its exact native subprocess.
           if (@(Get-ChildItem Env: | Where-Object {$_.Name -like 'OPTI_*' -and $_.Value -eq '1'}).Count -ne 0){throw 'Unexpected ambient Opti opt-in.'}
@@ -1304,11 +1312,12 @@ jobs:
     env:
       OPTI_RC_VERIFY_RESULT: ${{ needs.verify.result }}
       OPTI_RC_NATIVE_RESULT: ${{ needs.native.result }}
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - name: Bind exact source and actual hosted scratch filesystem
         id: identity
@@ -1331,7 +1340,10 @@ jobs:
           $product=$env:OPTI_EXPECTED_PRODUCT_PARENT;$fixture=$env:OPTI_EXPECTED_FIXTURE_PARENT
           if ($product -cnotmatch '\A[0-9a-f]{40}\z' -or $fixture -cnotmatch '\A[0-9a-f]{40}\z' -or
               $head -cne $env:GITHUB_SHA -or $tree -cnotmatch '\A[0-9a-f]{40}\z' -or
-              (GitValue @('show','-s','--format=%P','HEAD')) -cne 'c03e0d24fba807fad4c006caf81ac39575f628bc' -or
+              (GitValue @('show','-s','--format=%P','HEAD')) -cne '15485832dfbc07bb3f624be8a9a7c9777d3a3ee1' -or
+              (GitValue @('show','-s','--format=%P','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1')) -cne 'c03e0d24fba807fad4c006caf81ac39575f628bc' -or
+              (GitValue @('rev-parse','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1^{tree}')) -cne 'ee30d499825a4a9096b3b3201cca78af2a9d449f' -or
+              (GitValue @('rev-parse','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1:.github/workflows/stable-241-candidate-verification.yml')) -cne 'b0e45d1aae6ff1cd37b4c295d04b94b8a0b6a93f' -or
               (GitValue @('show','-s','--format=%P','c03e0d24fba807fad4c006caf81ac39575f628bc')) -cne $fixture -or
               (GitValue @('rev-parse','c03e0d24fba807fad4c006caf81ac39575f628bc^{tree}')) -cne '37ae00b3622aba68d8543aded0a815be59bc47b6' -or
               (GitValue @('rev-parse','c03e0d24fba807fad4c006caf81ac39575f628bc:.github/workflows/stable-241-candidate-verification.yml')) -cne '9e400e753257ad1e4e9b55ce631e72a8fcb95af1' -or
@@ -1361,7 +1373,8 @@ jobs:
           $newLeaves=@(git ls-tree -r HEAD -- .github);if ($LASTEXITCODE -ne 0 -or $newLeaves.Count -ne 19) {throw 'Unexpected workflow count.'}
           foreach($leaf in $oldLeaves){if($newLeaves -cnotcontains $leaf){throw 'Historical workflow leaf changed.'}}
           if ((GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r',$fixture,'c03e0d24fba807fad4c006caf81ac39575f628bc')) -cne "A`t.github/workflows/stable-241-candidate-verification.yml" -or
-              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','c03e0d24fba807fad4c006caf81ac39575f628bc',$head)) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','c03e0d24fba807fad4c006caf81ac39575f628bc','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1')) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
+              (GitValue @('diff-tree','--no-commit-id','--name-status','--no-renames','-r','15485832dfbc07bb3f624be8a9a7c9777d3a3ee1',$head)) -cne "M`t.github/workflows/stable-241-candidate-verification.yml" -or
               (GitValue @('status','--porcelain','--untracked-files=all')) -cne '') {throw 'Wrong or dirty final workflow-only checkout.'}
           # All native opt-ins must be absent/off at admission; one fixed gate is later enabled only in its exact native subprocess.
           if (@(Get-ChildItem Env: | Where-Object {$_.Name -like 'OPTI_*' -and $_.Value -eq '1'}).Count -ne 0){throw 'Unexpected ambient Opti opt-in.'}
