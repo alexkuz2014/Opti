@@ -55,8 +55,8 @@ internal static class NativeCustodyWitness
         // directory creation and no writes to anything except a FILE_CREATED child.
         try{PortableContracts();}catch{Console.WriteLine("OWNED_FILE_NATIVE=UNAVAILABLE;reason=AbiContractFailed;nativeCalls=0;production=Unavailable");return 2;}
         SafeFileHandle? root=null;
-        Owned? dir=null,source=null,collision=null,cancelled=null;
-        string? dirname=null; Identity rootId=default;
+        Owned? strictDir=null,dir=null,source=null,collision=null,cancelled=null;
+        string? strictDirName=null,dirname=null; Identity rootId=default;
         string stage="RootUnavailable";
         bool passed=false,renamed=false,cleanup=true,qualifiedRoot=false;
         try
@@ -73,10 +73,24 @@ internal static class NativeCustodyWitness
             rootId=ReadIdentity(root,directory:true,expectedBytes:null,"RootIdentity");
             Check(IsLocalFixedNtfs(root,temp),"RootNotLocalFixedNtfs");
             qualifiedRoot=true;
+            // Prove strict directory sharing in a separate, never-renamed empty
+            // owned directory. MS-FSA FileRenameInformation can internally open
+            // the destination directory for FILE_ADD_FILE, so a write-denying
+            // handle on that directory can prevent even a no-replace attempt.
+            strictDirName="opti-owned-"+Guid.NewGuid().ToString("N");
+            strictDir=CreateOwned(root,rootId,strictDirName,true,"StrictDirectoryCreate");
+            Check(Stable(strictDir,null)&&IsLocalFixedNtfs(strictDir.Handle,temp)&&rootId.Same(TryReadRoot(root)),"StrictDirectoryIdentity");
+            Check(RejectedOpen(root,strictDirName,GenericWrite|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"DirectoryWriteShareDenial");
+            Check(RejectedOpen(root,strictDirName,Delete|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"DirectoryDeleteShareDenial");
+            Check(Stable(strictDir,null)&&rootId.Same(TryReadRoot(root)),"StrictDirectoryIdentity");
+            cleanup=DisposeOwned(strictDir,root,strictDirName);
+            strictDir=null;
+            Check(cleanup,"StrictDirectoryCleanup");
+            // The separate rename-only directory intentionally permits write
+            // sharing, but still denies delete sharing and remains held. Do
+            // not claim its writes/reparse metadata are serialized.
             dirname="opti-owned-"+Guid.NewGuid().ToString("N");
-            // Capture creation receipt before inspecting. Ambiguous success must
-            // not delete or publish anything even if it looks like our path.
-            dir=CreateOwned(root,rootId,dirname,true,"DirectoryCreate");
+            dir=CreateOwned(root,rootId,dirname,true,"DirectoryCreate",renameDirectory:true);
             Check(Stable(dir,null)&&IsLocalFixedNtfs(dir.Handle,temp)&&ReadIdentity(root,true,null,"RootIdentity").Same(rootId),"DirectoryIdentity");
             source=CreateOwned(dir.Handle,dir.Id,"fixture-source.bin",false,"FileCreate");
             collision=CreateOwned(dir.Handle,dir.Id,"fixture-collision.bin",false,"CollisionCreate");
@@ -108,30 +122,38 @@ internal static class NativeCustodyWitness
             // These are OPEN-only adversarial attempts, never overwrite/truncate.
             Check(RejectedOpen(dir,"fixture-source.bin",GenericWrite|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"WriteShareDenial");
             Check(RejectedOpen(dir,"fixture-source.bin",Delete|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"DeleteShareDenial");
-            Check(RejectedOpen(root,dirname,GenericWrite|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"DirectoryWriteShareDenial");
-            Check(RejectedOpen(root,dirname,Delete|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"DirectoryDeleteShareDenial");
+            Check(RejectedOpen(root,dirname,Delete|Synchronize,ShareRead|ShareWrite|ShareDelete,ShareViolation),"RenameDirectoryDeleteShareDenial");
             Check(Stable(dir,null)&&Stable(source,PortableTests.Data.Length),"PreMarkerIdentity");
             Check(WriteZone(source.Handle),"ZoneWrite");
             Check(Stable(source,PortableTests.Data.Length)&&ReadDataExact(source.Handle,PortableTests.Data)&&VerifyBackup(source.Handle,PortableTests.Data),"ZoneReadback");
             // No-overwrite collision must fail, preserve exact two original objects.
+            Check(Stable(dir,null)&&rootId.Same(TryReadRoot(root))&&Stable(source,PortableTests.Data.Length)&&Stable(collision,CollisionBytes.Length),"PreCollisionIdentity");
             var collisionRename=Rename(source.Handle,dir.Handle,"fixture-collision.bin");
-            Check(!collisionRename.Success&&collisionRename.Error is ErrorFileExists or ErrorAlreadyExists,"CollisionRenameNotProven");
-            Check(Stable(dir,null)&&Stable(source,PortableTests.Data.Length)&&Stable(collision,CollisionBytes.Length)&&
+            if(collisionRename.Success)
+            {
+                // An unexpected rename could have removed/replaced a name.
+                // Never attempt cleanup based on the old namespace assumptions.
+                source.Retain=true;collision.Retain=true;dir.Retain=true;
+                throw new WitnessException("CollisionUnexpectedSuccess");
+            }
+            Check(collisionRename.Error is ErrorFileExists or ErrorAlreadyExists,CollisionRenameReason(collisionRename.Error));
+            Check(Stable(dir,null)&&rootId.Same(TryReadRoot(root))&&Stable(source,PortableTests.Data.Length)&&Stable(collision,CollisionBytes.Length)&&
                 IndependentRead(dir,"fixture-source.bin",source,PortableTests.Data,zone:true)&&
                 IndependentRead(dir,"fixture-collision.bin",collision,CollisionBytes,zone:false),"CollisionReadback");
-            Check(Stable(dir,null)&&Stable(source,PortableTests.Data.Length),"PreRenameIdentity");
+            Check(Stable(dir,null)&&rootId.Same(TryReadRoot(root))&&Stable(source,PortableTests.Data.Length),"PreRenameIdentity");
             stage="Rename";
             cancellation.ThrowIfCancellationRequested(); // last boundary; after commit report readback, not cancellation
-            Check(Rename(source.Handle,dir.Handle,"fixture-final.bin").Success,"Rename");
+            var finalRename=Rename(source.Handle,dir.Handle,"fixture-final.bin");
+            Check(finalRename.Success,FinalRenameReason(finalRename.Error));
             renamed=true;
             stage="PostRenameIndeterminate";
             // During final readback original handle still denies new writers/deletion.
             // If readback cannot establish the exact published object, do not claim
             // success or attempt a path-based cleanup/rollback.
-            Check(Stable(dir,null)&&Stable(source,PortableTests.Data.Length)&&
+            Check(Stable(dir,null)&&rootId.Same(TryReadRoot(root))&&Stable(source,PortableTests.Data.Length)&&
                 IndependentRead(dir,"fixture-final.bin",source,PortableTests.Data,zone:true)&&
-                RejectedOpen(dir,"fixture-source.bin",GenericRead|Synchronize,ShareRead|ShareWrite|ShareDelete,NameNotFound),
-                stage);
+                RejectedOpen(dir,"fixture-source.bin",GenericRead|Synchronize,ShareRead|ShareWrite|ShareDelete,NameNotFound)&&
+                rootId.Same(TryReadRoot(root)),stage);
             // No actual reparse-tag mutation/serialization test is qualified here.
             // Shared-handle denial and no-reparse attribute brackets are a helpful
             // but insufficient witness; production remains unavailable.
@@ -141,7 +163,7 @@ internal static class NativeCustodyWitness
         {
             stage=e.Stage;
             if(renamed&&source is not null)source.Retain=true;
-            if(stage=="CreationIdentityUncertain") {cleanup=false;if(dir is not null)dir.Retain=true;}
+            if(stage=="CreationIdentityUncertain") {cleanup=false;if(dir is not null)dir.Retain=true;if(strictDir is not null)strictDir.Retain=true;}
         }
         catch(OperationCanceledException) when(!renamed){stage="CancelledBeforeRename";}
         catch(Exception){if(renamed&&source is not null)source.Retain=true;}
@@ -161,22 +183,24 @@ internal static class NativeCustodyWitness
             cleanup=DisposeOwned(cancelled,dir?.Handle,"fixture-cancel.bin")&&cleanup;
             if(dir is not null&&(!cleanup||root is null||!rootId.Same(TryReadRoot(root))))dir.Retain=true;
             cleanup=DisposeOwned(dir,root,dirname)&&cleanup;
+            if(strictDir is not null&&(root is null||!rootId.Same(TryReadRoot(root))))strictDir.Retain=true;
+            cleanup=DisposeOwned(strictDir,root,strictDirName)&&cleanup;
             root?.Dispose();
         }
         if(!cleanup){Console.WriteLine($"OWNED_FILE_NATIVE=INDETERMINATE;reason=CleanupIncomplete;nativeCalls={_nativeCalls};production=Unavailable");return 1;}
         if(!passed){Console.WriteLine($"OWNED_FILE_NATIVE={(qualifiedRoot?"FAIL":"UNAVAILABLE")};reason={stage};nativeCalls={_nativeCalls};production=Unavailable");return qualifiedRoot?1:2;}
-        Console.WriteLine($"OWNED_FILE_NATIVE=PARTIAL;reason={stage};inertTransfer=PASS;cancelPartialCleanup=PASS;heldIdentity=PASS;shareDenial=PASS;marker=PASS;noReplace=PASS;independentReadback=PASS;cleanup=PASS;nativeCalls={_nativeCalls};production=Unavailable");
+        Console.WriteLine($"OWNED_FILE_NATIVE=PARTIAL;reason={stage};inertTransfer=PASS;cancelPartialCleanup=PASS;heldIdentity=PASS;shareDenial=PASS;strictDirectoryShareDenial=PASS;renameDirectoryWriteSharing=Allowed;renameDirectoryDeleteShareDenial=PASS;marker=PASS;noReplace=PASS;independentReadback=PASS;cleanup=PASS;nativeCalls={_nativeCalls};production=Unavailable");
         return 2; // deliberately not FULL qualification, even when every implemented step passes
     }
 
-    static Owned CreateOwned(SafeFileHandle root,Identity rootId,string name,bool directory,string stage)
+    static Owned CreateOwned(SafeFileHandle root,Identity rootId,string name,bool directory,string stage,bool renameDirectory=false)
     {
         Check(ValidLeaf(name),"InvalidOwnedName");
         Check(ReadIdentity(root,true,null,stage).Same(rootId),stage);
         uint access=directory?ReadData|WriteData|AddDirectory|Traverse|ReadAttributes|Delete|Synchronize:
             GenericRead|GenericWrite|Delete|Synchronize;
         uint options=(directory?DirectoryFile:NonDirectoryFile)|SynchronousNonAlert|OpenReparsePoint;
-        var(status,handle,information)=Open(root,name,access,ShareRead,FileCreate,options);
+        var(status,handle,information)=Open(root,name,access,OwnedShare(directory,renameDirectory),FileCreate,options);
         if(status!=0){handle?.Dispose();throw new WitnessException(stage);}
         if(handle is null||handle.IsInvalid||information!=Created)
         {handle?.Dispose();throw new WitnessException("CreationIdentityUncertain");}
@@ -194,6 +218,21 @@ internal static class NativeCustodyWitness
             throw new WitnessException("CreationIdentityUncertain");
         }
     }
+
+    static uint OwnedShare(bool directory,bool renameDirectory)
+    {
+        Check(!renameDirectory||directory,"InvalidRenameDirectorySharing");
+        return renameDirectory?ShareRead|ShareWrite:ShareRead;
+    }
+    static string CollisionRenameReason(int error)=>error switch
+    {
+        5=>"CollisionRenameAccessDenied",32=>"CollisionRenameSharingViolation",87=>"CollisionRenameInvalidParameter",_=>"CollisionRenameOtherError"
+    };
+    static string FinalRenameReason(int error)=>error switch
+    {
+        5=>"FinalRenameAccessDenied",32=>"FinalRenameSharingViolation",87=>"FinalRenameInvalidParameter",
+        ErrorFileExists or ErrorAlreadyExists=>"FinalRenameDestinationExists",_=>"FinalRenameOtherError"
+    };
 
     static bool ValidLeaf(string s)=>s is "fixture-source.bin" or "fixture-collision.bin" or "fixture-final.bin" or "fixture-cancel.bin"||
         s.Length==43&&s.StartsWith("opti-owned-",StringComparison.Ordinal)&&
@@ -448,6 +487,13 @@ internal static class NativeCustodyWitness
         Check(rename.Take(8).All(x=>x==0)&&BinaryPrimitives.ReadInt64LittleEndian(rename.AsSpan(8))==123&&
             BinaryPrimitives.ReadInt32LittleEndian(rename.AsSpan(16))==Encoding.Unicode.GetByteCount("fixture-final.bin")&&
             Encoding.Unicode.GetString(rename,20,Encoding.Unicode.GetByteCount("fixture-final.bin"))=="fixture-final.bin","RenameAbi");
+        Check(OwnedShare(true,false)==ShareRead&&OwnedShare(false,false)==ShareRead&&
+            OwnedShare(true,true)==(ShareRead|ShareWrite),"SeparatedDirectorySharing");
+        bool invalidSharingRejected=false;
+        try{_ = OwnedShare(false,true);}catch(WitnessException e){invalidSharingRejected=e.Stage=="InvalidRenameDirectorySharing";}
+        Check(invalidSharingRejected,"FileSharingUnchanged");
+        Check(CollisionRenameReason(32)=="CollisionRenameSharingViolation"&&CollisionRenameReason(5)=="CollisionRenameAccessDenied"&&
+            FinalRenameReason(87)=="FinalRenameInvalidParameter"&&FinalRenameReason(183)=="FinalRenameDestinationExists", "TypedRenameReasons");
         Check(_nativeCalls==0,"NoNativeCalls");
     }
 
